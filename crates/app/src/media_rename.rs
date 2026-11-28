@@ -544,11 +544,16 @@ pub enum Answer {
 // ---------------------------------------------------------------------------------------------
 // Poster Cache (decodes remote JPEG/PNG covers asynchronously via Rune's ImageCache)
 
+/// The tallest poster drawn, in points: the match picker's 116 x 172.
+pub const POSTER_PT: f32 = 172.0;
+
 #[derive(Default)]
 pub struct PosterStore {
     cache: Option<ImageCache>,
     images: HashMap<String, Option<Image>>,
     flags: HashMap<MediaLang, Image>,
+    /// The batch rename window's device pixels per point; 0 until it first polls.
+    scale: f32,
 }
 
 impl PosterStore {
@@ -577,10 +582,18 @@ impl PosterStore {
         true
     }
 
+    /// The scale posters decode for; one decoded before keeps its size.
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale;
+    }
+
     pub fn arrived(&mut self, url: String, bytes: Option<Vec<u8>>) {
         let Some(cache) = &self.cache else { return };
         if let Some(data) = bytes {
-            let img = cache.load(data);
+            // Decoded at the size it draws, not the file's: a 680 x 1000 poster takes 2.6 MB,
+            // one fit to 172 pt at 2x 0.3 MB. Smaller draws use its mipmaps.
+            let scale = if self.scale > 0.0 { self.scale } else { 2.0 };
+            let img = cache.load_scaled(data, POSTER_PT, scale);
             self.images.insert(url, Some(img));
         }
     }
@@ -1370,7 +1383,8 @@ fn tmdb_search(api_key: &str, query: &str, kind: MediaKind, lang: MediaLang, yea
             .get("poster_path")
             .and_then(|v| v.as_str())
             .filter(|p| !p.is_empty())
-            .map(|p| format!("https://image.tmdb.org/t/p/w185{p}"));
+            // w342: the picker's poster is 232 px wide at 2x, more than w185 holds.
+            .map(|p| format!("https://image.tmdb.org/t/p/w342{p}"));
         out.push(Candidate {
             id: id.to_string(),
             source: DataSource::Tmdb,
@@ -1518,6 +1532,16 @@ fn tvdb_get(api_key: &str, path: &str, params: &[(&str, &str)]) -> Result<serde_
     resp.body_mut().read_json::<serde_json::Value>().map_err(|e| tr!("Resposta inválida do TVDB: {e}", "Invalid TVDB response: {e}"))
 }
 
+/// A search result's poster: the thumbnail (340 x 500, ~65 KB) is enough for the picker, the full
+/// poster (680 x 1000, ~450 KB) only when there's none.
+fn tvdb_poster(item: &serde_json::Value) -> Option<String> {
+    ["thumbnail", "image_url"]
+        .into_iter()
+        .filter_map(|k| item.get(k).and_then(|v| v.as_str()))
+        .find(|u| u.starts_with("http"))
+        .map(str::to_string)
+}
+
 fn tvdb_search(api_key: &str, query: &str, kind: MediaKind, lang: MediaLang) -> Result<Vec<Candidate>, String> {
     let type_param = match kind {
         MediaKind::Series => "series",
@@ -1550,12 +1574,7 @@ fn tvdb_search(api_key: &str, query: &str, kind: MediaKind, lang: MediaLang) -> 
             .or_else(|| item.get("overview").and_then(|v| v.as_str()))
             .unwrap_or_default()
             .to_string();
-        let poster_url = item
-            .get("image_url")
-            .or_else(|| item.get("thumbnail"))
-            .and_then(|v| v.as_str())
-            .filter(|u| u.starts_with("http"))
-            .map(str::to_string);
+        let poster_url = tvdb_poster(&item);
         let original_title = (base_name != title && !base_name.is_empty()).then(|| base_name.to_string());
         out.push(Candidate {
             id,
@@ -1715,5 +1734,16 @@ mod tests {
         let mstem = render_template("{n} ({y})", &movie, None, &mp);
         let msafe = sanitize_filename(&mstem, &Location::Local(PathBuf::from("C:/Movies")));
         assert_eq!(msafe, "Dune - Part Two (2024)");
+    }
+
+    /// TVDB results show their thumbnail, and the full poster only without one.
+    #[test]
+    fn tvdb_results_show_the_thumbnail() {
+        let (thumb, full) = ("https://artworks.thetvdb.com/banners/posters/81189-10_t.jpg", "https://artworks.thetvdb.com/banners/posters/81189-10.jpg");
+        let poster = |v: serde_json::Value| tvdb_poster(&v);
+        assert_eq!(poster(serde_json::json!({ "image_url": full, "thumbnail": thumb })).as_deref(), Some(thumb));
+        assert_eq!(poster(serde_json::json!({ "image_url": full, "thumbnail": "" })).as_deref(), Some(full));
+        assert_eq!(poster(serde_json::json!({ "image_url": full })).as_deref(), Some(full));
+        assert_eq!(poster(serde_json::json!({ "image_url": "/banners/x.jpg" })), None);
     }
 }

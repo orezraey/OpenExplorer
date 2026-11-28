@@ -1066,6 +1066,8 @@ fn poll_batch_rename_window(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         s.batch_rename_synced_render = Some(s.settings.text_render);
         tx.set_font_smoothing(s.settings.text_render.smoothing());
     }
+    // Posters decode for this window's screen.
+    s.posters.set_scale(tx.scale());
     // A meta tag computed in the background changes the preview.
     let tags = rules_meta::take_changed();
     std::mem::take(&mut s.batch_rename_dirty) || tags
