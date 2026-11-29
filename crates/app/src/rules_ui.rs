@@ -1799,6 +1799,9 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 }))
                                 .child(radio_btn(k, accent, "stp-w-r".into(), wm == StripWhere::Right, t("À Direita (Fim)", "Trailing"), |s| {
                                     if let RuleConfig::Strip { where_mode, .. } = &mut ed_mut(s).config { *where_mode = StripWhere::Right; }
+                                }))
+                                .child(radio_btn(k, accent, "stp-w-e".into(), wm == StripWhere::Everything, t("Nome inteiro", "Everything"), |s| {
+                                    if let RuleConfig::Strip { where_mode, .. } = &mut ed_mut(s).config { *where_mode = StripWhere::Everything; }
                                 })),
                         )
                         .child(
@@ -1889,9 +1892,9 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 }));
             row().w_full().min_w(0.0).gap(12.0).child(left.grow(1.15).w(0.0).min_w(285.0)).child(right)
         }
-        RuleConfig::Serialize { start, repeat, step, reset_every_on, reset_every, reset_folder_change, reset_name_change, pad_zeros, pad_length, num_system, where_mode, position, skip_ext } => {
-            let (st, rep, stp, re_on, re_n, rfc, rnc, pz, pl, ns, wm, pos, se) = (*start, *repeat, *step, *reset_every_on, *reset_every, *reset_folder_change, *reset_name_change, *pad_zeros, *pad_length, *num_system, *where_mode, *position, *skip_ext);
-            let left = col()
+        RuleConfig::Serialize { start, repeat, step, reset_every_on, reset_every, reset_folder_change, reset_name_change, pad_zeros, pad_length, num_system, custom_symbols, where_mode, position, skip_ext } => {
+            let (st, rep, stp, re_on, re_n, rfc, rnc, pz, pl, ns, _cs, wm, pos, se) = (*start, *repeat, *step, *reset_every_on, *reset_every, *reset_folder_change, *reset_name_change, *pad_zeros, *pad_length, *num_system, custom_symbols.clone(), *where_mode, *position, *skip_ext);
+            let mut left = col()
                 .grow(1.0)
                 .w(0.0)
                 .items_start()
@@ -1984,6 +1987,10 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                     ed_mut(s).show_num_sys_dd = false;
                 });
                 layer.push(rune_kit::popover::anchored(k, surf, "ser-num-dd", rune_kit::Placement::BottomStart, 4.0));
+            }
+
+            if ns.is_custom() {
+                left = left.child(input_a(k, t("Símbolos", "Symbols"), "ABC", &ed.edit_a));
             }
 
             let right = group_box(

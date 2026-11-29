@@ -108,8 +108,8 @@ pub enum DeleteFrom {
 pub enum DeleteUntil {
     #[default]
     Count,
-    Delimiter,
     UntilEnd,
+    Delimiter,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +134,8 @@ pub enum StripWhere {
     Everywhere,
     Main,
     Right,
+    /// Strip the whole name, ignoring the selected sets (ReNamer's "Everything").
+    Everything,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,25 +152,48 @@ pub enum CaseMode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NumSystem {
+    /// No digits at all; the number renders as an empty string, like ReNamer's unset system.
+    None,
     #[default]
     Decimal,
+    /// a, b, ... z, ba, bb, ... (leading letter never repeats the first symbol).
+    #[serde(alias = "AlphaLower", alias = "AlphaUpper")]
+    EnglishLetters,
     Roman,
-    AlphaLower,
-    AlphaUpper,
-    Hex,
+    SimplifiedChinese,
+    CustomAlphabetic,
+    CustomNumeric,
+    MusicNotes,
 }
 
 impl NumSystem {
-    pub const ALL: [Self; 5] = [Self::Decimal, Self::Roman, Self::AlphaLower, Self::AlphaUpper, Self::Hex];
+    pub const ALL: [Self; 8] = [
+        Self::None,
+        Self::Decimal,
+        Self::EnglishLetters,
+        Self::Roman,
+        Self::SimplifiedChinese,
+        Self::CustomAlphabetic,
+        Self::CustomNumeric,
+        Self::MusicNotes,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::None => t("Sem numeração", "No numbering"),
             Self::Decimal => t("Dígitos decimais (0..9)", "Decimal digits (0..9)"),
+            Self::EnglishLetters => t("Letras inglesas (a..z, ba...)", "English letters (a..z, ba...)"),
             Self::Roman => t("Algarismos romanos (I, II...)", "Roman numerals (I, II...)"),
-            Self::AlphaLower => t("Letras minúsculas (a..z)", "Lowercase letters (a..z)"),
-            Self::AlphaUpper => t("Letras maiúsculas (A..Z)", "Uppercase letters (A..Z)"),
-            Self::Hex => t("Hexadecimal (0..F)", "Hexadecimal (0..F)"),
+            Self::SimplifiedChinese => t("Chinês simplificado", "Simplified Chinese"),
+            Self::CustomAlphabetic => t("Alfabético personalizado", "Custom alphabetic"),
+            Self::CustomNumeric => t("Numérico personalizado", "Custom numeric"),
+            Self::MusicNotes => t("Notas musicais (C0, C#0...)", "Music notes (C0, C#0...)"),
         }
+    }
+
+    /// Whether [`crate::rules_rename::RuleConfig::Serialize`] needs the custom symbol set.
+    pub fn is_custom(self) -> bool {
+        matches!(self, Self::CustomAlphabetic | Self::CustomNumeric)
     }
 }
 
@@ -313,6 +338,8 @@ pub enum RuleConfig {
         pad_zeros: bool,
         pad_length: usize,
         num_system: NumSystem,
+        #[serde(default)]
+        custom_symbols: String,
         where_mode: InsertWhere,
         position: usize,
         skip_ext: bool,
@@ -497,6 +524,7 @@ impl RuleConfig {
                 pad_zeros: false,
                 pad_length: 2,
                 num_system: NumSystem::Decimal,
+                custom_symbols: String::new(),
                 where_mode: InsertWhere::Prefix,
                 position: 1,
                 skip_ext: true,
@@ -750,6 +778,7 @@ impl Rule {
                     StripWhere::Everywhere => t("em todo lugar", "everywhere"),
                     StripWhere::Main => t("no início", "leading"),
                     StripWhere::Right => t("à direita", "trailing"),
+                    StripWhere::Everything => t("nome inteiro", "everything"),
                 };
                 let tail = flags_suffix(&[
                     ("inverter seleção", "invert selection", *invert),
@@ -782,19 +811,26 @@ impl Rule {
                     format!("{base} ({})", extra.join(", "))
                 }
             }
-            RuleConfig::Serialize { start, step, pad_zeros, pad_length, where_mode, position, skip_ext, .. } => {
+            RuleConfig::Serialize { start, step, pad_zeros, pad_length, num_system, custom_symbols, where_mode, position, skip_ext, .. } => {
                 let pos_str = where_desc(*where_mode, *position, false, "", "");
                 let tail = flags_suffix(&[
                     ("ignorar extensão", "skip extension", *skip_ext),
                 ]);
+                let sys_note = if num_system.is_custom() {
+                    tr!(", símbolos \"{custom_symbols}\"", ", symbols \"{custom_symbols}\"")
+                } else if *num_system != NumSystem::Decimal {
+                    format!(", {}", num_system.label())
+                } else {
+                    String::new()
+                };
                 let pad_note = if *pad_zeros {
                     tr!(", preencher zeros={pad_length}", ", pad zeros={pad_length}")
                 } else {
                     String::new()
                 };
                 tr!(
-                    "Serializar incremental de {start} (passo {step}{pad_note}) {pos_str}{tail}",
-                    "Serialize incremental from {start} (step {step}{pad_note}) {pos_str}{tail}"
+                    "Serializar incremental de {start} (passo {step}{pad_note}{sys_note}) {pos_str}{tail}",
+                    "Serialize incremental from {start} (step {step}{pad_note}{sys_note}) {pos_str}{tail}"
                 )
             }
             RuleConfig::Random { length, digits, letters, custom, where_mode, position, skip_ext, .. } => {
@@ -977,6 +1013,7 @@ pub fn builtin_presets() -> Vec<RulePreset> {
                 pad_zeros: true,
                 pad_length: 2,
                 num_system: NumSystem::Decimal,
+                custom_symbols: String::new(),
                 where_mode: InsertWhere::Prefix,
                 position: 1,
                 skip_ext: true,
@@ -1150,7 +1187,8 @@ impl RuleEditorState {
             RuleConfig::Case { fragments, .. } => {
                 self.edit_a = TextEdit::new(fragments.clone());
             }
-            RuleConfig::Serialize { start, repeat, step, reset_every, pad_length, position, .. } => {
+            RuleConfig::Serialize { start, repeat, step, reset_every, pad_length, position, custom_symbols, .. } => {
+                self.edit_a = TextEdit::new(custom_symbols.clone());
                 self.nums[0] = TextEdit::new(start.to_string());
                 self.nums[1] = TextEdit::new(repeat.to_string());
                 self.nums[2] = TextEdit::new(step.to_string());
@@ -1228,7 +1266,8 @@ impl RuleEditorState {
                 *unicode_range_str = self.edit_f.text.clone();
             }
             RuleConfig::Case { fragments, .. } => *fragments = self.edit_a.text.clone(),
-            RuleConfig::Serialize { start, repeat, step, reset_every, pad_length, position, .. } => {
+            RuleConfig::Serialize { start, repeat, step, reset_every, pad_length, position, custom_symbols, .. } => {
+                *custom_symbols = self.edit_a.text.clone();
                 *start = parse_i64(0, *start, -999_999, 999_999);
                 *repeat = parse_i64(1, *repeat as i64, 1, 999_999) as u32;
                 *step = parse_i64(2, *step, -999_999, 999_999);
@@ -1525,6 +1564,8 @@ fn split_stem_ext(name: &str, is_dir: bool, skip_ext: bool) -> (String, String) 
     }
     match name.rfind('.') {
         Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
+        // A leading dot (".hidden") is all extension, as ReNamer treats it.
+        Some(0) => (String::new(), name.to_string()),
         _ => (name.to_string(), String::new()),
     }
 }
@@ -1549,11 +1590,14 @@ fn apply_rule_batch(
             pad_zeros,
             pad_length,
             num_system,
+            custom_symbols,
             where_mode,
             position,
             skip_ext,
         } => {
-            let mut active_idx = 0u64;
+            let mut index = *start;
+            let mut since_reset = 0u64;
+            let mut since_step = 0u64;
             let mut prev_folder: Option<PathBuf> = None;
             let mut prev_name: Option<String> = None;
             let rep = (*repeat).max(1) as u64;
@@ -1565,28 +1609,45 @@ fn apply_rule_batch(
                 }
                 let cur_folder = loc.local_path(item).and_then(|p| p.parent().map(|d| d.to_path_buf()));
                 let (stem, ext) = split_stem_ext(&names[i], item.is_dir, *skip_ext);
+                // ReNamer compares the whole name when the extension is not skipped.
+                let compare_name = if *skip_ext { stem.clone() } else { names[i].clone() };
 
                 if *reset_folder_change && prev_folder.as_ref().is_some_and(|pf| Some(pf) != cur_folder.as_ref()) {
-                    active_idx = 0;
+                    index = *start;
+                    since_reset = 0;
+                    since_step = 0;
                 }
-                if *reset_name_change && prev_name.as_ref().is_some_and(|pn| pn != &stem) {
-                    active_idx = 0;
+                if *reset_name_change && prev_name.as_ref().is_some_and(|pn| pn != &compare_name) {
+                    index = *start;
+                    since_reset = 0;
+                    since_step = 0;
                 }
                 prev_folder = cur_folder;
-                prev_name = Some(stem.clone());
+                prev_name = Some(compare_name);
 
-                let seq_step = if *reset_every_on { (active_idx / rep) % reset_n } else { active_idx / rep };
-                let num_val = start + (seq_step as i64) * step;
-                let mut formatted = format_num_system(num_val, *num_system);
-                if *pad_zeros && formatted.len() < *pad_length {
-                    let sign = if formatted.starts_with('-') { "-" } else { "" };
-                    let body = formatted.trim_start_matches('-');
-                    let zeros = "0".repeat(pad_length.saturating_sub(body.len()));
-                    formatted = format!("{sign}{zeros}{body}");
+                let mut formatted = format_num_system(index, *num_system, custom_symbols);
+                if *pad_zeros && formatted.chars().count() < *pad_length {
+                    let zeros = "0".repeat(pad_length.saturating_sub(formatted.chars().count()));
+                    formatted = format!("{zeros}{formatted}");
                 }
                 let next_base = insert_into(&stem, &formatted, *where_mode, *position, false, "", "");
                 names[i] = format!("{next_base}{ext}");
-                active_idx += 1;
+
+                // The index advances once every `repeat` processed files, and "reset every" counts
+                // processed files (not advances), resetting to the initial value.
+                since_step += 1;
+                if since_step >= rep {
+                    since_step = 0;
+                    index += *step;
+                }
+                if *reset_every_on {
+                    since_reset += 1;
+                    if since_reset >= reset_n {
+                        since_reset = 0;
+                        index = *start;
+                        since_step = 0;
+                    }
+                }
             }
         }
         RuleConfig::Random { length, unique, digits, letters, custom, custom_chars, where_mode, position, skip_ext, seed } => {
@@ -1666,16 +1727,12 @@ fn apply_rule_batch(
                         continue;
                     }
                     let matched = if *partial_match {
-                        if *case_sensitive {
-                            if stem.contains(src) {
-                                Some(stem.replace(src, dst))
-                            } else {
-                                None
-                            }
+                        let hit = if *case_sensitive {
+                            stem.contains(src)
                         } else {
-                            let re = RegexBuilder::new(&regex::escape(src)).case_insensitive(true).build().ok();
-                            re.filter(|r| r.is_match(&stem)).map(|r| r.replace_all(&stem, NoExpand(dst)).into_owned())
-                        }
+                            stem.to_lowercase().contains(&src.to_lowercase())
+                        };
+                        hit.then(|| dst.to_string())
                     } else if *case_sensitive {
                         (stem == src).then(|| dst.to_string())
                     } else {
@@ -1735,6 +1792,9 @@ fn apply_rule_batch(
 fn apply_single_rule(cfg: &RuleConfig, current: &str, item: &Entry, loc: &Location) -> Result<String, String> {
     match cfg {
         RuleConfig::Insert { text, where_mode, position, rtl, after_text, before_text, skip_ext } => {
+            if *where_mode == InsertWhere::Position && *position == 0 {
+                return Ok(current.to_string());
+            }
             let expanded = rules_meta::expand_tags(text, item, loc);
             let (stem, ext) = split_stem_ext(current, item.is_dir, *skip_ext);
             let next_base = insert_into(&stem, &expanded, *where_mode, *position, *rtl, after_text, before_text);
@@ -1755,6 +1815,9 @@ fn apply_single_rule(cfg: &RuleConfig, current: &str, item: &Entry, loc: &Locati
             let (stem, ext) = split_stem_ext(current, item.is_dir, *skip_ext);
             if *delete_current {
                 return Ok(ext);
+            }
+            if *from_mode == DeleteFrom::Position && *from_pos == 0 {
+                return Ok(current.to_string());
             }
             let chars: Vec<char> = stem.chars().collect();
             let len = chars.len();
@@ -1863,7 +1926,7 @@ fn apply_single_rule(cfg: &RuleConfig, current: &str, item: &Entry, loc: &Locati
                 };
                 out = format!("{stem}.{detected_ext}");
             } else if *set_new {
-                let ext_clean = new_ext.trim().trim_start_matches('.');
+                let ext_clean = new_ext.trim();
                 if *append_original {
                     out = if ext_clean.is_empty() { out } else { format!("{out}.{ext_clean}") };
                 } else {
@@ -1937,6 +2000,7 @@ fn apply_single_rule(cfg: &RuleConfig, current: &str, item: &Entry, loc: &Locati
 
             let next_base: String = match where_mode {
                 StripWhere::Everywhere => stem.chars().filter(|&c| !is_selected(c)).collect(),
+                StripWhere::Everything => String::new(),
                 StripWhere::Main => stem.chars().skip_while(|&c| is_selected(c)).collect(),
                 StripWhere::Right => {
                     let mut v: Vec<char> = stem.chars().collect();
@@ -2024,13 +2088,13 @@ fn apply_single_rule(cfg: &RuleConfig, current: &str, item: &Entry, loc: &Locati
             let effective_skip = *skip_ext && !*prepare_sharepoint;
             let (mut s, ext) = split_stem_ext(current, item.is_dir, effective_skip);
             if *strip_parens {
-                s = Regex::new(r"\([^)]*\)").unwrap().replace_all(&s, " ").into_owned();
+                s = Regex::new(r"\([^)]*\)").unwrap().replace_all(&s, "").into_owned();
             }
             if *strip_brackets {
-                s = Regex::new(r"\[[^\]]*\]").unwrap().replace_all(&s, " ").into_owned();
+                s = Regex::new(r"\[[^\]]*\]").unwrap().replace_all(&s, "").into_owned();
             }
             if *strip_braces {
-                s = Regex::new(r"\{[^}]*\}").unwrap().replace_all(&s, " ").into_owned();
+                s = Regex::new(r"\{[^}]*\}").unwrap().replace_all(&s, "").into_owned();
             }
             if *replace_pct20 {
                 s = Regex::new(r"(?i)%20").unwrap().replace_all(&s, " ").into_owned();
@@ -2105,12 +2169,27 @@ fn apply_single_rule(cfg: &RuleConfig, current: &str, item: &Entry, loc: &Locati
                 s = s.split_whitespace().collect::<Vec<_>>().join(" ");
             }
             if *prepare_sharepoint {
-                s = s
-                    .chars()
-                    .map(|c| if matches!(c, '~' | '"' | '#' | '%' | '&' | '*' | ':' | '<' | '>' | '?' | '/' | '\\' | '{' | '|' | '}') { '_' } else { c })
-                    .collect::<String>()
-                    .trim_matches(['.', ' '])
-                    .to_string();
+                // SharePoint sanitising: curly braces become parentheses, other reserved
+                // characters are dropped, repeated dots collapse, and edges are trimmed.
+                let mut mapped = String::with_capacity(s.len());
+                for c in s.chars() {
+                    match c {
+                        '{' => mapped.push('('),
+                        '}' => mapped.push(')'),
+                        _ => mapped.push(c),
+                    }
+                }
+                let mut cleaned = String::with_capacity(mapped.len());
+                for c in mapped.chars() {
+                    if matches!(c, '~' | '"' | '#' | '%' | '&' | '*' | ':' | '<' | '>' | '?' | '/' | '\\' | '|') {
+                        continue;
+                    }
+                    if c == '.' && cleaned.ends_with('.') {
+                        continue;
+                    }
+                    cleaned.push(c);
+                }
+                s = cleaned.trim_matches(['.', ' ']).to_string();
             }
             Ok(format!("{s}{ext}"))
         }
@@ -2302,12 +2381,17 @@ fn replace_occurrences(
                 let val = caps.get(g).map(|m| m.as_str()).unwrap_or("");
                 out = out.replace(&format!("${g}"), val);
             }
+            out = out.replace("$0", &caps[0]).replace("$&", &caps[0]);
             out
         } else {
             replace.to_string()
         }
     };
 
+    // A wildcard mask always replaces every occurrence; ReNamer ignores "which" here.
+    if wildcards {
+        return Ok(re.replace_all(hay, |c: &regex::Captures| expand(c)).into_owned());
+    }
     match occ {
         Occurrences::All => Ok(re.replace_all(hay, |c: &regex::Captures| expand(c)).into_owned()),
         Occurrences::First => Ok(re.replace(hay, |c: &regex::Captures| expand(c)).into_owned()),
@@ -2327,7 +2411,7 @@ fn wildcard_to_regex(pat: &str) -> String {
     let mut i = 0usize;
     while i < chars.len() {
         match chars[i] {
-            '*' => out.push_str("(.*?)"),
+            '*' => out.push_str("(.*)"),
             '?' => out.push_str("(.)"),
             '[' => {
                 if let Some(rel) = chars[i + 1..].iter().position(|&c| c == ']') {
@@ -2416,17 +2500,16 @@ fn apply_rearrange_pattern(orig: &str, parts: &[String], pattern: &str) -> Strin
 }
 
 fn strip_duplicate_extensions(name: &str, case_sensitive: bool) -> String {
-    let Some((base, ext)) = name.rsplit_once('.') else { return name.to_string() };
-    let mut cur = base.to_string();
-    while let Some((b2, e2)) = cur.rsplit_once('.') {
-        let same = if case_sensitive { e2 == ext } else { e2.eq_ignore_ascii_case(ext) };
-        if same {
-            cur = b2.to_string();
-        } else {
+    let mut out = name.to_string();
+    while let Some((base, ext)) = out.rsplit_once('.') {
+        let Some((_, prev)) = base.rsplit_once('.') else { break };
+        let same = if case_sensitive { prev == ext } else { prev.eq_ignore_ascii_case(ext) };
+        if !same {
             break;
         }
+        out = base.to_string();
     }
-    format!("{cur}.{ext}")
+    out
 }
 
 fn parse_hex_range(s: &str) -> Option<(u32, u32)> {
@@ -2493,6 +2576,26 @@ fn apply_case(s: &str, mode: CaseMode, preserve_case: bool) -> String {
             out
         }
         CaseMode::Sentence => {
+            if preserve_case {
+                // With "preserve", ReNamer capitalizes after every separator like Title Case,
+                // but leaves the rest of each word untouched.
+                let mut out = String::with_capacity(s.len());
+                let mut start = true;
+                for ch in s.chars() {
+                    if !ch.is_alphanumeric() {
+                        start = true;
+                        out.push(ch);
+                    } else if start {
+                        for uc in ch.to_uppercase() {
+                            out.push(uc);
+                        }
+                        start = false;
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                return out;
+            }
             let mut out = String::with_capacity(s.len());
             let mut cap_next = true;
             for ch in s.chars() {
@@ -2504,8 +2607,6 @@ fn apply_case(s: &str, mode: CaseMode, preserve_case: bool) -> String {
                         out.push(uc);
                     }
                     cap_next = false;
-                } else if preserve_case {
-                    out.push(ch);
                 } else {
                     for lc in ch.to_lowercase() {
                         out.push(lc);
@@ -2517,18 +2618,109 @@ fn apply_case(s: &str, mode: CaseMode, preserve_case: bool) -> String {
     }
 }
 
-fn format_num_system(val: i64, sys: NumSystem) -> String {
+fn format_num_system(val: i64, sys: NumSystem, custom: &str) -> String {
+    if val < 0 {
+        // ReNamer renders negative values as an empty string for every system but decimal.
+        if sys != NumSystem::Decimal {
+            return String::new();
+        }
+    }
     match sys {
+        NumSystem::None => String::new(),
         NumSystem::Decimal => val.to_string(),
-        NumSystem::Hex => format!("{val:X}"),
-        NumSystem::Roman => to_roman(val.max(1) as u32),
-        NumSystem::AlphaLower => to_alpha(val.max(1) as u32, false),
-        NumSystem::AlphaUpper => to_alpha(val.max(1) as u32, true),
+        NumSystem::EnglishLetters => {
+            const LETTERS: &[char] = &[
+                'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p',
+                'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+            ];
+            to_symbolic(val, LETTERS)
+        }
+        NumSystem::Roman => to_roman(val.max(0) as u64),
+        NumSystem::SimplifiedChinese => to_chinese(val.max(0) as u64),
+        NumSystem::CustomAlphabetic => {
+            let symbols: Vec<char> = custom.chars().collect();
+            to_symbolic(val, &symbols)
+        }
+        NumSystem::CustomNumeric => {
+            let symbols: Vec<char> = custom.chars().collect();
+            to_positional(val, &symbols)
+        }
+        NumSystem::MusicNotes => to_music(val),
     }
 }
 
-fn to_roman(mut n: u32) -> String {
-    const MAP: &[(u32, &str)] = &[
+/// Bijective, ordered by length then lexicographic: `a..z`, `ba..zz`, `baa...`. The leading
+/// symbol is never the first one, so index 0 is empty and 27 is `ba` (not `aa`).
+fn to_symbolic(val: i64, symbols: &[char]) -> String {
+    if val <= 0 || symbols.is_empty() {
+        return String::new();
+    }
+    let m = symbols.len() as u64;
+    if m == 1 {
+        return std::iter::repeat_n(symbols[0], (val as usize).min(255)).collect();
+    }
+    let mut n = val as u64;
+    if n <= m {
+        return symbols[(n - 1) as usize].to_string();
+    }
+    n -= m;
+    let lead = m - 1;
+    let mut len: u32 = 2;
+    loop {
+        let block = lead.saturating_mul(m.saturating_pow(len - 1));
+        if n <= block {
+            break;
+        }
+        n -= block;
+        len = len.saturating_add(1);
+        if len > 12 {
+            break;
+        }
+    }
+    let mut digits = vec![0u64; len as usize];
+    let mut index = n - 1;
+    for slot in digits.iter_mut().rev() {
+        *slot = index % m;
+        index /= m;
+    }
+    digits[0] += 1;
+    digits.iter().map(|&d| symbols[d as usize]).collect()
+}
+
+/// Positional (non-bijective) like a plain base conversion: 0 is the first symbol.
+fn to_positional(val: i64, symbols: &[char]) -> String {
+    if val < 0 || symbols.len() < 2 {
+        return String::new();
+    }
+    let m = symbols.len() as u64;
+    if val == 0 {
+        return symbols[0].to_string();
+    }
+    let mut n = val as u64;
+    let mut out = Vec::new();
+    while n > 0 {
+        out.push(symbols[(n % m) as usize]);
+        n /= m;
+    }
+    out.into_iter().rev().collect()
+}
+
+fn to_music(val: i64) -> String {
+    if val <= 0 {
+        return String::new();
+    }
+    const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    let n = (val - 1) as u64;
+    format!("{}{}", NOTES[(n % 12) as usize], n / 12)
+}
+
+fn to_roman(mut n: u64) -> String {
+    let mut out = String::new();
+    while n >= 4000 {
+        out.push('M');
+        n -= 1000;
+    }
+    const MAP: &[(u64, &str)] = &[
         (1000, "M"),
         (900, "CM"),
         (500, "D"),
@@ -2543,7 +2735,6 @@ fn to_roman(mut n: u32) -> String {
         (4, "IV"),
         (1, "I"),
     ];
-    let mut out = String::new();
     for &(v, sym) in MAP {
         while n >= v {
             out.push_str(sym);
@@ -2553,15 +2744,67 @@ fn to_roman(mut n: u32) -> String {
     out
 }
 
-fn to_alpha(mut n: u32, upper: bool) -> String {
-    let mut chars = Vec::new();
-    while n > 0 {
-        n -= 1;
-        let base = if upper { b'A' } else { b'a' };
-        chars.push((base + (n % 26) as u8) as char);
-        n /= 26;
+fn to_chinese(val: u64) -> String {
+    if val == 0 {
+        return "〇".to_string();
     }
-    chars.into_iter().rev().collect()
+    if val >= 100_000_000_000 {
+        return val.to_string();
+    }
+    const DIGITS: [&str; 10] = ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    const UNITS: [&str; 4] = ["", "十", "百", "千"];
+    let mut out = String::new();
+    let mut pending_zero = false;
+    let yi = val / 100_000_000;
+    let wan = val / 10_000 % 10_000;
+    if yi > 0 {
+        out.push_str(&chinese_group(yi, &DIGITS, &UNITS, &mut pending_zero));
+        out.push('亿');
+        pending_zero = false;
+    }
+    if wan > 0 {
+        if !out.is_empty() && wan < 1000 {
+            out.push('零');
+        }
+        out.push_str(&chinese_group(wan, &DIGITS, &UNITS, &mut pending_zero));
+        out.push('万');
+        pending_zero = false;
+    }
+    let low = val % 10_000;
+    if low > 0 {
+        if !out.is_empty() && low < 1000 {
+            out.push('零');
+        }
+        out.push_str(&chinese_group(low, &DIGITS, &UNITS, &mut pending_zero));
+    }
+    out
+}
+
+fn chinese_group(
+    group: u64,
+    digits: &[&str; 10],
+    units: &[&str; 4],
+    pending_zero: &mut bool,
+) -> String {
+    let mut out = String::new();
+    let mut started = false;
+    for place in (0..4).rev() {
+        let digit = (group / 10u64.pow(place)) % 10;
+        if digit == 0 {
+            if started {
+                *pending_zero = true;
+            }
+        } else {
+            if *pending_zero {
+                out.push('零');
+                *pending_zero = false;
+            }
+            out.push_str(digits[digit as usize]);
+            out.push_str(units[place as usize]);
+            started = true;
+        }
+    }
+    out
 }
 
 fn strip_diacritics(s: &str) -> String {
@@ -2734,6 +2977,86 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn renamer_parity_numeral_systems_and_edge_cases() {
+        // Numeral systems & edge cases (including 1-symbol custom inputs that must never loop).
+        assert_eq!(format_num_system(1, NumSystem::None, ""), "");
+        assert_eq!(format_num_system(-3, NumSystem::Decimal, ""), "-3");
+        assert_eq!(format_num_system(-1, NumSystem::EnglishLetters, ""), "");
+        assert_eq!(format_num_system(0, NumSystem::EnglishLetters, ""), "");
+        assert_eq!(format_num_system(1, NumSystem::EnglishLetters, ""), "a");
+        assert_eq!(format_num_system(26, NumSystem::EnglishLetters, ""), "z");
+        assert_eq!(format_num_system(27, NumSystem::EnglishLetters, ""), "ba");
+        assert_eq!(format_num_system(676, NumSystem::EnglishLetters, ""), "zz");
+        assert_eq!(format_num_system(677, NumSystem::EnglishLetters, ""), "baa");
+        assert_eq!(format_num_system(0, NumSystem::Roman, ""), "");
+        assert_eq!(format_num_system(4000, NumSystem::Roman, ""), "MMMM");
+        assert_eq!(format_num_system(0, NumSystem::SimplifiedChinese, ""), "〇");
+        assert_eq!(format_num_system(10, NumSystem::SimplifiedChinese, ""), "一十");
+        assert_eq!(format_num_system(101, NumSystem::SimplifiedChinese, ""), "一百零一");
+        assert_eq!(format_num_system(1, NumSystem::MusicNotes, ""), "C0");
+        assert_eq!(format_num_system(13, NumSystem::MusicNotes, ""), "C1");
+        assert_eq!(format_num_system(0, NumSystem::CustomNumeric, "01"), "0");
+        assert_eq!(format_num_system(5, NumSystem::CustomNumeric, "01"), "101");
+        assert_eq!(format_num_system(1, NumSystem::CustomNumeric, "0"), "");
+        assert_eq!(format_num_system(1_000_000, NumSystem::CustomAlphabetic, "A").len(), 255);
+
+        // Whole words only in Replace & case-sensitive duplicate extension stripping.
+        let loc = Location::Local(PathBuf::from("C:/tmp"));
+        let items = vec![file("cat.txt"), file("concatenate.txt"), file("a.TXT.txt.txt"), file("txt.txt")];
+        let rules = vec![
+            rule(RuleConfig::Replace {
+                find: "cat".into(),
+                replace: "dog".into(),
+                occurrences: Occurrences::All,
+                case_sensitive: false,
+                whole_words: true,
+                wildcards: false,
+                skip_ext: true,
+            }),
+            rule(RuleConfig::Extension {
+                set_new: false,
+                new_ext: String::new(),
+                append_original: false,
+                detect_binary: false,
+                remove_duplicates: true,
+                dup_case_sensitive: true,
+            }),
+        ];
+        let out = evaluate_rules(&rules, &items, &[true, true, true, true], &loc);
+        assert_eq!(out[0].0, "dog.txt");
+        assert_eq!(out[1].0, "concatenate.txt");
+        assert_eq!(out[2].0, "a.TXT.txt");
+        assert_eq!(out[3].0, "txt.txt");
+
+        // Dotfile serialization & StripWhere::Everything.
+        let dot_items = vec![file(".hidden"), file("note.md")];
+        let ser = vec![rule(RuleConfig::Serialize {
+            start: 1,
+            repeat: 1,
+            step: 1,
+            reset_every_on: false,
+            reset_every: 10,
+            reset_folder_change: false,
+            reset_name_change: false,
+            pad_zeros: false,
+            pad_length: 2,
+            num_system: NumSystem::Decimal,
+            custom_symbols: String::new(),
+            where_mode: InsertWhere::Prefix,
+            position: 1,
+            skip_ext: true,
+        })];
+        let ser_out = evaluate_rules(&ser, &dot_items, &[true, true], &loc);
+        assert_eq!(ser_out[0].0, "1.hidden");
+        assert_eq!(ser_out[1].0, "2note.md");
+
+        // Backward-compatible deserialization of Serialize without `custom_symbols`.
+        let legacy_json = r#"{"Serialize":{"start":1,"repeat":1,"step":1,"reset_every_on":false,"reset_every":10,"reset_folder_change":false,"reset_name_change":false,"pad_zeros":false,"pad_length":2,"num_system":"AlphaLower","where_mode":"Prefix","position":1,"skip_ext":true}}"#;
+        let parsed: RuleConfig = serde_json::from_str(legacy_json).unwrap();
+        assert!(matches!(parsed, RuleConfig::Serialize { num_system: NumSystem::EnglishLetters, custom_symbols, .. } if custom_symbols.is_empty()));
+    }
+
     fn file(name: &str) -> Entry {
         Entry {
             id: name.into(),
@@ -2845,6 +3168,7 @@ mod tests {
                 pad_zeros: true,
                 pad_length: 2,
                 num_system: NumSystem::Decimal,
+                custom_symbols: String::new(),
                 where_mode: InsertWhere::Prefix,
                 position: 1,
                 skip_ext: true,
@@ -2946,7 +3270,7 @@ mod tests {
             }),
         ];
         let res = evaluate_rules(&rules, &items, &[true], &loc);
-        assert_eq!(res[0].0, "007_Sample.log");
+        assert_eq!(res[0].0, "Sample.log");
         assert!(res[0].1.is_none());
 
         let ui_rules = vec![rule(RuleConfig::UserInput {
