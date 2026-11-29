@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use openexplorer_i18n::{t, tr};
@@ -547,13 +547,23 @@ pub enum Answer {
 /// The tallest poster drawn, in points: the match picker's 116 x 172.
 pub const POSTER_PT: f32 = 172.0;
 
+/// A downloaded poster. Its file stays, to decode it again when the window's scale changes.
+struct Poster {
+    bytes: Arc<[u8]>,
+    image: Image,
+    /// The image for the scale before, drawn until `image` is ready.
+    previous: Option<Image>,
+}
+
 #[derive(Default)]
 pub struct PosterStore {
     cache: Option<ImageCache>,
-    images: HashMap<String, Option<Image>>,
+    images: HashMap<String, Option<Poster>>,
     flags: HashMap<MediaLang, Image>,
     /// The batch rename window's device pixels per point; 0 until it first polls.
     scale: f32,
+    /// Some poster still keeps its image for the scale before.
+    redecoding: bool,
 }
 
 impl PosterStore {
@@ -571,7 +581,8 @@ impl PosterStore {
     }
 
     pub fn get(&self, url: &str) -> Option<&Image> {
-        self.images.get(url).and_then(|o| o.as_ref()).filter(|img| img.is_ready() && img.error().is_none())
+        let poster = self.images.get(url)?.as_ref()?;
+        std::iter::once(&poster.image).chain(&poster.previous).find(|img| img.is_ready() && img.error().is_none())
     }
 
     pub fn want(&mut self, url: &str) -> bool {
@@ -582,19 +593,57 @@ impl PosterStore {
         true
     }
 
-    /// The scale posters decode for; one decoded before keeps its size.
+    /// 2x until the window first polls.
+    fn decode_scale(&self) -> f32 {
+        if self.scale > 0.0 { self.scale } else { 2.0 }
+    }
+
+    /// The batch rename window's scale, from its poll. Posters decoded for another scale decode
+    /// again from their files, so one shown on a 1x screen is sharp after the window moves to a
+    /// 2x screen; each keeps drawing its old image until the new one is ready.
     pub fn set_scale(&mut self, scale: f32) {
+        if self.redecoding {
+            let mut left = false;
+            for poster in self.images.values_mut().flatten() {
+                if poster.previous.is_some() {
+                    if poster.image.is_ready() {
+                        poster.previous = None;
+                    } else {
+                        left = true;
+                    }
+                }
+            }
+            self.redecoding = left;
+        }
+        if !scale.is_finite() || scale <= 0.0 || scale == self.scale {
+            return;
+        }
+        let before = self.decode_scale();
         self.scale = scale;
+        let Some(cache) = &self.cache else { return };
+        if scale == before {
+            return;
+        }
+        for poster in self.images.values_mut().flatten() {
+            let image = cache.load_scaled(poster.bytes.clone(), POSTER_PT, scale);
+            // A previous image not yet replaced is the one drawn; keep it.
+            let old = std::mem::replace(&mut poster.image, image);
+            if poster.previous.is_none() || old.is_ready() {
+                poster.previous = Some(old);
+            }
+            self.redecoding = true;
+        }
     }
 
     pub fn arrived(&mut self, url: String, bytes: Option<Vec<u8>>) {
+        let scale = self.decode_scale();
         let Some(cache) = &self.cache else { return };
         if let Some(data) = bytes {
             // Decoded at the size it draws, not the file's: a 680 x 1000 poster takes 2.6 MB,
             // one fit to 172 pt at 2x 0.3 MB. Smaller draws use its mipmaps.
-            let scale = if self.scale > 0.0 { self.scale } else { 2.0 };
-            let img = cache.load_scaled(data, POSTER_PT, scale);
-            self.images.insert(url, Some(img));
+            let bytes: Arc<[u8]> = data.into();
+            let image = cache.load_scaled(bytes.clone(), POSTER_PT, scale);
+            self.images.insert(url, Some(Poster { bytes, image, previous: None }));
         }
     }
 }
@@ -1745,5 +1794,30 @@ mod tests {
         assert_eq!(poster(serde_json::json!({ "image_url": full, "thumbnail": "" })).as_deref(), Some(full));
         assert_eq!(poster(serde_json::json!({ "image_url": full })).as_deref(), Some(full));
         assert_eq!(poster(serde_json::json!({ "image_url": "/banners/x.jpg" })), None);
+    }
+
+    /// A poster decodes at the window's scale, and again from its file when the scale changes.
+    #[test]
+    fn posters_decode_again_for_another_scale() {
+        let mut store = PosterStore::default();
+        store.start(ImageCache::new(Arc::new(|| {})));
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="340" height="500"><rect width="340" height="500" fill="#123"/></svg>"##;
+        let height = |store: &PosterStore| store.images["p"].as_ref().map(|p| p.image.wait().map(|[_, h]| h).ok());
+
+        // Arrived before the window's first poll: 2x.
+        assert!(store.want("p"));
+        store.arrived("p".into(), Some(svg.to_vec()));
+        assert_eq!(height(&store), Some(Some(344)));
+        // The window is on a 1x screen: decoded again, and the 2x image is let go once it's ready.
+        store.set_scale(1.0);
+        assert_eq!(height(&store), Some(Some(172)));
+        store.set_scale(1.0);
+        assert!(store.images["p"].as_ref().is_some_and(|p| p.previous.is_none()));
+        assert!(!store.redecoding);
+        // Moved to a 2x screen, with no download: sharp again.
+        assert!(!store.want("p"));
+        store.set_scale(2.0);
+        assert_eq!(height(&store), Some(Some(344)));
+        assert!(store.get("p").is_some());
     }
 }
