@@ -5506,14 +5506,9 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
             .on_drop_files(move |s: &mut State, files: &[PathBuf], tx: &mut Tx| dropped(s, p, files, tx.drag_mods(), tx.drag_operations(), tx.drop_operation()))
             // Copiar, Mover or Enviar para this folder, or why not here, under the drag's picture.
             .drop_feedback(move |s: &State, info: &rune::DropInfo<'_>| crate::drop_feedback(s, p, info))
-            .on_drop_hover(move |s: &mut State, over, tx: &mut Tx| {
-                // Lit only where the drop would do something. Where it can't, the status bar
-                // says why.
-                let paths = tx.drag_paths().unwrap_or_default();
-                let plan = over.then(|| crate::drop_plan(s, p, paths, tx.drag_mods(), tx.drag_operations()));
-                s.panes[p].drop_over = plan.is_some_and(|plan| !matches!(plan, crate::DropPlan::Refuse(_)));
-                crate::drop_note(s, plan);
-            })
+            .on_drop_hover(move |s: &mut State, over, tx: &mut Tx| pane_drop_hover(s, p, over, tx))
+            // Ctrl and Shift change what the drop does, and so whether it's lit.
+            .on_drop_move(move |s: &mut State, _: rune::PointerEvent, tx: &mut Tx| pane_drop_hover(s, p, true, tx))
             // The drag left the pane, its tree's folders included, or dropped.
             .on_drop_hover_within(move |s: &mut State, over, _: &mut Tx| {
                 if !over {
@@ -5568,6 +5563,15 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
         return wrap.child(card.border_sides([1.0, 1.0, 1.0, 1.0], border).corners([k.radius.sm; 4]));
     }
     wrap.child(tab_strip(s, k, p, border)).child(card)
+}
+
+/// A file drag came over (`over`) or left pane `p`'s folder: lit only where the drop would do
+/// something; where it can't, the status bar says why.
+fn pane_drop_hover(s: &mut State, p: usize, over: bool, tx: &Tx) {
+    let paths = tx.drag_paths().unwrap_or_default();
+    let plan = over.then(|| crate::drop_plan(s, p, paths, tx.drag_mods(), tx.drag_operations()));
+    s.panes[p].drop_over = plan.is_some_and(|plan| !matches!(plan, crate::DropPlan::Refuse(_)));
+    crate::drop_note(s, plan);
 }
 
 /// Action strip directly beneath the navigation bar: split view-mode button (click icon to cycle,
@@ -6396,8 +6400,8 @@ fn tree_line(s: &State, k: &Kit, p: usize, line: &crate::tree::Line) -> El {
     let keyboard = s.tree.focused[p] && crate::tree::cursor(s, p) == Some(here.as_str());
     // A file drag over the row lands in its folder, lit as a pane is (see `crate::drop_plan`).
     let drop_on = crate::drop_row_of(s, p, false) == Some(here.as_str());
-    let (drop_to, feedback_to, hover_to) = (node.to.clone(), node.to.clone(), node.to.clone());
-    let (name, hover_key) = (node.label.clone(), here.clone());
+    let (drop_to, feedback_to, hover_to, move_to) = (node.to.clone(), node.to.clone(), node.to.clone(), node.to.clone());
+    let (name, hover_key, move_key) = (node.label.clone(), here.clone(), here.clone());
     let mut item = row()
         .key(format!("t:{}", line.key()))
         .role("treeitem")
@@ -6440,6 +6444,8 @@ fn tree_line(s: &State, k: &Kit, p: usize, line: &crate::tree::Line) -> El {
         })
         .drop_feedback(move |s: &State, info: &rune::DropInfo<'_>| crate::folder_drop_feedback(s, feedback_to.as_ref(), &name, info))
         .on_drop_hover(move |s: &mut State, over, tx: &mut Tx| crate::folder_drop_hover(s, crate::DropRow::Tree(p, hover_key.clone()), hover_to.as_ref(), over, tx))
+        // Ctrl and Shift change what the drop does, and so whether it's lit.
+        .on_drop_move(move |s: &mut State, _: rune::PointerEvent, tx: &mut Tx| crate::folder_drop_hover(s, crate::DropRow::Tree(p, move_key.clone()), move_to.as_ref(), true, tx))
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State| {
             crate::tree::set_cursor(s, p, here.clone());
@@ -6661,15 +6667,23 @@ fn folder_drop(el: El, s: &State, p: usize, e: &crate::model::Entry, lit: (Color
     }
     let to = crate::folder_in(&s.panes[p].loc, e);
     let el = if crate::drop_row_of(s, p, true) == Some(e.id.as_str()) { el.fill(lit.0).outline(1.5, -1.5, lit.1) } else { el };
-    let (drop_to, feedback_to, hover_to) = (to.clone(), to.clone(), to.clone());
-    let (name, id) = (shown(&e.name), e.id.clone());
+    let (drop_to, feedback_to, hover_to, move_to) = (to.clone(), to.clone(), to.clone(), to.clone());
+    let (name, id, move_id, own) = (shown(&e.name), e.id.clone(), e.id.clone(), std::ffi::OsString::from(&e.name));
     el.on_drop_files(move |s: &mut State, files: &[PathBuf], tx: &mut Tx| {
         let plan = crate::landing_plan(s, Some(&drop_to), files, tx.drag_mods(), tx.drag_operations(), tx.drop_operation());
         crate::dropped_into(s, p, drop_to.clone(), files, plan)
     })
-        .accepts_drag(move |_: &State, paths: &[PathBuf]| !matches!(&to, Location::Local(dir) if paths.iter().any(|f| f == dir)))
+        .accepts_drag(move |s: &State, paths: &[PathBuf]| {
+            // This pane's own drag names its items by their paths (the simulated drive's are
+            // copies in the temp folder): one named as this folder is this folder.
+            let ours = s.last_drag.as_ref().is_some_and(|(from, dragged)| *from == p && dragged.as_slice() == paths);
+            let carried = paths.iter().any(|f| matches!(&to, Location::Local(dir) if f == dir) || (ours && f.file_name() == Some(own.as_os_str())));
+            !carried
+        })
         .drop_feedback(move |s: &State, info: &rune::DropInfo<'_>| crate::folder_drop_feedback(s, Some(&feedback_to), &name, info))
         .on_drop_hover(move |s: &mut State, over, tx: &mut Tx| crate::folder_drop_hover(s, crate::DropRow::List(p, id.clone()), Some(&hover_to), over, tx))
+        // Ctrl and Shift change what the drop does, and so whether it's lit.
+        .on_drop_move(move |s: &mut State, _: rune::PointerEvent, tx: &mut Tx| crate::folder_drop_hover(s, crate::DropRow::List(p, move_id.clone()), Some(&move_to), true, tx))
 }
 
 fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
@@ -6705,6 +6719,11 @@ fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
     .on_drag_end(move |s: &mut State, outcome: DragOutcome, tx: &mut Tx| {
         // From here on a drag of the same files comes from another app, which may only copy.
         let dragged = s.last_drag.take();
+        // Let go on this app, whose drop came first and took the drag (`dropped_into`): what
+        // the files went through is the drop's to say, as its transfer does.
+        if dragged.is_none() {
+            return;
+        }
         s.status = match outcome {
             DragOutcome::Cancelled => t!("ui.drag_canceled").into(),
             DragOutcome::Copied => t!("ui.drag_ended_copied").into(),

@@ -209,8 +209,8 @@ fn over_window(hwnd: isize) -> Option<(f32, f32)> {
 }
 
 /// OLE's own drag cursor for `pointer` (ole32.dll's cursors 1, 2 and 3: "can't drop", move and
-/// copy, as Windows shows them over other apps). `None` if one can't be had, and the system's
-/// are left as they are.
+/// copy, as Windows shows them over other apps), "can't drop" in red, as Windows draws it under
+/// Explorer's drags. `None` if one can't be had, and the system's are left as they are.
 fn cursor(pointer: Pointer) -> Option<windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR> {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::LoadCursorW;
@@ -218,11 +218,12 @@ fn cursor(pointer: Pointer) -> Option<windows_sys::Win32::UI::WindowsAndMessagin
     static CURSORS: OnceLock<[usize; 3]> = OnceLock::new();
     let all = CURSORS.get_or_init(|| {
         // SAFETY: ole32.dll is loaded in a process that runs OLE drags; its shared cursors are
-        // loaded by id and never freed.
+        // loaded by id and never freed, and so is the red one made from the first.
         unsafe {
             let ole = GetModuleHandleW(wide("ole32.dll").as_ptr());
             let ole_cursor = |id: usize| if ole.is_null() { 0 } else { LoadCursorW(ole, id as *const u16) as usize };
-            [ole_cursor(1), ole_cursor(2), ole_cursor(3)]
+            let no = ole_cursor(1);
+            [red(no as _).map_or(no, |red| red as usize), ole_cursor(2), ole_cursor(3)]
         }
     });
     let handle = all[match pointer {
@@ -231,6 +232,91 @@ fn cursor(pointer: Pointer) -> Option<windows_sys::Win32::UI::WindowsAndMessagin
         Pointer::Copy => 2,
     }];
     (handle != 0).then_some(handle as _)
+}
+
+/// Windows' red for "can't drop" (0xAARRGGBB).
+const NO_RED: u32 = 0xFFE8_1123;
+
+/// The black-and-white cursor `base` (OLE's "can't drop") drawn again with its black in red and
+/// its white kept, its hot spot where it was. `None` for a cursor in colour, or if Windows
+/// can't make it.
+///
+/// # Safety
+///
+/// `base` is a live cursor handle.
+unsafe fn red(base: windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR) -> Option<windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, GetIconInfo, ICONINFO};
+    if base.is_null() {
+        return None;
+    }
+    // SAFETY: Win32 GDI calls on bitmaps made or handed out here, each deleted before leaving;
+    // the buffers hold as many pixels as the calls are told.
+    unsafe {
+        let mut info: ICONINFO = std::mem::zeroed();
+        if GetIconInfo(base, &mut info) == 0 {
+            return None;
+        }
+        let done = |info: &ICONINFO| {
+            DeleteObject(info.hbmMask);
+            if !info.hbmColor.is_null() {
+                DeleteObject(info.hbmColor);
+            }
+        };
+        let mut mask: BITMAP = std::mem::zeroed();
+        let read = GetObjectW(info.hbmMask, std::mem::size_of::<BITMAP>() as i32, (&mut mask as *mut BITMAP).cast());
+        // A black-and-white cursor: its AND mask over its XOR mask, twice as tall as wide.
+        if read == 0 || !info.hbmColor.is_null() || mask.bmHeight != 2 * mask.bmWidth {
+            done(&info);
+            return None;
+        }
+        let (w, h) = (mask.bmWidth, mask.bmWidth);
+        let header = |height: i32| BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let mut bits = BITMAPINFO { bmiHeader: header(-2 * h), ..std::mem::zeroed() };
+        let mut masks = vec![0u32; (w * 2 * h) as usize];
+        let dc = GetDC(std::ptr::null_mut());
+        let lines = GetDIBits(dc, info.hbmMask, 0, (2 * h) as u32, masks.as_mut_ptr().cast(), &mut bits, DIB_RGB_COLORS);
+        done(&info);
+        if lines != 2 * h {
+            ReleaseDC(std::ptr::null_mut(), dc);
+            return None;
+        }
+        // AND set: the screen shows through (or is inverted, kept red); else XOR set is white,
+        // and the rest black, here red.
+        let n = (w * h) as usize;
+        let pixels: Vec<u32> = (0..n)
+            .map(|i| match (masks[i] & 0xFF_FFFF != 0, masks[n + i] & 0xFF_FFFF != 0) {
+                (true, false) => 0,
+                (false, true) => 0xFFFF_FFFF,
+                _ => NO_RED,
+            })
+            .collect();
+        let colour_info = BITMAPINFO { bmiHeader: header(-h), ..std::mem::zeroed() };
+        let mut target = std::ptr::null_mut();
+        let colour = CreateDIBSection(dc, &colour_info, DIB_RGB_COLORS, &mut target, std::ptr::null_mut(), 0);
+        ReleaseDC(std::ptr::null_mut(), dc);
+        if colour.is_null() || target.is_null() {
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), target.cast::<u32>(), n);
+        // The colour's alpha says what shows; the mask only has to be there.
+        let and = CreateBitmap(w, h, 1, 1, std::ptr::null());
+        let made = ICONINFO { fIcon: 0, xHotspot: info.xHotspot, yHotspot: info.yHotspot, hbmMask: and, hbmColor: colour };
+        let cursor = CreateIconIndirect(&made);
+        DeleteObject(and);
+        DeleteObject(colour);
+        (!cursor.is_null()).then_some(cursor)
+    }
 }
 
 /// Ends the drag when the left button comes up, cancels it on Escape (noted, so a cancel isn't
@@ -930,6 +1016,39 @@ impl IStream_Impl for Stream_Impl {
 
 #[cfg(test)]
 mod tests {
+    /// "Can't drop" over the app is OLE's own cursor in Windows' red, its white edge kept, and
+    /// no black left in it.
+    #[test]
+    fn the_no_drop_cursor_is_red() {
+        use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, ReleaseDC};
+        use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyCursor, GetIconInfo, ICONINFO, LoadCursorW};
+        // SAFETY: plain Win32 calls; the bitmaps handed out are deleted, the cursor made destroyed.
+        unsafe {
+            let ole = LoadLibraryW(super::wide("ole32.dll").as_ptr());
+            assert!(!ole.is_null());
+            let made = super::red(LoadCursorW(ole, std::ptr::without_provenance(1))).expect("the red cursor is made");
+            let mut info: ICONINFO = std::mem::zeroed();
+            assert_ne!(GetIconInfo(made, &mut info), 0);
+            let mut bits = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: 32, biHeight: -32, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() },
+                ..std::mem::zeroed()
+            };
+            let mut pixels = vec![0u32; 32 * 32];
+            let dc = GetDC(std::ptr::null_mut());
+            assert_eq!(GetDIBits(dc, info.hbmColor, 0, 32, pixels.as_mut_ptr().cast(), &mut bits, DIB_RGB_COLORS), 32);
+            ReleaseDC(std::ptr::null_mut(), dc);
+            DeleteObject(info.hbmMask);
+            DeleteObject(info.hbmColor);
+            DestroyCursor(made);
+            let red = pixels.iter().filter(|&&p| p == super::NO_RED).count();
+            let white = pixels.iter().filter(|&&p| p == 0xFFFF_FFFF).count();
+            let black = pixels.iter().filter(|&&p| p >> 24 != 0 && p & 0xFF_FFFF == 0).count();
+            assert!(red > 100 && white > 50 && black == 0, "red {red}, white {white}, black {black}");
+            assert_eq!((info.xHotspot, info.yHotspot), (15, 15), "the hot spot in the middle");
+        }
+    }
+
     use super::*;
 
     fn file(name: &str, size: Option<u64>, mime: &str) -> File {

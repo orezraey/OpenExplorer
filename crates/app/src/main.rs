@@ -340,6 +340,12 @@ struct State {
     /// The folder row a file drag is over and would land in, lit as a pane is when the drag
     /// is over its folder.
     drop_row: Option<DropRow>,
+    /// The folder row under a drag's pointer after the list or tree last scrolled under it (see
+    /// `drag_scrolled`).
+    drag_under: Option<DropRow>,
+    /// A drag of Drive or server items under way: the map its pointer reads, shared with the
+    /// drag's loop and made again when what the panes show changes (see `refresh_drive_map`).
+    drive_map: std::rc::Rc<std::cell::RefCell<Option<DriveMap>>>,
     /// A drag of files over a pane, which scrolls its list or tree near their edges, and where
     /// each pane's list and tree are and how far they've scrolled.
     autoscroll: Option<autoscroll::Drag>,
@@ -655,6 +661,8 @@ impl State {
             drag_left: None,
             drop_note: None,
             drop_row: None,
+            drag_under: None,
+            drive_map: Default::default(),
             autoscroll: None,
             edges: Default::default(),
             status: String::new(),
@@ -1156,6 +1164,8 @@ fn init() -> State {
         drag_left: None,
         drop_note: None,
         drop_row: None,
+        drag_under: None,
+        drive_map: Default::default(),
         autoscroll: None,
         edges: Default::default(),
         status: String::new(),
@@ -2070,6 +2080,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= bring_into_view(s, p, tx);
     }
     changed |= dragged_away(s, now, tx);
+    refresh_drive_map(s);
     // A drag of files held near the edge of a list or tree scrolls it.
     if autoscroll::tick(&mut s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), ui::HEADER_H, now, tx) {
         changed |= drag_scrolled(s);
@@ -3582,7 +3593,8 @@ fn start_drive_drag(s: &State, p: usize, ids: Vec<String>) {
     // everywhere: Rune's drop target takes no drag without files on disk), and the app hears
     // where the drag is, to scroll what's under it.
     let pointing = (p != PICKER_PANE).then(|| {
-        let map = drop_map(s, p, &ids);
+        *s.drive_map.borrow_mut() = Some(DriveMap { from: p, ids: ids.clone(), shown: shown_key(s), map: drop_map(s, p, &ids) });
+        let map = s.drive_map.clone();
         let (out, wake, last) = (s.outbox.clone(), s.waker.clone(), std::cell::Cell::new(None));
         Box::new(move |at: Option<(f32, f32)>, copy| {
             if last.replace(at) != at
@@ -3591,7 +3603,8 @@ fn start_drive_drag(s: &State, p: usize, ids: Vec<String>) {
             {
                 w();
             }
-            Some(match map.at(at?, copy) {
+            let landing = map.try_borrow().ok()?.as_ref()?.map.at(at?, copy);
+            Some(match landing {
                 Landing::Stay | Landing::Refused(_) => dragout::Pointer::No,
                 Landing::Into { moves: true, .. } => dragout::Pointer::Move,
                 Landing::Into { .. } => dragout::Pointer::Copy,
@@ -3618,9 +3631,10 @@ fn start_drive_drag(s: &State, p: usize, ids: Vec<String>) {
 /// app, that app is pulling them.
 #[cfg(windows)]
 fn drive_drag_ended(s: &mut State, from: usize, ids: Vec<String>, ended: dragout::Ended) {
-    // What it scrolled stops with it.
+    // What it scrolled stops with it, and the map its pointer read.
     s.autoscroll = None;
     dragwheel::stop();
+    s.drive_map.borrow_mut().take();
     match ended {
         dragout::Ended::InApp { at, copy } => {
             // Procurar pasta's window has a pane of its own; let go there, the point is in that
@@ -3754,10 +3768,46 @@ impl DropMap {
     }
 }
 
+/// The map a drag of Drive or server items under way reads (see `State::drive_map`), and what
+/// the panes showed when it was made.
+pub(crate) struct DriveMap {
+    from: usize,
+    ids: Vec<String>,
+    shown: ShownKey,
+    map: DropMap,
+}
+
+/// What the drop map depends on: the tree's lines and, for each shown pane, its folder, its
+/// listing, its view and whether its tree shows.
+#[derive(Clone, Debug, PartialEq)]
+struct ShownKey {
+    tree: u64,
+    panes: Vec<(u64, u64, model::ViewMode, bool, bool)>,
+}
+
+fn shown_key(s: &State) -> ShownKey {
+    let panes = (0..s.settings.pane_layout.count()).map(|q| (s.panes[q].moves, s.panes[q].version, s.panes[q].view_mode, s.show_tree[q], s.tabs[q].is_picker())).collect();
+    ShownKey { tree: s.tree.version, panes }
+}
+
+/// `poll`, during a drag of Drive or server items: its map made again once a pane or the tree
+/// shows something else (a listing or a tree's folders arrived), so the pointer keeps saying
+/// what a drop does where it is.
+fn refresh_drive_map(s: &State) {
+    let Ok(mut held) = s.drive_map.try_borrow_mut() else { return };
+    let Some(drag) = held.as_mut() else { return };
+    let shown = shown_key(s);
+    if drag.shown != shown {
+        drag.map = drop_map(s, drag.from, &drag.ids);
+        drag.shown = shown;
+    }
+}
+
 /// [`DropMap`] for a drag of the items `ids` of pane `from`.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn drop_map(s: &State, from: usize, ids: &[String]) -> DropMap {
     let source = &s.panes[from].loc;
+    let ids: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
     let spot = |to: &Location| -> Spot {
         // Lixeira's items, the shared drives themselves: nothing copies them (`copy_into`).
         if !actions::items_editable(source) {
@@ -3766,7 +3816,7 @@ pub(crate) fn drop_map(s: &State, from: usize, ids: &[String]) -> DropMap {
         if !actions::editable(to) {
             return Spot::Refused(Some(actions::why_not(to)));
         }
-        if into_itself(s, from, ids, to) {
+        if into_itself(s, from, &ids, to) {
             return Spot::Refused(Some(format!("{}.", t!("main.a_folder_cant_go_into"))));
         }
         let moves = actions::editable(source) && actions::moves_in_place(s, source, to);
@@ -3791,7 +3841,7 @@ pub(crate) fn drop_map(s: &State, from: usize, ids: &[String]) -> DropMap {
                     .collect();
                 (s.edges[q].tree.clone(), lines)
             });
-            let items = pane.entries.iter().map(|e| (e.is_dir && !(q == from && ids.contains(&e.id))).then(|| spot(&folder_in(&pane.loc, e)))).collect();
+            let items = pane.entries.iter().map(|e| (e.is_dir && !(q == from && ids.contains(e.id.as_str()))).then(|| spot(&folder_in(&pane.loc, e)))).collect();
             let list = (s.edges[q].list.clone(), s.views[q].flow.get(), s.layout.columns[q].iter().sum(), items);
             PaneSpots { p: q, rect: s.pane_rects[q], folder, tree, list }
         })
@@ -3802,7 +3852,7 @@ pub(crate) fn drop_map(s: &State, from: usize, ids: &[String]) -> DropMap {
 /// Whether `dest` is one of the items `ids` of pane `from`, or inside one: a folder dragged
 /// onto its own row of the tree, or a row under it.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn into_itself(s: &State, from: usize, ids: &[String], dest: &Location) -> bool {
+fn into_itself(s: &State, from: usize, ids: &std::collections::HashSet<&str>, dest: &Location) -> bool {
     let pane = &s.panes[from];
     match dest {
         Location::Drive { space, path, .. } => {
@@ -3810,7 +3860,7 @@ fn into_itself(s: &State, from: usize, ids: &[String], dest: &Location) -> bool 
                 Space::Shared { id, .. } => Some(id),
                 _ => None,
             };
-            shared.into_iter().chain(path.iter().map(|(id, _)| id)).any(|id| ids.contains(id))
+            shared.into_iter().chain(path.iter().map(|(id, _)| id)).any(|id| ids.contains(id.as_str()))
         }
         Location::Server { server, path, .. } => match &pane.loc {
             Location::Server { server: source, .. } if source.id == server.id => {
@@ -3824,12 +3874,15 @@ fn into_itself(s: &State, from: usize, ids: &[String], dest: &Location) -> bool 
 
 /// The list or tree under a file drag scrolled, its pointer maybe held still: the folder lit
 /// is unlit unless it's still the one under the pointer, for Rune hears the drag again only once
-/// it moves. On Windows the pointer is moved a point so it does (see `dragwheel::nudge`). True
-/// when the view changed.
+/// it moves. On Windows, once another folder comes under it, the pointer is moved a point so it
+/// does (see `dragwheel::nudge`). True when the view changed.
 fn drag_scrolled(s: &mut State) -> bool {
-    #[cfg(windows)]
-    dragwheel::nudge();
     let under = s.autoscroll.as_ref().and_then(|d| row_at(s, d.pane, d.at));
+    if s.drag_under != under {
+        s.drag_under = under.clone();
+        #[cfg(windows)]
+        dragwheel::nudge();
+    }
     if s.drop_row.is_some() && s.drop_row != under {
         s.drop_row = None;
         return true;
@@ -4145,7 +4198,14 @@ fn dropped(s: &mut State, p: usize, files: &[PathBuf], mods: Mods, offered: rune
 pub(crate) fn dropped_into(s: &mut State, p: usize, to: Location, files: &[PathBuf], plan: DropPlan) {
     let ours = s.last_drag.take().filter(|(_, paths)| paths.as_slice() == files);
     let moving = match plan {
-        DropPlan::Refuse(_) => return,
+        DropPlan::Refuse(_) => {
+            // The drag's end may have come first and said the files moved or were copied (see
+            // `ui::wire_entry_interactions`): nothing was.
+            if [t!("common.drag_ended_moved"), t!("ui.drag_ended_copied")].contains(&s.status.as_str()) {
+                s.status.clear();
+            }
+            return;
+        }
         DropPlan::Move | DropPlan::Upload { remove: true } => true,
         DropPlan::Copy | DropPlan::Upload { remove: false } => false,
     };
@@ -5800,6 +5860,12 @@ mod tests {
         assert_eq!(scene.offer(), (Some(Op::Move), Some(("Mover para %1".into(), "b".into()))));
         let seen = scene.read(|s| (s.drop_row.clone(), s.panes[0].drop_over, s.autoscroll.as_ref().map(|d| d.pane)));
         assert_eq!(seen, (Some(DropRow::Tree(0, b_key)), false, Some(0)));
+        // Ctrl held over it: a copy, the row still lit.
+        scene.rt.drag_files_to_with(Some(at), Mods { ctrl: true, ..Mods::default() }, both());
+        scene.rt.frame(1.0 / 60.0);
+        scene.rt.frame(1.0 / 60.0);
+        assert_eq!(scene.offer().0, Some(Op::Copy));
+        assert!(matches!(scene.read(|s| s.drop_row.clone()), Some(DropRow::Tree(0, _))));
 
         // Este Computador takes nothing: refused, with the reason, and the row isn't lit.
         let computer = scene.on_tree("t:computer");
@@ -6026,6 +6092,42 @@ mod tests {
         assert!(scene.read(|s| s.autoscroll.is_none()), "ended");
     }
 
+    /// The map a drag of Drive or server items reads is made again once a pane shows something
+    /// else during the drag: a folder that arrives in the list takes the drop and says so.
+    #[test]
+    fn a_drive_drag_map_follows_what_the_panes_show() {
+        let mut scene = DropScene::new("drive-map-live", 0);
+        let a = scene.a.clone();
+        scene.rt.update(|s, _| {
+            *s.drive_map.borrow_mut() = Some(DriveMap { from: 0, ids: vec!["nota.txt".into()], shown: shown_key(s), map: drop_map(s, 0, &["nota.txt".into()]) });
+        });
+        std::fs::create_dir_all(a.join("nova")).unwrap();
+        scene.rt.update(|s, _| load(s, 0));
+        for _ in 0..100 {
+            scene.frames();
+            if scene.rt.find(&row_key("nova")).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let at = scene.rt.find(&row_key("nova")).expect("the new folder is listed");
+        let landing = scene.read(|s| s.drive_map.borrow().as_ref().map(|d| d.map.at(at, false)));
+        assert_eq!(landing, Some(Landing::Into { pane: 0, to: Location::Local(a.join("nova")), moves: false }));
+    }
+
+    /// A drop that does nothing after the drag's end said the files moved takes those words
+    /// back: nothing moved.
+    #[test]
+    fn a_refused_drop_takes_back_what_the_drag_end_said() {
+        let mut s = init();
+        s.status = t!("common.drag_ended_moved").into();
+        dropped_into(&mut s, 0, Location::Computer, &[PathBuf::from("nota.txt")], DropPlan::Refuse(None));
+        assert_eq!(s.status, "");
+        s.status = "Outra coisa".into();
+        dropped_into(&mut s, 0, Location::Computer, &[PathBuf::from("nota.txt")], DropPlan::Refuse(None));
+        assert_eq!(s.status, "Outra coisa", "anything else stays");
+    }
+
     /// Files dragged out of a pane are looked for a while; once one is gone (Explorer moved it,
     /// saying nothing moved) the pane is read again, and after a while they aren't looked for.
     #[test]
@@ -6141,7 +6243,7 @@ mod tests {
         let drive = |path: &[(&str, &str)]| Location::Drive { email: "voce@gmail.com".into(), space: Space::MyDrive, path: path.iter().map(|(i, n)| (i.to_string(), n.to_string())).collect() };
         s.panes[0] = Pane::new(drive(&[]));
         s.panes[0].set_entries(Ok(vec![folder("x", "Fotos"), folder("w", "Música")]));
-        let ids = vec!["x".to_string()];
+        let ids = std::collections::HashSet::from(["x"]);
         assert!(into_itself(&s, 0, &ids, &drive(&[("x", "Fotos")])));
         assert!(into_itself(&s, 0, &ids, &drive(&[("x", "Fotos"), ("y", "2024")])));
         assert!(!into_itself(&s, 0, &ids, &drive(&[("w", "Música")])));
@@ -6164,7 +6266,7 @@ mod tests {
         let at = |path: &[&str]| Location::Server { server: Box::new(server.clone()), path: path.iter().map(|p| p.to_string()).collect(), find: None };
         s.panes[0] = Pane::new(at(&["Casa"]));
         s.panes[0].set_entries(Ok(vec![folder("Fotos", "Fotos")]));
-        let ids = vec!["Fotos".to_string()];
+        let ids = std::collections::HashSet::from(["Fotos"]);
         assert!(into_itself(&s, 0, &ids, &at(&["Casa", "Fotos", "2024"])));
         assert!(!into_itself(&s, 0, &ids, &at(&["Casa", "Fotos antigas"])));
         assert!(!into_itself(&s, 0, &ids, &at(&["Casa"])));
