@@ -337,7 +337,7 @@ pub fn in_trash(loc: &Location) -> bool {
 }
 
 /// Why `loc` doesn't take what was asked (pasting, a new folder, cutting).
-fn why_not(loc: &Location) -> String {
+pub(crate) fn why_not(loc: &Location) -> String {
     if let Some(why) = accounts::why_not(loc) {
         return why;
     }
@@ -763,6 +763,12 @@ pub fn can_paste(s: &State, p: usize) -> bool {
 /// The arrows between the panes: copies pane `from`'s selection into the folder pane `to`
 /// shows, as Copiar there and Colar here would, without touching what Copiar picked up.
 pub fn copy_across(s: &mut State, from: usize, to: usize) {
+    let dest = s.panes[to].loc.clone();
+    copy_into(s, from, dest);
+}
+
+/// [`copy_across`] into the folder `dest`: the one a pane shows, or one of a pane's tree.
+pub fn copy_into(s: &mut State, from: usize, dest: Location) {
     let items = selected(s, from);
     if items.is_empty() {
         s.status = t!("actions.select_what_to_copy_in").into();
@@ -775,7 +781,7 @@ pub fn copy_across(s: &mut State, from: usize, to: usize) {
             _ => s.status = t!("actions.cant_copy_from_here").into(),
         };
     }
-    transfer(s, ClipMode::Copy, loc, items, to);
+    transfer_to(s, ClipMode::Copy, loc, items, dest);
 }
 
 /// Whether a drag of Drive or server items from `from` into `to` moves them: only within one
@@ -796,20 +802,27 @@ pub(crate) fn moves_in_place(s: &State, from: &Location, to: &Location) -> bool 
 /// Recortar can't take the items (Drive's views), they're copied.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn move_across(s: &mut State, from: usize, to: usize) {
+    let dest = s.panes[to].loc.clone();
+    move_into(s, from, dest);
+}
+
+/// [`move_across`] into the folder `dest`: the one a pane shows, or one of a pane's tree.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn move_into(s: &mut State, from: usize, dest: Location) {
     let loc = s.panes[from].loc.clone();
     if !cuttable(&loc) {
-        return copy_across(s, from, to);
+        return copy_into(s, from, dest);
     }
     let items = selected(s, from);
     if items.is_empty() {
         return;
     }
-    transfer(s, ClipMode::Cut, loc, items, to);
+    transfer_to(s, ClipMode::Cut, loc, items, dest);
 }
 
 pub fn paste(s: &mut State, p: usize) {
     let to = s.panes[p].loc.clone();
-    paste_into(s, p, to);
+    paste_into(s, to);
 }
 
 /// Whether `s.clip` can be pasted directly into `to`.
@@ -820,7 +833,7 @@ pub fn can_paste_to(s: &State, to: &Location) -> bool {
 
 /// Pastes `s.clip` into `to` (used both by the file list and by right-clicking a folder in the
 /// navigation tree).
-pub fn paste_into(s: &mut State, p: usize, to: Location) {
+pub fn paste_into(s: &mut State, to: Location) {
     let Some(clip) = &s.clip else { return };
     let can_clear = clip_fits(clip, &to);
     let (mode, from, items) = (clip.mode, clip.from.clone(), clip.items.clone());
@@ -828,19 +841,14 @@ pub fn paste_into(s: &mut State, p: usize, to: Location) {
     if mode == ClipMode::Cut && can_clear {
         s.clip = None;
     }
-    transfer_to(s, mode, from, items, p, to);
-}
-
-/// Copies or moves `items` of `from` into the folder pane `p` shows, or says why it can't.
-fn transfer(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>, p: usize) {
-    let to = s.panes[p].loc.clone();
-    transfer_to(s, mode, from, items, p, to);
+    transfer_to(s, mode, from, items, to);
 }
 
 /// Copies or moves `items` of `from` into `to`, or says why it can't.
-fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>, p: usize, to: Location) {
+fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>, to: Location) {
     if (matches!(to, Location::Drive { .. }) && drive_folder(&to).is_none()) || (matches!(to, Location::Server { .. }) && !editable(&to)) {
-        return not_here(s, p);
+        s.status = why_not(&to);
+        return;
     }
     if !fits(&from, &to) {
         s.status = match (&from, &to) {

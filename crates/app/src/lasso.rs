@@ -87,6 +87,28 @@ impl Flow {
         [self.origin[0] + across * self.step[0], self.origin[1] + down * self.step[1]]
     }
 
+    /// The item of `n` at `at` (content points below the header), none between the items:
+    /// `width` is how wide Details' rows are, as wide as its columns.
+    pub fn item_at(&self, at: [f32; 2], n: usize, width: f32) -> Option<usize> {
+        let [x, y] = [at[0] - self.origin[0], at[1] - self.origin[1]];
+        if x < 0.0 || y < 0.0 || self.step[1] <= 0.0 {
+            return None;
+        }
+        let across = if self.step[0] > 0.0 { (x / self.step[0]).floor() } else { 0.0 };
+        let down = (y / self.step[1]).floor();
+        let item_w = if self.item[0] > 0.0 { self.item[0] } else { width };
+        if x - across * self.step[0] >= item_w || y - down * self.step[1] >= self.item[1] {
+            return None;
+        }
+        let (across, down, per) = (across as usize, down as usize, self.per_line.max(1));
+        let i = match self.rows {
+            true if across < per => down * per + across,
+            false if down < per => across * per + down,
+            _ => return None,
+        };
+        (i < n).then_some(i)
+    }
+
     /// The key that brings item `i` (key `row`) into view: its virtual line's, or its own.
     pub fn reveal_key(&self, i: usize, row: String) -> String {
         match self.line_key {
@@ -396,6 +418,27 @@ mod tests {
 
     fn ids(r: &[&str]) -> HashSet<String> {
         r.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The item under a point, by how each view lays them out: Details' rows as wide as the
+    /// columns, tiles left to right with gaps between them, List's columns top to bottom.
+    #[test]
+    fn the_item_under_a_point_follows_the_view() {
+        let details = Flow { step: [0.0, 22.0], item: [0.0, 22.0], ..Flow::default() };
+        assert_eq!(details.item_at([10.0, 50.0], 10, 400.0), Some(2));
+        assert_eq!(details.item_at([410.0, 50.0], 10, 400.0), None, "past the columns");
+        assert_eq!(details.item_at([10.0, 230.0], 10, 400.0), None, "past the last row");
+        assert_eq!(details.item_at([10.0, -1.0], 10, 400.0), None, "over the header");
+
+        let tiles = Flow { per_line: 3, rows: true, origin: [8.0, 8.0], step: [110.0, 130.0], item: [100.0, 120.0], header: 0.0, line_key: Some("gr-") };
+        assert_eq!(tiles.item_at([8.0 + 110.0 + 5.0, 8.0 + 130.0 + 5.0], 10, 0.0), Some(4));
+        assert_eq!(tiles.item_at([8.0 + 105.0, 20.0], 10, 0.0), None, "in the gap");
+        assert_eq!(tiles.item_at([8.0 + 3.0 * 110.0 + 5.0, 20.0], 10, 0.0), None, "past the row's tiles");
+
+        let list = Flow { per_line: 4, rows: false, origin: [4.0, 4.0], step: [260.0, 22.0], item: [250.0, 22.0], header: 0.0, line_key: None };
+        assert_eq!(list.item_at([4.0 + 260.0 + 1.0, 4.0 + 22.0 + 1.0], 10, 0.0), Some(5));
+        assert_eq!(list.item_at([10.0, 4.0 + 4.0 * 22.0 + 1.0], 10, 0.0), None, "below a column's items");
+        assert_eq!(list.item_at([4.0 + 2.0 * 260.0 + 1.0, 4.0 + 3.0 * 22.0 + 1.0], 10, 0.0), None, "past the last item");
     }
 
     /// Rows are found from the row height alone: a rectangle from the middle of row 2 down to
