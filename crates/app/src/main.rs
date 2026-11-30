@@ -65,7 +65,7 @@ mod watch;
 mod window_place;
 mod work;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -154,9 +154,8 @@ enum Msg {
     /// Built-in updater check, download progress or completion.
     Update(updater::Answer),
     /// Shared drive id -> name map learned when listing or searching a Drive account.
-    /// An account's shared drives by id: their names, and those its role lets it move items
-    /// into and out of.
-    SharedDrives { email: String, names: HashMap<String, String>, movable: HashSet<String> },
+    /// An account's shared drives by id: their names, and what its role lets it do there.
+    SharedDrives { email: String, names: HashMap<String, String>, roles: HashMap<String, openexplorer_gdrive::DriveCapabilities> },
     /// Partial account failures during a multi-account Google Drive search.
     DriveSearchWarnings { pane: usize, request: u64, warnings: Vec<(String, String)> },
 }
@@ -196,9 +195,9 @@ struct State {
     drive_search_warnings: [Vec<(String, String)>; MAX_PANES],
     /// Cached shared drive `id -> name` per connected Google Drive account.
     shared_drive_names: HashMap<String, HashMap<String, String>>,
-    /// The shared drives each account's role lets it move items into and out of (a content
-    /// manager's or a manager's), for copies and moves between accounts done on Google's side.
-    shared_drive_movable: HashMap<String, HashSet<String>>,
+    /// What each account's role lets it do in each of its shared drives, for copies and moves
+    /// between accounts done on Google's side (see `actions::drive_acting`).
+    shared_drive_roles: HashMap<String, HashMap<String, openexplorer_gdrive::DriveCapabilities>>,
     /// Number of columns per pane in icon-grid view modes (updated from viewport width).
     grid_cols: [usize; MAX_PANES],
     /// Number of rows per column in multi-column List view mode (updated from viewport height).
@@ -560,7 +559,7 @@ impl State {
             search_scope: [model::DriveSearchScope::Here; MAX_PANES],
             drive_search_warnings: Default::default(),
             shared_drive_names: HashMap::new(),
-            shared_drive_movable: HashMap::new(),
+            shared_drive_roles: HashMap::new(),
             grid_cols: [1; MAX_PANES],
             list_rows: [1; MAX_PANES],
             accounts_filter: None,
@@ -1084,7 +1083,7 @@ fn init() -> State {
         search_scope: [model::DriveSearchScope::Here; MAX_PANES],
         drive_search_warnings: Default::default(),
         shared_drive_names: HashMap::new(),
-        shared_drive_movable: HashMap::new(),
+        shared_drive_roles: HashMap::new(),
         grid_cols: [1; MAX_PANES],
         list_rows: [1; MAX_PANES],
         accounts_filter: None,
@@ -1905,10 +1904,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Msg::Link(answer) => sharing::link_answer(s, answer, tx),
             #[cfg(windows)]
             Msg::DragEnded { from, ids, ended } => drive_drag_ended(s, from, ids, ended),
-            Msg::SharedDrives { email, names, movable } => {
+            Msg::SharedDrives { email, names, roles } => {
                 if s.accounts.iter().any(|a| a.email == email) {
                     s.shared_drive_names.insert(email.clone(), names);
-                    s.shared_drive_movable.insert(email.clone(), movable);
+                    s.shared_drive_roles.insert(email.clone(), roles);
                     name_shared_drives(s, &email);
                 }
             }
@@ -2207,9 +2206,9 @@ fn learn_shared_drives(drive: &Arc<Drive>, email: &str, out: &Sender<Msg>, wake:
     let (drive, email, out, wake) = (drive.clone(), email.to_string(), out.clone(), wake.clone());
     std::thread::spawn(move || {
         if let Ok(list) = drive.shared_drives() {
-            let movable = list.iter().filter(|d| d.movable()).map(|d| d.id.clone()).collect();
+            let roles = list.iter().map(|d| (d.id.clone(), d.capabilities.clone())).collect();
             let names = list.into_iter().map(|d| (d.id, d.name)).collect();
-            let _ = out.send(Msg::SharedDrives { email, names, movable });
+            let _ = out.send(Msg::SharedDrives { email, names, roles });
             if let Some(w) = wake {
                 w();
             }
@@ -2369,7 +2368,7 @@ fn disconnect(s: &mut State, email: &str) {
     }
     s.drives.remove(email);
     s.shared_drive_names.remove(email);
-    s.shared_drive_movable.remove(email);
+    s.shared_drive_roles.remove(email);
     s.quotas.remove(email);
     s.cache.forget(email);
     s.tree.forget(email);
@@ -2862,8 +2861,8 @@ fn list(s: &mut State, p: usize, fresh: bool) {
             // The shared drives show as folders.
             (Space::SharedDrives, _) => drive.shared_drives().map(|list| {
                 let map: HashMap<String, String> = list.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
-                let movable = list.iter().filter(|d| d.movable()).map(|d| d.id.clone()).collect();
-                emit(Msg::SharedDrives { email: email.clone(), names: map, movable });
+                let roles = list.iter().map(|d| (d.id.clone(), d.capabilities.clone())).collect();
+                emit(Msg::SharedDrives { email: email.clone(), names: map, roles });
                 list.into_iter()
                     .map(|d| Entry {
                         name: if d.hidden { tr!("main.name_hidden", name = d.name) } else { d.name },

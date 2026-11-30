@@ -778,7 +778,7 @@ pub fn copy_across(s: &mut State, from: usize, to: usize) {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn moves_in_place(s: &State, from: &Location, to: &Location) -> bool {
     match (from, to) {
-        (Location::Drive { email, .. }, Location::Drive { .. }) => drive_acting(s, from, email, to).is_some(),
+        (Location::Drive { email, .. }, Location::Drive { .. }) => drive_acting(s, from, email, to, true).is_some(),
         (Location::Server { server: a, .. }, Location::Server { server: b, .. }) => a.id == b.id,
         _ => false,
     }
@@ -874,12 +874,15 @@ fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>,
         (Location::Server { .. }, Location::Drive { .. }) => crate::relay::server_to_drive(s, &from, items, &to, mode == ClipMode::Cut, reload),
         (Location::Drive { .. } | Location::DriveSearch(_), Location::Server { .. }) => crate::relay::drive_to_server(s, &from, items, &to, mode == ClipMode::Cut, reload),
         // Each account's items: on Google's side by an account that sees both folders, else
-        // carried across by the app.
+        // carried across by the app. One account after another, so each sees the names the
+        // ones before took.
         (Location::Drive { .. } | Location::DriveSearch(_), Location::Drive { .. }) => {
-            for (src, group) in group_by_account(&from, items) {
-                match drive_acting(s, &from, &src, &to) {
-                    Some(who) => drive_within(s, mode, &from, group, &to, &who, reload.clone()),
-                    None => crate::relay::drive_to_drive(s, &src, &from, group, &to, mode == ClipMode::Cut, reload.clone()),
+            let groups = group_by_account(&from, items);
+            let turns = Turn::queue(groups.len());
+            for ((src, group), turn) in groups.into_iter().zip(turns) {
+                match drive_acting(s, &from, &src, &to, mode == ClipMode::Cut) {
+                    Some(who) => drive_within(s, mode, &from, group, &to, &who, reload.clone(), turn),
+                    None => crate::relay::drive_to_drive(s, &src, &from, group, &to, mode == ClipMode::Cut, reload.clone(), turn),
                 }
             }
         }
@@ -887,13 +890,49 @@ fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>,
     }
 }
 
-/// The Google account that can take the items of account `src` that `from` lists out of there
-/// and put them in the Drive folder `to` shows, on Google's side: the account of both, or one
-/// whose role in the other's shared drive lets it move items in and out (a content manager's or
-/// a manager's, as the shared drives it lists say; a viewer's or a contributor's doesn't).
-/// `None` when no account can: the app carries the files across (see
+/// One of several jobs that write into one folder, each of which reads what's there first:
+/// run one after another, each sees the names the ones before it took, and asks about them
+/// rather than taking them too.
+pub(crate) struct Turn {
+    /// Which jobs are over, by their place in the queue.
+    over: Arc<(std::sync::Mutex<Vec<bool>>, std::sync::Condvar)>,
+    mine: usize,
+}
+
+impl Turn {
+    /// The turns of `n` jobs, in order.
+    pub(crate) fn queue(n: usize) -> Vec<Turn> {
+        let over = Arc::new((std::sync::Mutex::new(vec![false; n]), std::sync::Condvar::new()));
+        (0..n).map(|mine| Turn { over: over.clone(), mine }).collect()
+    }
+
+    /// Waits until every job before this one is over (it ran, failed, or never started).
+    pub(crate) fn wait(&self) {
+        let (over, changed) = &*self.over;
+        let mut done = over.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !done[..self.mine].iter().all(|&d| d) {
+            done = changed.wait(done).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+/// The job is over however it ended, dropped without running included: the next may go.
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let (over, changed) = &*self.over;
+        over.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[self.mine] = true;
+        changed.notify_all();
+    }
+}
+
+/// The Google account that can copy (or with `moving`, move) the items of account `src` that
+/// `from` lists into the Drive folder `to` shows, on Google's side: the account of both, or one
+/// whose role in the other's shared drive allows it, as the shared drives it lists say. A copy
+/// needs to read where the items are (any role) and to add where they go (a contributor's or
+/// more); a move, to add and to take items out on both sides (a content manager's or a
+/// manager's). `None` when no account can: the app carries the files across (see
 /// [`crate::relay::drive_to_drive`]), and a drag copies them.
-pub(crate) fn drive_acting(s: &State, from: &Location, src: &str, to: &Location) -> Option<String> {
+pub(crate) fn drive_acting(s: &State, from: &Location, src: &str, to: &Location, moving: bool) -> Option<String> {
     let (dst, _) = drive_folder(to)?;
     if src == dst {
         return Some(dst);
@@ -903,16 +942,19 @@ pub(crate) fn drive_acting(s: &State, from: &Location, src: &str, to: &Location)
         _ => None,
     };
     let (in_from, in_to) = (shared(from), shared(to));
-    let movable = |email: &str, id: &str| s.shared_drive_movable.get(email).is_some_and(|drives| drives.contains(id));
+    let role = |email: &str, id: &str| s.shared_drive_roles.get(email).and_then(|drives| drives.get(id));
+    let moves = |email: &str, id: &str| role(email, id).is_some_and(|r| r.can_add_children && r.can_trash_children);
     // Each side is the account's own (its My Drive, or what it lists), or a shared drive its
-    // role lets it move in.
+    // role there allows it in.
     let can = |email: &str| {
         let out = match &in_from {
-            Some(id) => movable(email, id),
+            Some(id) if moving => moves(email, id),
+            Some(id) => role(email, id).is_some(),
             None => email == src,
         };
         let into = match &in_to {
-            Some(id) => movable(email, id),
+            Some(id) if moving => moves(email, id),
+            Some(id) => role(email, id).is_some_and(|r| r.can_add_children),
             None => email == dst,
         };
         out && into
@@ -921,8 +963,9 @@ pub(crate) fn drive_acting(s: &State, from: &Location, src: &str, to: &Location)
 }
 
 /// Copies or moves `items` of `from` into the Drive folder `to` shows, on Google's side, as
-/// account `who`, which sees both.
-fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry>, to: &Location, who: &str, reload: Vec<Location>) {
+/// account `who`, which sees both, once the jobs before it in `turn` are over.
+#[allow(clippy::too_many_arguments)]
+fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry>, to: &Location, who: &str, reload: Vec<Location>, turn: Turn) {
     let op = if mode == ClipMode::Cut { Op::Move } else { Op::Copy };
     let (from, to) = (from.clone(), to.clone());
     // Copied out of a view (Com estrela...) or search, the items have no one folder they come from.
@@ -944,6 +987,9 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
     let dst_place = End::drive(&to, None).text;
     let who = email.clone();
     undo::drive_job(s, &email, reload, move |n| transfer_words(op, n), move |d, rec| {
+        // Held until the job is over, which lets the next one go.
+        let turn = turn;
+        turn.wait();
         let mut existing: std::collections::HashMap<String, DriveFile> = std::collections::HashMap::new();
         let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
         if src != dst {
@@ -2764,16 +2810,28 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         assert!(!moves_in_place(&s, &mine, &theirs), "each account's own: carried across, a copy");
         // Both accounts in one shared drive: Google moves it, as an account whose role there
         // lets it move items (a viewer's doesn't), else it's a copy.
+        use openexplorer_gdrive::DriveCapabilities as Role;
+        let (viewer, contributor) = (Role::default(), Role { can_add_children: true, ..Role::default() });
+        let manager = Role { can_add_children: true, can_trash_children: true };
         let (a_filmes, c_filmes) = (in_account("a@b", filmes()), in_account("c@d", filmes()));
         assert!(!moves_in_place(&s, &a_filmes, &c_filmes), "no role known: a copy");
-        s.shared_drive_movable.insert("c@d".into(), ["0AA".to_string()].into());
-        assert_eq!(drive_acting(&s, &a_filmes, "a@b", &c_filmes).as_deref(), Some("c@d"), "a@b only views Filmes");
-        s.shared_drive_movable.insert("a@b".into(), ["0AA".to_string(), "0BB".to_string()].into());
-        assert_eq!(drive_acting(&s, &a_filmes, "a@b", &c_filmes).as_deref(), Some("a@b"));
+        s.shared_drive_roles.insert("a@b".into(), [("0AA".to_string(), viewer.clone())].into());
+        s.shared_drive_roles.insert("c@d".into(), [("0AA".to_string(), manager.clone())].into());
+        assert_eq!(drive_acting(&s, &a_filmes, "a@b", &c_filmes, true).as_deref(), Some("c@d"), "a@b only views Filmes");
+        s.shared_drive_roles.insert("a@b".into(), [("0AA".to_string(), manager.clone()), ("0BB".to_string(), manager.clone())].into());
+        assert_eq!(drive_acting(&s, &a_filmes, "a@b", &c_filmes, true).as_deref(), Some("a@b"));
         // One account that may move items in the other's shared drive: that account moves them.
-        assert_eq!(drive_acting(&s, &mine, "a@b", &in_account("c@d", series())).as_deref(), Some("a@b"));
-        assert_eq!(drive_acting(&s, &in_account("c@d", series()), "c@d", &mine).as_deref(), Some("a@b"));
-        assert_eq!(drive_acting(&s, &theirs, "c@d", &in_account("a@b", series())).as_deref(), None, "c@d isn't in Séries");
+        assert_eq!(drive_acting(&s, &mine, "a@b", &in_account("c@d", series()), true).as_deref(), Some("a@b"));
+        assert_eq!(drive_acting(&s, &in_account("c@d", series()), "c@d", &mine, true).as_deref(), Some("a@b"));
+        assert_eq!(drive_acting(&s, &theirs, "c@d", &in_account("a@b", series()), true).as_deref(), None, "c@d isn't in Séries");
+        // A copy needs less: to read where the items are, and to add where they go.
+        s.shared_drive_roles.insert("a@b".into(), [("0AA".to_string(), viewer), ("0BB".to_string(), contributor)].into());
+        assert_eq!(drive_acting(&s, &mine, "a@b", &in_account("c@d", series()), false).as_deref(), Some("a@b"), "a contributor adds");
+        assert_eq!(drive_acting(&s, &mine, "a@b", &in_account("c@d", series()), true), None, "but takes nothing out");
+        assert_eq!(drive_acting(&s, &c_filmes, "c@d", &mine, false).as_deref(), Some("a@b"), "a viewer reads");
+        assert_eq!(drive_acting(&s, &mine, "a@b", &c_filmes, false), None, "a viewer adds nothing, and c@d can't read My Drive");
+        assert_eq!(drive_acting(&s, &theirs, "c@d", &a_filmes, false).as_deref(), Some("c@d"), "c@d, a manager there, adds it");
+        s.shared_drive_roles.insert("a@b".into(), [("0AA".to_string(), manager.clone()), ("0BB".to_string(), manager)].into());
         assert!(moves_in_place(&s, &a_filmes, &in_account("c@d", series())), "a@b may move in both shared drives");
         let novelas = Space::Shared { id: "0CC".into(), name: "Novelas".into() };
         assert!(!moves_in_place(&s, &in_account("c@d", novelas), &mine), "a@b isn't in Novelas");
@@ -2785,6 +2843,33 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         assert!(!moves_in_place(&s, &mega_a, &mine));
         assert!(!moves_in_place(&s, &mine, &Location::Local("C:\\".into())));
         assert!(!moves_in_place(&s, &mega_a, &Location::Local("C:\\".into())));
+    }
+
+    /// Jobs into one folder go one after another, in their order, whatever order their threads
+    /// start in; one dropped without running lets the next go.
+    #[test]
+    fn jobs_into_one_folder_take_turns() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut turns = Turn::queue(4).into_iter();
+        let (first, second, third, fourth) = (turns.next().unwrap(), turns.next().unwrap(), turns.next().unwrap(), turns.next().unwrap());
+        let job = |turn: Turn, n: usize| {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                turn.wait();
+                log.lock().unwrap().push(n);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            })
+        };
+        let last = job(fourth, 4);
+        let later = job(second, 2);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(log.lock().unwrap().is_empty(), "waiting for the first");
+        let early = job(first, 1);
+        drop(third);
+        for t in [last, later, early] {
+            t.join().unwrap();
+        }
+        assert_eq!(*log.lock().unwrap(), [1, 2, 4]);
     }
 
     #[test]

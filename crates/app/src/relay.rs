@@ -16,7 +16,7 @@ use openexplorer_gdrive::{Drive, DriveFile};
 use openexplorer_i18n::{t, tr};
 use openexplorer_remote::{Conn, Item, store};
 
-use crate::actions::drive_folder;
+use crate::actions::{Turn, drive_folder};
 use crate::conflict::{Decision, FileInfo, Resolver};
 use crate::model::{Entry, Location, Space, shown};
 use crate::ops::{CANCELLED, Progress};
@@ -632,12 +632,17 @@ fn up(
 /// shows, each file through a temporary one. Google's own formats (Docs, Sheets...) go as the
 /// files they export to, as a download does.
 pub fn drive_to_server(s: &mut State, from: &Location, items: Vec<Entry>, to: &Location, cut: bool, reload: Vec<Location>) {
-    for (email, group) in crate::actions::group_by_account(from, items) {
-        drive_to_server_account(s, &email, from, group, to, cut, reload.clone());
+    // One account after another: each sees the names the ones before took, rather than
+    // writing over them.
+    let groups = crate::actions::group_by_account(from, items);
+    let turns = Turn::queue(groups.len());
+    for ((email, group), turn) in groups.into_iter().zip(turns) {
+        drive_to_server_account(s, &email, from, group, to, cut, reload.clone(), turn);
     }
 }
 
-fn drive_to_server_account(s: &mut State, email: &str, from: &Location, items: Vec<Entry>, to: &Location, cut: bool, reload: Vec<Location>) {
+#[allow(clippy::too_many_arguments)]
+fn drive_to_server_account(s: &mut State, email: &str, from: &Location, items: Vec<Entry>, to: &Location, cut: bool, reload: Vec<Location>, turn: Turn) {
     let Some((server, dir)) = target(to) else { return };
     let (email, server) = (email.to_string(), server.clone());
     let shared = shared_drive(from);
@@ -650,6 +655,9 @@ fn drive_to_server_account(s: &mut State, email: &str, from: &Location, items: V
     let dst_place = end(to, None).text;
     let pool = s.servers.pool.clone();
     let work = move |d: &Drive| {
+        // Held until the job is over, which lets the next one go.
+        let turn = turn;
+        turn.wait();
         with(&pool, &server, |c| {
             // Down and then up: the bar counts the bytes twice. A folder's size isn't known.
             for (p, f) in batch.rows().iter().zip(&files) {
@@ -818,8 +826,10 @@ fn down(
 /// folder `to` shows, in an account that can't see them (else Google copies on its side, see
 /// [`crate::actions::drive_acting`]): each file down from one and up to the other through a
 /// temporary file. Google's own formats (Docs, Sheets...) arrive as the files they export to,
-/// so Recortar leaves those originals, and the folders holding them, where they are.
-pub fn drive_to_drive(s: &mut State, src: &str, from: &Location, items: Vec<Entry>, to: &Location, cut: bool, reload: Vec<Location>) {
+/// so Recortar leaves those originals, and the folders holding them, where they are. Starts
+/// once the jobs before it in `turn` are over.
+#[allow(clippy::too_many_arguments)]
+pub fn drive_to_drive(s: &mut State, src: &str, from: &Location, items: Vec<Entry>, to: &Location, cut: bool, reload: Vec<Location>, turn: Turn) {
     let Some((dst, parent)) = drive_folder(to) else { return };
     let (shared_from, shared_to) = (shared_drive(from), shared_drive(to));
     let files: Vec<DriveFile> = items.iter().map(crate::actions::drive_file).collect();
@@ -830,6 +840,9 @@ pub fn drive_to_drive(s: &mut State, src: &str, from: &Location, items: Vec<Entr
     let src_place = End::drive(from, None).text;
     let dst_place = End::drive(to, None).text;
     let work = move |a: &Drive, b: &Drive| {
+        // Held until the job is over, which lets the next one go.
+        let turn = turn;
+        turn.wait();
         // Down and then up: the bar counts the bytes twice. A folder's size isn't known.
         for (p, f) in batch.rows().iter().zip(&files) {
             if let (false, Some(size)) = (f.is_dir, f.size) {
@@ -880,14 +893,16 @@ pub fn drive_to_drive(s: &mut State, src: &str, from: &Location, items: Vec<Entr
             let item_shared = f.drive_id.as_deref().or(shared_from.as_deref());
             let ends = Accounts { a, b, shared_a: item_shared, shared_b: shared_to.as_deref() };
             let mut left_out = 0;
-            across(&ends, f, &parent, &name, into.as_deref(), replace.as_deref(), &next_src, &next_dst, &resolver, &mut left_out, p, 0)?;
+            across(&ends, f, &parent, &name, into.as_deref(), replace.as_deref(), &next_src, &next_dst, &resolver, &mut left_out, p, false, 0)?;
             if cut && left_out == 0 { a.trash(&f.id).map(|_| ()) } else { Ok(()) }
         })
     };
     crate::drive_task_two(s, src, &dst, t!("relay.copy_between_accounts"), work, move |result| Msg::Done { reload, result });
 }
 
-/// The two accounts of a copy between them, and the shared drives their folders are in.
+/// The two accounts of a copy between them, and the shared drives their folders are in (`None`:
+/// listed across every drive the account reaches).
+#[derive(Clone, Copy)]
 struct Accounts<'a> {
     a: &'a Drive,
     b: &'a Drive,
@@ -898,7 +913,8 @@ struct Accounts<'a> {
 /// A Drive file or folder of account `a` (a shortcut to a folder as the folder) and all it
 /// holds into folder `parent` of account `b` as `name`, or merging into folder `into`, or as a
 /// new version of file `replace`. Counts in `left_out` what didn't arrive as it is: Google's own
-/// formats (exported, or with nothing to export to) and what was skipped.
+/// formats (exported, or with nothing to export to) and what was skipped. `in_new` says a folder
+/// around it was made by this copy, and goes with it if the copy stops.
 #[allow(clippy::too_many_arguments)]
 fn across(
     ends: &Accounts,
@@ -912,6 +928,7 @@ fn across(
     resolver: &Resolver,
     left_out: &mut usize,
     p: &Progress,
+    in_new: bool,
     depth: usize,
 ) -> Result<(), String> {
     if p.cancelled() {
@@ -934,6 +951,9 @@ fn across(
                 existing.entry(g.name.clone()).or_insert(g);
             }
         }
+        // A shortcut's folder may sit in another shared drive than the shortcut: it, and all
+        // it holds, are listed across every drive the account reaches.
+        let ends = &Accounts { shared_a: if f.target.is_some() { None } else { ends.shared_a }, ..*ends };
         let source = f.target.clone().unwrap_or_else(|| f.id.clone());
         let filled = drive_list(a, &source, ends.shared_a).and_then(|kids| {
             kids.iter().try_for_each(|kid| {
@@ -973,11 +993,12 @@ fn across(
                 };
                 let next_src = if kid.is_dir { child_place(src_place, &kid.name) } else { src_place.to_string() };
                 let next_dst = if kid.is_dir { child_place(dst_place, &child_name) } else { dst_place.to_string() };
-                across(ends, kid, &folder_id, &child_name, child_into.as_deref(), child_replace.as_deref(), &next_src, &next_dst, resolver, left_out, p, depth + 1)
+                across(ends, kid, &folder_id, &child_name, child_into.as_deref(), child_replace.as_deref(), &next_src, &next_dst, resolver, left_out, p, in_new || created, depth + 1)
             })
         });
-        // A copy that stopped leaves no half-filled newly created folder: it goes to the trash.
-        if filled.is_err() && created && depth == 0 {
+        // A copy that stopped leaves no half-filled folder it made, even one inside a folder
+        // that was there already: the outermost goes to the trash with what it holds.
+        if filled.is_err() && created && !in_new {
             let _ = b.trash(&folder_id);
         }
         return filled;

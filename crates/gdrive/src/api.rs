@@ -136,8 +136,9 @@ pub struct SharedDrive {
     pub capabilities: DriveCapabilities,
 }
 
-/// What an account's role in a shared drive lets it do with what the drive holds.
-#[derive(Clone, Debug, Default, Deserialize)]
+/// What an account's role in a shared drive lets it do with what the drive holds: a viewer or
+/// a commenter neither, a contributor add, a content manager or a manager both.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DriveCapabilities {
     #[serde(default)]
