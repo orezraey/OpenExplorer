@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.7.0 - 2026-11-30
+
+Open Explorer 0.7.0 adds folder sync and batch rename, and drag and drop now works like Windows Explorer.
+
+### Before you update
+
+- On Windows, if your user name has letters like ã, é or ç, the automatic update from 0.6.0 or older fails. Download the 0.7.0 installer from this release's page and run it once; your settings and accounts stay. From then on, updates install on their own.
+
+### Folder sync
+
+- New Sync tab: compare two folders and make them match.
+- Each side can be a folder on your computer, in a cloud or on a server.
+- Mirror one side, sync both ways, or set your own rules.
+- Compare by date and size, or by content.
+- See every change before it happens, and turn off the ones you don't want.
+- Filter by name, date, size and subfolder.
+- Save folder pairs to run them again later.
+- Files deleted from your computer go to the Recycle Bin.
+- Files sent to a server keep their original dates.
+
+### Batch rename
+
+- Select several files and press F2 to rename them all at once.
+- Find and replace, with regular expressions if you want them.
+- Name series and movies with data from TMDB or TVDB, with presets for Plex, Jellyfin and anime. You need your own TMDB or TVDB API key.
+- Build a list of rules: insert, delete, replace, change case, add numbers, reformat dates and more.
+- See every new name before you rename, and undo with Ctrl+Z.
+- Works on your computer, on Google Drive and on servers, and stays fast with thousands of files.
+
+### Drag and drop
+
+- Files dragged inside the app move when they stay on the same drive, and copy to another drive or a cloud.
+- Hold Shift to move or Ctrl to copy.
+- On Windows, the text under the dragged files says what will happen: Copy to, Move to or Upload to.
+- Files dragged in from other apps are always copied, so nothing is lost.
+- Files dragged out to Explorer on the same drive move, and the Recycle Bin accepts them.
+- On Windows, the mouse wheel scrolls the list while you drag.
+- If files can't be dropped somewhere, the status bar says why.
+
+### This PC
+
+- This PC opens in the pane and lists your drives.
+- USB drives, network drives and mounted drives show up as soon as you connect them.
+- A search from This PC looks through the whole computer.
+
+### Other improvements
+
+- OneDrive shows folder sizes in the list and in Properties.
+- Telegram downloads are faster, especially for many small files.
+- The app follows your system's text size setting on Windows and GNOME.
+- The window opens where you left it, even after a crash.
+- Scroll bars have arrows and no longer cover the last column or row.
+- Tooltips show their keyboard shortcuts as keys.
+- The Back and Forward keys on your keyboard go back and forward.
+- Paste and go in the address bar's right-click menu.
+- A folder found by a Google Drive search opens where it really is.
+- Screen readers can tell which folder is open.
+
+### Fixes
+
+- Switching folders no longer shows the old folder fading out over the new one.
+- On Linux, renaming a file can no longer replace another file whose name differs only in case.
+- On Linux, the window no longer pauses the first time a name needs an uncommon font.
+- Better support for FTP servers that don't list their features properly.
+- Bug fixes and other minor improvements.
+
 ## 0.6.0 - 2026-11-26
 
 ### Added
