@@ -30,6 +30,19 @@ if (-not (Test-Path $cargo)) {
     $cargo = 'cargo'
 }
 
+# Num worktree (do Claude, do Antigravity ou outro: nele o .git é um arquivo), com o cache do
+# mbx configurado (MBX_CACHE_DIR), compila pelo mbx: ele reaproveita o que outros worktrees já
+# compilaram e apaga sozinho os builds parados. Uma pasta target que já existe vai para o cache
+# no primeiro build, sem perder nada. O checkout principal (o .git é uma pasta) usa sempre o cargo.
+$compilador = $cargo
+$mbx = Join-Path $env:USERPROFILE '.cargo\bin\mbx.exe'
+$git = Join-Path $PSScriptRoot '.git'
+$worktree = (Test-Path -LiteralPath $git -PathType Leaf) -and
+    ((Get-Content -LiteralPath $git -TotalCount 1) -match '^gitdir:.*[\\/]worktrees[\\/]')
+if ($worktree -and $env:MBX_CACHE_DIR -and (Test-Path $mbx)) {
+    $compilador = $mbx
+}
+
 $aberto = @(Get-Process openexplorer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
 if ($aberto.Count -gt 0) {
     Write-Host 'O Open Explorer está aberto e precisa ser fechado para ser atualizado.'
@@ -42,8 +55,9 @@ if ($aberto.Count -gt 0) {
     $aberto | Where-Object { -not $_.HasExited } | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host 'Compilando o Open Explorer...'
-& $cargo build --release -p openexplorer
+if ($compilador -eq $mbx) { Write-Host 'Compilando o Open Explorer (com o cache do mbx)...' }
+else { Write-Host 'Compilando o Open Explorer...' }
+& $compilador build --release -p openexplorer
 if ($LASTEXITCODE -ne 0) {
     Write-Host ''
     Write-Host 'A compilação falhou: veja o erro acima.' -ForegroundColor Red
