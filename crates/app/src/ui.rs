@@ -5559,7 +5559,18 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
             .child(statusbar(s, k, p));
     }
 
-    let wrap = col().key(format!("pane-wrap-{p}")).w(0.0).grow(1.0).h_full().min_w(0.0);
+    let wrap = col()
+        .key(format!("pane-wrap-{p}"))
+        .w(0.0)
+        .grow(1.0)
+        .h_full()
+        .min_w(0.0)
+        // Where a drag of Drive or server items is let go, tabs included (see
+        // `drive_drag_ended`). Only that handler reads it, so the view needn't run again.
+        .on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
+            s.pane_rects[p] = r;
+            tx.live_only();
+        });
     // Procurar pasta's pane has one folder, no tabs: its card closes over its top.
     if p == layout::PICKER_PANE {
         return wrap.child(card.border_sides([1.0, 1.0, 1.0, 1.0], border).corners([k.radius.sm; 4]));

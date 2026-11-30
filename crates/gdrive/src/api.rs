@@ -131,6 +131,28 @@ pub struct SharedDrive {
     /// Hidden by the user on the Drive website.
     #[serde(default)]
     pub hidden: bool,
+    /// What this account's role there lets it do.
+    #[serde(default)]
+    pub capabilities: DriveCapabilities,
+}
+
+/// What an account's role in a shared drive lets it do with what the drive holds: a viewer or
+/// a commenter neither, a contributor add, a content manager or a manager both.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveCapabilities {
+    #[serde(default)]
+    pub can_add_children: bool,
+    #[serde(default)]
+    pub can_trash_children: bool,
+}
+
+impl SharedDrive {
+    /// Whether this account may put items in the drive and take them out of it (a content
+    /// manager or a manager), which a move into or out of it needs.
+    pub fn movable(&self) -> bool {
+        self.capabilities.can_add_children && self.capabilities.can_trash_children
+    }
 }
 
 /// Where a file sits: the top it hangs from, and the folders from just under that top down to
@@ -358,7 +380,7 @@ impl Drive {
     /// website (marked in `hidden`), which would otherwise be out of reach here.
     pub fn shared_drives(&self) -> Result<Vec<SharedDrive>> {
         let mut out = Vec::new();
-        self.pages("/drives", &[("pageSize", "100"), ("fields", "nextPageToken,drives(id,name,hidden)")], "drives", t!("gdrive.shared_drives_list"), |page, _| {
+        self.pages("/drives", &[("pageSize", "100"), ("fields", "nextPageToken,drives(id,name,hidden,capabilities(canAddChildren,canTrashChildren))")], "drives", t!("gdrive.shared_drives_list"), |page, _| {
             out.extend(page);
             true
         })?;
@@ -845,6 +867,17 @@ fn parse_time(t: &str) -> Option<SystemTime> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A shared drive takes moves in and out only for a role that may add and trash items
+    /// there; one listed without capabilities takes none.
+    #[test]
+    fn a_shared_drive_takes_moves_for_a_content_manager_only() {
+        let drive = |caps: &str| serde_json::from_str::<SharedDrive>(&format!(r#"{{"id":"0AA","name":"Filmes"{caps}}}"#)).unwrap();
+        assert!(drive(r#","capabilities":{"canAddChildren":true,"canTrashChildren":true}"#).movable());
+        assert!(!drive(r#","capabilities":{"canAddChildren":true,"canTrashChildren":false}"#).movable(), "a contributor");
+        assert!(!drive(r#","capabilities":{"canAddChildren":false}"#).movable(), "a viewer");
+        assert!(!drive("").movable());
+    }
 
     /// Several folders' contents in one request, each file with the folder of those asked it's
     /// in, once for each of them (a file in two), and one for a folder not asked left out.
