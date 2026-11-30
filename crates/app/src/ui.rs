@@ -2055,17 +2055,28 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let mut body = col().w_full().gap(12.0).child(version_line);
 
     if !rel.notes.is_empty() {
+        let notes = rune_kit::Markdown::new(rel.notes.clone())
+            .style(release_notes_style(k))
+            .selectable(true)
+            // The notes come from the release's body on GitHub, which the signature doesn't
+            // cover: only web links open, never a file or another app's scheme.
+            .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    let _ = tx.open_url(url);
+                }
+            })
+            .build(k);
         let notes_box = col()
             .key("update-notes")
             .w_full()
-            .max_h(150.0)
+            .max_h(240.0)
             .scroll(ScrollSpec { stick_bottom: false })
-            .px(12.0)
-            .py(10.0)
+            .px(14.0)
+            .py(12.0)
             .radius(k.radius.md)
             .fill(k.alpha(k.c.text_base, if k.dark { 0.04 } else { 0.03 }))
             .border(1.0, k.c.border_weak)
-            .child(text(rel.notes.clone()).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+            .child(notes.w_full().min_w(0.0));
         body = body.child(notes_box);
     }
 
@@ -2232,6 +2243,18 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
         .fit()
         .on_close(close)
         .build(k, layer);
+}
+
+/// How the release notes (Markdown) look in the update window: the dialog's 13-point text,
+/// headings only bolder, and the gaps and list indent of a small box, not of a page.
+fn release_notes_style(k: &Kit) -> rune_kit::MarkdownStyle {
+    let body = k.ty.text_small.lh(19.0);
+    let heading = rune::TextStyle { weight: 600.0, ..body };
+    let mut style = rune_kit::MarkdownStyle::from_kit(k).body_font(body).paragraph_margin(0.0, 8.0).list(16.0, 3.0);
+    for level in 1..=3 {
+        style = style.heading_font(level, heading).heading_margin(level, 14.0, 6.0);
+    }
+    style
 }
 
 /// A certificate's fingerprint, which has no spaces to wrap at, as two halves on two lines.

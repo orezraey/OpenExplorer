@@ -419,6 +419,31 @@ struct State {
 /// Receipt or error passed via `--update-receipt` / `--update-error` on relaunch after an update.
 static STARTUP_UPDATE_NOTICE: std::sync::Mutex<Option<Result<String, String>>> = std::sync::Mutex::new(None);
 
+/// A release's body as GitHub serves it, for the `update-available` scene: part of 0.7.0's
+/// changelog, then the list GitHub adds, which the update window leaves out.
+const SCENE_RELEASE_BODY: &str = "Open Explorer 0.7.0 adds folder sync and batch rename, and drag and drop now works like Windows Explorer.
+
+### Before you update
+
+- On Windows, if your user name has letters like ã, é or ç, the automatic update from 0.6.0 or older fails. Download the 0.7.0 installer from this release's page and run it once; your settings and accounts stay. From then on, updates install on their own.
+
+### Folder sync
+
+- New Sync tab: compare two folders and make them match.
+- Each side can be a folder on your computer, in a cloud or on a server.
+- Mirror one side, sync both ways, or set your own rules.
+
+### Fixes
+
+- Switching folders no longer shows the old folder fading out over the new one.
+- Bug fixes and other minor improvements.
+
+## What's Changed
+* Merge folder synchronization by @orezraey in https://github.com/orezraey/OpenExplorer/pull/30
+
+**Full Changelog**: https://github.com/orezraey/OpenExplorer/compare/v0.6.0...v0.7.0
+";
+
 /// Whether the main window was created for Mica (Opções, Experimental): only then can Windows
 /// show it, and Opções says whether it did.
 pub(crate) static STARTED_WITH_MICA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -4353,7 +4378,7 @@ fn main() {
                 s.updater.release = Some(updater::Release {
                     version: "0.5.0".into(),
                     url: "https://github.com/orezraey/OpenExplorer/releases/tag/v0.5.0".into(),
-                    notes: "- Atualização integrada no aplicativo\n- Melhorias de desempenho na listagem".into(),
+                    notes: updater::release_notes(SCENE_RELEASE_BODY),
                     asset_name: "OpenExplorer-0.5.0-windows-x64-setup.exe".into(),
                     download_url: "https://example.invalid/setup.exe".into(),
                     size: 18_400_000,
