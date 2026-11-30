@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.7.1 - 2026-11-30
+
+Open Explorer 0.7.1 gets ready for more languages, gives Sync a folder picker window of its own, and shows your system's icons on Linux and macOS.
+
+### Before you update
+
+- On Windows, if you're on 0.6.0 or older and your user name has letters like ã, é or ç, the automatic update fails. Download the 0.7.1 installer from this release's page and run it once; your settings and accounts stay.
+
+### Languages
+
+- Options lists the languages in a drop-down, ready for the ones coming next.
+- On Automatic, the app follows your system's languages: Portuguese for Portuguese from any country, English otherwise.
+- Counts read right in each language, such as "1 item" and "2 items".
+- Dates, decimal points and digit grouping follow the language.
+- Text field menus and the window's buttons follow the language too.
+
+### Sync
+
+- Browse opens a window of its own with a full explorer pane: address bar, tree, list, New folder and Properties. Move and resize it; it keeps its size.
+- Browse starts from This PC or from any account or server you connected.
+- Type or paste a folder's full path in either side's field. A path that isn't a folder is marked, and Compare waits until you fix it.
+- The toolbar groups its buttons and wraps on a narrow window.
+- The footer shows what Sync is doing, then the items and the bytes to copy, each with its progress.
+- A comparison lists the left side first, then what only the right side has.
+
+### Icons
+
+- On Linux, files, folders, drives, This PC and your user folders show your icon theme's icons.
+- On macOS, they show the system's icons, as Finder does.
+- The title bar shows the app icon.
+- The Windows installer shows the app icon instead of Inno Setup's pictures.
+- Shared drives show the same folder icon as My Drive.
+
+### Other improvements
+
+- The update window shows the release notes formatted, with headings, bullets and links.
+- The toolbar ends with Options; the app name stays in the title bar.
+- A Google Drive folder you opened before shows its subfolders in the tree at once.
+
+### Fixes
+
+- Koofr's and Onlime's logos show in their own colors.
+- Only web links in the release notes open.
+- A tree row's highlight now reaches the tree's edge.
+
 ## 0.7.0 - 2026-11-30
 
 Open Explorer 0.7.0 adds folder sync and batch rename, and drag and drop now works like Windows Explorer.
