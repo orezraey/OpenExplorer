@@ -1477,7 +1477,7 @@ pub fn clear_search(s: &mut State, p: usize) {
 /// Voltar that isn't results, past every search and scope change made from there, which go to
 /// Avançar as Voltar would put them. With no such place (a tab that opened on the results), the
 /// shared drive searched or the account's My Drive; from a search of every account, the first
-/// account's. The results left stay in Avançar.
+/// account's (Este Computador with none left). The results left stay in Avançar.
 fn leave_drive_results(s: &mut State, p: usize) {
     use openexplorer_gdrive::search::Within;
     let pane = &mut s.panes[p];
@@ -1494,7 +1494,7 @@ fn leave_drive_results(s: &mut State, p: usize) {
                     Within::SharedDrive(id) => Location::drive(email.clone(), Space::Shared { id: id.clone(), name: crate::model::typed(&q.place) }),
                     _ => Location::drive(email.clone(), Space::MyDrive),
                 }),
-                _ => s.accounts.first().map(|a| Location::drive(a.email.clone(), Space::MyDrive)),
+                _ => Some(s.accounts.first().map_or(Location::Computer, |a| Location::drive(a.email.clone(), Space::MyDrive))),
             };
             if to.is_some() {
                 pane.forward.push(pane.loc.clone());
@@ -3121,6 +3121,13 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
             assert_eq!(s.panes[0].loc, to);
             assert_eq!(s.panes[0].forward, vec![from]);
         }
+        // Every account's results with no account left: Este Computador.
+        let accounts = std::mem::take(&mut s.accounts);
+        s.panes[0].back.clear();
+        s.panes[0].go(Location::DriveSearch(Box::new(DriveSearch { text: "x".into() })));
+        run(&mut s, "");
+        assert_eq!(s.panes[0].loc, Location::Computer);
+        s.accounts = accounts;
         // The × in the field: emptied, and out of the results as with Enter.
         s.panes[0].back.clear();
         s.panes[0].go(folder.clone());
