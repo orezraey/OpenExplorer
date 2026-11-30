@@ -887,10 +887,11 @@ fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>,
     }
 }
 
-/// The Google account that sees both the items of account `src` that `from` lists and the Drive
-/// folder `to` shows, which can then copy or move them on Google's side: the account of both,
-/// or one that's a member of the other's shared drive (as the shared drives it lists say).
-/// `None` when each account sees only its own: the app carries the files across (see
+/// The Google account that can take the items of account `src` that `from` lists out of there
+/// and put them in the Drive folder `to` shows, on Google's side: the account of both, or one
+/// whose role in the other's shared drive lets it move items in and out (a content manager's or
+/// a manager's, as the shared drives it lists say; a viewer's or a contributor's doesn't).
+/// `None` when no account can: the app carries the files across (see
 /// [`crate::relay::drive_to_drive`]), and a drag copies them.
 pub(crate) fn drive_acting(s: &State, from: &Location, src: &str, to: &Location) -> Option<String> {
     let (dst, _) = drive_folder(to)?;
@@ -901,19 +902,22 @@ pub(crate) fn drive_acting(s: &State, from: &Location, src: &str, to: &Location)
         Location::Drive { space: Space::Shared { id, .. }, .. } => Some(id.clone()),
         _ => None,
     };
-    let member = |email: &str, id: &str| s.shared_drive_names.get(email).is_some_and(|drives| drives.contains_key(id));
     let (in_from, in_to) = (shared(from), shared(to));
-    if let Some(id) = &in_to
-        && (in_from.as_ref() == Some(id) || member(src, id))
-    {
-        return Some(src.to_string());
-    }
-    if let Some(id) = &in_from
-        && member(&dst, id)
-    {
-        return Some(dst);
-    }
-    None
+    let movable = |email: &str, id: &str| s.shared_drive_movable.get(email).is_some_and(|drives| drives.contains(id));
+    // Each side is the account's own (its My Drive, or what it lists), or a shared drive its
+    // role lets it move in.
+    let can = |email: &str| {
+        let out = match &in_from {
+            Some(id) => movable(email, id),
+            None => email == src,
+        };
+        let into = match &in_to {
+            Some(id) => movable(email, id),
+            None => email == dst,
+        };
+        out && into
+    };
+    [src, dst.as_str()].into_iter().find(|email| can(email)).map(str::to_string)
 }
 
 /// Copies or moves `items` of `from` into the Drive folder `to` shows, on Google's side, as
@@ -2758,16 +2762,19 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         assert!(moves_in_place(&s, &mine, &drive(Space::MyDrive, &["y"])));
         assert!(moves_in_place(&s, &mine, &in_account("a@b", filmes())), "My Drive and a shared drive of one account");
         assert!(!moves_in_place(&s, &mine, &theirs), "each account's own: carried across, a copy");
-        // Both accounts in one shared drive: Google moves it.
-        assert!(moves_in_place(&s, &in_account("a@b", filmes()), &in_account("c@d", filmes())));
-        assert_eq!(drive_acting(&s, &in_account("a@b", filmes()), "a@b", &in_account("c@d", filmes())).as_deref(), Some("a@b"));
-        // One account a member of the other's shared drive: that account moves it.
-        assert!(!moves_in_place(&s, &mine, &in_account("c@d", series())), "a@b's shared drives aren't known yet: a copy");
-        s.shared_drive_names.insert("a@b".into(), [("0BB".to_string(), "Séries".to_string())].into());
+        // Both accounts in one shared drive: Google moves it, as an account whose role there
+        // lets it move items (a viewer's doesn't), else it's a copy.
+        let (a_filmes, c_filmes) = (in_account("a@b", filmes()), in_account("c@d", filmes()));
+        assert!(!moves_in_place(&s, &a_filmes, &c_filmes), "no role known: a copy");
+        s.shared_drive_movable.insert("c@d".into(), ["0AA".to_string()].into());
+        assert_eq!(drive_acting(&s, &a_filmes, "a@b", &c_filmes).as_deref(), Some("c@d"), "a@b only views Filmes");
+        s.shared_drive_movable.insert("a@b".into(), ["0AA".to_string(), "0BB".to_string()].into());
+        assert_eq!(drive_acting(&s, &a_filmes, "a@b", &c_filmes).as_deref(), Some("a@b"));
+        // One account that may move items in the other's shared drive: that account moves them.
         assert_eq!(drive_acting(&s, &mine, "a@b", &in_account("c@d", series())).as_deref(), Some("a@b"));
         assert_eq!(drive_acting(&s, &in_account("c@d", series()), "c@d", &mine).as_deref(), Some("a@b"));
         assert_eq!(drive_acting(&s, &theirs, "c@d", &in_account("a@b", series())).as_deref(), None, "c@d isn't in Séries");
-        assert!(moves_in_place(&s, &in_account("a@b", filmes()), &in_account("c@d", series())), "a@b sees both shared drives");
+        assert!(moves_in_place(&s, &a_filmes, &in_account("c@d", series())), "a@b may move in both shared drives");
         let novelas = Space::Shared { id: "0CC".into(), name: "Novelas".into() };
         assert!(!moves_in_place(&s, &in_account("c@d", novelas), &mine), "a@b isn't in Novelas");
 
