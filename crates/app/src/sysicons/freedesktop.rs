@@ -206,11 +206,30 @@ fn wanted_themes(env: &Env) -> Vec<String> {
     out
 }
 
-/// What `program` prints, when it runs and succeeds.
+/// What `program` prints, when it runs and succeeds within two seconds. Every lookup waits for
+/// the theme, so a setting tool stuck on its bus is killed rather than waited for.
 fn run(program: &str, args: &[&str]) -> Option<String> {
+    use std::io::Read;
     use std::process::{Command, Stdio};
-    let out = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    use std::time::{Duration, Instant};
+    let mut child = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    // A theme name is a short line, well within the pipe's buffer, so the child never blocked
+    // writing it before it exited.
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    status.success().then_some(out)
 }
 
 /// A theme name as gsettings (`'Adwaita'`) or xfconf-query (`Adwaita`) prints it.
@@ -224,10 +243,10 @@ fn gtk_theme(text: &str) -> Option<String> {
     ini(text).get("Settings")?.get("gtk-icon-theme-name").and_then(|v| setting_value(v.trim_matches('"')))
 }
 
-/// `[Icons] Theme` of KDE's `kdeglobals`; KDE's default, Breeze, when it says none.
+/// `[Icons] Theme` of KDE's `kdeglobals`. With none set, KDE uses Breeze, which comes first in
+/// [`System::load`]'s defaults on KDE; elsewhere a `kdeglobals` a KDE app left says nothing.
 fn kde_theme(text: &str) -> Option<String> {
-    let theme = ini(text).get("Icons").and_then(|s| s.get("Theme")).and_then(|v| setting_value(v));
-    Some(theme.unwrap_or_else(|| "breeze".into()))
+    ini(text).get("Icons").and_then(|s| s.get("Theme")).and_then(|v| setting_value(v))
 }
 
 /// The sections of an INI-like file (`index.theme`, `settings.ini`), each a key → value map.
@@ -332,6 +351,10 @@ impl Theme {
             let Some(section) = sections.get(&folder) else { continue };
             let number = |key: &str| section.get(key).and_then(|v| v.parse::<u32>().ok());
             let Some(size) = number("Size") else { continue };
+            // Programs' icons, most of hicolor, are never asked for: not indexed, not kept.
+            if section.get("Context").is_some_and(|c| c == "Applications") {
+                continue;
+            }
             let kind = match section.get("Type").map(String::as_str) {
                 Some("Fixed") => Kind::Fixed,
                 Some("Scalable") => Kind::Scalable,
@@ -595,8 +618,12 @@ mod tests {
         write(&system.join("Parent/index.theme"), b"[Icon Theme]\nName=Parent\nInherits=Mine\nDirectories=48x48/places,48x48/mimetypes\n\n[48x48/places]\nSize=48\nType=Fixed\n\n[48x48/mimetypes]\nSize=48\nType=Fixed\n");
         write(&system.join("Parent/48x48/places/folder-documents.png"), &png(48, [40, 50, 60, 255]));
         write(&system.join("Parent/48x48/mimetypes/video-x-generic.png"), &png(48, [70, 80, 90, 255]));
-        write(&system.join("hicolor/index.theme"), b"[Icon Theme]\nName=Hicolor\nDirectories=scalable/devices\n\n[scalable/devices]\nSize=48\nMinSize=1\nMaxSize=512\nType=Scalable\n");
+        write(
+            &system.join("hicolor/index.theme"),
+            b"[Icon Theme]\nName=Hicolor\nDirectories=scalable/devices,scalable/apps\n\n[scalable/devices]\nSize=48\nMinSize=1\nMaxSize=512\nType=Scalable\n\n[scalable/apps]\nContext=Applications\nSize=48\nMinSize=1\nMaxSize=512\nType=Scalable\n",
+        );
         write(&user.join("hicolor/scalable/devices/computer.svg"), &svg("#000", 48));
+        write(&system.join("hicolor/scalable/apps/vlc.svg"), &svg("#f80", 48));
         vec![user, system]
     }
 
@@ -616,6 +643,7 @@ mod tests {
         assert_eq!(find("video-x-generic", 32).as_deref(), Some("system/icons/Parent/48x48/mimetypes/video-x-generic.png"));
         assert_eq!(find("computer", 32).as_deref(), Some("user/icons/hicolor/scalable/devices/computer.svg"));
         assert_eq!(find("printer", 32), None);
+        assert_eq!(find("vlc", 32), None, "programs' icons aren't indexed");
         // A later name only when no theme has the first.
         assert!(t.find(&["printer".into(), "computer".into()], 32).is_some_and(|f| f.path.ends_with("computer.svg")));
 
@@ -718,7 +746,7 @@ mod tests {
         assert_eq!(gtk_theme("[Settings]\ngtk-theme-name=Adwaita-dark\ngtk-icon-theme-name = Yaru\n").as_deref(), Some("Yaru"));
         assert_eq!(gtk_theme("[Settings]\ngtk-theme-name=Adwaita\n"), None);
         assert_eq!(kde_theme("[General]\nColorScheme=BreezeDark\n\n[Icons]\nTheme=Papirus\n").as_deref(), Some("Papirus"));
-        assert_eq!(kde_theme("[General]\nColorScheme=BreezeDark\n").as_deref(), Some("breeze"));
+        assert_eq!(kde_theme("[General]\nColorScheme=BreezeDark\n"), None);
 
         let root = scratch("settings");
         let env = Env { config_home: Some(root.clone()), desktop: "kde".into(), ..Env::default() };
