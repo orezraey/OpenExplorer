@@ -121,11 +121,9 @@ pub fn link_answer(s: &mut State, a: LinkAnswer, tx: &mut Tx) {
         return;
     };
     if sharing.anyone().is_some() {
-        tx.copy(link);
-        s.status = tr!("Link copiado: qualquer pessoa com o link pode abrir \"{}\".", "Link copied: anyone with the link can open \"{}\".", a.item.name);
+        crate::actions::copy_and_say(s, tx, link, tr!("Link copiado: qualquer pessoa com o link pode abrir \"{}\".", "Link copied: anyone with the link can open \"{}\".", a.item.name));
     } else if a.opened || !sharing.can_share {
-        tx.copy(link);
-        s.status = t("Link copiado. Só quem já tem acesso consegue abrir (esta conta não pode mudar o compartilhamento).", "Link copied. Only people who already have access can open it (this account can't change sharing).").into();
+        crate::actions::copy_and_say(s, tx, link, t("Link copiado. Só quem já tem acesso consegue abrir (esta conta não pode mudar o compartilhamento).", "Link copied. Only people who already have access can open it (this account can't change sharing)."));
     } else {
         s.dialog = Some(Dialog::MakePublic(Box::new(MakePublic { email: a.email, item: a.item, link: Some(link) })));
     }
@@ -144,8 +142,7 @@ pub fn make_public(s: &mut State) {
 pub fn copy_as_is(s: &mut State, tx: &mut Tx) {
     let Some(Dialog::MakePublic(m)) = s.dialog.take() else { return };
     if let Some(link) = m.link {
-        tx.copy(link);
-        s.status = t("Link copiado. Só quem já tem acesso consegue abrir.", "Link copied. Only people who already have access can open it.").into();
+        crate::actions::copy_and_say(s, tx, link, t("Link copiado. Só quem já tem acesso consegue abrir.", "Link copied. Only people who already have access can open it."));
     }
 }
 
@@ -363,8 +360,7 @@ pub fn share_dialog(s: &State, k: &Kit, sh: &Share, layer: &mut Vec<El>) {
                     Button::new(t("Copiar link", "Copy link"))
                         .variant(ButtonVariant::Neutral)
                         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                            tx.copy(url.clone());
-                            s.status = t("Link copiado.", "Link copied.").into();
+                            crate::actions::copy_and_say(s, tx, url.clone(), t("Link copiado.", "Link copied."));
                         })
                         .build(k).cursor(rune::Cursor::Pointer)
                         .key("copy-link"),

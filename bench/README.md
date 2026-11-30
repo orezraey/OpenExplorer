@@ -88,6 +88,34 @@ The README's comparison comes from `results/comparison.csv`, the medians of the 
 names; `readme-chart.ps1` draws its chart from that file into `docs/bench` (run it again after
 changing the file).
 
+## Click to screen: `pointer-dispatch.ps1`
+
+Whether Rune's `PointerDispatch::Immediate` shows a click sooner than the default `Batched`. It
+opens Open Explorer several times (`-Sessions`, the modes taking turns, chosen with
+`RUNE_POINTER_DISPATCH`), clicks two rows of the left pane in turn (`-Clicks` each time, with the
+real mouse) and reads how long each click took from its arrival to the frame that showed it, as
+Rune times it with `RUNE_PERF=1`: `queue_wait` until the frame starts, the update, the encode and
+`present_wait` until the display refresh. Rune sends those timings to a small collector the
+script runs on `127.0.0.1` (OTLP/HTTP JSON). It prints the median and 95th percentile of each
+mode and saves them to `results\pointer-dispatch-*.json`. Build the release app first and close
+Open Explorer; leave the mouse alone while it runs (about three minutes with the defaults):
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File bench\pointer-dispatch.ps1
+```
+
+Rune's own timing ends an Immediate click at the pass that runs it, before any frame is drawn,
+so its `input->present` flatters Immediate. Run the script with `-Frames` and an app built with
+Rune's frame log (`cargo build --release -p openexplorer --features rune/frame-profile
+--target-dir target\frame-profile`, then `-OpenExplorer target\frame-profile\release\openexplorer.exe`):
+it also times each click to the present of the first frame that starts after it, read from
+`RUNE_FRAME_LOG` on the same clock, and that is the number to decide by.
+
+On 2026-11-30 (Rune dev 0b026a2c, RTX 5070 Ti, 240 Hz, 120 clicks per mode on
+`C:\Windows\Web`), click to frame present was 11.35 ms batched against 14.72 ms immediate
+(median; 12.47 against 15.97 at the 95th percentile), while Rune's own figure read 10.04
+against 4.97. Immediate stays off.
+
 `uia-dump.ps1` (an app's UI Automation tree) and `list-count.ps1` (Air Explorer's list counts) are
 the read-only tools the script was written with. The examples `drive_ls` (a Drive folder's
 contents and sizes) and `download_speed` (one file in one stream and in segments) helped choose
