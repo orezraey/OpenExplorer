@@ -1869,7 +1869,8 @@ pub fn side_typed(s: &mut State, pair_id: u64, side: Side) {
     }
     let accounts: Vec<String> = s.accounts.iter().map(|a| a.email.clone()).collect();
     match crate::address::parse(&typed, &Location::Computer, &accounts) {
-        Ok(crate::address::Target::Local(path)) if path.is_dir() => set_pair_location(s, pair_id, side, SyncLocation::Local(path)),
+        // A full path only: a name alone would be read from wherever the app was started.
+        Ok(crate::address::Target::Local(path)) if path.is_absolute() && path.is_dir() => set_pair_location(s, pair_id, side, SyncLocation::Local(path)),
         // A full path that isn't there; anything else (an address of a site, a name alone)
         // isn't a path of the computer at all.
         Ok(crate::address::Target::Local(path)) if path.is_absolute() && !typed.contains("://") => {

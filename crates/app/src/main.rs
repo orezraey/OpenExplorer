@@ -883,6 +883,9 @@ impl State {
         self.typed[p] = Default::default();
         self.searched[p].clear();
         switch(self, p, loc);
+        // The main window's pane stays the active one until the picker's window is in front
+        // (its `on_focus`): its toolbar and keys still act there.
+        self.active = self.main_active;
         self.picker_dirty = true;
         if let Some(w) = &self.picker_win {
             if !self.picker_shown {
@@ -5988,7 +5991,8 @@ mod tests {
         s.sync.pairs[0].left = Some(sync::SyncLocation::Local(dados.clone()));
         let pair = s.sync.pairs[0].id;
         sync::open_browse_at(&mut s, pair, sync::Side::Left, Location::Local(dados.clone()));
-        assert_eq!((s.panes[PICKER_PANE].loc.clone(), s.active, s.main_active), (Location::Local(dados.clone()), PICKER_PANE, 1));
+        // The main window's pane stays active until the picker's window comes to the front.
+        assert_eq!((s.panes[PICKER_PANE].loc.clone(), s.active, s.main_active), (Location::Local(dados.clone()), 1, 1));
         let mut rt = rune::Runtime::new(s, sync_ui::picker_window_view, (900.0, 640.0), rune::Env::new(false, 1.0));
         let mut now = 0.0;
         let mut frames = |rt: &mut rune::Runtime<State>| {

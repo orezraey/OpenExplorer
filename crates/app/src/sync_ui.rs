@@ -1090,7 +1090,8 @@ fn sync_footer(s: &State, k: &Kit, surface_bg: Color) -> El {
     let (glyph, said, tone) = match s.sync.phase {
         SyncPhase::Comparing => (&icons::SYNC_COMPARE, s.sync.progress_text.clone(), k.c.text_base),
         SyncPhase::Running => (&icons::TAB_SYNC, t("Sincronizando…", "Synchronizing…").to_string(), k.c.text_base),
-        SyncPhase::Idle if total > 0 && done >= total => (&icons::TAB_SYNC, s.sync.progress_text.clone(), k.c.text_base),
+        // A run ended (done, cancelled or failed): what it said.
+        SyncPhase::Idle if total > 0 && done > 0 && !s.sync.progress_text.is_empty() => (&icons::TAB_SYNC, s.sync.progress_text.clone(), k.c.text_base),
         SyncPhase::Idle if total > 0 => (k.glyph.check_small, t("Pronto para sincronizar", "Ready to synchronize").to_string(), k.c.text_base),
         SyncPhase::Idle if !s.sync.rows.is_empty() => (k.glyph.check_small, t("As pastas já estão sincronizadas", "The folders are already in sync").to_string(), k.c.text_base),
         SyncPhase::Idle if !s.sync.progress_text.is_empty() => (&icons::SYNC_COMPARE, s.sync.progress_text.clone(), k.c.text_muted),
