@@ -4801,6 +4801,14 @@ fn rune_args(given: impl Iterator<Item = String>) -> Vec<String> {
     args
 }
 
+/// A path from the top of the disk, for tests that run on every system: `"Fotos/2024"` is
+/// `C:\Fotos\2024` on Windows and `/Fotos/2024` elsewhere; `""` is the top itself.
+#[cfg(test)]
+pub(crate) fn test_path(steps: &str) -> PathBuf {
+    let top = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+    steps.split('/').filter(|s| !s.is_empty()).fold(top, |path, step| path.join(step))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4831,25 +4839,33 @@ mod tests {
     #[test]
     fn this_pc_lists_the_disks() {
         let mut s = init();
-        let disk = |l: &str| PathBuf::from(format!("{l}:\\"));
+        // The disks as each system has them: by letter on Windows; elsewhere `/` and the
+        // folders others are mounted in.
+        let disk = |l: &str| match l {
+            _ if cfg!(windows) => PathBuf::from(format!("{l}:\\")),
+            "C" => PathBuf::from("/"),
+            _ => PathBuf::from(format!("/mnt/{}", l.to_lowercase())),
+        };
+        let id = |l: &str| disk(l).display().to_string();
+        let ids = |l: &[&str]| l.iter().map(|l| id(l)).collect::<Vec<_>>();
         s.local_drives = vec![(disk("C"), model::DriveKind::Fixed), (disk("W"), model::DriveKind::Fixed), (disk("X"), model::DriveKind::Network)];
         let alt = r"AltMount (\\server) (X:)";
         s.drive_names = [(disk("X"), alt.to_string())].into();
         navigate(&mut s, 0, Location::Computer);
         let rows = |s: &State| s.panes[0].entries.iter().map(|e| (e.id.clone(), e.name.clone())).collect::<Vec<_>>();
-        let c = model::DriveKind::Fixed.label("C:");
-        assert_eq!(rows(&s), [("C:\\".into(), c), ("W:\\".into(), model::DriveKind::Fixed.label("W:")), ("X:\\".into(), alt.into())]);
+        let (c, w) = if cfg!(windows) { ("Disco local (C:)", "Disco local (W:)") } else { ("Disco local (/)", "w") };
+        assert_eq!(rows(&s), [(id("C"), c.into()), (id("W"), w.into()), (id("X"), alt.into())]);
         // The names come: the rows take them, still by letter.
         tree::drive_names(&mut s, vec![(disk("C"), "Disco Local (C:)".into()), (disk("W"), "Zeta (W:)".into()), (disk("X"), alt.into())]);
         assert_eq!(rows(&s).into_iter().map(|(_, n)| n).collect::<Vec<_>>(), ["Disco Local (C:)", "Zeta (W:)", alt]);
         // Nothing to change on the disks themselves.
         assert!(!actions::editable(&Location::Computer) && !actions::items_editable(&Location::Computer));
-        s.panes[0].selected = ["C:\\".to_string()].into();
+        s.panes[0].selected = [id("C")].into();
         actions::ask_delete(&mut s, 0);
         assert!(s.dialog.is_none());
         // A disk mounted joins the list.
         tree::drives_changed(&mut s, vec![(disk("C"), model::DriveKind::Fixed), (disk("E"), model::DriveKind::Removable), (disk("W"), model::DriveKind::Fixed), (disk("X"), model::DriveKind::Network)]);
-        assert_eq!(rows(&s).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), ["C:\\", "E:\\", "W:\\", "X:\\"]);
+        assert_eq!(rows(&s).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), ids(&["C", "E", "W", "X"]));
         // One names job at a time: asked while one runs, it runs again after.
         assert!(s.names_asking);
         tree::read_drive_names(&mut s);
@@ -4860,21 +4876,21 @@ mod tests {
         assert!(s.names_asking && !s.names_again);
         // A letter taken by another disk loses the old disk's name.
         tree::drives_changed(&mut s, vec![(disk("C"), model::DriveKind::Fixed), (disk("E"), model::DriveKind::Removable), (disk("W"), model::DriveKind::Fixed), (disk("X"), model::DriveKind::Removable)]);
-        assert_eq!(rows(&s)[3].1, model::DriveKind::Removable.label("X:"));
+        assert_eq!(rows(&s)[3].1, if cfg!(windows) { "Unidade removível (X:)" } else { "x" });
         // A tab left on Este Computador lists the disks as they are when it comes back.
         tabs::open_new_tab(&mut s, 0, Location::Mock(Vec::new()));
         tree::drives_changed(&mut s, vec![(disk("C"), model::DriveKind::Fixed), (disk("W"), model::DriveKind::Fixed)]);
         tabs::select_tab(&mut s, 0, 0);
         assert_eq!(s.panes[0].loc, Location::Computer);
-        assert_eq!(rows(&s).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), ["C:\\", "W:\\"]);
+        assert_eq!(rows(&s).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), ids(&["C", "W"]));
         // A disk opens at its root; Up comes back to it.
-        let w = s.panes[0].entries.iter().find(|e| e.id == "W:\\").cloned().unwrap();
+        let w = s.panes[0].entries.iter().find(|e| e.id == id("W")).cloned().unwrap();
         assert_eq!(folder_in(&Location::Computer, &w), Location::Local(disk("W")));
         navigate(&mut s, 0, Location::Local(disk("W")));
         go_up(&mut s, 0);
         assert_eq!(s.panes[0].loc, Location::Computer);
-        assert_eq!(s.panes[0].cursor.as_deref(), Some("W:\\"));
-        assert!(s.panes[0].selected.contains("W:\\"));
+        assert_eq!(s.panes[0].cursor, Some(id("W")));
+        assert!(s.panes[0].selected.contains(&id("W")));
         // A search from here looks through the whole computer.
         s.search[0] = rune::TextEdit::new("notas");
         actions::search_computer(&mut s, 0);

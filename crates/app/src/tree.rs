@@ -1266,6 +1266,8 @@ mod tests {
 
     /// A folder on the network hangs from Rede › its computer (as Rede spells it) › its shared
     /// folder; one in WSL from Linux › its distribution. Rede lists the computers known.
+    /// Network paths (`\\nas\Fotos`) and WSL are Windows' own.
+    #[cfg(windows)]
     #[test]
     fn network_folders_hang_from_rede_and_linux() {
         let (mut s, _) = scene("network");
@@ -1544,7 +1546,12 @@ mod tests {
         }
         assert!(s.tree.open[0].contains(&NodeId::Computer));
         press(&mut s, 0, Move::Open, 0.0);
-        assert!(on_row(&s).starts_with("Disco local"));
+        // The disk by its kind on Windows; elsewhere by its folder's name.
+        if cfg!(windows) {
+            assert!(on_row(&s).starts_with("Disco local ("), "{}", on_row(&s));
+        } else {
+            assert_eq!(on_row(&s), "Disco");
+        }
         press(&mut s, 0, Move::Close, 0.0);
         assert_eq!(on_row(&s), "Este Computador");
     }

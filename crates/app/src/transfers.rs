@@ -414,7 +414,7 @@ mod tests {
     #[test]
     fn a_batch_goes_on_past_failures_and_cancels() {
         let mut list = Vec::new();
-        let end = || End::local(Path::new(r"C:\x"));
+        let end = || End::local(&crate::test_path("x"));
         let batch = queue(&mut list, None, Op::Copy, (0..4).map(|_| (end(), end())));
         // A row cancelled while waiting reads Cancelado at once, not when its turn comes.
         list[1].progress.cancel();
@@ -424,7 +424,7 @@ mod tests {
         let stages: Vec<Stage> = list.iter().map(|t| t.progress.stage()).collect();
         assert_eq!(stages, [Stage::Done, Stage::Cancelled, Stage::Failed, Stage::Done]);
         assert_eq!(list[2].progress.error(), "disco cheio");
-        assert_eq!(end().disk, Some(PathBuf::from(r"C:\")));
+        assert_eq!(end().disk, Some(crate::test_path("")));
     }
 
     /// A running row's live values follow it without a rebuild: words, size, percent and the

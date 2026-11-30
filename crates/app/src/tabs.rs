@@ -560,11 +560,11 @@ mod tests {
 
     #[test]
     fn panes_and_tabs_follow_a_folder_renamed_or_deleted() {
-        let local = |p: &str| Location::Local(p.into());
-        let from = local(r"C:\Fotos");
-        assert_eq!(moved(&local(r"C:\Fotos\2024"), &from, Some(&local(r"C:\Imagens"))), Some(local(r"C:\Imagens\2024")));
-        assert_eq!(moved(&local(r"C:\Fotos"), &from, None), Some(local(r"C:\")));
-        assert_eq!(moved(&local(r"C:\Fotos 2"), &from, None), None);
+        let local = |p: &str| Location::Local(crate::test_path(p));
+        let from = local("Fotos");
+        assert_eq!(moved(&local("Fotos/2024"), &from, Some(&local("Imagens"))), Some(local("Imagens/2024")));
+        assert_eq!(moved(&local("Fotos"), &from, None), Some(local("")));
+        assert_eq!(moved(&local("Fotos 2"), &from, None), None);
         let drive = |path: &[(&str, &str)]| Location::Drive {
             email: "a@b".into(),
             space: crate::model::Space::MyDrive,
@@ -579,30 +579,30 @@ mod tests {
         // A tab left in the folder, and the other pane in it, both move.
         let mut s = State::placeholder();
         s.tabs = std::array::from_fn(|_| PaneTabs::initial());
-        s.panes[0] = Pane::new(local(r"C:\Fotos\2024"));
-        s.panes[0].back = vec![local(r"C:\"), local(r"C:\Fotos")];
+        s.panes[0] = Pane::new(local("Fotos/2024"));
+        s.panes[0].back = vec![local(""), local("Fotos")];
         open_new_tab(&mut s, 0, Location::Mock(Vec::new()));
-        s.panes[1] = Pane::new(local(r"C:\Fotos"));
-        assert!(any_inside(&s, &local(r"C:\Fotos")));
-        assert!(!any_inside(&s, &local(r"C:\Outra")));
-        repoint(&mut s, &local(r"C:\Fotos"), Some(&local(r"C:\Imagens")));
+        s.panes[1] = Pane::new(local("Fotos"));
+        assert!(any_inside(&s, &local("Fotos")));
+        assert!(!any_inside(&s, &local("Outra")));
+        repoint(&mut s, &local("Fotos"), Some(&local("Imagens")));
         let left = s.tabs[0].items[0].pane.as_ref().unwrap();
-        assert_eq!(left.loc, local(r"C:\Imagens\2024"));
+        assert_eq!(left.loc, local("Imagens/2024"));
         // Voltar follows the rename too.
-        assert_eq!(left.back, vec![local(r"C:\"), local(r"C:\Imagens")]);
-        assert_eq!(s.panes[1].loc, local(r"C:\Imagens"));
+        assert_eq!(left.back, vec![local(""), local("Imagens")]);
+        assert_eq!(s.panes[1].loc, local("Imagens"));
         assert_eq!(s.panes[0].loc, Location::Mock(Vec::new()));
 
         // A folder only Voltar or Avançar leads to counts, and is dropped when deleted.
-        s.panes[1] = Pane::new(local(r"C:\Outra"));
-        s.panes[1].back = vec![local(r"C:\"), local(r"C:\Imagens\2024")];
-        s.panes[1].forward = vec![local(r"C:\Imagens")];
-        assert!(any_inside(&s, &local(r"C:\Imagens\2024")));
-        repoint(&mut s, &local(r"C:\Imagens"), None);
-        assert_eq!(s.panes[1].loc, local(r"C:\Outra"));
-        assert_eq!(s.panes[1].back, vec![local(r"C:\")]);
+        s.panes[1] = Pane::new(local("Outra"));
+        s.panes[1].back = vec![local(""), local("Imagens/2024")];
+        s.panes[1].forward = vec![local("Imagens")];
+        assert!(any_inside(&s, &local("Imagens/2024")));
+        repoint(&mut s, &local("Imagens"), None);
+        assert_eq!(s.panes[1].loc, local("Outra"));
+        assert_eq!(s.panes[1].back, vec![local("")]);
         assert!(s.panes[1].forward.is_empty());
         let left = s.tabs[0].items[0].pane.as_ref().unwrap();
-        assert_eq!((left.loc.clone(), left.back.clone()), (local(r"C:\"), vec![local(r"C:\")]));
+        assert_eq!((left.loc.clone(), left.back.clone()), (local(""), vec![local("")]));
     }
 }
