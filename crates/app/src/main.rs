@@ -305,6 +305,14 @@ struct State {
     /// The pane a drag started in and the files it carried, so a drop back on the same pane
     /// is ignored (the drop can arrive after the drag's end).
     last_drag: Option<(usize, Vec<PathBuf>)>,
+    /// Files dragged out of a pane that another program may still take away (Explorer moves what
+    /// it takes itself, often after the drag ended, and says nothing moved): the pane, the files
+    /// and until when they're looked for. Nothing here watches a folder, so the pane is read
+    /// again once one is gone.
+    drag_left: Option<(usize, Vec<PathBuf>, f64)>,
+    /// The reason a pane gave the status bar for refusing a drag over it, taken back as the drag
+    /// leaves.
+    drop_note: Option<String>,
     /// A drag of files over a pane, which scrolls its list or tree near their edges, and where
     /// each pane's list and tree are and how far they've scrolled.
     autoscroll: Option<autoscroll::Drag>,
@@ -546,6 +554,8 @@ impl State {
             typeahead: Default::default(),
             page_rows: [0; MAX_PANES],
             last_drag: None,
+            drag_left: None,
+            drop_note: None,
             autoscroll: None,
             edges: Default::default(),
             status: String::new(),
@@ -885,6 +895,8 @@ fn init() -> State {
         typeahead: Default::default(),
         page_rows: [0; MAX_PANES],
         last_drag: None,
+        drag_left: None,
+        drop_note: None,
         autoscroll: None,
         edges: Default::default(),
         status: String::new(),
@@ -1796,6 +1808,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    changed |= dragged_away(s, now, tx);
     // A drag of files held near the edge of a list or tree scrolls it.
     autoscroll::tick(&mut s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), ui::HEADER_H, now, tx);
     // Dismiss a conflict dialog if its worker was cancelled externally.
@@ -2588,8 +2601,12 @@ fn side_button_in_window(s: &mut State, button: rune::PointerButton) -> bool {
 }
 
 /// The keyboard's Voltar and Avançar keys with the focus outside the panes (the toolbar, or
-/// nothing focused): like the mouse's side buttons, the active pane's.
-fn browser_key_in_window(s: &mut State, key: &Key) -> bool {
+/// nothing focused): like the mouse's side buttons, the active pane's. Not while a new name is
+/// typed in a list: the pane stays where the name goes.
+fn browser_key_in_window(s: &mut State, key: &Key, tx: &Tx) -> bool {
+    if s.renaming.is_some() && tx.focused().is_some_and(rename_focused) {
+        return false;
+    }
     match key {
         Key::BrowserBack => side_button_in_window(s, rune::PointerButton::Back),
         Key::BrowserForward => side_button_in_window(s, rune::PointerButton::Forward),
@@ -3257,7 +3274,14 @@ pub(crate) fn drop_plan(s: &State, p: usize, files: &[PathBuf], mods: Mods, offe
         Location::Server { .. } | Location::Drive { .. } if files.iter().all(|f| f.starts_with(&s.temp)) => {
             DropPlan::Refuse(Some(t("Itens do drive simulado não são enviados", "Items of the simulated drive aren't uploaded")))
         }
+        // Drive's views (Recentes, Com estrela, Lixeira, the shared drives' list) aren't folders.
+        Location::Drive { .. } if actions::drive_folder(&s.panes[p].loc).is_none() => {
+            DropPlan::Refuse(Some(t("Abra uma pasta do Drive para enviar para ela", "Open a Drive folder to upload to it")))
+        }
         Location::Server { .. } | Location::Drive { .. } => DropPlan::Upload { remove: moving },
+        Location::Local(dir) if files.iter().any(|f| dir.starts_with(f)) => {
+            DropPlan::Refuse(Some(t("Uma pasta não vai para dentro dela mesma", "A folder can't go into itself")))
+        }
         Location::Local(dir) if files.iter().all(|f| f.parent() == Some(dir.as_path())) => DropPlan::Refuse(None),
         Location::Local(_) if moving => DropPlan::Move,
         Location::Local(_) | Location::Mock(_) => DropPlan::Copy,
@@ -3265,28 +3289,66 @@ pub(crate) fn drop_plan(s: &State, p: usize, files: &[PathBuf], mods: Mods, offe
 }
 
 /// Whether `a` and `b` are on one disk, where Explorer moves what's dragged between them:
-/// the same drive letter or network share on Windows, the same device elsewhere.
+/// the same volume on Windows (a folder where another disk is mounted is that disk), the same
+/// device elsewhere (the folder followed through a link, the item itself not).
 fn same_disk(a: &std::path::Path, b: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
-        use std::path::Component;
-        let root = |p: &std::path::Path| match p.components().next() {
-            Some(Component::Prefix(prefix)) => Some(prefix.as_os_str().to_string_lossy().to_lowercase()),
-            _ => None,
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
+        let volume = |p: &std::path::Path| -> Option<String> {
+            let wide: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+            let mut out = [0u16; 1024];
+            // SAFETY: `wide` ends in a NUL and `out` holds the length passed.
+            let ok = unsafe { GetVolumePathNameW(wide.as_ptr(), out.as_mut_ptr(), out.len() as u32) };
+            let len = out.iter().position(|&c| c == 0)?;
+            (ok != 0).then(|| String::from_utf16_lossy(&out[..len]).to_lowercase())
         };
-        root(a).is_some_and(|r| root(b) == Some(r))
+        volume(a).is_some_and(|v| volume(b) == Some(v))
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let dev = |p: &std::path::Path| std::fs::symlink_metadata(p).ok().map(|m| m.dev());
-        dev(a).is_some_and(|d| dev(b) == Some(d))
+        let (item, folder) = (std::fs::symlink_metadata(a).ok().map(|m| m.dev()), std::fs::metadata(b).ok().map(|m| m.dev()));
+        item.is_some_and(|d| folder == Some(d))
     }
     #[cfg(not(any(windows, unix)))]
     {
         let _ = (a, b);
         false
     }
+}
+
+/// How long files dragged out of a pane are looked for, in seconds (see `State::drag_left`).
+const DRAG_LEFT_WATCH: f64 = 4.0;
+
+/// A drag that started in pane `p` ended: its files are looked for a while.
+pub(crate) fn watch_dragged(s: &mut State, p: usize, paths: Vec<PathBuf>, tx: &mut Tx) {
+    if paths.is_empty() {
+        return;
+    }
+    let now = tx.clock();
+    s.drag_left = Some((p, paths, now + DRAG_LEFT_WATCH));
+    tx.wake_at(now);
+}
+
+/// `poll`: files dragged out of a pane that are gone (moved by Explorer, into the Recycle Bin)
+/// have the pane read again.
+fn dragged_away(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let Some((p, paths, until)) = &s.drag_left else { return false };
+    let (p, until) = (*p, *until);
+    if paths.iter().any(|f| !f.exists()) {
+        s.drag_left = None;
+        load(s, p);
+        s.status = t("Arrastar terminou: movido.", "Drag ended: moved.").into();
+        return true;
+    }
+    if now >= until {
+        s.drag_left = None;
+    } else {
+        tx.wake_at(now + 0.25);
+    }
+    false
 }
 
 /// `El::drop_feedback` of pane `p`: the cursor's badge and, on Windows, the words the system
@@ -4668,9 +4730,14 @@ mod tests {
         assert_eq!(drop_plan(&s, 1, &files, shift, both), DropPlan::Upload { remove: true });
         assert_eq!(drop_place_name(&s, 1), "Fotos");
 
-        // Where nothing can land, the words say why.
+        // Where nothing can land, the words say why: This PC, a Drive view that isn't a folder,
+        // a folder dropped into itself.
         s.panes[1] = Pane::new(Location::Computer);
         assert!(matches!(drop_plan(&s, 1, &files, plain, both), DropPlan::Refuse(Some(_))));
+        s.panes[1] = Pane::new(Location::Drive { email: "voce@gmail.com".into(), space: Space::Trash, path: Vec::new() });
+        assert!(matches!(drop_plan(&s, 1, &files, plain, both), DropPlan::Refuse(Some(_))));
+        s.panes[1] = Pane::new(Location::Local(a.join("dentro")));
+        assert!(matches!(drop_plan(&s, 1, std::slice::from_ref(&a), plain, both), DropPlan::Refuse(Some(_))));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4739,6 +4806,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Files dragged out of a pane are looked for a while; once one is gone (Explorer moved it,
+    /// saying nothing moved) the pane is read again, and after a while they aren't looked for.
+    #[test]
+    fn a_pane_rereads_once_its_dragged_files_are_gone() {
+        let mut s = init();
+        let mut tx = Tx::default();
+        let here = std::env::temp_dir().join(format!("openexplorer-drag-left-{}", std::process::id()));
+        std::fs::write(&here, "oi").unwrap();
+        s.drag_left = Some((1, vec![here.clone()], 10.0));
+        assert!(!dragged_away(&mut s, 1.0, &mut tx), "still there");
+        assert!(s.drag_left.is_some());
+        std::fs::remove_file(&here).unwrap();
+        assert!(dragged_away(&mut s, 2.0, &mut tx), "gone: read again");
+        assert!(s.drag_left.is_none() && s.status.contains("movido"), "{}", s.status);
+        s.drag_left = Some((1, vec![std::env::temp_dir()], 10.0));
+        assert!(!dragged_away(&mut s, 11.0, &mut tx));
+        assert!(s.drag_left.is_none(), "given up after a while");
+    }
+
     /// A drop the feedback made a move moves the files, and both folders are read again.
     #[test]
     fn a_dropped_move_moves_the_files() {
@@ -4788,9 +4874,9 @@ mod tests {
         let mut tx = Tx::default();
         assert!(key(&mut s, 1, &KeyEvent { key: Key::BrowserForward, mods: Mods::default() }, &mut tx));
         assert_eq!(s.panes[1].loc, there);
-        assert!(browser_key_in_window(&mut s, &Key::BrowserBack));
+        assert!(browser_key_in_window(&mut s, &Key::BrowserBack, &tx));
         assert_eq!(s.panes[1].loc, start);
-        assert!(!browser_key_in_window(&mut s, &Key::Escape));
+        assert!(!browser_key_in_window(&mut s, &Key::Escape, &tx));
     }
 
     #[test]

@@ -149,7 +149,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_button(|s: &mut State, button, _: &mut Tx| crate::side_button_in_window(s, button))
         // Fluid 80 ms hover transition when hover animations are on; instant otherwise.
         .hover_motion_within(hover_motion(s), hover_motion(s))
-        .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
+        .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == rune::Key::Escape && (s.view_menu_open || s.view_mode_menu.is_some() || s.search_scope_menu.is_some()) {
                 s.view_menu_open = false;
                 s.view_mode_menu = None;
@@ -167,7 +167,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
                 return true;
             }
-            crate::browser_key_in_window(s, &ev.key)
+            crate::browser_key_in_window(s, &ev.key, tx)
         });
     // Experimental, off Windows: the system's material behind the page, showing around the
     // panes and through their folder trees. Unfilled, it takes the material's own tint; where
@@ -5593,6 +5593,11 @@ fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec<El>) -> El
                 s.panes[p].drop_over = plan.is_some_and(|plan| !matches!(plan, crate::DropPlan::Refuse(_)));
                 if let Some(crate::DropPlan::Refuse(Some(why))) = plan {
                     s.status = format!("{why}.");
+                    s.drop_note = Some(s.status.clone());
+                } else if let Some(note) = s.drop_note.take()
+                    && s.status == note
+                {
+                    s.status.clear();
                 }
                 if !over {
                     crate::autoscroll::left(&mut s.autoscroll, p);
@@ -6715,20 +6720,21 @@ fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
         let paths = paths_for(s, p, &dragged_ids(&s.panes[p], &id_start), false);
         s.last_drag = Some((p, paths));
     })
-    .on_drag_end(move |s: &mut State, outcome: DragOutcome, _| {
+    .on_drag_end(move |s: &mut State, outcome: DragOutcome, tx: &mut Tx| {
         // From here on a drag of the same files comes from another app, which may only copy.
-        s.last_drag = None;
+        let dragged = s.last_drag.take();
         s.status = match outcome {
             DragOutcome::Cancelled => t("Arrastar cancelado.", "Drag canceled.").into(),
             DragOutcome::Copied => t("Arrastar terminou: copiado.", "Drag ended: copied.").into(),
-            // Moved into another folder by Explorer, or into the Recycle Bin: this folder is read
-            // again, as nothing here watches it.
-            DragOutcome::Moved => {
-                load(s, p);
-                t("Arrastar terminou: movido.", "Drag ended: moved.").into()
-            }
+            DragOutcome::Moved => t("Arrastar terminou: movido.", "Drag ended: moved.").into(),
             o => tr!("Arrastar terminou: {o:?}", "Drag ended: {o:?}"),
         };
+        // Explorer moves what it takes (a folder on the same disk, the Recycle Bin) itself, often
+        // after the drag ended, and tells the drag nothing moved: whatever the outcome, the files
+        // are looked for a while, and this folder read again once one is gone.
+        if let Some((from, paths)) = dragged.filter(|(from, _)| *from == p) {
+            crate::watch_dragged(s, from, paths, tx);
+        }
     })
 }
 
