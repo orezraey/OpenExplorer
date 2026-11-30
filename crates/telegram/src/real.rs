@@ -35,7 +35,7 @@ use grammers_client::{Client, InvocationError};
 use grammers_mtsender::{ConnectionParams, RetryContext, RetryPolicy, SenderPool, SenderPoolHandle};
 use grammers_session::types::{PeerAuth, PeerId, PeerKind, PeerRef};
 use grammers_tl_types as tl;
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc};
 
 use crate::account::now;
@@ -126,7 +126,7 @@ impl Conn {
             .thread_name("telegram")
             .enable_all()
             .build()
-            .map_err(|e| tr!("Não consegui iniciar a conexão com o Telegram: {e}", "Couldn't start the connection to Telegram: {e}"))?;
+            .map_err(|e| tr!("telegram.couldnt_start_the_connection_to", error = e))?;
         let (client, main) = {
             let _in = rt.enter();
             let SenderPool { runner, handle, .. } = SenderPool::with_configuration(session.clone(), api_id, params());
@@ -153,14 +153,14 @@ impl Conn {
 pub fn said(e: InvocationError) -> String {
     match e {
         InvocationError::Rpc(r) if r.name == "AUTH_KEY_UNREGISTERED" || r.name == "SESSION_REVOKED" || r.name == "USER_DEACTIVATED" => {
-            t("A sessão do Telegram foi encerrada (por outro aparelho ou pelo próprio Telegram). Remova a conta e conecte de novo.", "The Telegram session was ended (from another device or by Telegram). Remove the account and connect it again.").into()
+            t!("telegram.the_telegram_session_was_ended").into()
         }
         InvocationError::Rpc(r) if r.name == "CHANNEL_INVALID" || r.name == "CHANNEL_PRIVATE" => {
-            t("O canal de armazenamento não está mais acessível (foi apagado?). Remova a conta e conecte de novo.", "The storage channel can't be reached anymore (was it deleted?). Remove the account and connect it again.").into()
+            t!("telegram.the_storage_channel_cant_be").into()
         }
-        InvocationError::Rpc(r) => tr!("O Telegram recusou o pedido ({}).", "Telegram refused the request ({}).", r.name),
-        InvocationError::Io(e) => tr!("Sem conexão com o Telegram: {e}", "No connection to Telegram: {e}"),
-        e => tr!("Falha na conexão com o Telegram: {e}", "The connection to Telegram failed: {e}"),
+        InvocationError::Rpc(r) => tr!("telegram.telegram_refused_the_request_name", name = r.name),
+        InvocationError::Io(e) => tr!("telegram.no_connection_to_telegram_error", error = e),
+        e => tr!("telegram.the_connection_to_telegram_failed", error = e),
     }
 }
 
@@ -323,7 +323,7 @@ impl Shared {
                     }
                     let secs = e.value.unwrap_or(5) as u64;
                     if secs > LONGEST_WAIT {
-                        return Err(tr!("O Telegram pediu para esperar {} antes de continuar.", "Telegram asked to wait {} before going on.", span(secs)));
+                        return Err(tr!("telegram.telegram_asked_to_wait_span", span = span(secs)));
                     }
                     self.wait(secs, cancel).await?;
                 }
@@ -518,7 +518,7 @@ impl Shared {
                 .await?;
             match got {
                 Ok(tl::enums::upload::File::File(f)) => return Ok(f.bytes),
-                Ok(tl::enums::upload::File::CdnRedirect(_)) => return Err(t("O Telegram mandou baixar de uma CDN, o que o Open Explorer ainda não faz.", "Telegram sent the download to a CDN, which Open Explorer doesn't do yet.").into()),
+                Ok(tl::enums::upload::File::CdnRedirect(_)) => return Err(t!("telegram.telegram_sent_the_download_to").into()),
                 Err(e) if e.code == 303 => *dc = e.value.ok_or("FILE_MIGRATE")? as i32,
                 Err(e) if e.name.starts_with("FILE_REFERENCE_") => return Err(STALE.into()),
                 Err(_) => self.authorize_in(here).await?,
@@ -767,7 +767,7 @@ impl Real {
         let tl::enums::messages::ChatFull::Full(f) = s.patient(&NEVER, || s.client.invoke(&request)).await?;
         match f.full_chat {
             tl::enums::ChatFull::ChannelFull(c) => Ok(c.pts),
-            _ => Err(t("O canal de armazenamento não é um canal.", "The storage channel isn't a channel.").into()),
+            _ => Err(t!("telegram.the_storage_channel_isnt_a").into()),
         }
     }
 
@@ -779,7 +779,7 @@ impl Real {
         got.into_iter()
             .flatten()
             .find(|m| !matches!(m.raw, tl::enums::Message::Empty(_)))
-            .ok_or_else(|| t("O arquivo não existe mais no Telegram.", "The file doesn't exist on Telegram anymore.").into())
+            .ok_or_else(|| t!("telegram.the_file_doesnt_exist_on").into())
     }
 
     /// Sends `len` bytes of `src` in parts, [`UPLOAD_AT_ONCE`] at a time.
@@ -787,7 +787,7 @@ impl Real {
         let parts = len.div_ceil(PART as u64).max(1);
         let limit = if self.premium { 8000 } else { 4000 };
         if parts > limit {
-            return Err(tr!("\"{name}\" passa do limite de arquivo do Telegram.", "\"{name}\" is over Telegram's file limit."));
+            return Err(tr!("telegram.name_is_over_telegrams_file", name));
         }
         let (big, parts) = (len > BIG, parts as i32);
         let file_id = random_i64();
@@ -802,7 +802,7 @@ impl Real {
         for part in 0..parts {
             // Never past `len`: a file growing meanwhile fails at once, not after every part.
             let mut buf = vec![0u8; PART.min((len - part as u64 * PART as u64) as usize)];
-            let n = read_full(src, &mut buf).map_err(|e| tr!("Não consegui ler o arquivo: {e}", "Couldn't read the file: {e}"))?;
+            let n = read_full(src, &mut buf).map_err(|e| tr!("common.couldnt_read_the_file_error", error = e))?;
             buf.truncate(n);
             while set.len() >= self.upload_at_once() {
                 match tokio::time::timeout(Duration::from_millis(250), set.join_next()).await {
@@ -828,7 +828,7 @@ impl Real {
                         }
                     })
                     .await?;
-                if ok { Ok(n) } else { Err(t("O Telegram recusou uma parte do arquivo.", "Telegram refused a part of the file.").to_string()) }
+                if ok { Ok(n) } else { Err(t!("telegram.telegram_refused_a_part_of").to_string()) }
             });
         }
         while !set.is_empty() {
@@ -840,7 +840,7 @@ impl Real {
             }
         }
         if done != len {
-            return Err(tr!("O arquivo mudou durante o envio ({done} de {len} bytes).", "The file changed while being sent ({done} of {len} bytes)."));
+            return Err(tn!("telegram.file_changed_while_sent", len, sent = done));
         }
         let raw: tl::enums::InputFile = if big {
             tl::types::InputFileBig { id: file_id, parts, name: name.into() }.into()
@@ -855,7 +855,7 @@ impl Real {
         let s = &self.shared;
         let _turn = s.sends.acquire().await.map_err(|e| e.to_string())?;
         let m = s.patient_send(cancel, || s.client.send_message(s.channel, message())).await?;
-        msg_of(&m.raw).ok_or_else(|| t("O Telegram não devolveu a mensagem enviada.", "Telegram didn't return the message sent.").into())
+        msg_of(&m.raw).ok_or_else(|| t!("telegram.telegram_didnt_return_the_message").into())
     }
 }
 
@@ -1019,7 +1019,7 @@ impl Backend for Real {
                 .into();
                 let media = s.patient(&NEVER, || s.client.upload_media(s.channel, raw.clone())).await?;
                 let Some(Media::Document(d)) = media else {
-                    return Err(tr!("O Telegram não aceitou \"{}\" como arquivo.", "Telegram didn't take \"{}\" as a file.", f.name));
+                    return Err(tr!("telegram.telegram_didnt_take_name_as", name = f.name));
                 };
                 docs.push((f.caption.clone(), tl::enums::InputMedia::from(d.to_raw_input_media())));
             }
@@ -1027,7 +1027,7 @@ impl Backend for Real {
             let sent = s.patient_send(&NEVER, || s.client.send_album(s.channel, docs.iter().map(|(c, d)| InputMedia::new().caption(c.as_str()).media(d.clone())).collect())).await?;
             let msgs: Vec<Msg> = sent.into_iter().flatten().filter_map(|m| msg_of(&m.raw)).collect();
             if msgs.len() != files.len() {
-                return Err(tr!("O Telegram devolveu {} de {} arquivos do grupo.", "Telegram returned {} of the group's {} files.", msgs.len(), files.len()));
+                return Err(tn!("telegram.returned_part_of_group", files.len(), returned = msgs.len()));
             }
             Ok(msgs)
         })
@@ -1036,7 +1036,7 @@ impl Backend for Real {
     fn copy(&self, id: i32, caption: &str) -> Result<Msg> {
         self.block(async {
             let m = self.fetch(self.shared.channel, id).await?;
-            let media = m.media().ok_or_else(|| t("A mensagem não tem arquivo.", "The message has no file.").to_string())?;
+            let media = m.media().ok_or_else(|| t!("telegram.the_message_has_no_file").to_string())?;
             self.send(&NEVER, || InputMessage::new().text(caption).copy_media(&media)).await
         })
     }
@@ -1165,7 +1165,7 @@ impl Real {
                     tl::enums::User::User(u) => Some(PeerRef { id: PeerId::user_unchecked(u.id), auth: PeerAuth::from_hash(u.access_hash.unwrap_or(0)) }),
                     _ => None,
                 })
-                .ok_or_else(|| t("O Telegram não disse quem é a conta.", "Telegram didn't say who the account is.").to_string())
+                .ok_or_else(|| t!("telegram.telegram_didnt_say_who_the").to_string())
         })
     }
 
@@ -1386,13 +1386,13 @@ impl Real {
             let tl::enums::Message::Message(m) = m else { continue };
             let place = m.media.clone().and_then(Media::from_raw).and_then(|media| Some(Place { location: media.to_raw_input_location()?, dc: media.dc_id()?, size: media.size().unwrap_or(0) as u64 }));
             if m.id == id {
-                found = Some(place.clone().ok_or_else(|| t("A mensagem não tem arquivo, ou o Telegram não disse onde ele está.", "The message has no file, or Telegram didn't say where it is.").to_string()));
+                found = Some(place.clone().ok_or_else(|| t!("telegram.the_message_has_no_file_or_telegram").to_string()));
             }
             if let Some(place) = place {
                 self.places.put((peer.id, m.id), place);
             }
         }
-        found.unwrap_or_else(|| Err(t("O arquivo não existe mais no Telegram.", "The file doesn't exist on Telegram anymore.").into()))
+        found.unwrap_or_else(|| Err(t!("telegram.the_file_doesnt_exist_on").into()))
     }
 
     /// [`Real::find`], with `progress` asked meanwhile whether to go on: Cancelar works while a
@@ -1433,7 +1433,7 @@ impl Real {
                 let place = self.find_watched(peer, id, &mut *progress).await?;
                 result = self.bring(&place, out, progress, &mut written).await;
             }
-            result.map_err(|e| if e == STALE { t("O Telegram deixou de aceitar o endereço deste arquivo no meio do download. Tente de novo.", "Telegram stopped taking this file's address halfway through the download. Try again.").into() } else { e })
+            result.map_err(|e| if e == STALE { t!("telegram.telegram_stopped_taking_this_files").into() } else { e })
         })
     }
 
@@ -1476,7 +1476,7 @@ impl Real {
                     waiting.insert(i, (bytes, held));
                     while let Some((bytes, _held)) = waiting.remove(&at) {
                         if let Err(e) = out.write_all(&bytes) {
-                            break 'run Some(tr!("Não consegui gravar o arquivo: {e}", "Couldn't write the file: {e}"));
+                            break 'run Some(tr!("common.couldnt_write_the_file_error", error = e));
                         }
                         *written += bytes.len() as u64;
                         at += 1;
@@ -1507,7 +1507,7 @@ impl Real {
         }
         if *written != size {
             let written = *written;
-            return Err(tr!("O download parou em {written} de {size} bytes.", "The download stopped at {written} of {size} bytes."));
+            return Err(tn!("telegram.download_stopped_at", size, written));
         }
         Ok(())
     }

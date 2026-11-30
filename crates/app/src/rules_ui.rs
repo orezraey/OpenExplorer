@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use rune::{Anim, Color, Cursor, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog as Modal, MenuItem, ScrollBar, TextArea, TextInput, context_menu};
 
@@ -243,7 +243,7 @@ fn meta_tag_btn(k: &rune_kit::Kit, target: MetaTagTarget) -> El {
             }
         })
         .child(icon(&icons::PLUS, 12.0).color(k.c.text_accent))
-        .child(text(t("Inserir Meta Tag", "Insert Meta Tag")).font(k.ty.text_xsmall_medium).color(k.c.text_base))
+        .child(text(t!("rules_ui.insert_meta_tag")).font(k.ty.text_xsmall_medium).color(k.c.text_base))
 }
 
 fn table_col_grip(
@@ -255,10 +255,7 @@ fn table_col_grip(
 ) -> El {
     el().key(key)
         .role("separator")
-        .label(t(
-            "Arraste para mudar a largura da coluna; clique duas vezes para voltar ao padrão",
-            "Drag to change column width; double-click to reset default",
-        ))
+        .label(t!("rules_ui.drag_to_change_column_width"))
         .absolute(edge - 4.0, 0.0)
         .w(8.0)
         .h(height)
@@ -322,25 +319,25 @@ pub fn rules_workspace(
                     s.open_rule_editor(None);
                 })
                 .child(icon(&icons::PLUS, 12.0).color(k.c.text_accent))
-                .child(text(t("Adicionar", "Add")).font(k.ty.text_xsmall_medium).color(k.c.text_accent)),
+                .child(text(t!("rules_ui.add")).font(k.ty.text_xsmall_medium).color(k.c.text_accent)),
         )
-        .child(tool_btn(k, "btn-rule-rem", t("− Remover", "− Remove"), has_sel, |s| {
+        .child(tool_btn(k, "btn-rule-rem", t!("rules_ui.remove_button"), has_sel, |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.remove_selected();
             }
         }))
-        .child(tool_btn(k, "btn-rule-up", t("↑ Para Cima", "↑ Move Up"), can_up, |s| {
+        .child(tool_btn(k, "btn-rule-up", t!("rules_ui.move_up_button"), can_up, |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.move_selected(-1);
             }
         }))
-        .child(tool_btn(k, "btn-rule-dn", t("↓ Para Baixo", "↓ Move Down"), can_dn, |s| {
+        .child(tool_btn(k, "btn-rule-dn", t!("rules_ui.move_down_button"), can_dn, |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.move_selected(1);
             }
         }))
         .child(el().grow(1.0))
-        .child(tool_btn(k, "btn-rule-presets", t("Predefinições", "Presets"), true, |s| {
+        .child(tool_btn(k, "btn-rule-presets", t!("rules_ui.presets"), true, |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.popup = Some(RulesPopup::Presets);
             }
@@ -379,7 +376,7 @@ pub fn rules_workspace(
                 .px(8.0)
                 .center_y()
                 .border_sides([0.0, 1.0, 0.0, 0.0], panel_border)
-                .child(text(t("Regra", "Rule")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
+                .child(text(t!("common.rule")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
         )
         .child(
             row()
@@ -388,7 +385,7 @@ pub fn rules_workspace(
                 .px(8.0)
                 .center_y()
                 .border_sides([0.0, 1.0, 0.0, 0.0], panel_border)
-                .child(text(t("Instrução", "Instruction")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
+                .child(text(t!("common.instruction")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
         )
         .child(el().grow(1.0).min_w(78.0));
 
@@ -425,7 +422,7 @@ pub fn rules_workspace(
                     b.rules.stack_menu = Some((None, at));
                 }
             })
-            .child(text(t("Clique aqui para adicionar regra", "Click here to add a rule")).font(k.ty.body_medium).color(k.c.text_muted))
+            .child(text(t!("rules_ui.click_here_to_add_a")).font(k.ty.body_medium).color(k.c.text_muted))
     } else {
         let mut list = col().key("rules-stack-list").w_full();
         for (i, rule) in rs.rules.iter().enumerate() {
@@ -543,7 +540,7 @@ pub fn rules_workspace(
                                 .on_press(move |s: &mut State| {
                                     s.open_rule_editor(Some(i));
                                 })
-                                .child(text(t("Editar", "Edit")).font(k.ty.caption()).color(k.c.text_accent)),
+                                .child(text(t!("rules_ui.edit")).font(k.ty.caption()).color(k.c.text_accent)),
                         )
                         .child(
                             row()
@@ -620,7 +617,7 @@ pub fn rules_workspace(
         },
         "btn-rules-export",
         "btn-rules-clear",
-        t("Limpar regras", "Clear rules"),
+        t!("rules_ui.clear_rules"),
         !rs.rules.is_empty(),
         |s| {
             if let Some(b) = &mut s.batch_rename {
@@ -686,10 +683,10 @@ pub(crate) fn shared_util_bar(
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(text(tr!("Arquivos ({})", "Files ({})", item_count)).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
+        .child(text(tr!("rules_ui.files_item_count", item_count)).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
         .child(el().grow(1.0))
-        .child(tool_btn(k, analyze_key, t("Analisar", "Analyze"), can_analyze, on_analyze))
-        .child(tool_btn(k, export_key, t("Copiar prévia", "Copy preview"), item_count > 0, copy_preview_to_clipboard))
+        .child(tool_btn(k, analyze_key, t!("rules_ui.analyze"), can_analyze, on_analyze))
+        .child(tool_btn(k, export_key, t!("rules_ui.copy_preview"), item_count > 0, copy_preview_to_clipboard))
         .child(tool_btn(k, clear_key, clear_label, can_clear, on_clear))
 }
 
@@ -727,7 +724,7 @@ pub(crate) fn shared_preview_panel(
                         b.checked.iter_mut().for_each(|c| *c = next);
                     }
                 }))
-                .child(text(t("Estado", "State")).font(k.ty.caption()).color(k.c.text_muted).truncate()),
+                .child(text(t!("rules_ui.state")).font(k.ty.caption()).color(k.c.text_muted).truncate()),
         )
         .child(
             row()
@@ -736,7 +733,7 @@ pub(crate) fn shared_preview_panel(
                 .px(8.0)
                 .center_y()
                 .border_sides([0.0, 1.0, 0.0, 0.0], panel_border)
-                .child(text(t("Nome", "Name")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
+                .child(text(t!("common.name")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
         )
         .child(
             row()
@@ -745,7 +742,7 @@ pub(crate) fn shared_preview_panel(
                 .px(8.0)
                 .center_y()
                 .border_sides([0.0, 1.0, 0.0, 0.0], panel_border)
-                .child(text(t("Novo Nome", "New Name")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
+                .child(text(t!("rules_ui.new_name")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
         )
         .child(
             row()
@@ -754,7 +751,7 @@ pub(crate) fn shared_preview_panel(
                 .px(8.0)
                 .center_y()
                 .border_sides([0.0, 1.0, 0.0, 0.0], panel_border)
-                .child(text(t("Erro", "Status")).font(k.ty.caption()).color(k.c.text_muted).truncate()),
+                .child(text(t!("rules_ui.status")).font(k.ty.caption()).color(k.c.text_muted).truncate()),
         )
         .child(el().grow(1.0));
 
@@ -841,7 +838,7 @@ const PREVIEW_ROW_H: f32 = 28.0;
 /// it. `item` is where the item sits in the batch and its id; `divider` draws the line under it.
 #[allow(clippy::too_many_arguments)]
 fn preview_row(k: &rune_kit::Kit, rp: &RowPreview, item: (usize, &str), on: bool, divider: bool, has_regex_err: bool, pcols: [f32; 4], panel_border: Color, accent_bg: Color) -> El {
-    let row_err: Option<&str> = rp.error.as_deref().or_else(|| if on && has_regex_err { Some(t("Regex inválida", "Invalid regex")) } else { None });
+    let row_err: Option<&str> = rp.error.as_deref().or_else(|| if on && has_regex_err { Some(t!("rules_ui.invalid_regex")) } else { None });
     let has_err = row_err.is_some();
     let is_changed = on && rp.changed;
     let arrow_col = if has_err {
@@ -902,25 +899,25 @@ pub(crate) fn shared_footer(k: &rune_kit::Kit, br: &BatchRename, preview: &Previ
     let total = br.items.len();
     let total_bytes: u64 = br.items.iter().filter_map(|e| e.size).sum();
     let count_text = if total_bytes > 0 {
-        tr!("{} itens ({})", "{} items ({})", total, format_bytes(total_bytes))
+        tn!("rules_ui.item_total_size", total, size = format_bytes(total_bytes))
     } else {
-        tr!("{} itens", "{} items", total)
+        tn!("rules_ui.item_total", total)
     };
     let submit_label = if preview.changed_count > 0 && can_submit {
-        tr!("Renomear ({})", "Rename ({})", preview.changed_count)
+        tr!("rules_ui.rename_changed_count", changed_count = preview.changed_count)
     } else {
-        t("Renomear", "Rename").into()
+        t!("common.rename").into()
     };
 
     let warn_text: Option<String> = if let Some(err) = extra_error {
         Some(err.to_string())
     } else if preview.waiting {
-        Some(t("Calculando meta tags…", "Computing meta tags…").into())
+        Some(t!("rules_ui.computing_meta_tags").into())
     } else if preview.error_count > 0 {
         Some(if preview.error_count == 1 {
-            t("1 item com conflito ou nome inválido", "1 item has a conflict or invalid name").into()
+            t!("rules_ui.1_item_has_a_conflict").into()
         } else {
-            tr!("{} itens com conflito ou nome inválido", "{} items have conflicts or invalid names", preview.error_count)
+            tn!("rules_ui.items_with_conflicts", preview.error_count)
         })
     } else {
         None
@@ -942,7 +939,7 @@ pub(crate) fn shared_footer(k: &rune_kit::Kit, br: &BatchRename, preview: &Previ
         .gap(8.0)
         .center_y()
         .child(status_row)
-        .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close_window).build(k).cursor(Cursor::Pointer))
+        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close_window).build(k).cursor(Cursor::Pointer))
         .child(
             Button::new(submit_label)
                 .variant(ButtonVariant::Submit)
@@ -959,9 +956,9 @@ pub(crate) fn shared_footer(k: &rune_kit::Kit, br: &BatchRename, preview: &Previ
 
 pub fn editor_window_title(edit_index: Option<usize>) -> &'static str {
     if edit_index.is_some() {
-        t("Editar Regra", "Edit Rule")
+        t!("rules_ui.edit_rule")
     } else {
-        t("Adicionar Regra", "Add Rule")
+        t!("rules_ui.add_rule")
     }
 }
 
@@ -1065,7 +1062,7 @@ pub fn rule_editor_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
         .border(1.0, panel_border)
         .motion(Spring::NONE)
         .instant_changes()
-        .child(text(t("Configuração:", "Configuration:")).font(k.ty.caption()).color(k.c.text_muted))
+        .child(text(t!("rules_ui.configuration")).font(k.ty.caption()).color(k.c.text_muted))
         .child(
             col()
                 .w_full()
@@ -1086,9 +1083,9 @@ pub fn rule_editor_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
         .child(right_col);
 
     let submit_label = if ed.edit_index.is_some() {
-        t("Salvar Regra", "Save Rule")
+        t!("rules_ui.save_rule")
     } else {
-        t("+ Adicionar Regra", "+ Add Rule")
+        t!("rules_ui.add_rule_button")
     };
     let close_ed = |s: &mut State| {
         s.close_rule_editor();
@@ -1113,7 +1110,7 @@ pub fn rule_editor_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
                 .default_button()
                 .cursor(Cursor::Pointer),
         )
-        .child(Button::new(t("Fechar", "Close")).variant(ButtonVariant::Neutral).on_press(close_ed).build(&k).cursor(Cursor::Pointer));
+        .child(Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(close_ed).build(&k).cursor(Cursor::Pointer));
 
     if let Some(target) = ed.meta_target {
         render_meta_tags_modal(&k, br, target, panel_border, &mut layer);
@@ -1267,15 +1264,15 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                         .w_full()
                         .gap(8.0)
                         .center_y()
-                        .child(text(t("Inserir:", "Insert:")).font(k.ty.text_small).color(k.c.text_base).w(68.0))
-                        .child(input_a(k, t("Inserir", "Insert"), t("Texto ou :MetaTag:", "Text or :MetaTag:"), &ed.edit_a).grow(1.0).w(0.0).min_w(0.0)),
+                        .child(text(t!("rules_ui.insert")).font(k.ty.text_small).color(k.c.text_base).w(68.0))
+                        .child(input_a(k, t!("common.insert"), t!("rules_ui.text_or_metatag"), &ed.edit_a).grow(1.0).w(0.0).min_w(0.0)),
                 )
                 .child(row().w_full().pl(76.0).child(meta_tag_btn(k, MetaTagTarget::InsertText)))
                 .child(
                     row()
                         .w_full()
                         .gap(8.0)
-                        .child(text(t("Onde:", "Where:")).font(k.ty.text_small).color(k.c.text_base).w(68.0).pt(3.0))
+                        .child(text(t!("rules_ui.where")).font(k.ty.text_small).color(k.c.text_base).w(68.0).pt(3.0))
                         .child(
                             col()
                                 .grow(1.0)
@@ -1283,12 +1280,12 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .min_w(0.0)
                                 .items_start()
                                 .gap(6.0)
-                                .child(radio_btn(k, accent, "ins-pre".into(), wm == InsertWhere::Prefix, t("Prefixo", "Prefix"), |s| {
+                                .child(radio_btn(k, accent, "ins-pre".into(), wm == InsertWhere::Prefix, t!("rules_ui.prefix"), |s| {
                                     if let RuleConfig::Insert { where_mode, .. } = &mut ed_mut(s).config {
                                         *where_mode = InsertWhere::Prefix;
                                     }
                                 }))
-                                .child(radio_btn(k, accent, "ins-suf".into(), wm == InsertWhere::Suffix, t("Sufixo", "Suffix"), |s| {
+                                .child(radio_btn(k, accent, "ins-suf".into(), wm == InsertWhere::Suffix, t!("rules_ui.suffix"), |s| {
                                     if let RuleConfig::Insert { where_mode, .. } = &mut ed_mut(s).config {
                                         *where_mode = InsertWhere::Suffix;
                                     }
@@ -1298,7 +1295,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                         .w_full()
                                         .gap(8.0)
                                         .center_y()
-                                        .child(radio_btn(k, accent, "ins-pos".into(), wm == InsertWhere::Position, t("Posição:", "Position:"), |s| {
+                                        .child(radio_btn(k, accent, "ins-pos".into(), wm == InsertWhere::Position, t!("rules_ui.position"), |s| {
                                             if let RuleConfig::Insert { where_mode, .. } = &mut ed_mut(s).config {
                                                 *where_mode = InsertWhere::Position;
                                             }
@@ -1309,7 +1306,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                                 *position = v as usize;
                                             }
                                         }))
-                                        .child(instant_checkbox(k, accent, "ins-rtl".into(), rtl_v, t("Direita-para-esquerda", "Right-to-left"), |s| {
+                                        .child(instant_checkbox(k, accent, "ins-rtl".into(), rtl_v, t!("rules_ui.right_to_left"), |s| {
                                             if let RuleConfig::Insert { rtl, .. } = &mut ed_mut(s).config {
                                                 *rtl = !*rtl;
                                             }
@@ -1320,31 +1317,31 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                         .w_full()
                                         .gap(8.0)
                                         .center_y()
-                                        .child(row().w(116.0).center_y().child(radio_btn(k, accent, "ins-after".into(), wm == InsertWhere::AfterText, t("Após texto:", "After text:"), |s| {
+                                        .child(row().w(116.0).center_y().child(radio_btn(k, accent, "ins-after".into(), wm == InsertWhere::AfterText, t!("rules_ui.after_text"), |s| {
                                             if let RuleConfig::Insert { where_mode, .. } = &mut ed_mut(s).config {
                                                 *where_mode = InsertWhere::AfterText;
                                             }
                                         })))
-                                        .child(input_b(k, t("Após", "After"), "", &ed.edit_b).grow(1.0).w(0.0).min_w(0.0)),
+                                        .child(input_b(k, t!("rules_ui.after"), "", &ed.edit_b).grow(1.0).w(0.0).min_w(0.0)),
                                 )
                                 .child(
                                     row()
                                         .w_full()
                                         .gap(8.0)
                                         .center_y()
-                                        .child(row().w(116.0).center_y().child(radio_btn(k, accent, "ins-before".into(), wm == InsertWhere::BeforeText, t("Antes do texto:", "Before text:"), |s| {
+                                        .child(row().w(116.0).center_y().child(radio_btn(k, accent, "ins-before".into(), wm == InsertWhere::BeforeText, t!("rules_ui.before_text"), |s| {
                                             if let RuleConfig::Insert { where_mode, .. } = &mut ed_mut(s).config {
                                                 *where_mode = InsertWhere::BeforeText;
                                             }
                                         })))
-                                        .child(input_c(k, t("Antes", "Before"), "", &ed.edit_c).grow(1.0).w(0.0).min_w(0.0)),
+                                        .child(input_c(k, t!("rules_ui.before"), "", &ed.edit_c).grow(1.0).w(0.0).min_w(0.0)),
                                 )
-                                .child(radio_btn(k, accent, "ins-rep".into(), wm == InsertWhere::ReplaceCurrent, t("Substituir nome atual", "Replace current name"), |s| {
+                                .child(radio_btn(k, accent, "ins-rep".into(), wm == InsertWhere::ReplaceCurrent, t!("rules_ui.replace_current_name"), |s| {
                                     if let RuleConfig::Insert { where_mode, .. } = &mut ed_mut(s).config {
                                         *where_mode = InsertWhere::ReplaceCurrent;
                                     }
                                 }))
-                                .child(instant_checkbox(k, accent, "ins-skipext".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                                .child(instant_checkbox(k, accent, "ins-skipext".into(), se, t!("rules_ui.skip_extension"), |s| {
                                     if let RuleConfig::Insert { skip_ext, .. } = &mut ed_mut(s).config {
                                         *skip_ext = !*skip_ext;
                                     }
@@ -1355,7 +1352,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
         RuleConfig::Delete { from_mode, from_pos, until_mode, until_count, delete_current, skip_ext, rtl, keep_delimiters, .. } => {
             let (fm, fp, um, uc, dc, se, rtl_v, kd) = (*from_mode, *from_pos, *until_mode, *until_count, *delete_current, *skip_ext, *rtl, *keep_delimiters);
             let from_box = group_box(
-                t("De:", "From:"),
+                t!("rules_ui.from"),
                 col()
                     .w_full()
                     .items_start()
@@ -1365,7 +1362,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                             .w_full()
                             .gap(8.0)
                             .center_y()
-                            .child(row().w(92.0).center_y().child(radio_btn(k, accent, "del-fpos".into(), fm == DeleteFrom::Position, t("Posição:", "Position:"), |s| {
+                            .child(row().w(92.0).center_y().child(radio_btn(k, accent, "del-fpos".into(), fm == DeleteFrom::Position, t!("rules_ui.position"), |s| {
                                 if let RuleConfig::Delete { from_mode, .. } = &mut ed_mut(s).config {
                                     *from_mode = DeleteFrom::Position;
                                 }
@@ -1382,16 +1379,16 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                             .w_full()
                             .gap(8.0)
                             .center_y()
-                            .child(row().w(92.0).center_y().child(radio_btn(k, accent, "del-fdel".into(), fm == DeleteFrom::Delimiter, t("Delimitador:", "Delimiter:"), |s| {
+                            .child(row().w(92.0).center_y().child(radio_btn(k, accent, "del-fdel".into(), fm == DeleteFrom::Delimiter, t!("rules_ui.delimiter_label"), |s| {
                                 if let RuleConfig::Delete { from_mode, .. } = &mut ed_mut(s).config {
                                     *from_mode = DeleteFrom::Delimiter;
                                 }
                             })))
-                            .child(input_a(k, t("Delimitador", "Delimiter"), "", &ed.edit_a).grow(1.0).w(0.0).min_w(0.0)),
+                            .child(input_a(k, t!("rules_ui.delimiter"), "", &ed.edit_a).grow(1.0).w(0.0).min_w(0.0)),
                     ),
             );
             let until_box = group_box(
-                t("Até:", "Until:"),
+                t!("rules_ui.until"),
                 col()
                     .w_full()
                     .items_start()
@@ -1401,7 +1398,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                             .w_full()
                             .gap(8.0)
                             .center_y()
-                            .child(row().w(92.0).center_y().child(radio_btn(k, accent, "del-ucnt".into(), um == DeleteUntil::Count, t("Contagem:", "Count:"), |s| {
+                            .child(row().w(92.0).center_y().child(radio_btn(k, accent, "del-ucnt".into(), um == DeleteUntil::Count, t!("rules_ui.count"), |s| {
                                 if let RuleConfig::Delete { until_mode, .. } = &mut ed_mut(s).config {
                                     *until_mode = DeleteUntil::Count;
                                 }
@@ -1418,14 +1415,14 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                             .w_full()
                             .gap(8.0)
                             .center_y()
-                            .child(row().w(92.0).center_y().child(radio_btn(k, accent, "del-udel".into(), um == DeleteUntil::Delimiter, t("Delimitador:", "Delimiter:"), |s| {
+                            .child(row().w(92.0).center_y().child(radio_btn(k, accent, "del-udel".into(), um == DeleteUntil::Delimiter, t!("rules_ui.delimiter_label"), |s| {
                                 if let RuleConfig::Delete { until_mode, .. } = &mut ed_mut(s).config {
                                     *until_mode = DeleteUntil::Delimiter;
                                 }
                             })))
-                            .child(input_b(k, t("Delimitador", "Delimiter"), "", &ed.edit_b).grow(1.0).w(0.0).min_w(0.0)),
+                            .child(input_b(k, t!("rules_ui.delimiter"), "", &ed.edit_b).grow(1.0).w(0.0).min_w(0.0)),
                     )
-                    .child(radio_btn(k, accent, "del-uend".into(), um == DeleteUntil::UntilEnd, t("Até o final", "Until the end"), |s| {
+                    .child(radio_btn(k, accent, "del-uend".into(), um == DeleteUntil::UntilEnd, t!("rules_ui.until_the_end"), |s| {
                         if let RuleConfig::Delete { until_mode, .. } = &mut ed_mut(s).config {
                             *until_mode = DeleteUntil::UntilEnd;
                         }
@@ -1446,12 +1443,12 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .w(0.0)
                                 .items_start()
                                 .gap(6.0)
-                                .child(instant_checkbox(k, accent, "del-cur".into(), dc, t("Excluir nome atual", "Delete current name"), |s| {
+                                .child(instant_checkbox(k, accent, "del-cur".into(), dc, t!("common.delete_current_name"), |s| {
                                     if let RuleConfig::Delete { delete_current, .. } = &mut ed_mut(s).config {
                                         *delete_current = !*delete_current;
                                     }
                                 }))
-                                .child(instant_checkbox(k, accent, "del-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                                .child(instant_checkbox(k, accent, "del-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                                     if let RuleConfig::Delete { skip_ext, .. } = &mut ed_mut(s).config {
                                         *skip_ext = !*skip_ext;
                                     }
@@ -1463,12 +1460,12 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .w(0.0)
                                 .items_start()
                                 .gap(6.0)
-                                .child(instant_checkbox(k, accent, "del-rtl".into(), rtl_v, t("Direita-para-esquerda", "Right-to-left"), |s| {
+                                .child(instant_checkbox(k, accent, "del-rtl".into(), rtl_v, t!("rules_ui.right_to_left"), |s| {
                                     if let RuleConfig::Delete { rtl, .. } = &mut ed_mut(s).config {
                                         *rtl = !*rtl;
                                     }
                                 }))
-                                .child(instant_checkbox(k, accent, "del-kd".into(), kd, t("Não remover delimitadores", "Do not remove delimiters"), |s| {
+                                .child(instant_checkbox(k, accent, "del-kd".into(), kd, t!("rules_ui.do_not_remove_delimiters"), |s| {
                                     if let RuleConfig::Delete { keep_delimiters, .. } = &mut ed_mut(s).config {
                                         *keep_delimiters = !*keep_delimiters;
                                     }
@@ -1487,8 +1484,8 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                         .w_full()
                         .gap(8.0)
                         .center_y()
-                        .child(text(t("Remover:", "Remove:")).font(k.ty.text_small).color(k.c.text_base).w(72.0))
-                        .child(input_a(k, t("Remover", "Remove"), "", &ed.edit_a).grow(1.0).w(0.0).min_w(0.0))
+                        .child(text(t!("rules_ui.remove")).font(k.ty.text_small).color(k.c.text_base).w(72.0))
+                        .child(input_a(k, t!("common.remove"), "", &ed.edit_a).grow(1.0).w(0.0).min_w(0.0))
                         .child(meta_tag_btn(k, MetaTagTarget::RemoveText)),
                 )
                 .child(
@@ -1500,18 +1497,18 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .w(140.0)
                                 .items_start()
                                 .gap(5.0)
-                                .child(text(t("Ocorrências:", "Occurrences:")).font(k.ty.caption()).color(k.c.text_muted))
-                                .child(radio_btn(k, accent, "rem-all".into(), occ == Occurrences::All, t("Tudo", "All"), |s| {
+                                .child(text(t!("rules_ui.occurrences")).font(k.ty.caption()).color(k.c.text_muted))
+                                .child(radio_btn(k, accent, "rem-all".into(), occ == Occurrences::All, t!("rules_ui.all"), |s| {
                                     if let RuleConfig::Remove { occurrences, .. } = &mut ed_mut(s).config {
                                         *occurrences = Occurrences::All;
                                     }
                                 }))
-                                .child(radio_btn(k, accent, "rem-first".into(), occ == Occurrences::First, t("Primeiro", "First"), |s| {
+                                .child(radio_btn(k, accent, "rem-first".into(), occ == Occurrences::First, t!("rules_ui.first"), |s| {
                                     if let RuleConfig::Remove { occurrences, .. } = &mut ed_mut(s).config {
                                         *occurrences = Occurrences::First;
                                     }
                                 }))
-                                .child(radio_btn(k, accent, "rem-last".into(), occ == Occurrences::Last, t("Último", "Last"), |s| {
+                                .child(radio_btn(k, accent, "rem-last".into(), occ == Occurrences::Last, t!("rules_ui.last"), |s| {
                                     if let RuleConfig::Remove { occurrences, .. } = &mut ed_mut(s).config {
                                         *occurrences = Occurrences::Last;
                                     }
@@ -1524,17 +1521,17 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .items_start()
                                 .gap(6.0)
                                 .pt(16.0)
-                                .child(instant_checkbox(k, accent, "rem-cs".into(), cs, t("Diferenciar maiúsculas de minúsculas", "Case sensitive"), |s| {
+                                .child(instant_checkbox(k, accent, "rem-cs".into(), cs, t!("rules_ui.case_sensitive"), |s| {
                                     if let RuleConfig::Remove { case_sensitive, .. } = &mut ed_mut(s).config {
                                         *case_sensitive = !*case_sensitive;
                                     }
                                 }))
-                                .child(instant_checkbox(k, accent, "rem-ww".into(), ww, t("Somente palavras inteiras", "Whole words only"), |s| {
+                                .child(instant_checkbox(k, accent, "rem-ww".into(), ww, t!("rules_ui.whole_words_only"), |s| {
                                     if let RuleConfig::Remove { whole_words, .. } = &mut ed_mut(s).config {
                                         *whole_words = !*whole_words;
                                     }
                                 }))
-                                .child(instant_checkbox(k, accent, "rem-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                                .child(instant_checkbox(k, accent, "rem-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                                     if let RuleConfig::Remove { skip_ext, .. } = &mut ed_mut(s).config {
                                         *skip_ext = !*skip_ext;
                                     }
@@ -1546,7 +1543,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                     accent,
                     "rem-wc".into(),
                     wc,
-                    t("Interpretar símbolos '?', '*', '[', ']' como curingas?", "Interpret '?', '*', '[', ']' as wildcards?"),
+                    t!("rules_ui.interpret_as_wildcards"),
                     |s| {
                         if let RuleConfig::Remove { wildcards, .. } = &mut ed_mut(s).config {
                             *wildcards = !*wildcards;
@@ -1565,16 +1562,16 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                         .w_full()
                         .gap(8.0)
                         .center_y()
-                        .child(text(t("Localizar:", "Find:")).font(k.ty.text_small).color(k.c.text_base).w(72.0))
-                        .child(input_a(k, t("Localizar", "Find"), "", &ed.edit_a).grow(1.0).w(0.0).min_w(0.0)),
+                        .child(text(t!("rules_ui.find_label")).font(k.ty.text_small).color(k.c.text_base).w(72.0))
+                        .child(input_a(k, t!("rules_ui.find"), "", &ed.edit_a).grow(1.0).w(0.0).min_w(0.0)),
                 )
                 .child(
                     row()
                         .w_full()
                         .gap(8.0)
                         .center_y()
-                        .child(text(t("Substituir:", "Replace:")).font(k.ty.text_small).color(k.c.text_base).w(72.0))
-                        .child(input_b(k, t("Substituir", "Replace"), "", &ed.edit_b).grow(1.0).w(0.0).min_w(0.0))
+                        .child(text(t!("rules_ui.replace")).font(k.ty.text_small).color(k.c.text_base).w(72.0))
+                        .child(input_b(k, t!("common.replace"), "", &ed.edit_b).grow(1.0).w(0.0).min_w(0.0))
                         .child(meta_tag_btn(k, MetaTagTarget::ReplaceWith)),
                 )
                 .child(
@@ -1586,18 +1583,18 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .w(140.0)
                                 .items_start()
                                 .gap(5.0)
-                                .child(text(t("Ocorrências:", "Occurrences:")).font(k.ty.caption()).color(k.c.text_muted))
-                                .child(radio_btn(k, accent, "rep-all".into(), occ == Occurrences::All, t("Tudo", "All"), |s| {
+                                .child(text(t!("rules_ui.occurrences")).font(k.ty.caption()).color(k.c.text_muted))
+                                .child(radio_btn(k, accent, "rep-all".into(), occ == Occurrences::All, t!("rules_ui.all"), |s| {
                                     if let RuleConfig::Replace { occurrences, .. } = &mut ed_mut(s).config {
                                         *occurrences = Occurrences::All;
                                     }
                                 }))
-                                .child(radio_btn(k, accent, "rep-first".into(), occ == Occurrences::First, t("Primeiro", "First"), |s| {
+                                .child(radio_btn(k, accent, "rep-first".into(), occ == Occurrences::First, t!("rules_ui.first"), |s| {
                                     if let RuleConfig::Replace { occurrences, .. } = &mut ed_mut(s).config {
                                         *occurrences = Occurrences::First;
                                     }
                                 }))
-                                .child(radio_btn(k, accent, "rep-last".into(), occ == Occurrences::Last, t("Último", "Last"), |s| {
+                                .child(radio_btn(k, accent, "rep-last".into(), occ == Occurrences::Last, t!("rules_ui.last"), |s| {
                                     if let RuleConfig::Replace { occurrences, .. } = &mut ed_mut(s).config {
                                         *occurrences = Occurrences::Last;
                                     }
@@ -1610,17 +1607,17 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .items_start()
                                 .gap(6.0)
                                 .pt(16.0)
-                                .child(instant_checkbox(k, accent, "rep-cs".into(), cs, t("Diferenciar maiúsculas de minúsculas", "Case sensitive"), |s| {
+                                .child(instant_checkbox(k, accent, "rep-cs".into(), cs, t!("rules_ui.case_sensitive"), |s| {
                                     if let RuleConfig::Replace { case_sensitive, .. } = &mut ed_mut(s).config {
                                         *case_sensitive = !*case_sensitive;
                                     }
                                 }))
-                                .child(instant_checkbox(k, accent, "rep-ww".into(), ww, t("Somente palavras inteiras", "Whole words only"), |s| {
+                                .child(instant_checkbox(k, accent, "rep-ww".into(), ww, t!("rules_ui.whole_words_only"), |s| {
                                     if let RuleConfig::Replace { whole_words, .. } = &mut ed_mut(s).config {
                                         *whole_words = !*whole_words;
                                     }
                                 }))
-                                .child(instant_checkbox(k, accent, "rep-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                                .child(instant_checkbox(k, accent, "rep-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                                     if let RuleConfig::Replace { skip_ext, .. } = &mut ed_mut(s).config {
                                         *skip_ext = !*skip_ext;
                                     }
@@ -1632,7 +1629,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                     accent,
                     "rep-wc".into(),
                     wc,
-                    t("Interpretar '?', '*', '[', ']' como curingas e '$n' como referências?", "Interpret '?', '*', '[', ']' as wildcards and '$n' as backreferences?"),
+                    t!("rules_ui.interpret_as_wildcards_and_n"),
                     |s| {
                         if let RuleConfig::Replace { wildcards, .. } = &mut ed_mut(s).config {
                             *wildcards = !*wildcards;
@@ -1646,35 +1643,32 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 .w_full()
                 .items_start()
                 .gap(8.0)
-                .child(radio_btn(k, accent, "rear-del".into(), sm == RearrangeSplit::Delimiters, t("Delimitadores (separe múltiplos com |)", "Delimiters (separate multiple with |)"), |s| {
+                .child(radio_btn(k, accent, "rear-del".into(), sm == RearrangeSplit::Delimiters, t!("rules_ui.delimiters_separate_multiple_with"), |s| {
                     if let RuleConfig::Rearrange { split_mode, .. } = &mut ed_mut(s).config {
                         *split_mode = RearrangeSplit::Delimiters;
                     }
                 }))
-                .child(radio_btn(k, accent, "rear-pos".into(), sm == RearrangeSplit::Positions, t("Posições (ex.: 4, 8)", "Positions (e.g. 4, 8)"), |s| {
+                .child(radio_btn(k, accent, "rear-pos".into(), sm == RearrangeSplit::Positions, t!("rules_ui.positions_example"), |s| {
                     if let RuleConfig::Rearrange { split_mode, .. } = &mut ed_mut(s).config {
                         *split_mode = RearrangeSplit::Positions;
                     }
                 }))
-                .child(radio_btn(k, accent, "rear-ex".into(), sm == RearrangeSplit::ExactPattern, t("Padrão exato de delimitadores", "Exact pattern of delimiters"), |s| {
+                .child(radio_btn(k, accent, "rear-ex".into(), sm == RearrangeSplit::ExactPattern, t!("rules_ui.exact_pattern_of_delimiters"), |s| {
                     if let RuleConfig::Rearrange { split_mode, .. } = &mut ed_mut(s).config {
                         *split_mode = RearrangeSplit::ExactPattern;
                     }
                 }))
-                .child(input_a(k, t("Delimitadores", "Delimiters"), " - ", &ed.edit_a))
-                .child(text(t("Novo padrão:", "New pattern:")).font(k.ty.text_small).color(k.c.text_base))
+                .child(input_a(k, t!("rules_ui.delimiters"), " - ", &ed.edit_a))
+                .child(text(t!("rules_ui.new_pattern_label")).font(k.ty.text_small).color(k.c.text_base))
                 .child(
                     row()
                         .w_full()
                         .gap(8.0)
-                        .child(input_b(k, t("Novo padrão", "New pattern"), "$2 - $1", &ed.edit_b).grow(1.0).w(0.0).min_w(0.0))
+                        .child(input_b(k, t!("rules_ui.new_pattern"), "$2 - $1", &ed.edit_b).grow(1.0).w(0.0).min_w(0.0))
                         .child(meta_tag_btn(k, MetaTagTarget::RearrangePattern)),
                 )
                 .child(
-                    text(t(
-                        "Dica: Use $1..$N para referenciar partes delimitadas, $-1..$-N a partir do final, $0 para o nome original.",
-                        "Hint: Use $1..$N to reference split parts, $-1..$-N from the end, $0 for the original name.",
-                    ))
+                    text(t!("rules_ui.hint_use_1_n_to"))
                     .font(k.ty.caption())
                     .color(k.c.text_muted)
                     .wrap()
@@ -1685,12 +1679,12 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                     row()
                         .w_full()
                         .gap(16.0)
-                        .child(instant_checkbox(k, accent, "rear-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                        .child(instant_checkbox(k, accent, "rear-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                             if let RuleConfig::Rearrange { skip_ext, .. } = &mut ed_mut(s).config {
                                 *skip_ext = !*skip_ext;
                             }
                         }))
-                        .child(instant_checkbox(k, accent, "rear-rtl".into(), rtl_v, t("Direita-para-esquerda", "Right-to-left"), |s| {
+                        .child(instant_checkbox(k, accent, "rear-rtl".into(), rtl_v, t!("rules_ui.right_to_left"), |s| {
                             if let RuleConfig::Rearrange { rtl, .. } = &mut ed_mut(s).config {
                                 *rtl = !*rtl;
                             }
@@ -1703,27 +1697,24 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 .w_full()
                 .items_start()
                 .gap(8.0)
-                .child(instant_checkbox(k, accent, "ext-new".into(), sn, t("Nova Extensão (sem ponto):", "New Extension (without dot):"), |s| {
+                .child(instant_checkbox(k, accent, "ext-new".into(), sn, t!("rules_ui.new_extension_without_dot"), |s| {
                     if let RuleConfig::Extension { set_new, .. } = &mut ed_mut(s).config {
                         *set_new = !*set_new;
                     }
                 }))
-                .child(input_a(k, t("Extensão", "Extension"), "mp4", &ed.edit_a))
-                .child(instant_checkbox(k, accent, "ext-app".into(), ao, t("Anexar nome original do arquivo", "Append to the original filename"), |s| {
+                .child(input_a(k, t!("common.extension"), "mp4", &ed.edit_a))
+                .child(instant_checkbox(k, accent, "ext-app".into(), ao, t!("rules_ui.append_to_the_original_filename"), |s| {
                     if let RuleConfig::Extension { append_original, .. } = &mut ed_mut(s).config {
                         *append_original = !*append_original;
                     }
                 }))
-                .child(instant_checkbox(k, accent, "ext-bin".into(), db, t("Detectar usando \"assinatura binária\"", "Detect using \"binary signature\""), |s| {
+                .child(instant_checkbox(k, accent, "ext-bin".into(), db, t!("rules_ui.detect_using_binary_signature"), |s| {
                     if let RuleConfig::Extension { detect_binary, .. } = &mut ed_mut(s).config {
                         *detect_binary = !*detect_binary;
                     }
                 }))
                 .child(
-                    text(t(
-                        "Nota: Alguns formatos compartilham assinatura (ex.: doc/ppt/xls ou zip/docx). Arquivos não reconhecidos permanecem inalterados.",
-                        "Note: Some formats share signatures. Unrecognized files remain unchanged.",
-                    ))
+                    text(t!("rules_ui.note_some_formats_share_signatures"))
                     .font(k.ty.caption())
                     .color(k.c.text_muted)
                     .wrap()
@@ -1731,7 +1722,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                     .min_w(0.0),
                 )
                 .child(el().w_full().h(1.0).my(4.0).fill(panel_border))
-                .child(instant_checkbox(k, accent, "ext-rdup".into(), rd, t("Remover extensões duplicadas", "Remove duplicate extensions"), |s| {
+                .child(instant_checkbox(k, accent, "ext-rdup".into(), rd, t!("rules_ui.remove_duplicate_extensions"), |s| {
                     if let RuleConfig::Extension { remove_duplicates, .. } = &mut ed_mut(s).config {
                         *remove_duplicates = !*remove_duplicates;
                     }
@@ -1739,7 +1730,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 .child(
                     row()
                         .pl(20.0)
-                        .child(instant_checkbox(k, accent, "ext-dcs".into(), dcs, t("Diferenciar maiúsculas de minúsculas", "Case sensitive"), |s| {
+                        .child(instant_checkbox(k, accent, "ext-dcs".into(), dcs, t!("rules_ui.case_sensitive"), |s| {
                             if let RuleConfig::Extension { dup_case_sensitive, .. } = &mut ed_mut(s).config {
                                 *dup_case_sensitive = !*dup_case_sensitive;
                             }
@@ -1760,22 +1751,22 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 .w_full()
                 .items_start()
                 .gap(6.0)
-                .child(line("stp-en", en, t("Inglês:", "English:"), &ed.edit_a, |s| {
+                .child(line("stp-en", en, t!("rules_ui.english"), &ed.edit_a, |s| {
                     if let RuleConfig::Strip { english, .. } = &mut ed_mut(s).config { *english = !*english; }
                 }, |e| &mut e.edit_a))
-                .child(line("stp-dg", dg, t("Dígitos:", "Digits:"), &ed.edit_b, |s| {
+                .child(line("stp-dg", dg, t!("rules_ui.digits"), &ed.edit_b, |s| {
                     if let RuleConfig::Strip { digits, .. } = &mut ed_mut(s).config { *digits = !*digits; }
                 }, |e| &mut e.edit_b))
-                .child(line("stp-sy", sy, t("Símbolos:", "Symbols:"), &ed.edit_c, |s| {
+                .child(line("stp-sy", sy, t!("rules_ui.symbols_label"), &ed.edit_c, |s| {
                     if let RuleConfig::Strip { symbols, .. } = &mut ed_mut(s).config { *symbols = !*symbols; }
                 }, |e| &mut e.edit_c))
-                .child(line("stp-bk", brk, t("Colchetes:", "Brackets:"), &ed.edit_d, |s| {
+                .child(line("stp-bk", brk, t!("rules_ui.brackets"), &ed.edit_d, |s| {
                     if let RuleConfig::Strip { brackets, .. } = &mut ed_mut(s).config { *brackets = !*brackets; }
                 }, |e| &mut e.edit_d))
-                .child(line("stp-cu", cu, t("Definido pelo usuário:", "User defined:"), &ed.edit_e, |s| {
+                .child(line("stp-cu", cu, t!("rules_ui.user_defined"), &ed.edit_e, |s| {
                     if let RuleConfig::Strip { custom, .. } = &mut ed_mut(s).config { *custom = !*custom; }
                 }, |e| &mut e.edit_e))
-                .child(line("stp-ur", ur, t("Intervalo unicode:", "Unicode range:"), &ed.edit_f, |s| {
+                .child(line("stp-ur", ur, t!("rules_ui.unicode_range"), &ed.edit_f, |s| {
                     if let RuleConfig::Strip { unicode_range, .. } = &mut ed_mut(s).config { *unicode_range = !*unicode_range; }
                 }, |e| &mut e.edit_f))
                 .child(
@@ -1788,16 +1779,16 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .w(130.0)
                                 .items_start()
                                 .gap(4.0)
-                                .child(radio_btn(k, accent, "stp-w-all".into(), wm == StripWhere::Everywhere, t("Em todo lugar", "Everywhere"), |s| {
+                                .child(radio_btn(k, accent, "stp-w-all".into(), wm == StripWhere::Everywhere, t!("rules_ui.everywhere"), |s| {
                                     if let RuleConfig::Strip { where_mode, .. } = &mut ed_mut(s).config { *where_mode = StripWhere::Everywhere; }
                                 }))
-                                .child(radio_btn(k, accent, "stp-w-main".into(), wm == StripWhere::Main, t("Principal (Início)", "Leading"), |s| {
+                                .child(radio_btn(k, accent, "stp-w-main".into(), wm == StripWhere::Main, t!("rules_ui.leading"), |s| {
                                     if let RuleConfig::Strip { where_mode, .. } = &mut ed_mut(s).config { *where_mode = StripWhere::Main; }
                                 }))
-                                .child(radio_btn(k, accent, "stp-w-r".into(), wm == StripWhere::Right, t("À Direita (Fim)", "Trailing"), |s| {
+                                .child(radio_btn(k, accent, "stp-w-r".into(), wm == StripWhere::Right, t!("rules_ui.trailing"), |s| {
                                     if let RuleConfig::Strip { where_mode, .. } = &mut ed_mut(s).config { *where_mode = StripWhere::Right; }
                                 }))
-                                .child(radio_btn(k, accent, "stp-w-e".into(), wm == StripWhere::Everything, t("Nome inteiro", "Everything"), |s| {
+                                .child(radio_btn(k, accent, "stp-w-e".into(), wm == StripWhere::Everything, t!("rules_ui.everything"), |s| {
                                     if let RuleConfig::Strip { where_mode, .. } = &mut ed_mut(s).config { *where_mode = StripWhere::Everything; }
                                 })),
                         )
@@ -1807,13 +1798,13 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .w(0.0)
                                 .items_start()
                                 .gap(4.0)
-                                .child(instant_checkbox(k, accent, "stp-inv".into(), inv, t("Retira todos, menos os selecionados", "Strip all except selected"), |s| {
+                                .child(instant_checkbox(k, accent, "stp-inv".into(), inv, t!("rules_ui.strip_all_except_selected"), |s| {
                                     if let RuleConfig::Strip { invert, .. } = &mut ed_mut(s).config { *invert = !*invert; }
                                 }))
-                                .child(instant_checkbox(k, accent, "stp-cs".into(), cs, t("Diferenciar maiúsculas de minúsculas", "Case sensitive"), |s| {
+                                .child(instant_checkbox(k, accent, "stp-cs".into(), cs, t!("rules_ui.case_sensitive"), |s| {
                                     if let RuleConfig::Strip { case_sensitive, .. } = &mut ed_mut(s).config { *case_sensitive = !*case_sensitive; }
                                 }))
-                                .child(instant_checkbox(k, accent, "stp-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                                .child(instant_checkbox(k, accent, "stp-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                                     if let RuleConfig::Strip { skip_ext, .. } = &mut ed_mut(s).config { *skip_ext = !*skip_ext; }
                                 })),
                         ),
@@ -1822,37 +1813,37 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
         RuleConfig::Case { mode, preserve_case, skip_ext, force_fragments, ext_lower, ext_upper, .. } => {
             let (cm, pc, se, ff, ext_lo, eu) = (*mode, *preserve_case, *skip_ext, *force_fragments, *ext_lower, *ext_upper);
             let left = group_box(
-                t("Alterar maiúsculo/minúsculo:", "Change case:"),
+                t!("rules_ui.change_case"),
                 col()
                     .w_full()
                     .items_start()
                     .gap(4.0)
-                    .child(radio_btn(k, accent, "cs-title".into(), cm == CaseMode::TitleCase, t("Primeira Letra Da Palavra Em Maiúscula", "Capitalize Every Word"), |s| {
+                    .child(radio_btn(k, accent, "cs-title".into(), cm == CaseMode::TitleCase, t!("common.capitalize_every_word"), |s| {
                         if let RuleConfig::Case { mode, .. } = &mut ed_mut(s).config { *mode = CaseMode::TitleCase; }
                     }))
-                    .child(radio_btn(k, accent, "cs-low".into(), cm == CaseMode::Lower, t("tudo em minúsculo", "all lower case"), |s| {
+                    .child(radio_btn(k, accent, "cs-low".into(), cm == CaseMode::Lower, t!("common.all_lower_case"), |s| {
                         if let RuleConfig::Case { mode, .. } = &mut ed_mut(s).config { *mode = CaseMode::Lower; }
                     }))
-                    .child(radio_btn(k, accent, "cs-up".into(), cm == CaseMode::Upper, t("TUDO EM MAIÚSCULO", "ALL UPPER CASE"), |s| {
+                    .child(radio_btn(k, accent, "cs-up".into(), cm == CaseMode::Upper, t!("common.all_upper_case"), |s| {
                         if let RuleConfig::Case { mode, .. } = &mut ed_mut(s).config { *mode = CaseMode::Upper; }
                     }))
-                    .child(radio_btn(k, accent, "cs-inv".into(), cm == CaseMode::Invert, t("iNVERTER mAIÚSCULAS/mINÚSCULAS", "iNVERT cASE"), |s| {
+                    .child(radio_btn(k, accent, "cs-inv".into(), cm == CaseMode::Invert, t!("common.invert_case"), |s| {
                         if let RuleConfig::Case { mode, .. } = &mut ed_mut(s).config { *mode = CaseMode::Invert; }
                     }))
-                    .child(radio_btn(k, accent, "cs-first".into(), cm == CaseMode::FirstLetter, t("Primeira letra maiúscula", "First letter capital"), |s| {
+                    .child(radio_btn(k, accent, "cs-first".into(), cm == CaseMode::FirstLetter, t!("common.first_letter_capital"), |s| {
                         if let RuleConfig::Case { mode, .. } = &mut ed_mut(s).config { *mode = CaseMode::FirstLetter; }
                     }))
-                    .child(radio_btn(k, accent, "cs-sent".into(), cm == CaseMode::Sentence, t("Iniciar sentença em maiúsculas", "Sentence case"), |s| {
+                    .child(radio_btn(k, accent, "cs-sent".into(), cm == CaseMode::Sentence, t!("common.sentence_case"), |s| {
                         if let RuleConfig::Case { mode, .. } = &mut ed_mut(s).config { *mode = CaseMode::Sentence; }
                     }))
-                    .child(radio_btn(k, accent, "cs-none".into(), cm == CaseMode::None, t("(nenhum dos anteriores)", "(none of the above)"), |s| {
+                    .child(radio_btn(k, accent, "cs-none".into(), cm == CaseMode::None, t!("rules_ui.none_of_the_above"), |s| {
                         if let RuleConfig::Case { mode, .. } = &mut ed_mut(s).config { *mode = CaseMode::None; }
                     }))
                     .child(el().w_full().h(1.0).my(2.0).fill(panel_border))
-                    .child(instant_checkbox(k, accent, "cs-pc".into(), pc, t("Preservar maiúsculas e minúsculas", "Preserve existing case"), |s| {
+                    .child(instant_checkbox(k, accent, "cs-pc".into(), pc, t!("rules_ui.preserve_existing_case"), |s| {
                         if let RuleConfig::Case { preserve_case, .. } = &mut ed_mut(s).config { *preserve_case = !*preserve_case; }
                     }))
-                    .child(instant_checkbox(k, accent, "cs-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                    .child(instant_checkbox(k, accent, "cs-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                         if let RuleConfig::Case { skip_ext, .. } = &mut ed_mut(s).config { *skip_ext = !*skip_ext; }
                     })),
             );
@@ -1862,12 +1853,12 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 .min_w(0.0)
                 .items_start()
                 .gap(8.0)
-                .child(instant_checkbox(k, accent, "cs-ff".into(), ff, t("Forçar maiúsculo/minúsculo para fragmentos:", "Force case for fragments:"), |s| {
+                .child(instant_checkbox(k, accent, "cs-ff".into(), ff, t!("rules_ui.force_case_for_fragments"), |s| {
                     if let RuleConfig::Case { force_fragments, .. } = &mut ed_mut(s).config { *force_fragments = !*force_fragments; }
                 }))
-                .child(input_a(k, t("Fragmentos", "Fragments"), "CD, DVD, DJ", &ed.edit_a))
+                .child(input_a(k, t!("rules_ui.fragments"), "CD, DVD, DJ", &ed.edit_a))
                 .child(
-                    text(t("Dica: fragmentos separados por vírgula serão mantidos exatamente como digitados, ex.: CD, DVD, DJ", "Hint: comma-separated fragments keep exact case, e.g. CD, DVD, DJ"))
+                    text(t!("rules_ui.hint_comma_separated_fragments_keep"))
                         .font(k.ty.caption())
                         .color(k.c.text_muted)
                         .wrap()
@@ -1875,13 +1866,13 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                         .min_w(0.0),
                 )
                 .child(el().grow(1.0))
-                .child(instant_checkbox(k, accent, "cs-el".into(), ext_lo, t("Extensão sempre em minúsculo", "Extension always lower case"), |s| {
+                .child(instant_checkbox(k, accent, "cs-el".into(), ext_lo, t!("rules_ui.extension_always_lower_case"), |s| {
                     if let RuleConfig::Case { ext_lower, ext_upper, .. } = &mut ed_mut(s).config {
                         *ext_lower = !*ext_lower;
                         if *ext_lower { *ext_upper = false; }
                     }
                 }))
-                .child(instant_checkbox(k, accent, "cs-eu".into(), eu, t("Extensão sempre em maiúsculo", "Extension always UPPER CASE"), |s| {
+                .child(instant_checkbox(k, accent, "cs-eu".into(), eu, t!("rules_ui.extension_always_upper_case"), |s| {
                     if let RuleConfig::Case { ext_lower, ext_upper, .. } = &mut ed_mut(s).config {
                         *ext_upper = !*ext_upper;
                         if *ext_upper { *ext_lower = false; }
@@ -1896,18 +1887,18 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 .w(0.0)
                 .items_start()
                 .gap(6.0)
-                .child(row().gap(8.0).center_y().child(text(t("Índice inicial:", "Index starts:")).font(k.ty.text_small).color(k.c.text_base).w(134.0)).child(num_stepper(k, "ser-st", 0, st, -999_999, 999_999, &ed.nums[0], |s, v| {
+                .child(row().gap(8.0).center_y().child(text(t!("rules_ui.index_starts")).font(k.ty.text_small).color(k.c.text_base).w(134.0)).child(num_stepper(k, "ser-st", 0, st, -999_999, 999_999, &ed.nums[0], |s, v| {
                     if let RuleConfig::Serialize { start, .. } = &mut ed_mut(s).config { *start = v; }
                 })))
-                .child(row().gap(8.0).center_y().child(text(t("Repetir:", "Repeat:")).font(k.ty.text_small).color(k.c.text_base).w(134.0)).child(num_stepper(k, "ser-rep", 1, rep as i64, 1, 999_999, &ed.nums[1], |s, v| {
+                .child(row().gap(8.0).center_y().child(text(t!("rules_ui.repeat")).font(k.ty.text_small).color(k.c.text_base).w(134.0)).child(num_stepper(k, "ser-rep", 1, rep as i64, 1, 999_999, &ed.nums[1], |s, v| {
                     if let RuleConfig::Serialize { repeat, .. } = &mut ed_mut(s).config { *repeat = v as u32; }
                 })))
-                .child(row().gap(8.0).center_y().child(text(t("Passo:", "Step:")).font(k.ty.text_small).color(k.c.text_base).w(134.0)).child(num_stepper(k, "ser-stp", 2, stp, -999_999, 999_999, &ed.nums[2], |s, v| {
+                .child(row().gap(8.0).center_y().child(text(t!("rules_ui.step")).font(k.ty.text_small).color(k.c.text_base).w(134.0)).child(num_stepper(k, "ser-stp", 2, stp, -999_999, 999_999, &ed.nums[2], |s, v| {
                     if let RuleConfig::Serialize { step, .. } = &mut ed_mut(s).config { *step = v; }
                 })))
                 .child(
                     row().gap(8.0).center_y()
-                        .child(row().w(134.0).center_y().child(instant_checkbox(k, accent, "ser-re".into(), re_on, t("Redefinir a cada:", "Reset every:"), |s| {
+                        .child(row().w(134.0).center_y().child(instant_checkbox(k, accent, "ser-re".into(), re_on, t!("rules_ui.reset_every"), |s| {
                             if let RuleConfig::Serialize { reset_every_on, .. } = &mut ed_mut(s).config { *reset_every_on = !*reset_every_on; }
                         })))
                         .child(num_stepper(k, "ser-ren", 3, re_n as i64, 1, 999_999, &ed.nums[3], |s, v| {
@@ -1917,15 +1908,15 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                             }
                         })),
                 )
-                .child(instant_checkbox(k, accent, "ser-rfc".into(), rfc, t("Redefinir se pasta for alterada", "Reset if folder changes"), |s| {
+                .child(instant_checkbox(k, accent, "ser-rfc".into(), rfc, t!("rules_ui.reset_if_folder_changes"), |s| {
                     if let RuleConfig::Serialize { reset_folder_change, .. } = &mut ed_mut(s).config { *reset_folder_change = !*reset_folder_change; }
                 }))
-                .child(instant_checkbox(k, accent, "ser-rnc".into(), rnc, t("Redefinir se o nome for alterado", "Reset if filename changes"), |s| {
+                .child(instant_checkbox(k, accent, "ser-rnc".into(), rnc, t!("rules_ui.reset_if_filename_changes"), |s| {
                     if let RuleConfig::Serialize { reset_name_change, .. } = &mut ed_mut(s).config { *reset_name_change = !*reset_name_change; }
                 }))
                 .child(
                     row().gap(6.0).center_y()
-                        .child(instant_checkbox(k, accent, "ser-pz".into(), pz, t("Preencher zeros compr.:", "Pad with zeros len:"), |s| {
+                        .child(instant_checkbox(k, accent, "ser-pz".into(), pz, t!("rules_ui.pad_with_zeros_len"), |s| {
                             if let RuleConfig::Serialize { pad_zeros, .. } = &mut ed_mut(s).config { *pad_zeros = !*pad_zeros; }
                         }))
                         .child(num_stepper(k, "ser-pl", 4, pl as i64, 1, 64, &ed.nums[4], |s, v| {
@@ -1935,7 +1926,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                             }
                         })),
                 )
-                .child(text(t("Sistema de numeração:", "Numbering system:")).font(k.ty.caption()).color(k.c.text_muted).pt(2.0))
+                .child(text(t!("rules_ui.numbering_system")).font(k.ty.caption()).color(k.c.text_muted).pt(2.0))
                 .child(
                     row()
                         .key("ser-num-dd")
@@ -1987,24 +1978,24 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
             }
 
             if ns.is_custom() {
-                left = left.child(input_a(k, t("Símbolos", "Symbols"), "ABC", &ed.edit_a));
+                left = left.child(input_a(k, t!("rules_ui.symbols"), "ABC", &ed.edit_a));
             }
 
             let right = group_box(
-                t("Onde inserir:", "Where to insert:"),
+                t!("rules_ui.where_to_insert"),
                 col()
                     .w_full()
                     .items_start()
                     .gap(6.0)
-                    .child(radio_btn(k, accent, "ser-pre".into(), wm == InsertWhere::Prefix, t("Prefixo", "Prefix"), |s| {
+                    .child(radio_btn(k, accent, "ser-pre".into(), wm == InsertWhere::Prefix, t!("rules_ui.prefix"), |s| {
                         if let RuleConfig::Serialize { where_mode, .. } = &mut ed_mut(s).config { *where_mode = InsertWhere::Prefix; }
                     }))
-                    .child(radio_btn(k, accent, "ser-suf".into(), wm == InsertWhere::Suffix, t("Sufixo", "Suffix"), |s| {
+                    .child(radio_btn(k, accent, "ser-suf".into(), wm == InsertWhere::Suffix, t!("rules_ui.suffix"), |s| {
                         if let RuleConfig::Serialize { where_mode, .. } = &mut ed_mut(s).config { *where_mode = InsertWhere::Suffix; }
                     }))
                     .child(
                         row().gap(6.0).center_y()
-                            .child(radio_btn(k, accent, "ser-pos".into(), wm == InsertWhere::Position, t("Posição:", "Position:"), |s| {
+                            .child(radio_btn(k, accent, "ser-pos".into(), wm == InsertWhere::Position, t!("rules_ui.position"), |s| {
                                 if let RuleConfig::Serialize { where_mode, .. } = &mut ed_mut(s).config { *where_mode = InsertWhere::Position; }
                             }))
                             .child(num_stepper(k, "ser-posn", 5, pos as i64, 1, 999_999, &ed.nums[5], |s, v| {
@@ -2014,10 +2005,10 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 }
                             })),
                     )
-                    .child(radio_btn(k, accent, "ser-rep".into(), wm == InsertWhere::ReplaceCurrent, t("Substituir nome atual", "Replace current name"), |s| {
+                    .child(radio_btn(k, accent, "ser-rep".into(), wm == InsertWhere::ReplaceCurrent, t!("rules_ui.replace_current_name"), |s| {
                         if let RuleConfig::Serialize { where_mode, .. } = &mut ed_mut(s).config { *where_mode = InsertWhere::ReplaceCurrent; }
                     }))
-                    .child(instant_checkbox(k, accent, "ser-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                    .child(instant_checkbox(k, accent, "ser-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                         if let RuleConfig::Serialize { skip_ext, .. } = &mut ed_mut(s).config { *skip_ext = !*skip_ext; }
                     })),
             );
@@ -2026,37 +2017,37 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
         RuleConfig::Random { length, unique, digits, letters, custom, where_mode, position, skip_ext, .. } => {
             let (len, uq, dg, lt, cu, wm, pos, se) = (*length, *unique, *digits, *letters, *custom, *where_mode, *position, *skip_ext);
             let left = group_box(
-                t("Caracteres para usar:", "Characters to use:"),
+                t!("rules_ui.characters_to_use"),
                 col()
                     .w_full()
                     .items_start()
                     .gap(6.0)
-                    .child(instant_checkbox(k, accent, "rnd-dg".into(), dg, t("Dígitos (0..9)", "Digits (0..9)"), |s| {
+                    .child(instant_checkbox(k, accent, "rnd-dg".into(), dg, t!("rules_ui.digits_0_9"), |s| {
                         if let RuleConfig::Random { digits, .. } = &mut ed_mut(s).config { *digits = !*digits; }
                     }))
-                    .child(instant_checkbox(k, accent, "rnd-lt".into(), lt, t("Letras (a..z)", "Letters (a..z)"), |s| {
+                    .child(instant_checkbox(k, accent, "rnd-lt".into(), lt, t!("rules_ui.letters_a_z"), |s| {
                         if let RuleConfig::Random { letters, .. } = &mut ed_mut(s).config { *letters = !*letters; }
                     }))
-                    .child(instant_checkbox(k, accent, "rnd-cu".into(), cu, t("Definido pelo usuário:", "User defined:"), |s| {
+                    .child(instant_checkbox(k, accent, "rnd-cu".into(), cu, t!("rules_ui.user_defined"), |s| {
                         if let RuleConfig::Random { custom, .. } = &mut ed_mut(s).config { *custom = !*custom; }
                     }))
-                    .child(input_a(k, t("Caracteres", "Characters"), "", &ed.edit_a)),
+                    .child(input_a(k, t!("rules_ui.characters"), "", &ed.edit_a)),
             );
             let right = group_box(
-                t("Onde inserir:", "Where to insert:"),
+                t!("rules_ui.where_to_insert"),
                 col()
                     .w_full()
                     .items_start()
                     .gap(6.0)
-                    .child(radio_btn(k, accent, "rnd-pre".into(), wm == InsertWhere::Prefix, t("Prefixo", "Prefix"), |s| {
+                    .child(radio_btn(k, accent, "rnd-pre".into(), wm == InsertWhere::Prefix, t!("rules_ui.prefix"), |s| {
                         if let RuleConfig::Random { where_mode, .. } = &mut ed_mut(s).config { *where_mode = InsertWhere::Prefix; }
                     }))
-                    .child(radio_btn(k, accent, "rnd-suf".into(), wm == InsertWhere::Suffix, t("Sufixo", "Suffix"), |s| {
+                    .child(radio_btn(k, accent, "rnd-suf".into(), wm == InsertWhere::Suffix, t!("rules_ui.suffix"), |s| {
                         if let RuleConfig::Random { where_mode, .. } = &mut ed_mut(s).config { *where_mode = InsertWhere::Suffix; }
                     }))
                     .child(
                         row().gap(6.0).center_y()
-                            .child(radio_btn(k, accent, "rnd-pos".into(), wm == InsertWhere::Position, t("Posição:", "Position:"), |s| {
+                            .child(radio_btn(k, accent, "rnd-pos".into(), wm == InsertWhere::Position, t!("rules_ui.position"), |s| {
                                 if let RuleConfig::Random { where_mode, .. } = &mut ed_mut(s).config { *where_mode = InsertWhere::Position; }
                             }))
                             .child(num_stepper(k, "rnd-posn", 1, pos as i64, 1, 999_999, &ed.nums[1], |s, v| {
@@ -2066,10 +2057,10 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 }
                             })),
                     )
-                    .child(radio_btn(k, accent, "rnd-rep".into(), wm == InsertWhere::ReplaceCurrent, t("Substituir nome atual", "Replace current name"), |s| {
+                    .child(radio_btn(k, accent, "rnd-rep".into(), wm == InsertWhere::ReplaceCurrent, t!("rules_ui.replace_current_name"), |s| {
                         if let RuleConfig::Random { where_mode, .. } = &mut ed_mut(s).config { *where_mode = InsertWhere::ReplaceCurrent; }
                     }))
-                    .child(instant_checkbox(k, accent, "rnd-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                    .child(instant_checkbox(k, accent, "rnd-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                         if let RuleConfig::Random { skip_ext, .. } = &mut ed_mut(s).config { *skip_ext = !*skip_ext; }
                     })),
             );
@@ -2082,12 +2073,12 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                         .w_full()
                         .gap(10.0)
                         .center_y()
-                        .child(text(t("Tamanho da sequência aleatória:", "Length of random string:")).font(k.ty.text_small).color(k.c.text_base))
+                        .child(text(t!("rules_ui.length_of_random_string")).font(k.ty.text_small).color(k.c.text_base))
                         .child(num_stepper(k, "rnd-len", 0, len as i64, 1, 64, &ed.nums[0], |s, v| {
                             if let RuleConfig::Random { length, .. } = &mut ed_mut(s).config { *length = v as usize; }
                         })),
                 )
-                .child(instant_checkbox(k, accent, "rnd-uq".into(), uq, t("Único se possível", "Unique if possible"), |s| {
+                .child(instant_checkbox(k, accent, "rnd-uq".into(), uq, t!("rules_ui.unique_if_possible"), |s| {
                     if let RuleConfig::Random { unique, .. } = &mut ed_mut(s).config { *unique = !*unique; }
                 }))
                 .child(row().w_full().gap(10.0).child(left.grow(1.0).w(0.0)).child(right.grow(1.0).w(0.0)))
@@ -2099,14 +2090,14 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 .items_start()
                 .gap(10.0)
                 .child(group_box(
-                    t("Sequências de números", "Number sequences"),
+                    t!("rules_ui.number_sequences"),
                     col()
                         .w_full()
                         .items_start()
                         .gap(6.0)
                         .child(
                             row().w_full().gap(8.0).center_y()
-                                .child(instant_checkbox(k, accent, "pad-pn".into(), pn, t("Adicionar preenchimento com zero ao comprimento:", "Pad with zeros to length:"), |s| {
+                                .child(instant_checkbox(k, accent, "pad-pn".into(), pn, t!("rules_ui.pad_with_zeros_to_length"), |s| {
                                     if let RuleConfig::Padding { pad_numbers, .. } = &mut ed_mut(s).config { *pad_numbers = !*pad_numbers; }
                                 }))
                                 .child(num_stepper(k, "pad-pnl", 0, pnl as i64, 1, 64, &ed.nums[0], |s, v| {
@@ -2116,19 +2107,19 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                     }
                                 })),
                         )
-                        .child(instant_checkbox(k, accent, "pad-sz".into(), sz, t("Remover preenchimento com zero", "Strip zero padding"), |s| {
+                        .child(instant_checkbox(k, accent, "pad-sz".into(), sz, t!("rules_ui.strip_zero_padding"), |s| {
                             if let RuleConfig::Padding { strip_zeros, .. } = &mut ed_mut(s).config { *strip_zeros = !*strip_zeros; }
                         })),
                 ))
                 .child(group_box(
-                    t("Preenchimento de texto", "Text padding"),
+                    t!("rules_ui.text_padding"),
                     col()
                         .w_full()
                         .items_start()
                         .gap(6.0)
                         .child(
                             row().w_full().gap(8.0).center_y()
-                                .child(instant_checkbox(k, accent, "pad-pt".into(), pt, t("Adicionar preenchimento ao comprimento:", "Pad text to length:"), |s| {
+                                .child(instant_checkbox(k, accent, "pad-pt".into(), pt, t!("rules_ui.pad_text_to_length"), |s| {
                                     if let RuleConfig::Padding { pad_text, .. } = &mut ed_mut(s).config { *pad_text = !*pad_text; }
                                 }))
                                 .child(num_stepper(k, "pad-ptl", 1, ptl as i64, 1, 64, &ed.nums[1], |s, v| {
@@ -2140,21 +2131,21 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                         )
                         .child(
                             row().w_full().gap(8.0).center_y()
-                                .child(text(t("Caracteres de preenchimento:", "Padding characters:")).font(k.ty.text_small).color(k.c.text_base))
-                                .child(input_a(k, t("Caracteres", "Characters"), "0", &ed.edit_a).grow(1.0).w(0.0).min_w(0.0)),
+                                .child(text(t!("rules_ui.padding_characters")).font(k.ty.text_small).color(k.c.text_base))
+                                .child(input_a(k, t!("rules_ui.characters"), "0", &ed.edit_a).grow(1.0).w(0.0).min_w(0.0)),
                         )
                         .child(
                             row().w_full().gap(16.0).center_y()
-                                .child(text(t("Posição:", "Position:")).font(k.ty.text_small).color(k.c.text_base))
-                                .child(radio_btn(k, accent, "pad-sl".into(), pts == Side::Left, t("Esquerda", "Left"), |s| {
+                                .child(text(t!("rules_ui.position")).font(k.ty.text_small).color(k.c.text_base))
+                                .child(radio_btn(k, accent, "pad-sl".into(), pts == Side::Left, t!("common.left"), |s| {
                                     if let RuleConfig::Padding { pad_text_side, .. } = &mut ed_mut(s).config { *pad_text_side = Side::Left; }
                                 }))
-                                .child(radio_btn(k, accent, "pad-sr".into(), pts == Side::Right, t("Direita", "Right"), |s| {
+                                .child(radio_btn(k, accent, "pad-sr".into(), pts == Side::Right, t!("common.right"), |s| {
                                     if let RuleConfig::Padding { pad_text_side, .. } = &mut ed_mut(s).config { *pad_text_side = Side::Right; }
                                 })),
                         ),
                 ))
-                .child(instant_checkbox(k, accent, "pad-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                .child(instant_checkbox(k, accent, "pad-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                     if let RuleConfig::Padding { skip_ext, .. } = &mut ed_mut(s).config { *skip_ext = !*skip_ext; }
                 }))
         }
@@ -2167,7 +2158,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 .items_start()
                 .gap(6.0)
                 .child(group_box(
-                    t("Retirar o conteúdo de colchetes:", "Strip contents of brackets:"),
+                    t!("rules_ui.strip_contents_of_brackets"),
                     row().w_full().gap(16.0)
                         .child(instant_checkbox(k, accent, "cln-p".into(), sp, "(...)", |s| {
                             if let RuleConfig::CleanUp { strip_parens, .. } = &mut ed_mut(s).config { *strip_parens = !*strip_parens; }
@@ -2180,7 +2171,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                         })),
                 ))
                 .child(group_box(
-                    t("Substituir estes caracteres por espaços:", "Replace these characters with spaces:"),
+                    t!("rules_ui.replace_these_characters_with_spaces"),
                     col()
                         .w_full()
                         .items_start()
@@ -2206,29 +2197,29 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                     if let RuleConfig::CleanUp { replace_pct20, .. } = &mut ed_mut(s).config { *replace_pct20 = !*replace_pct20; }
                                 })),
                         )
-                        .child(instant_checkbox(k, accent, "cln-sv".into(), sv, t("Ignorar sequências numéricas, por exemplo: versão 1.2.3.4", "Skip number sequences, e.g. version 1.2.3.4"), |s| {
+                        .child(instant_checkbox(k, accent, "cln-sv".into(), sv, t!("rules_ui.skip_number_sequences_e_g"), |s| {
                             if let RuleConfig::CleanUp { skip_versions, .. } = &mut ed_mut(s).config { *skip_versions = !*skip_versions; }
                         })),
                 ))
-                .child(instant_checkbox(k, accent, "cln-fs".into(), fs, t("Corrigir espaços: somente um espaço por vez, sem espaços nas pontas", "Fix spaces: collapse multiple spaces and trim ends"), |s| {
+                .child(instant_checkbox(k, accent, "cln-fs".into(), fs, t!("rules_ui.fix_spaces_collapse_multiple_spaces"), |s| {
                     if let RuleConfig::CleanUp { fix_spaces, .. } = &mut ed_mut(s).config { *fix_spaces = !*fix_spaces; }
                 }))
-                .child(instant_checkbox(k, accent, "cln-nus".into(), nus, t("Normalizar espaços unicode", "Normalize unicode spaces"), |s| {
+                .child(instant_checkbox(k, accent, "cln-nus".into(), nus, t!("rules_ui.normalize_unicode_spaces"), |s| {
                     if let RuleConfig::CleanUp { normalize_unicode_spaces, .. } = &mut ed_mut(s).config { *normalize_unicode_spaces = !*normalize_unicode_spaces; }
                 }))
-                .child(instant_checkbox(k, accent, "cln-em".into(), sem, t("Remover faixa unicode emoji", "Strip unicode emoji range"), |s| {
+                .child(instant_checkbox(k, accent, "cln-em".into(), sem, t!("rules_ui.strip_unicode_emoji_range"), |s| {
                     if let RuleConfig::CleanUp { strip_emoji, .. } = &mut ed_mut(s).config { *strip_emoji = !*strip_emoji; }
                 }))
-                .child(instant_checkbox(k, accent, "cln-ac".into(), sac, t("Remover marcas unicode (diacríticos, acentos)", "Remove unicode marks (diacritics, accents)"), |s| {
+                .child(instant_checkbox(k, accent, "cln-ac".into(), sac, t!("rules_ui.remove_unicode_marks_diacritics_accents"), |s| {
                     if let RuleConfig::CleanUp { strip_accents, .. } = &mut ed_mut(s).config { *strip_accents = !*strip_accents; }
                 }))
-                .child(instant_checkbox(k, accent, "cln-cc".into(), sbc, t("Inserir espaço na frente de letras maiúsculas (ex.: CamelCase)", "Insert space in front of capitals (e.g. CamelCase)"), |s| {
+                .child(instant_checkbox(k, accent, "cln-cc".into(), sbc, t!("rules_ui.insert_space_in_front_of"), |s| {
                     if let RuleConfig::CleanUp { space_before_camel, .. } = &mut ed_mut(s).config { *space_before_camel = !*space_before_camel; }
                 }))
-                .child(instant_checkbox(k, accent, "cln-sp".into(), psp, t("Preparar para SharePoint (sempre incl. extensão)", "Prepare for SharePoint (always incl. extension)"), |s| {
+                .child(instant_checkbox(k, accent, "cln-sp".into(), psp, t!("rules_ui.prepare_for_sharepoint_always_incl"), |s| {
                     if let RuleConfig::CleanUp { prepare_sharepoint, .. } = &mut ed_mut(s).config { *prepare_sharepoint = !*prepare_sharepoint; }
                 }))
-                .child(instant_checkbox(k, accent, "cln-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                .child(instant_checkbox(k, accent, "cln-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                     if let RuleConfig::CleanUp { skip_ext, .. } = &mut ed_mut(s).config { *skip_ext = !*skip_ext; }
                 }))
         }
@@ -2239,10 +2230,10 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 .gap(6.0)
                 .child(
                     row().w_full().gap(6.0)
-                        .child(tool_btn(k, "tr-lat", t("Acentos Latinos", "Latin Accents"), true, |s| {
+                        .child(tool_btn(k, "tr-lat", t!("rules_ui.latin_accents"), true, |s| {
                             ed_mut(s).edit_a = TextEdit::new(DEFAULT_LATIN_TRANSLIT);
                         }))
-                        .child(tool_btn(k, "tr-cyr", t("Cirílico", "Cyrillic"), true, |s| {
+                        .child(tool_btn(k, "tr-cyr", t!("rules_ui.cyrillic"), true, |s| {
                             ed_mut(s).edit_a = TextEdit::new(CYRILLIC_TRANSLIT);
                         })),
                 )
@@ -2259,28 +2250,25 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 .w(0.0)
                 .items_start()
                 .gap(8.0)
-                .child(text(t("Direção:", "Direction:")).font(k.ty.text_small).color(k.c.text_base))
-                .child(radio_btn(k, accent, "tr-fwd".into(), dir == TranslitDir::Forward, t("Avançar", "Forward"), |s| {
+                .child(text(t!("rules_ui.direction")).font(k.ty.text_small).color(k.c.text_base))
+                .child(radio_btn(k, accent, "tr-fwd".into(), dir == TranslitDir::Forward, t!("common.forward"), |s| {
                     if let RuleConfig::Translit { direction, .. } = &mut ed_mut(s).config { *direction = TranslitDir::Forward; }
                 }))
-                .child(radio_btn(k, accent, "tr-bwd".into(), dir == TranslitDir::Backward, t("Retroceder", "Backward"), |s| {
+                .child(radio_btn(k, accent, "tr-bwd".into(), dir == TranslitDir::Backward, t!("common.backward"), |s| {
                     if let RuleConfig::Translit { direction, .. } = &mut ed_mut(s).config { *direction = TranslitDir::Backward; }
                 }))
                 .child(
-                    text(t(
-                        "Dica: Alfabeto é um conjunto de pares separados por '=' (ex.: á=a, ç=c).",
-                        "Hint: Alphabet is a set of pairs separated by '=' (e.g. á=a, ç=c).",
-                    ))
+                    text(t!("rules_ui.hint_alphabet_is_a_set"))
                     .font(k.ty.caption())
                     .color(k.c.text_muted)
                     .wrap()
                     .w_full()
                     .min_w(0.0),
                 )
-                .child(instant_checkbox(k, accent, "tr-ac".into(), ac, t("Ajuste automático de maiúsculas/minúsculas", "Automatic case adjustment"), |s| {
+                .child(instant_checkbox(k, accent, "tr-ac".into(), ac, t!("rules_ui.automatic_case_adjustment"), |s| {
                     if let RuleConfig::Translit { auto_case, .. } = &mut ed_mut(s).config { *auto_case = !*auto_case; }
                 }))
-                .child(instant_checkbox(k, accent, "tr-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                .child(instant_checkbox(k, accent, "tr-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                     if let RuleConfig::Translit { skip_ext, .. } = &mut ed_mut(s).config { *skip_ext = !*skip_ext; }
                 }));
             row().w_full().gap(10.0).child(left).child(right)
@@ -2327,41 +2315,41 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 .w_full()
                 .items_start()
                 .gap(8.0)
-                .child(text(t("Localizar formatos de data/hora:", "Find date/time formats:")).font(k.ty.text_small).color(k.c.text_base))
+                .child(text(t!("rules_ui.find_date_time_formats")).font(k.ty.text_small).color(k.c.text_base))
                 .child(
                     row().w_full().gap(6.0)
-                        .child(input_a(k, t("Localizar formato", "Find format"), "yyyy-mm-dd", &ed.edit_a).grow(1.0).w(0.0).min_w(0.0))
+                        .child(input_a(k, t!("rules_ui.find_format"), "yyyy-mm-dd", &ed.edit_a).grow(1.0).w(0.0).min_w(0.0))
                         .child(tool_btn(k, "dt-find-dd", "▾", true, |s| { let e = ed_mut(s); e.show_date_find_dd = !e.show_date_find_dd; })),
                 )
-                .child(text(t("Converter para formato de data/hora:", "Convert to date/time format:")).font(k.ty.text_small).color(k.c.text_base))
+                .child(text(t!("rules_ui.convert_to_date_time_format")).font(k.ty.text_small).color(k.c.text_base))
                 .child(
                     row().w_full().gap(6.0)
-                        .child(input_b(k, t("Novo formato", "New format"), "dd-mm-yyyy", &ed.edit_b).grow(1.0).w(0.0).min_w(0.0))
+                        .child(input_b(k, t!("rules_ui.new_format"), "dd-mm-yyyy", &ed.edit_b).grow(1.0).w(0.0).min_w(0.0))
                         .child(tool_btn(k, "dt-rep-dd", "▾", true, |s| { let e = ed_mut(s); e.show_date_rep_dd = !e.show_date_rep_dd; })),
                 )
-                .child(instant_checkbox(k, accent, "dt-ww".into(), ww, t("Corresponder somente palavras inteiras", "Match whole words only"), |s| {
+                .child(instant_checkbox(k, accent, "dt-ww".into(), ww, t!("rules_ui.match_whole_words_only"), |s| {
                     if let RuleConfig::ReformatDate { whole_words, .. } = &mut ed_mut(s).config { *whole_words = !*whole_words; }
                 }))
-                .child(instant_checkbox(k, accent, "dt-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                .child(instant_checkbox(k, accent, "dt-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                     if let RuleConfig::ReformatDate { skip_ext, .. } = &mut ed_mut(s).config { *skip_ext = !*skip_ext; }
                 }))
                 .child(
                     row().w_full().gap(8.0).center_y()
-                        .child(row().w(165.0).center_y().child(instant_checkbox(k, accent, "dt-csm".into(), csm, t("Usar meses curtos:", "Short months:"), |s| {
+                        .child(row().w(165.0).center_y().child(instant_checkbox(k, accent, "dt-csm".into(), csm, t!("rules_ui.short_months_label"), |s| {
                             if let RuleConfig::ReformatDate { custom_short_months, .. } = &mut ed_mut(s).config { *custom_short_months = !*custom_short_months; }
                         })))
-                        .child(input_c(k, t("Meses curtos", "Short months"), "", &ed.edit_c).grow(1.0).w(0.0).min_w(0.0)),
+                        .child(input_c(k, t!("rules_ui.short_months"), "", &ed.edit_c).grow(1.0).w(0.0).min_w(0.0)),
                 )
                 .child(
                     row().w_full().gap(8.0).center_y()
-                        .child(row().w(165.0).center_y().child(instant_checkbox(k, accent, "dt-clm".into(), clm, t("Usar meses longos:", "Long months:"), |s| {
+                        .child(row().w(165.0).center_y().child(instant_checkbox(k, accent, "dt-clm".into(), clm, t!("rules_ui.long_months"), |s| {
                             if let RuleConfig::ReformatDate { custom_long_months, .. } = &mut ed_mut(s).config { *custom_long_months = !*custom_long_months; }
                         })))
                         .child(text_box(k, "Long months", "", &ed.edit_d, |s| &mut ed_mut(s).edit_d).grow(1.0).w(0.0).min_w(0.0)),
                 )
                 .child(
                     row().w_full().gap(8.0).center_y()
-                        .child(instant_checkbox(k, accent, "dt-adj".into(), ao, t("Ajustar tempo por:", "Adjust time by:"), |s| {
+                        .child(instant_checkbox(k, accent, "dt-adj".into(), ao, t!("rules_ui.adjust_time_by"), |s| {
                             if let RuleConfig::ReformatDate { adjust_on, .. } = &mut ed_mut(s).config { *adjust_on = !*adjust_on; }
                         }))
                         .child(num_stepper(k, "dt-adjn", 0, aa, -999_999, 999_999, &ed.nums[0], |s, v| {
@@ -2397,20 +2385,20 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                 .gap(10.0)
                 .child(
                     row().w_full().gap(8.0).center_y()
-                        .child(text(t("Expressão:", "Expression:")).font(k.ty.text_small).color(k.c.text_base).w(76.0))
-                        .child(input_a(k, t("Expressão", "Expression"), r"^(.+) - (\d+)", &ed.edit_a).grow(1.0).w(0.0).min_w(0.0))
+                        .child(text(t!("rules_ui.expression_label")).font(k.ty.text_small).color(k.c.text_base).w(76.0))
+                        .child(input_a(k, t!("rules_ui.expression"), r"^(.+) - (\d+)", &ed.edit_a).grow(1.0).w(0.0).min_w(0.0))
                         .child(meta_tag_btn(k, MetaTagTarget::RegexPattern)),
                 )
                 .child(
                     row().w_full().gap(8.0).center_y()
-                        .child(text(t("Substituir:", "Replace:")).font(k.ty.text_small).color(k.c.text_base).w(76.0))
-                        .child(input_b(k, t("Substituir", "Replace"), "$2 - $1", &ed.edit_b).grow(1.0).w(0.0).min_w(0.0)),
+                        .child(text(t!("rules_ui.replace")).font(k.ty.text_small).color(k.c.text_base).w(76.0))
+                        .child(input_b(k, t!("common.replace"), "$2 - $1", &ed.edit_b).grow(1.0).w(0.0).min_w(0.0)),
                 )
-                .child(text(t("Dica: use $1..$9 para referenciar subexpressões.", "Hint: use $1..$9 to reference capture groups.")).font(k.ty.caption()).color(k.c.text_muted))
-                .child(instant_checkbox(k, accent, "rx-cs".into(), cs, t("Diferenciar maiúsculas-minúsculas", "Case sensitive"), |s| {
+                .child(text(t!("rules_ui.hint_use_1_9_to")).font(k.ty.caption()).color(k.c.text_muted))
+                .child(instant_checkbox(k, accent, "rx-cs".into(), cs, t!("rules_ui.case_sensitive_short"), |s| {
                     if let RuleConfig::Regex { case_sensitive, .. } = &mut ed_mut(s).config { *case_sensitive = !*case_sensitive; }
                 }))
-                .child(instant_checkbox(k, accent, "rx-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                .child(instant_checkbox(k, accent, "rx-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                     if let RuleConfig::Regex { skip_ext, .. } = &mut ed_mut(s).config { *skip_ext = !*skip_ext; }
                 }))
         }
@@ -2419,14 +2407,14 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
             let gutter_text = (1..=line_count).map(|n| format!("{n:>2}")).collect::<Vec<_>>().join("\n");
             if ed.show_scripts_menu {
                 let mut list = col().w_full().padding(4.0).gap(2.0);
-                for (pt, en, code) in SCRIPT_PRESETS {
+                for (name, code) in SCRIPT_PRESETS {
                     list = list.child(
                         row().role("option").w_full().h(28.0).px(8.0).center_y().radius(4.0).cursor(Cursor::Pointer).hover_fill(k.c.hover).on_press(move |s: &mut State| {
                             let e = ed_mut(s);
                             e.edit_a = TextEdit::new(*code);
                             e.show_scripts_menu = false;
                             e.script_status = None;
-                        }).child(text(t(*pt, *en)).font(k.ty.text_xsmall).color(k.c.text_base)),
+                        }).child(text(openexplorer_i18n::text(*name)).font(k.ty.text_xsmall).color(k.c.text_base)),
                     );
                 }
                 let surf = col().w(260.0).radius(6.0).fill(k.c.bg_base).border(1.0, k.c.border_base).child(list).modal(true, |s: &mut State| ed_mut(s).show_scripts_menu = false);
@@ -2469,19 +2457,19 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                         .w_full()
                         .gap(6.0)
                         .center_y()
-                        .child(tool_btn(k, "ps-compile-btn", t("Tentar Compilar", "Try to Compile"), true, |s| {
+                        .child(tool_btn(k, "ps-compile-btn", t!("rules_ui.try_to_compile"), true, |s| {
                             let e = ed_mut(s);
                             e.script_status = Some(match rules_script::compile(&e.edit_a.text) {
-                                Ok(_) => Ok(t("Compilado com sucesso.", "Compiled successfully.").into()),
+                                Ok(_) => Ok(t!("rules_ui.compiled_successfully").into()),
                                 Err(err) => Err(err),
                             });
                         }))
-                        .child(tool_btn(k, "ps-scripts-btn", t("Scripts ▾", "Scripts ▾"), true, |s| {
+                        .child(tool_btn(k, "ps-scripts-btn", t!("rules_ui.scripts"), true, |s| {
                             let e = ed_mut(s);
                             e.show_scripts_menu = !e.show_scripts_menu;
                         }))
                         .child(meta_tag_btn(k, MetaTagTarget::PascalScript))
-                        .child(tool_btn(k, "ps-help-btn", t("Ajuda", "Help"), true, |s| {
+                        .child(tool_btn(k, "ps-help-btn", t!("rules_ui.help"), true, |s| {
                             let e = ed_mut(s);
                             e.show_help = !e.show_help;
                         })),
@@ -2510,7 +2498,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
             col()
                 .w_full()
                 .gap(8.0)
-                .child(text(t("Digite aqui os novos nomes de arquivos (um por linha):", "Type the new filenames here (one per line):")).font(k.ty.text_small).color(k.c.text_base))
+                .child(text(t!("rules_ui.type_the_new_filenames_here")).font(k.ty.text_small).color(k.c.text_base))
                 .child(
                     TextArea::new(&ed.edit_a)
                         .width(None)
@@ -2529,10 +2517,10 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .w(0.0)
                                 .items_start()
                                 .gap(4.0)
-                                .child(radio_btn(k, accent, "ui-bef".into(), um == UserInputMode::Before, t("Inserir na frente do nome atual", "Insert in front of current name"), |s| {
+                                .child(radio_btn(k, accent, "ui-bef".into(), um == UserInputMode::Before, t!("rules_ui.insert_in_front_of_current"), |s| {
                                     if let RuleConfig::UserInput { mode, .. } = &mut ed_mut(s).config { *mode = UserInputMode::Before; }
                                 }))
-                                .child(radio_btn(k, accent, "ui-aft".into(), um == UserInputMode::After, t("Inserir após nome atual", "Insert after current name"), |s| {
+                                .child(radio_btn(k, accent, "ui-aft".into(), um == UserInputMode::After, t!("rules_ui.insert_after_current_name"), |s| {
                                     if let RuleConfig::UserInput { mode, .. } = &mut ed_mut(s).config { *mode = UserInputMode::After; }
                                 })),
                         )
@@ -2542,10 +2530,10 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .w(0.0)
                                 .items_start()
                                 .gap(4.0)
-                                .child(radio_btn(k, accent, "ui-rep".into(), um == UserInputMode::Replace, t("Substituir nome atual", "Replace current name"), |s| {
+                                .child(radio_btn(k, accent, "ui-rep".into(), um == UserInputMode::Replace, t!("rules_ui.replace_current_name"), |s| {
                                     if let RuleConfig::UserInput { mode, .. } = &mut ed_mut(s).config { *mode = UserInputMode::Replace; }
                                 }))
-                                .child(instant_checkbox(k, accent, "ui-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                                .child(instant_checkbox(k, accent, "ui-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                                     if let RuleConfig::UserInput { skip_ext, .. } = &mut ed_mut(s).config { *skip_ext = !*skip_ext; }
                                 })),
                         ),
@@ -2554,10 +2542,10 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                     row()
                         .w_full()
                         .gap(16.0)
-                        .child(instant_checkbox(k, accent, "ui-tl".into(), tl, t("Aparar espaços das linhas", "Trim line whitespace"), |s| {
+                        .child(instant_checkbox(k, accent, "ui-tl".into(), tl, t!("rules_ui.trim_line_whitespace"), |s| {
                             if let RuleConfig::UserInput { trim_lines, .. } = &mut ed_mut(s).config { *trim_lines = !*trim_lines; }
                         }))
-                        .child(instant_checkbox(k, accent, "ui-sk".into(), sk, t("Pular linhas vazias", "Skip empty lines"), |s| {
+                        .child(instant_checkbox(k, accent, "ui-sk".into(), sk, t!("rules_ui.skip_empty_lines"), |s| {
                             if let RuleConfig::UserInput { skip_empty, .. } = &mut ed_mut(s).config { *skip_empty = !*skip_empty; }
                         })),
                 )
@@ -2602,13 +2590,13 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .w(0.0)
                                 .items_start()
                                 .gap(4.0)
-                                .child(instant_checkbox(k, accent, "map-ar".into(), ar, t("Permitir reutilização", "Allow reuse"), |s| {
+                                .child(instant_checkbox(k, accent, "map-ar".into(), ar, t!("rules_ui.allow_reuse"), |s| {
                                     if let RuleConfig::Mapping { allow_reuse, .. } = &mut ed_mut(s).config { *allow_reuse = !*allow_reuse; }
                                 }))
-                                .child(instant_checkbox(k, accent, "map-pm".into(), pm, t("Correspondência parcial", "Partial match"), |s| {
+                                .child(instant_checkbox(k, accent, "map-pm".into(), pm, t!("rules_ui.partial_match"), |s| {
                                     if let RuleConfig::Mapping { partial_match, .. } = &mut ed_mut(s).config { *partial_match = !*partial_match; }
                                 }))
-                                .child(instant_checkbox(k, accent, "map-inv".into(), inv, t("Mapeamento inverso", "Inverse mapping"), |s| {
+                                .child(instant_checkbox(k, accent, "map-inv".into(), inv, t!("rules_ui.inverse_mapping"), |s| {
                                     if let RuleConfig::Mapping { inverse, .. } = &mut ed_mut(s).config { *inverse = !*inverse; }
                                 })),
                         )
@@ -2618,10 +2606,10 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 .w(0.0)
                                 .items_start()
                                 .gap(4.0)
-                                .child(instant_checkbox(k, accent, "map-cs".into(), cs, t("Diferenciar maiúsculas de minúsculas", "Case sensitive"), |s| {
+                                .child(instant_checkbox(k, accent, "map-cs".into(), cs, t!("rules_ui.case_sensitive"), |s| {
                                     if let RuleConfig::Mapping { case_sensitive, .. } = &mut ed_mut(s).config { *case_sensitive = !*case_sensitive; }
                                 }))
-                                .child(instant_checkbox(k, accent, "map-se".into(), se, t("Ignorar extensão", "Skip extension"), |s| {
+                                .child(instant_checkbox(k, accent, "map-se".into(), se, t!("rules_ui.skip_extension"), |s| {
                                     if let RuleConfig::Mapping { skip_ext, .. } = &mut ed_mut(s).config { *skip_ext = !*skip_ext; }
                                 })),
                         ),
@@ -2631,8 +2619,8 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                         .w_full()
                         .gap(6.0)
                         .center_y()
-                        .child(text_box(k, "Corresponder", t("Corresponder", "Match"), &ed.map_key, |s| &mut ed_mut(s).map_key).grow(1.0).w(0.0).min_w(0.0))
-                        .child(text_box(k, "Novo Nome", t("Novo Nome", "New Name"), &ed.map_val, |s| &mut ed_mut(s).map_val).grow(1.0).w(0.0).min_w(0.0))
+                        .child(text_box(k, "Corresponder", t!("rules_ui.match"), &ed.map_key, |s| &mut ed_mut(s).map_key).grow(1.0).w(0.0).min_w(0.0))
+                        .child(text_box(k, "Novo Nome", t!("rules_ui.new_name"), &ed.map_val, |s| &mut ed_mut(s).map_val).grow(1.0).w(0.0).min_w(0.0))
                         .child(tool_btn(k, "map-add-row", "+", true, |s| {
                             let e = ed_mut(s);
                             let a = e.map_key.text.clone();
@@ -2645,7 +2633,7 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                                 e.map_val = TextEdit::new("");
                             }
                         }))
-                        .child(tool_btn(k, "map-clear", t("Limpar", "Clear"), true, |s| {
+                        .child(tool_btn(k, "map-clear", t!("common.clear"), true, |s| {
                             if let RuleConfig::Mapping { entries, .. } = &mut ed_mut(s).config {
                                 entries.clear();
                             }
@@ -2660,8 +2648,8 @@ fn render_rule_config_panel_inner(k: &rune_kit::Kit, br: &BatchRename, accent: C
                         .border(1.0, panel_border)
                         .child(
                             row().w_full().h(24.0).px(8.0).gap(8.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], panel_border)
-                                .child(text(t("Corresponder", "Match")).font(k.ty.caption()).color(k.c.text_muted).grow(1.0).w(0.0))
-                                .child(text(t("Novo Nome", "New Name")).font(k.ty.caption()).color(k.c.text_muted).grow(1.0).w(0.0)),
+                                .child(text(t!("rules_ui.match")).font(k.ty.caption()).color(k.c.text_muted).grow(1.0).w(0.0))
+                                .child(text(t!("rules_ui.new_name")).font(k.ty.caption()).color(k.c.text_muted).grow(1.0).w(0.0)),
                         )
                         .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(tbl).scroll_bar_styled(ui::bar_style(k))),
                 )
@@ -2704,9 +2692,9 @@ fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target: MetaTagTa
 
     let search_in = TextInput::new(&rs.tag_search)
         .width(None)
-        .label(t("Filtrar tags", "Filter tags"))
+        .label(t!("rules_ui.filter_tags"))
         .leading_icon(&icons::SEARCH)
-        .placeholder(t("Filtrar Meta Tags…", "Filter Meta Tags…"))
+        .placeholder(t!("rules_ui.filter_meta_tags"))
         .on_edit(|s: &mut State| match &mut s.batch_rename {
             Some(b) => &mut b.rules.tag_search,
             None => &mut s.name_edit,
@@ -2771,7 +2759,7 @@ fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target: MetaTagTa
         .child(el().grow(1.0))
         .child(
             text(if active_tag.is_some_and(|t| t.file_only) {
-                t("Observação: funciona apenas para arquivos locais, não pastas.", "Note: works for local files only, not folders.")
+                t!("rules_ui.note_works_for_local_files")
             } else {
                 ""
             })
@@ -2795,9 +2783,9 @@ fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target: MetaTagTa
         .pt(4.0)
         .gap(8.0)
         .justify_end()
-        .child(Button::new(t("Voltar", "Back")).variant(ButtonVariant::Neutral).on_press(back_to_editor).build(k).cursor(Cursor::Pointer))
+        .child(Button::new(t!("common.back")).variant(ButtonVariant::Neutral).on_press(back_to_editor).build(k).cursor(Cursor::Pointer))
         .child(
-            Button::new(t("Inserir", "Insert"))
+            Button::new(t!("common.insert"))
                 .variant(ButtonVariant::Submit)
                 .disabled(active_tag.is_none())
                 .on_press(move |s: &mut State| {
@@ -2821,7 +2809,7 @@ fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target: MetaTagTa
         .child(row().w_full().gap(10.0).child(left_list).child(desc_box))
         .child(actions);
 
-    Modal::new("rules-meta-tags", t("Meta Tags", "Meta Tags"))
+    Modal::new("rules-meta-tags", t!("rules_ui.meta_tags"))
         .open(true)
         .child(body)
         .width(560.0)
@@ -2880,7 +2868,7 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
     let builtins = rules_rename::builtin_presets();
     let mut list = col().w_full().pr(12.0).gap(4.0);
 
-    list = list.child(text(t("Predefinições prontas:", "Built-in presets:")).font(k.ty.caption()).color(k.c.text_muted));
+    list = list.child(text(t!("rules_ui.built_in_presets")).font(k.ty.caption()).color(k.c.text_muted));
     for (idx, p) in builtins.into_iter().enumerate() {
         let rules = p.rules.clone();
         list = list.child(
@@ -2895,9 +2883,9 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
                 .fill(k.c.bg_base)
                 .border(1.0, panel_border)
                 .child(text(p.name).font(k.ty.text_xsmall_medium).color(k.c.text_base).grow(1.0).truncate())
-                .child(text(tr!("{} regra(s)", "{} rule(s)", rules.len())).font(k.ty.caption()).color(k.c.text_faint))
+                .child(text(tn!("rules_ui.rule_count", rules.len())).font(k.ty.caption()).color(k.c.text_faint))
                 .child(
-                    Button::new(t("Carregar", "Load"))
+                    Button::new(t!("rules_ui.load"))
                         .variant(ButtonVariant::Neutral)
                         .on_press(move |s: &mut State| {
                             if let Some(b) = &mut s.batch_rename {
@@ -2913,7 +2901,7 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
     }
 
     if !rs.presets.is_empty() {
-        list = list.child(text(t("Salvas por você:", "Saved presets:")).font(k.ty.caption()).color(k.c.text_muted).pt(6.0));
+        list = list.child(text(t!("rules_ui.saved_presets")).font(k.ty.caption()).color(k.c.text_muted).pt(6.0));
         for (idx, p) in rs.presets.iter().enumerate() {
             let rules = p.rules.clone();
             list = list.child(
@@ -2929,7 +2917,7 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
                     .border(1.0, panel_border)
                     .child(text(p.name.clone()).font(k.ty.text_xsmall_medium).color(k.c.text_base).grow(1.0).truncate())
                     .child(
-                        Button::new(t("Carregar", "Load"))
+                        Button::new(t!("rules_ui.load"))
                             .variant(ButtonVariant::Neutral)
                             .on_press(move |s: &mut State| {
                                 if let Some(b) = &mut s.batch_rename {
@@ -2966,8 +2954,8 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
         .child(
             TextInput::new(&rs.preset_name)
                 .width(None)
-                .label(t("Nome da predefinição", "Preset name"))
-                .placeholder(t("Nome para salvar as regras atuais…", "Name to save current rules…"))
+                .label(t!("rules_ui.preset_name"))
+                .placeholder(t!("rules_ui.name_to_save_current_rules"))
                 .on_edit(|s: &mut State| match &mut s.batch_rename {
                     Some(b) => &mut b.rules.preset_name,
                     None => &mut s.name_edit,
@@ -2977,7 +2965,7 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
                 .w(0.0),
         )
         .child(
-            Button::new(t("Salvar atual", "Save current"))
+            Button::new(t!("rules_ui.save_current"))
                 .variant(ButtonVariant::Submit)
                 .disabled(rs.rules.is_empty() || rs.preset_name.text.trim().is_empty())
                 .on_press(|s: &mut State| {
@@ -3001,9 +2989,9 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
         .gap(10.0)
         .child(col().w_full().max_h(260.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list).scroll_bar_styled(ui::bar_style(k)))
         .child(save_row)
-        .child(row().w_full().justify_end().child(Button::new(t("Fechar", "Close")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer)));
+        .child(row().w_full().justify_end().child(Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer)));
 
-    Modal::new("rules-presets-modal", t("Predefinições de Regras", "Rule Presets"))
+    Modal::new("rules-presets-modal", t!("rules_ui.rule_presets"))
         .open(true)
         .child(body)
         .width(500.0)
@@ -3029,8 +3017,8 @@ pub(crate) fn render_steps_analyze_modal(
 ) {
     let sample_in = field_box(
         k,
-        t("Texto de entrada", "Sample input"),
-        t("Digite um nome de arquivo para testar…", "Type a filename to test…"),
+        t!("rules_ui.sample_input"),
+        t!("rules_ui.type_a_filename_to_test"),
         None,
         false,
         edit,
@@ -3073,11 +3061,11 @@ pub(crate) fn render_steps_analyze_modal(
             col()
                 .w_full()
                 .gap(4.0)
-                .child(text(t("Texto de entrada:", "Sample input:")).font(k.ty.caption()).color(k.c.text_muted))
+                .child(text(t!("rules_ui.sample_input_label")).font(k.ty.caption()).color(k.c.text_muted))
                 .child(sample_in),
         )
         .child(col().w_full().max_h(260.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(steps_col).scroll_bar_styled(ui::bar_style(k)))
-        .child(row().w_full().justify_end().child(Button::new(t("Fechar", "Close")).variant(ButtonVariant::Neutral).on_press(on_close).build(k).cursor(Cursor::Pointer)));
+        .child(row().w_full().justify_end().child(Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(on_close).build(k).cursor(Cursor::Pointer)));
 
     Modal::new(modal_key, title)
         .open(true)
@@ -3098,7 +3086,7 @@ fn render_analyze_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
     render_steps_analyze_modal(
         k,
         "rules-analyze-modal",
-        t("Analisar Regras", "Analyze Rules"),
+        t!("rules_ui.analyze_rules"),
         &rs.analyze_input,
         |s| match &mut s.batch_rename {
             Some(b) => &mut b.rules.analyze_input,
@@ -3135,31 +3123,31 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
 
     context_menu("rules-stack-menu", anchor, Some(at))
         .min_width(245.0)
-        .item(act(t("Adicionar Regra", "Add Rule"), Some(&icons::PLUS), "Ins", true, Box::new(|s| {
+        .item(act(t!("rules_ui.add_rule"), Some(&icons::PLUS), "Ins", true, Box::new(|s| {
             s.open_rule_editor(None);
         })))
-        .item(act(t("Adicionar regra (acima)", "Add rule (above)"), Some(&icons::PLUS), "", target.is_some(), Box::new(move |s| {
+        .item(act(t!("rules_ui.add_rule_above"), Some(&icons::PLUS), "", target.is_some(), Box::new(move |s| {
             if let Some(i) = target {
                 s.open_rule_editor_at(None, Some(i));
             }
         })))
-        .item(act(t("Adicionar regra (abaixo)", "Add rule (below)"), Some(&icons::PLUS), "", target.is_some(), Box::new(move |s| {
+        .item(act(t!("rules_ui.add_rule_below"), Some(&icons::PLUS), "", target.is_some(), Box::new(move |s| {
             if let Some(i) = target {
                 s.open_rule_editor_at(None, Some(i + 1));
             }
         })))
-        .item(act(t("Editar Regra", "Edit Rule"), Some(&icons::M_RENAME), "Enter", target.is_some(), Box::new(move |s| {
+        .item(act(t!("rules_ui.edit_rule"), Some(&icons::M_RENAME), "Enter", target.is_some(), Box::new(move |s| {
             if let Some(i) = target {
                 s.open_rule_editor(Some(i));
             }
         })))
-        .item(act(t("Duplicar Regra", "Duplicate Rule"), Some(&icons::M_COPY), "Shift+Ins", target.is_some(), Box::new(move |s| {
+        .item(act(t!("rules_ui.duplicate_rule"), Some(&icons::M_COPY), "Shift+Ins", target.is_some(), Box::new(move |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.selected = target;
                 b.rules.duplicate_selected();
             }
         })))
-        .item(act(t("Remover Regra", "Remove Rule"), Some(&icons::M_DELETE), "Del", target.is_some(), Box::new(move |s| {
+        .item(act(t!("rules_ui.remove_rule"), Some(&icons::M_DELETE), "Del", target.is_some(), Box::new(move |s| {
             if let Some(b) = &mut s.batch_rename {
                 if !b.rules.all_selected {
                     b.rules.selected = target;
@@ -3167,32 +3155,32 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
                 b.rules.remove_selected();
             }
         })))
-        .item(act(t("Remover Todas as Regras", "Remove All Rules"), Some(&icons::M_EMPTY_TRASH), "Shift+Del", has_rules, Box::new(|s| {
+        .item(act(t!("rules_ui.remove_all_rules"), Some(&icons::M_EMPTY_TRASH), "Shift+Del", has_rules, Box::new(|s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.clear_all();
             }
         })))
         .separator()
-        .item(act(t("Mover Para Cima", "Move Up"), Some(&icons::UP), "Ctrl+Acima", can_up, Box::new(move |s| {
+        .item(act(t!("rules_ui.move_up"), Some(&icons::UP), "Ctrl+Acima", can_up, Box::new(move |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.selected = target;
                 b.rules.move_selected(-1);
             }
         })))
-        .item(act(t("Mover Para Baixo", "Move Down"), Some(&icons::CHEVRON_DOWN), "Ctrl+Abaixo", can_dn, Box::new(move |s| {
+        .item(act(t!("rules_ui.move_down"), Some(&icons::CHEVRON_DOWN), "Ctrl+Abaixo", can_dn, Box::new(move |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.selected = target;
                 b.rules.move_selected(1);
             }
         })))
         .separator()
-        .item(act(t("Selecionar Tudo", "Select All"), None, "Ctrl+A", has_rules, Box::new(|s| {
+        .item(act(t!("rules_ui.select_all"), None, "Ctrl+A", has_rules, Box::new(|s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.select_all();
             }
         })))
         .item(
-            MenuItem::new(t("Marcar Todos", "Mark All"))
+            MenuItem::new(t!("rules_ui.mark_all"))
                 .checked(true)
                 .shortcut("Shift+M")
                 .disabled(!has_rules)
@@ -3204,7 +3192,7 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
                 }),
         )
         .item(
-            MenuItem::new(t("Desmarcar Todos", "Unmark All"))
+            MenuItem::new(t!("rules_ui.unmark_all"))
                 .checked(false)
                 .shortcut("Shift+U")
                 .disabled(!has_rules)
@@ -3216,7 +3204,7 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
                 }),
         )
         .separator()
-        .item(act(t("Exportar para Área de Transferência", "Export to Clipboard"), Some(&icons::M_COPY), "", has_rules, Box::new(|s| {
+        .item(act(t!("rules_ui.export_to_clipboard"), Some(&icons::M_COPY), "", has_rules, Box::new(|s| {
             if let Some(b) = &s.batch_rename {
                 let txt = b.rules.export_rules_text();
                 if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -3224,7 +3212,7 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
                 }
             }
         })))
-        .item(act(t("Comentário...", "Comment..."), Some(&icons::M_PROPERTIES), "Shift+Enter", target.is_some(), Box::new(move |s| {
+        .item(act(t!("rules_ui.comment_menu"), Some(&icons::M_PROPERTIES), "Shift+Enter", target.is_some(), Box::new(move |s| {
             if let Some(b) = &mut s.batch_rename
                 && let Some(i) = target
             {
@@ -3246,7 +3234,7 @@ fn render_comment_modal(k: &rune_kit::Kit, br: &BatchRename, idx: usize, layer: 
         .px(16.0)
         .pb(16.0)
         .gap(12.0)
-        .child(text_box(k, t("Comentário", "Comment"), t("Nota opcional sobre esta regra…", "Optional note about this rule…"), &rs.comment_edit, |s| {
+        .child(text_box(k, t!("rules_ui.comment"), t!("rules_ui.optional_note_about_this_rule"), &rs.comment_edit, |s| {
             match &mut s.batch_rename {
                 Some(b) => &mut b.rules.comment_edit,
                 None => &mut s.name_edit,
@@ -3257,9 +3245,9 @@ fn render_comment_modal(k: &rune_kit::Kit, br: &BatchRename, idx: usize, layer: 
                 .w_full()
                 .gap(8.0)
                 .justify_end()
-                .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer))
+                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer))
                 .child(
-                    Button::new(t("Salvar", "Save"))
+                    Button::new(t!("common.save"))
                         .variant(ButtonVariant::Submit)
                         .on_press(move |s: &mut State| {
                             if let Some(b) = &mut s.batch_rename {
@@ -3275,7 +3263,7 @@ fn render_comment_modal(k: &rune_kit::Kit, br: &BatchRename, idx: usize, layer: 
                 ),
         );
 
-    Modal::new("rules-comment-modal", t("Comentário da Regra", "Rule Comment"))
+    Modal::new("rules-comment-modal", t!("rules_ui.rule_comment"))
         .open(true)
         .child(body)
         .width(420.0)

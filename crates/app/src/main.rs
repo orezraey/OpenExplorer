@@ -1200,7 +1200,7 @@ fn init() -> State {
             Ok(ver) => {
                 updater::clear_staged();
                 openexplorer_gdrive::log(&format!("atualização concluída: v{ver}"));
-                state.status = tr!("Open Explorer atualizado para a versão {ver}.", "Open Explorer updated to version {ver}.");
+                state.status = tr!("main.open_explorer_updated_to_version", version = ver);
             }
             Err(code) => {
                 openexplorer_gdrive::log(&format!("erro atualização: {code}"));
@@ -1503,7 +1503,7 @@ fn catch_panic<T>(doing: &str, f: impl FnOnce() -> Result<T, String>) -> Result<
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
         let what = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
         openexplorer_gdrive::log(&format!("pânico ao {doing}: {what}"));
-        Err(tr!("Erro interno ao {doing} ({what}). Detalhes no log.", "Internal error trying to {doing} ({what}). Details in the log."))
+        Err(tr!("main.internal_error_trying_to_doing", doing, what))
     })
 }
 
@@ -1777,7 +1777,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     Ok(page) => p.append_entries(page),
                     // A later page, or the refresh of a cached listing, failed: keep what the pane
                     // shows and say so.
-                    Err(e) => fail(s, tr!("Não consegui terminar a listagem, mostrando o que chegou: {e}", "Couldn't finish the listing, showing what arrived: {e}")),
+                    Err(e) => fail(s, tr!("main.couldnt_finish_the_listing_showing", error = e)),
                 }
                 let p = &mut s.panes[pane];
                 p.loading = ok && more;
@@ -1942,7 +1942,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 match result {
                     Ok((account, drive)) => {
                         openexplorer_gdrive::log(&format!("conta Google conectada: {}", account.email));
-                        s.status = tr!("Conta conectada: {}", "Account connected: {}", account.email);
+                        s.status = tr!("main.account_connected_email", email = account.email);
                         s.drives.insert(account.email.clone(), drive);
                         s.tree.account_added(&account.email);
                         let email = account.email.clone();
@@ -2002,11 +2002,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         Ok(None) => {
                             s.updater.check_error = None;
                             if manual {
-                                s.status = tr!(
-                                    "Você já está na versão mais recente (v{}).",
-                                    "You're already on the latest version (v{}).",
-                                    updater::VERSION
-                                );
+                                s.status = tr!("main.youre_already_on_the_latest", version = updater::VERSION);
                             }
                         }
                         Err(e) => {
@@ -2088,7 +2084,7 @@ fn bring_into_view(s: &mut State, p: usize, tx: &mut Tx) -> bool {
         } else if !pane.loading {
             pane.reveal = None;
             if pane.error.is_none() {
-                s.status = tr!("“{name}” não está mais nesta pasta.", "“{name}” is no longer in this folder.");
+                s.status = tr!("main.name_is_no_longer_in", name);
                 changed = true;
             }
         }
@@ -2173,13 +2169,13 @@ fn entry_of(f: DriveFile) -> Entry {
 /// Builds the column-4 origin metadata for a Google Drive search hit.
 pub(crate) fn make_drive_origin(email: &str, f: &DriveFile, sd_names: &HashMap<String, String>, include_account: bool) -> model::DriveOrigin {
     let (shared_drive, place) = if let Some(sd_id) = &f.drive_id {
-        let raw_name = sd_names.get(sd_id).cloned().unwrap_or_else(|| t("Drive compartilhado", "Shared drive").into());
+        let raw_name = sd_names.get(sd_id).cloned().unwrap_or_else(|| t!("main.shared_drive").into());
         let shown_name = model::shown(&raw_name);
         (Some((sd_id.clone(), raw_name)), shown_name)
     } else if f.owned_by_me == Some(true) {
-        (None, t("Meu Drive", "My Drive").into())
+        (None, t!("common.my_drive").into())
     } else {
-        (None, t("Compartilhados comigo", "Shared with me").into())
+        (None, t!("common.shared_with_me").into())
     };
     let label = if include_account { format!("{email} · {place}") } else { place };
     model::DriveOrigin {
@@ -2315,13 +2311,13 @@ fn drive_task<T>(
 
 pub(crate) fn connect_with(s: &mut State, p: usize, cfg: ClientConfig, tx: &mut Tx) -> Result<(), String> {
     let pending = oauth::begin(&cfg)?;
-    tx.open_url(&pending.url).map_err(|e| tr!("Não consegui abrir o navegador: {e:?}", "Couldn't open the browser: {e:?}"))?;
+    tx.open_url(&pending.url).map_err(|e| tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)))?;
     s.logins += 1;
     let attempt = s.logins;
     s.login = Some(attempt);
-    s.status = t("Faça o login no navegador que abriu. Esperando o Google…", "Sign in in the browser that opened. Waiting for Google…").into();
+    s.status = t!("main.sign_in_in_the_browser").into();
     background(s, move |emit| {
-        let result = catch_panic(t("conectar", "connect"), || {
+        let result = catch_panic(t!("main.connect"), || {
             let tokens = pending.finish(&cfg)?;
             let client_id = cfg.client_id.clone();
             let drive = Drive::from_login(cfg, &tokens)?;
@@ -2367,7 +2363,7 @@ fn disconnect(s: &mut State, email: &str) {
     if s.accounts.is_empty() {
         tabs::purge_locations(s, |l| matches!(l, Location::DriveSearch(_)), &Location::Mock(Vec::new()));
     }
-    s.status = tr!("Conta desconectada: {email}", "Account disconnected: {email}");
+    s.status = tr!("main.account_disconnected_email", email);
 }
 
 /// Asks Drive how much of `email`'s storage is used, on a background thread; the status bar
@@ -2378,7 +2374,7 @@ fn ask_quota(s: &mut State, email: &str) {
     }
     s.quotas.entry(email.to_string()).or_insert(None);
     let who = email.to_string();
-    drive_task(s, email, t("ler a cota", "read the storage quota"), |d| d.quota(), move |result| Msg::Quota { email: who, result });
+    drive_task(s, email, t!("common.read_the_storage_quota"), |d| d.quota(), move |result| Msg::Quota { email: who, result });
 }
 
 /// Ensures every connected cloud account has requested its storage quota at least once.
@@ -2554,7 +2550,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
         if s.accounts.is_empty() {
             let pane = &mut s.panes[p];
             pane.loading = false;
-            pane.error = Some(t("Conecte pelo menos uma conta do Google Drive para pesquisar.", "Connect at least one Google Drive account to search.").into());
+            pane.error = Some(t!("main.connect_at_least_one_google").into());
             pane.entries.clear();
             pane.version += 1;
             return;
@@ -2590,7 +2586,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
                     let (live, seen, sent_first, warnings, succeeded) = (&live, &seen, &sent_first, &warnings, &succeeded);
                     scope.spawn(move || {
                         let emit = |msg: Msg| send(&out, &wake, msg);
-                        let drive = match catch_panic(t("abrir conta", "open account"), || account.open(&emit)) {
+                        let drive = match catch_panic(t!("main.open_account"), || account.open(&emit)) {
                             Ok(d) => d,
                             Err(e) => {
                                 warnings.lock().unwrap().push((email, e));
@@ -2604,7 +2600,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
                             learn_shared_drives(&drive, &email, &out, &wake);
                         }
                         let sd_names = cached_sd.unwrap_or_default();
-                        let res = catch_panic(t("pesquisar", "search"), || {
+                        let res = catch_panic(t!("common.search_task"), || {
                             drive.search_with_workers(text, &openexplorer_gdrive::search::Within::Everything, per_account_workers, |files, _more| {
                                 if !asked && files.iter().any(|f| f.drive_id.as_ref().is_some_and(|id| !sd_names.contains_key(id))) {
                                     asked = true;
@@ -2669,7 +2665,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
             let live = s.live[p].clone();
             background(s, move |emit| {
                 let alive = || live.load(Ordering::Relaxed) == request;                let mut first = true;
-                let result = catch_panic(t("pesquisar", "search"), || {
+                let result = catch_panic(t!("common.search_task"), || {
                     finder::search_elsewhere(&f, show_hidden, &alive, &mut |entries, more| {                        emit(Msg::Listed { pane: p, request, part: Part::Page { first, more }, result: Ok(entries), at: None });                        first = false;
                     })
                 });
@@ -2696,7 +2692,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
         pane.error = None;
         pane.free = None;
         background(s, move |emit| {
-            let result = catch_panic(t("listar", "list"), || model::read_local(&dir, show_hidden).map_err(|e| format!("{}: {e}", dir.display())));
+            let result = catch_panic(t!("common.list"), || model::read_local(&dir, show_hidden).map_err(|e| format!("{}: {e}", dir.display())));
             emit(Msg::Listed { pane: p, request, part: Part::WHOLE, result, at: None });
         });
         return;
@@ -2761,7 +2757,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
         let started = now_secs();
         let mut token = None;
         if let Some(check) = &check {
-            let verdict = catch_panic(t("ler as mudanças do Drive", "read the changes in Drive"), || {
+            let verdict = catch_panic(t!("common.read_the_changes_in_drive"), || {
                 Ok(watch::verdict(cached.as_ref(), check, started, |token, pages| drive.changes_within(token, pages), || drive.root_id()))
             });
             match (verdict, cached.take()) {
@@ -2799,7 +2795,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
             live.load(Ordering::Relaxed) == request
         };
         // A panic here (a bad value from Drive, say) must not leave the pane loading forever.
-        let result = catch_panic(t("listar", "list"), || match (&space, folder.as_deref()) {
+        let result = catch_panic(t!("common.list"), || match (&space, folder.as_deref()) {
             (Space::MyDrive, f) => drive.list(f.unwrap_or("root"), None, &mut page),
             (Space::Shared { id, .. }, f) => drive.list(f.unwrap_or(id), Some(id), &mut page),
             (Space::Trash, Some(f)) => drive.list_trashed(f, &mut page),
@@ -2837,7 +2833,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
                 emit(Msg::SharedDrives { email: email.clone(), names: map });
                 list.into_iter()
                     .map(|d| Entry {
-                        name: if d.hidden { tr!("{} (oculto)", "{} (hidden)", d.name) } else { d.name },
+                        name: if d.hidden { tr!("main.name_hidden", name = d.name) } else { d.name },
                         id: d.id,
                         is_dir: true,
                         size: None,
@@ -3556,7 +3552,7 @@ fn drive_drag_ended(s: &mut State, from: usize, ids: Vec<String>, ended: dragout
             s.active = to;
             actions::copy_across(s, from, to);
         }
-        dragout::Ended::Outside => s.status = t("Baixando para onde os itens foram soltos: o Windows mostra o andamento.", "Downloading to where the items were dropped: Windows shows the progress.").into(),
+        dragout::Ended::Outside => s.status = t!("main.downloading_to_where_the_items").into(),
         _ => {}
     }
 }
@@ -3618,20 +3614,20 @@ pub(crate) fn drop_plan(s: &State, p: usize, files: &[PathBuf], mods: Mods, offe
     }
     match &s.panes[p].loc {
         Location::Found(_) | Location::DriveSearch(_) | Location::Server { find: Some(_), .. } => {
-            DropPlan::Refuse(Some(t("Os resultados da pesquisa não são uma pasta", "Search results aren't a folder")))
+            DropPlan::Refuse(Some(t!("main.search_results_arent_a_folder")))
         }
-        Location::Local(dir) if network::is_server(dir) => DropPlan::Refuse(Some(t("Solte numa das pastas compartilhadas", "Drop in one of the shared folders"))),
-        Location::Computer => DropPlan::Refuse(Some(t("Solte numa pasta de um dos discos", "Drop in a folder on one of the disks"))),
+        Location::Local(dir) if network::is_server(dir) => DropPlan::Refuse(Some(t!("main.drop_in_one_of_the"))),
+        Location::Computer => DropPlan::Refuse(Some(t!("main.drop_in_a_folder_on"))),
         Location::Server { .. } | Location::Drive { .. } if files.iter().all(|f| f.starts_with(&s.temp)) => {
-            DropPlan::Refuse(Some(t("Itens do drive simulado não são enviados", "Items of the simulated drive aren't uploaded")))
+            DropPlan::Refuse(Some(t!("main.items_of_the_simulated_drive")))
         }
         // Drive's views (Recentes, Com estrela, Lixeira, the shared drives' list) aren't folders.
         Location::Drive { .. } if actions::drive_folder(&s.panes[p].loc).is_none() => {
-            DropPlan::Refuse(Some(t("Abra uma pasta do Drive para enviar para ela", "Open a Drive folder to upload to it")))
+            DropPlan::Refuse(Some(t!("main.open_a_drive_folder_to")))
         }
         Location::Server { .. } | Location::Drive { .. } => DropPlan::Upload { remove: moving },
         Location::Local(dir) if files.iter().any(|f| dir.starts_with(f)) => {
-            DropPlan::Refuse(Some(t("Uma pasta não vai para dentro dela mesma", "A folder can't go into itself")))
+            DropPlan::Refuse(Some(t!("main.a_folder_cant_go_into")))
         }
         Location::Local(dir) if files.iter().all(|f| f.parent() == Some(dir.as_path())) => DropPlan::Refuse(None),
         Location::Local(_) if moving => DropPlan::Move,
@@ -3691,7 +3687,7 @@ fn dragged_away(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if paths.iter().any(|f| !f.exists()) {
         s.drag_left = None;
         load(s, p);
-        s.status = t("Arrastar terminou: movido.", "Drag ended: moved.").into();
+        s.status = t!("common.drag_ended_moved").into();
         return true;
     }
     if now >= until {
@@ -3710,9 +3706,9 @@ pub(crate) fn drop_feedback(s: &State, p: usize, info: &rune::DropInfo<'_>) -> r
     match drop_plan(s, p, info.paths(), info.mods(), info.allowed()) {
         DropPlan::Refuse(None) => DropFeedback::none(),
         DropPlan::Refuse(Some(why)) => DropFeedback::none().description(DropDescription::none(why)),
-        DropPlan::Copy => DropFeedback::copy().description(to(Kind::Copy, t("Copiar para %1", "Copy to %1"))),
-        DropPlan::Upload { remove: false } => DropFeedback::copy().description(to(Kind::Copy, t("Enviar para %1", "Upload to %1"))),
-        DropPlan::Move | DropPlan::Upload { remove: true } => DropFeedback::move_files().description(to(Kind::Move, t("Mover para %1", "Move to %1"))),
+        DropPlan::Copy => DropFeedback::copy().description(to(Kind::Copy, t!("main.drop_copy_to"))),
+        DropPlan::Upload { remove: false } => DropFeedback::copy().description(to(Kind::Copy, t!("main.drop_upload_to"))),
+        DropPlan::Move | DropPlan::Upload { remove: true } => DropFeedback::move_files().description(to(Kind::Move, t!("main.drop_move_to"))),
     }
 }
 
@@ -3729,7 +3725,7 @@ fn drop_place_name(s: &State, p: usize) -> String {
             (None, other) => other.label().to_string(),
         },
         Location::Server { server, path, .. } => path.last().cloned().unwrap_or_else(|| server.name.clone()),
-        Location::Mock(segs) => segs.last().cloned().unwrap_or_else(|| t("Meu Drive", "My Drive").into()),
+        Location::Mock(segs) => segs.last().cloned().unwrap_or_else(|| t!("common.my_drive").into()),
         _ => s.panes[p].title(),
     }
 }
@@ -3757,15 +3753,15 @@ fn dropped(s: &mut State, p: usize, files: &[PathBuf], op: Option<rune::DragOper
     let (mut done, mut skipped) = (0, 0);
     match &loc {
         Location::Found(_) | Location::DriveSearch(_) | Location::Server { find: Some(_), .. } => {
-            s.status = t("Os resultados da pesquisa não são uma pasta: solte os arquivos numa pasta.", "Search results aren't a folder: drop the files in a folder.").into();
+            s.status = t!("main.search_results_arent_a_folder_drop_the").into();
             return;
         }
         Location::Local(dir) if network::is_server(dir) => {
-            s.status = t("Aqui estão as pastas compartilhadas do computador: solte os arquivos numa delas.", "These are the computer's shared folders: drop the files in one of them.").into();
+            s.status = t!("main.these_are_the_computers_shared").into();
             return;
         }
         Location::Computer => {
-            s.status = t("Aqui estão os discos do computador: solte os arquivos numa pasta de um deles.", "These are the computer's disks: drop the files in a folder on one of them.").into();
+            s.status = t!("main.these_are_the_computers_disks").into();
             return;
         }
         Location::Server { .. } => {
@@ -3788,7 +3784,7 @@ fn dropped(s: &mut State, p: usize, files: &[PathBuf], op: Option<rune::DragOper
             let left_out = files.len() - real.len();
             actions::upload(s, real, &loc, moving, reload);
             if left_out > 0 {
-                s.status = tr!("Itens do drive simulado não são enviados ({left_out}).", "Items of the simulated drive aren't uploaded ({left_out}).");
+                s.status = tr!("main.items_of_the_simulated_drive_arent_uploaded", left_out);
             }
             return;
         }
@@ -3824,13 +3820,13 @@ fn dropped(s: &mut State, p: usize, files: &[PathBuf], op: Option<rune::DragOper
             }
         }
     }
-    s.status = tr!("Enviados (simulado): {done} · ignorados (já existem): {skipped}", "Uploaded (simulated): {done} · skipped (already there): {skipped}");
+    s.status = tr!("main.uploaded_simulated_done_skipped_already", done, skipped);
     load(s, p);
 }
 
 /// Files dropped on a server or Drive folder that are only the simulated drive's placeholders.
 fn nothing_to_upload() -> String {
-    t("Nada para enviar: arraste arquivos ou pastas do computador.", "Nothing to upload: drag files or folders from the computer.").into()
+    t!("main.nothing_to_upload_drag_files").into()
 }
 
 /// The conflict dialog over a Drive-to-local download of a video file, matching the Air Explorer layout.
@@ -3937,74 +3933,75 @@ fn view_sample() -> Vec<Entry> {
     ]
 }
 
-/// Rune's own labels in Portuguese while the interface is; English keeps Rune's. macOS writes
-/// its menu items in title case ("Selecionar Tudo", "Ocultar Outros"), Windows and Linux in
-/// sentence case ("Selecionar tudo"): each gets its system's.
+/// Rune's own labels in the interface's language; English keeps Rune's. macOS writes its menu
+/// items in title case ("Selecionar Tudo", "Ocultar Outros"), Windows and Linux in sentence case
+/// ("Selecionar tudo"): each gets its system's, macOS from the `_mac` keys.
 fn rune_labels(label: rune::Label<'_>) -> Option<String> {
     rune_labels_on(label, cfg!(target_os = "macos"))
 }
 
 fn rune_labels_on(label: rune::Label<'_>, mac: bool) -> Option<String> {
+    use openexplorer_i18n::{Key, key, text, tn};
     use rune::Label as L;
-    if openexplorer_i18n::english() {
+    if openexplorer_i18n::source() {
         return None;
     }
-    let pick = |sentence: &str, title: &str| if mac { title.to_string() } else { sentence.to_string() };
+    let word = |key: Key| text(key).to_string();
+    let pick = |sentence: Key, title: Key| text(if mac { title } else { sentence }).to_string();
     Some(match label {
-        L::Cut => "Recortar".into(),
-        L::Copy => "Copiar".into(),
-        L::Paste => "Colar".into(),
-        L::SelectAll => pick("Selecionar tudo", "Selecionar Tudo"),
-        L::Undo => "Desfazer".into(),
-        L::Redo => "Refazer".into(),
-        L::LearnSpelling => pick("Aprender ortografia", "Aprender Ortografia"),
-        L::NoGuesses => pick("Nenhuma sugestão", "Nenhuma Sugestão"),
-        L::Spellcheck => pick("Verificação ortográfica", "Verificação Ortográfica"),
-        L::SpellcheckLanguages => pick("Idiomas da verificação ortográfica", "Idiomas da Verificação Ortográfica"),
-        L::Minimize => "Minimizar".into(),
-        L::Maximize => "Maximizar".into(),
-        L::Restore => "Restaurar".into(),
-        L::Zoom => "Zoom".into(),
-        L::Close => "Fechar".into(),
-        L::BringAllToFront => pick("Trazer todas para a frente", "Trazer Todas para a Frente"),
-        L::StartDictation => pick("Iniciar ditado…", "Iniciar Ditado…"),
-        L::EmojiAndSymbols => pick("Emoji e símbolos", "Emoji e Símbolos"),
-        L::About(app) => format!("Sobre o {app}"),
-        L::Services => "Serviços".into(),
-        L::Hide(app) => format!("Ocultar {app}"),
-        L::HideOthers => pick("Ocultar outros", "Ocultar Outros"),
-        L::ShowAll => pick("Mostrar tudo", "Mostrar Tudo"),
-        L::Quit(app) => format!("Encerrar {app}"),
-        L::MoreNestedLines(1) => "mais 1 linha aninhada".into(),
-        L::MoreNestedLines(n) => format!("mais {n} linhas aninhadas"),
-        L::OpenLink => pick("Abrir link", "Abrir Link"),
-        L::CopyLink => pick("Copiar link", "Copiar Link"),
-        L::SaveImageAs => pick("Salvar imagem como…", "Salvar Imagem Como…"),
-        L::CopyImage => pick("Copiar imagem", "Copiar Imagem"),
-        L::CopyImageAddress => pick("Copiar endereço da imagem", "Copiar Endereço da Imagem"),
+        L::Cut => word(key!("rune.cut")),
+        L::Copy => word(key!("rune.copy")),
+        L::Paste => word(key!("rune.paste")),
+        L::SelectAll => pick(key!("rune.select_all"), key!("rune.select_all_mac")),
+        L::Undo => word(key!("rune.undo")),
+        L::Redo => word(key!("rune.redo")),
+        L::LearnSpelling => pick(key!("rune.learn_spelling"), key!("rune.learn_spelling_mac")),
+        L::NoGuesses => pick(key!("rune.no_guesses"), key!("rune.no_guesses_mac")),
+        L::Spellcheck => pick(key!("rune.spellcheck"), key!("rune.spellcheck_mac")),
+        L::SpellcheckLanguages => pick(key!("rune.spellcheck_languages"), key!("rune.spellcheck_languages_mac")),
+        L::Minimize => word(key!("rune.minimize")),
+        L::Maximize => word(key!("rune.maximize")),
+        L::Restore => word(key!("rune.restore")),
+        L::Zoom => word(key!("rune.zoom")),
+        L::Close => word(key!("rune.close")),
+        L::BringAllToFront => pick(key!("rune.bring_all_to_front"), key!("rune.bring_all_to_front_mac")),
+        L::StartDictation => pick(key!("rune.start_dictation"), key!("rune.start_dictation_mac")),
+        L::EmojiAndSymbols => pick(key!("rune.emoji_and_symbols"), key!("rune.emoji_and_symbols_mac")),
+        L::About(app) => tr!("rune.about_app", app),
+        L::Services => word(key!("rune.services")),
+        L::Hide(app) => tr!("rune.hide_app", app),
+        L::HideOthers => pick(key!("rune.hide_others"), key!("rune.hide_others_mac")),
+        L::ShowAll => pick(key!("rune.show_all"), key!("rune.show_all_mac")),
+        L::Quit(app) => tr!("rune.quit_app", app),
+        L::MoreNestedLines(n) => tn!("rune.more_nested_lines", n),
+        L::OpenLink => pick(key!("rune.open_link"), key!("rune.open_link_mac")),
+        L::CopyLink => pick(key!("rune.copy_link"), key!("rune.copy_link_mac")),
+        L::SaveImageAs => pick(key!("rune.save_image_as"), key!("rune.save_image_as_mac")),
+        L::CopyImage => pick(key!("rune.copy_image"), key!("rune.copy_image_mac")),
+        L::CopyImageAddress => pick(key!("rune.copy_image_address"), key!("rune.copy_image_address_mac")),
         // Keycap words in shortcuts. Ctrl, Shift, Alt, Tab, Esc, Delete, Home, Page Up and the
         // like are printed so on Brazilian keyboards too, and stay as Rune has them.
-        L::Key("Space") => "Espaço".into(),
-        L::Key("Return") => "Enter".into(),
-        L::Key("Left") => "←".into(),
-        L::Key("Right") => "→".into(),
-        L::Key("Up") => "↑".into(),
-        L::Key("Down") => "↓".into(),
+        L::Key("Space") => word(key!("rune.key_space")),
+        L::Key("Return") => word(key!("rune.key_return")),
+        L::Key("Left") => word(key!("rune.key_left")),
+        L::Key("Right") => word(key!("rune.key_right")),
+        L::Key("Up") => word(key!("rune.key_up")),
+        L::Key("Down") => word(key!("rune.key_down")),
         // Names screen readers read for rune-kit's controls (a text field's clear button, a
         // drawn menu, a spinner).
-        L::Clear => "Limpar".into(),
-        L::CloseTab => pick("Fechar aba", "Fechar Aba"),
-        L::Working => "Em andamento".into(),
-        L::NeedsAttention => "Precisa de atenção".into(),
-        L::Unread => "Não lido".into(),
-        L::Failed => "Falhou".into(),
-        L::Loading => "Carregando".into(),
-        L::Search(None) => "Pesquisar".into(),
-        L::Search(Some(what)) => format!("Pesquisar em {what}"),
-        L::ZoomIn => "Ampliar".into(),
-        L::ZoomOut => "Reduzir".into(),
-        L::ZoomToFit => pick("Ajustar à janela", "Ajustar à Janela"),
-        L::ContextMenu => pick("Menu de contexto", "Menu de Contexto"),
+        L::Clear => word(key!("rune.clear")),
+        L::CloseTab => pick(key!("rune.close_tab"), key!("rune.close_tab_mac")),
+        L::Working => word(key!("rune.working")),
+        L::NeedsAttention => word(key!("rune.needs_attention")),
+        L::Unread => word(key!("rune.unread")),
+        L::Failed => word(key!("rune.failed")),
+        L::Loading => word(key!("rune.loading")),
+        L::Search(None) => word(key!("rune.search")),
+        L::Search(Some(what)) => tr!("rune.search_in", what),
+        L::ZoomIn => word(key!("rune.zoom_in")),
+        L::ZoomOut => word(key!("rune.zoom_out")),
+        L::ZoomToFit => pick(key!("rune.zoom_to_fit"), key!("rune.zoom_to_fit_mac")),
+        L::ContextMenu => pick(key!("rune.context_menu"), key!("rune.context_menu_mac")),
         // A dictionary's or a menu's own name, other keycap words, and labels Rune adds later:
         // as Rune has them.
         _ => return None,
@@ -4035,8 +4032,9 @@ fn main() {
         *STARTUP_UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(notice);
     }
     let initial = settings::Settings::load();
-    // Rune's own words (a text field's menu, the window buttons' names for screen readers) in
-    // the app's language.
+    // The interface's language before anything is written in it; Rune's own words (a text
+    // field's menu, the window buttons' names for screen readers) in it too.
+    initial.language.apply();
     rune::set_labels(rune_labels);
     if !rune::is_headless() {
         // Linux: fontconfig's font list is built on a thread of its own now, not the first
@@ -4113,6 +4111,12 @@ fn main() {
             ("server-search", |s| server_scene(s, Some("praia"))),
             // Opções open on each sidebar tab.
             ("options", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General))))),
+            // With the language list open.
+            ("options-language", |s| {
+                let mut v = settings::OptionsView::open(settings::OptionsTab::General);
+                v.language_open = true;
+                s.dialog = Some(actions::Dialog::Options(Box::new(v)));
+            }),
             ("options-transfers", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers))))),
             ("options-experimental", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Experimental))))),
             // Opções › Cache with fixed sizes (not the real folders'), as measured, asking to
@@ -4122,11 +4126,7 @@ fn main() {
             ("options-cache-error", |s| {
                 cache_scene(s, |p| {
                     p.usage = Some(caches::Usage { drive: 0, mega: 48_211_968, dropbox: 0, b2: 0, onedrive: 0, telegram: 0 });
-                    p.error = Some(tr!(
-                        "Não foi possível apagar {}: O arquivo já está sendo usado por outro processo. (os error 32). Feche o que estiver usando o arquivo e tente de novo.",
-                        "Couldn't delete {}: The process cannot access the file because it is being used by another process. (os error 32). Close whatever is using the file and try again.",
-                        r"C:\Users\voce\AppData\Local\OpenExplorer\mega\3f9a0c1b.tree"
-                    ));
+                    p.error = Some(tr!("main.couldnt_delete_path_the_process", path = r"C:\Users\voce\AppData\Local\OpenExplorer\mega\3f9a0c1b.tree"));
                 })
             }),
             ("options-logs", |s| {
@@ -4523,7 +4523,7 @@ fn main() {
                 let mut f = servers::Form::for_provider(servers::Provider::B2);
                 f.user = rune::TextEdit::new("0051a2b3c4d5e6f0000000001");
                 f.password = rune::TextEdit::new("K005abcdefghijklmnopqrstuvwxyz0").secure();
-                f.error = Some(openexplorer_i18n::t("O ID da chave ou a chave de aplicação estão errados (ou a chave foi apagada).", "The key ID or the application key is wrong (or the key was deleted).").into());
+                f.error = Some(openexplorer_i18n::t!("common.the_key_id_or_the").into());
                 s.open_account_form(f);
             }),
             // Connecting a Telegram account: its first step, its code, its password.
@@ -4538,7 +4538,7 @@ fn main() {
                 let mut f = servers::Form::for_provider(servers::Provider::Telegram);
                 f.user = rune::TextEdit::new("+55 11 99999-8888");
                 f.telegram = telegram::Stage::Code;
-                f.error = Some(openexplorer_i18n::t("O código não confere.", "The code doesn't match.").into());
+                f.error = Some(openexplorer_i18n::t!("common.the_code_doesnt_match").into());
                 s.open_account_form(f);
             }),
             ("telegram-password", |s| {
@@ -4551,7 +4551,7 @@ fn main() {
             ("onedrive-add", |s| {
                 let mut f = servers::Form::for_provider(servers::Provider::OneDrive);
                 f.custom_oauth = true;
-                f.error = Some(t("Cliente OAuth do OneDrive não configurado.", "OneDrive OAuth client not set up.").into());
+                f.error = Some(t!("main.onedrive_oauth_client_not_set").into());
                 s.open_account_form(f);
             }),
         ],
@@ -4699,7 +4699,7 @@ fn main() {
         families: initial.font.families(),
         poll: Some(poll_picker_window),
         on_key: Some(picker_window_key),
-        ..AppSpec::new(t("Selecionar pasta", "Select folder"), (layout::BROWSE[0], layout::BROWSE[1]), State::placeholder, sync_ui::picker_window_view)
+        ..AppSpec::new(t!("sync_ui.select_folder"), (layout::BROWSE[0], layout::BROWSE[1]), State::placeholder, sync_ui::picker_window_view)
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
@@ -5003,6 +5003,34 @@ mod tests {
         // Words printed on the keys themselves stay.
         assert_eq!(rune_labels(rune::Label::Key("Ctrl")), None);
         assert_eq!(rune_labels(rune::Label::Key("Page Up")), None);
+    }
+
+    /// Opções lists the languages in a drop-down that opens over the dialog: Automático, then
+    /// each language in its own words, the current one checked. (Choosing one saves settings.json,
+    /// so it isn't pressed here.)
+    #[test]
+    fn options_list_the_languages() {
+        let mut s = init();
+        s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General))));
+        let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(false, 1.0));
+        rt.frame(0.016);
+        let place = |rt: &rune::Runtime<State>, key: &str| rt.elements().iter().position(|e| !e.exiting && e.key.as_deref() == Some(key));
+        assert!(place(&rt, "language-menu").is_none());
+        let r = rt.elements()[place(&rt, "language-trigger").expect("the language field")].rect;
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        let all = rt.elements();
+        let menu = place(&rt, "language-menu").expect("the open list");
+        let offers: Vec<&str> = all.iter().filter(|e| e.parent.and_then(|option| all[option].parent) == Some(menu)).filter_map(|e| e.text.as_deref()).collect();
+        assert_eq!(offers, ["Automático", "English", "Português"]);
+        // Each option is found by its label, so no two languages may share one.
+        let labels: Vec<&str> = settings::Language::all().map(settings::Language::label).collect();
+        assert!(labels.iter().enumerate().all(|(i, l)| !labels[..i].contains(l)), "{labels:?}");
     }
 
     /// The address field's menu keeps Rune's items and puts Colar e ir right after Colar,
@@ -6173,7 +6201,7 @@ mod tests {
     #[test]
     fn procurar_pasta_tree_leaves_out_the_simulated_drive() {
         let s = init();
-        let tests = |p: usize| tree::lines(&s, p).iter().any(|l| matches!(l, tree::Line::Heading(h) if *h == t("Testes", "Tests")));
+        let tests = |p: usize| tree::lines(&s, p).iter().any(|l| matches!(l, tree::Line::Heading(h) if *h == t!("tree.tests")));
         assert!(tests(0) && !tests(PICKER_PANE));
     }
     /// Sincronizar's folder field takes a path pasted in it and Enter, as Air Explorer's; the

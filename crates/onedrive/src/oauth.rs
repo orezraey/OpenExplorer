@@ -58,7 +58,7 @@ pub fn grant(cfg: &ClientConfig, ends: &Endpoints, scope: &str, email: &str) -> 
 }
 
 fn open(cfg: &ClientConfig, ends: &Endpoints, scopes: &str, extra: &[(&str, &str)], resource: bool) -> Res<PendingLogin> {
-    let v4 = TcpListener::bind("127.0.0.1:0").map_err(|e| Fail::new(tr!("Não consegui abrir a porta local do login: {e}", "Couldn't open the login's local port: {e}")))?;
+    let v4 = TcpListener::bind("127.0.0.1:0").map_err(|e| Fail::new(tr!("common.couldnt_open_the_logins_local", error = e)))?;
     let port = v4.local_addr().map_err(|e| Fail::new(e.to_string()))?.port();
     let mut listeners = vec![v4];
     // `localhost` may be ::1 to the browser; the same port there too, when free.
@@ -115,11 +115,11 @@ impl PendingLogin {
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(e) => return Err(Fail::new(tr!("Erro na porta local do login: {e}", "Error on the login's local port: {e}"))),
+                    Err(e) => return Err(Fail::new(tr!("common.error_on_the_logins_local", error = e))),
                 }
             }
             if Instant::now() > deadline {
-                return Err(Fail::new(t("O login expirou: o navegador não voltou em 5 minutos.", "The login expired: the browser didn't come back within 5 minutes.")));
+                return Err(Fail::new(t!("common.the_login_expired_the_browser")));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -140,13 +140,13 @@ impl PendingLogin {
             return None;
         }
         let result = if state.as_deref() != Some(self.state.as_str()) {
-            Err(Fail::new(t("O login voltou com um estado diferente do pedido; tente de novo.", "The login came back with a different state than asked; try again.")))
+            Err(Fail::new(t!("common.the_login_came_back_with")))
         } else if let Some(e) = error {
             let why = q("error_description").unwrap_or_default();
             // A plain refusal on the consent page carries no AADSTS code; an organization's
             // wall (admin consent, conditional access) does.
             Err(if e == "access_denied" && !why.contains("AADSTS") {
-                Fail::new(t("Login cancelado no navegador.", "Login cancelled in the browser."))
+                Fail::new(t!("common.login_cancelled_in_the_browser"))
             } else {
                 // A grant for SharePoint refused reads as what to add, not as a failed sign-in.
                 let read = if self.resource { crate::graph::resource_failure } else { crate::graph::login_failure };
@@ -156,8 +156,8 @@ impl PendingLogin {
             Ok(code.unwrap_or_default())
         };
         let (title, text) = match &result {
-            Ok(_) => (t("Conectado", "Connected"), t("Pronto! Pode fechar esta aba e voltar ao Open Explorer.", "Done! You can close this tab and go back to Open Explorer.")),
-            Err(_) => (t("Login não concluído", "Login not finished"), t("O login não foi concluído. Volte ao Open Explorer para ver o motivo.", "The login wasn't finished. Go back to Open Explorer to see why.")),
+            Ok(_) => (t!("common.connected"), t!("common.done_you_can_close_this")),
+            Err(_) => (t!("common.login_not_finished"), t!("common.the_login_wasnt_finished_go")),
         };
         let html = format!(
             "<!doctype html><meta charset=utf-8><title>Open Explorer</title>\

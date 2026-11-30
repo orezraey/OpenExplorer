@@ -56,26 +56,26 @@ pub const EMFAREQUIRED: i64 = -26;
 /// An error code in the user's words.
 pub fn error_text(code: i64) -> String {
     match code {
-        -1 => t("O MEGA teve um erro interno. Tente de novo.", "MEGA had an internal error. Try again.").into(),
-        -2 => t("O MEGA recusou o pedido (argumentos inválidos).", "MEGA turned the request down (invalid arguments).").into(),
-        EAGAIN | ETEMPUNAVAIL => t("O MEGA está ocupado agora. Tente de novo em instantes.", "MEGA is busy right now. Try again in a moment.").into(),
-        ERATELIMIT | ETOOMANY => t("Pedidos demais ao MEGA. Espere um pouco e tente de novo.", "Too many requests to MEGA. Wait a little and try again.").into(),
-        EFAILED => t("O MEGA não conseguiu fazer isso.", "MEGA couldn't do that.").into(),
-        -8 => t("O link ou a sessão do MEGA expirou.", "The MEGA link or session expired.").into(),
-        ENOENT => t("Não encontrado no MEGA (o item foi apagado, ou e-mail ou senha estão errados).", "Not found on MEGA (the item was deleted, or the e-mail or password is wrong).").into(),
-        -10 => t("O MEGA recusou: isso criaria um ciclo (uma pasta dentro dela mesma).", "MEGA refused: that would make a loop (a folder inside itself).").into(),
-        EACCESS => t("Sem permissão para isso no MEGA.", "No permission for that on MEGA.").into(),
-        EEXIST => t("Isso já existe no MEGA.", "That already exists on MEGA.").into(),
-        -13 => t("O pedido ao MEGA ficou incompleto.", "The request to MEGA was incomplete.").into(),
-        EKEY => t("A chave de criptografia não confere (dados corrompidos ou chave errada).", "The encryption key doesn't match (corrupted data or a wrong key).").into(),
-        ESID => t("A sessão do MEGA não vale mais. Conecte a conta de novo.", "The MEGA session is no longer valid. Connect the account again.").into(),
-        EBLOCKED => t("A conta ou o arquivo foi bloqueado pelo MEGA.", "The account or the file was blocked by MEGA.").into(),
-        EOVERQUOTA => t("Sem espaço ou cota de transferência no MEGA.", "Out of storage or transfer quota on MEGA.").into(),
-        -19 => t("Conexões demais ao MEGA.", "Too many connections to MEGA.").into(),
-        -24 => t("O envio passaria da cota de espaço do MEGA.", "The upload would go over the MEGA storage quota.").into(),
-        EMFAREQUIRED => t("Esta conta usa verificação em duas etapas: digite o código do app autenticador.", "This account uses two-factor authentication: enter the code from the authenticator app.").into(),
-        -29 => t("A conta do MEGA está bloqueada por excesso de uso (ODQ). Libere espaço no site do MEGA.", "The MEGA account is locked for being over its storage (ODQ). Free up space on the MEGA website.").into(),
-        c => tr!("O MEGA respondeu com o erro {c}.", "MEGA answered with error {c}."),
+        -1 => t!("mega.mega_had_an_internal_error").into(),
+        -2 => t!("mega.mega_turned_the_request_down").into(),
+        EAGAIN | ETEMPUNAVAIL => t!("mega.mega_is_busy_right_now").into(),
+        ERATELIMIT | ETOOMANY => t!("mega.too_many_requests_to_mega").into(),
+        EFAILED => t!("mega.mega_couldnt_do_that").into(),
+        -8 => t!("mega.the_mega_link_or_session").into(),
+        ENOENT => t!("mega.not_found_on_mega_the").into(),
+        -10 => t!("mega.mega_refused_that_would_make").into(),
+        EACCESS => t!("mega.no_permission_for_that_on").into(),
+        EEXIST => t!("mega.that_already_exists_on_mega").into(),
+        -13 => t!("mega.the_request_to_mega_was").into(),
+        EKEY => t!("mega.the_encryption_key_doesnt_match").into(),
+        ESID => t!("mega.the_mega_session_is_no").into(),
+        EBLOCKED => t!("mega.the_account_or_the_file").into(),
+        EOVERQUOTA => t!("mega.out_of_storage_or_transfer").into(),
+        -19 => t!("mega.too_many_connections_to_mega").into(),
+        -24 => t!("mega.the_upload_would_go_over").into(),
+        EMFAREQUIRED => t!("mega.this_account_uses_two_factor").into(),
+        -29 => t!("mega.the_mega_account_is_locked").into(),
+        c => tr!("mega.mega_answered_with_error_code", code = c),
     }
 }
 
@@ -207,7 +207,7 @@ impl Api {
                     if attempt < self.retries {
                         continue;
                     }
-                    return Err(Fail::Other(tr!("Sem conexão com o MEGA: {e}", "No connection to MEGA: {e}")));
+                    return Err(Fail::Other(tr!("mega.no_connection_to_mega_error", error = e)));
                 }
             };
             let status = resp.status().as_u16();
@@ -218,7 +218,7 @@ impl Api {
                 solved += 1;
                 let t0 = Instant::now();
                 let Some(h) = c.solve(&self.stop) else {
-                    return Err(Fail::Other(t("O MEGA pediu uma verificação de segurança que não foi concluída.", "MEGA asked for a security check that didn't finish.").into()));
+                    return Err(Fail::Other(t!("mega.mega_asked_for_a_security").into()));
                 };
                 log(&format!("MEGA {what}: hashcash (facilidade {}) resolvido em {} ms", c.easiness, t0.elapsed().as_millis()));
                 hashcash = Some(h);
@@ -230,9 +230,9 @@ impl Api {
                 continue;
             }
             if status != 200 {
-                return Err(Fail::Other(tr!("O MEGA respondeu HTTP {status}.", "MEGA answered HTTP {status}.")));
+                return Err(Fail::Other(tr!("mega.mega_answered_http_status", status)));
             }
-            let value: Value = serde_json::from_str(&text).map_err(|e| Fail::Other(tr!("Resposta inesperada do MEGA: {e}", "Unexpected answer from MEGA: {e}")))?;
+            let value: Value = serde_json::from_str(&text).map_err(|e| Fail::Other(tr!("mega.unexpected_answer_from_mega_error", error = e)))?;
             match value {
                 Value::Number(n) => {
                     let code = n.as_i64().unwrap_or(-1);
@@ -252,7 +252,7 @@ impl Api {
                     }
                     return Ok(results);
                 }
-                _ => return Err(Fail::Other(t("Resposta inesperada do MEGA.", "Unexpected answer from MEGA.").into())),
+                _ => return Err(Fail::Other(t!("mega.unexpected_answer_from_mega").into())),
             }
         }
         Err(Fail::Code(EAGAIN))
@@ -276,14 +276,14 @@ impl Api {
     /// A GET whose answer is JSON (the `sc` channel).
     pub fn get_json(&self, url: &str) -> std::result::Result<Value, Fail> {
         let started = Instant::now();
-        let mut resp = self.agent.get(url).call().map_err(|e| Fail::Other(tr!("Sem conexão com o MEGA: {e}", "No connection to MEGA: {e}")))?;
+        let mut resp = self.agent.get(url).call().map_err(|e| Fail::Other(tr!("mega.no_connection_to_mega_error", error = e)))?;
         let status = resp.status().as_u16();
         let text = resp.body_mut().read_to_string().unwrap_or_default();
         log(&format!("MEGA sc {status} em {} ms", started.elapsed().as_millis()));
         if status != 200 {
-            return Err(Fail::Other(tr!("O MEGA respondeu HTTP {status}.", "MEGA answered HTTP {status}.")));
+            return Err(Fail::Other(tr!("mega.mega_answered_http_status", status)));
         }
-        let v: Value = serde_json::from_str(&text).map_err(|e| Fail::Other(tr!("Resposta inesperada do MEGA: {e}", "Unexpected answer from MEGA: {e}")))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| Fail::Other(tr!("mega.unexpected_answer_from_mega_error", error = e)))?;
         match v.as_i64() {
             Some(code) if code < 0 => Err(Fail::Code(code)),
             _ => Ok(v),

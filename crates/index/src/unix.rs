@@ -506,7 +506,7 @@ pub fn follow(vol: Arc<Vol>) {
         vol.ready(tree, t0.elapsed().as_millis() as u64);
         if live.full.load(Ordering::Relaxed) {
             vol.note(Some(
-                t("Pastas demais para o inotify vigiar: mudanças em parte delas aparecem só na próxima releitura.", "Too many folders for inotify to watch: changes in some of them show only at the next reading.").into(),
+                t!("index.too_many_folders_for_inotify").into(),
             ));
         }
         save(&vol);
@@ -547,14 +547,14 @@ pub fn follow(vol: Arc<Vol>) {
 pub fn serve(index: Arc<Index>) -> Result<(), String> {
     let path = socket_path();
     if UnixStream::connect(&path).is_ok() {
-        return Err(t("O serviço de pesquisa já está rodando.", "The search service is already running.").into());
+        return Err(t!("index.the_search_service_is_already").into());
     }
     let _ = std::fs::remove_file(&path);
     // Made private before anyone can connect: the umask covers the moment between bind and chmod.
     let old = unsafe { libc::umask(0o177) };
     let listener = UnixListener::bind(&path);
     unsafe { libc::umask(old) };
-    let listener = listener.map_err(|e| tr!("Abrir {}: {e}", "Open {}: {e}", path.display()))?;
+    let listener = listener.map_err(|e| tr!("index.open_path_error", path = path.display(), error = e))?;
     let clients = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
@@ -581,9 +581,9 @@ pub fn serve(index: Arc<Index>) -> Result<(), String> {
 /// runs. Several searches can start the service at once (typing on first use); the copies that
 /// come second end here, before touching the socket.
 fn only_copy() -> Result<std::fs::File, String> {
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(cache_dir().join("index.lock")).map_err(|e| tr!("Trava do serviço: {e}", "Service lock: {e}"))?;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(cache_dir().join("index.lock")).map_err(|e| tr!("index.service_lock_error", error = e))?;
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(t("O serviço de pesquisa já está rodando.", "The search service is already running.").into());
+        return Err(t!("index.the_search_service_is_already").into());
     }
     Ok(f)
 }
@@ -608,13 +608,13 @@ pub fn ask(req: &Request) -> Result<Answer, String> {
                 match UnixStream::connect(socket_path()) {
                     Ok(s) => break s,
                     Err(_) if t.elapsed() < Duration::from_secs(3) => std::thread::sleep(Duration::from_millis(50)),
-                    Err(e) => return Err(tr!("O serviço de pesquisa não respondeu ({e}).", "The search service didn't answer ({e}).")),
+                    Err(e) => return Err(tr!("index.the_search_service_didnt_answer", error = e)),
                 }
             }
         }
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    proto::write_request(&mut &stream, req).map_err(|e| tr!("Falar com o serviço: {e}", "Talking to the service: {e}"))?;
+    proto::write_request(&mut &stream, req).map_err(|e| tr!("index.talking_to_the_service_error", error = e))?;
     proto::read_answer(&mut BufReader::with_capacity(1 << 16, &stream))
 }
 
@@ -649,7 +649,7 @@ pub fn start() -> Result<(), String> {
         here.parent().and_then(Path::parent).map_or_else(PathBuf::new, |d| d.join(APP)),
         installed_exe(),
     ];
-    let exe = candidates.iter().find(|p| p.is_file()).ok_or_else(|| tr!("{APP} não foi encontrado para iniciar o serviço de pesquisa.", "{APP} wasn't found to start the search service."))?;
+    let exe = candidates.iter().find(|p| p.is_file()).ok_or_else(|| tr!("index.app_wasnt_found_to_start", app = APP))?;
     std::process::Command::new(exe)
         .args([crate::cli::ARG, "serve"])
         .stdin(std::process::Stdio::null())
@@ -658,7 +658,7 @@ pub fn start() -> Result<(), String> {
         .process_group(0)
         .spawn()
         .map(|_| ())
-        .map_err(|e| tr!("Iniciar {}: {e}", "Start {}: {e}", exe.display()))
+        .map_err(|e| tr!("index.start_program_error", program = exe.display(), error = e))
 }
 
 /// Whether the service answers.
@@ -671,12 +671,12 @@ pub fn running() -> bool {
 pub fn install() -> Result<(), String> {
     let dst = installed_exe();
     let dir = dst.parent().unwrap();
-    std::fs::create_dir_all(dir).map_err(|e| tr!("Criar {}: {e}", "Create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| tr!("index.create_dir_error", dir = dir.display(), error = e))?;
     let src = std::env::current_exe().map_err(|e| e.to_string())?;
     if src != dst {
         // Copied to a new name and renamed over, so a running copy keeps its file.
         let tmp = dst.with_extension("new");
-        std::fs::copy(&src, &tmp).and_then(|_| std::fs::rename(&tmp, &dst)).map_err(|e| tr!("Copiar o serviço: {e}", "Copy the service: {e}"))?;
+        std::fs::copy(&src, &tmp).and_then(|_| std::fs::rename(&tmp, &dst)).map_err(|e| tr!("index.copy_the_service_error", error = e))?;
     }
     let unit = unit_path();
     std::fs::create_dir_all(unit.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -685,12 +685,9 @@ pub fn install() -> Result<(), String> {
         dst.display(),
         crate::cli::ARG
     );
-    std::fs::write(&unit, text).map_err(|e| tr!("Escrever {}: {e}", "Write {}: {e}", unit.display()))?;
+    std::fs::write(&unit, text).map_err(|e| tr!("index.write_unit_error", unit = unit.display(), error = e))?;
     if !systemctl(&["daemon-reload"]) || !systemctl(&["enable", "--now", UNIT]) {
-        return Err(t(
-            "O systemd do usuário não respondeu: o serviço foi copiado, mas não inicia com o sistema. O app o inicia quando pesquisar.",
-            "The user's systemd didn't answer: the service was copied, but won't start with the system. The app starts it when searching.",
-        )
+        return Err(t!("index.the_users_systemd_didnt_answer")
         .into());
     }
     Ok(())

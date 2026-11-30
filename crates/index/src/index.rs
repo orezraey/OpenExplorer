@@ -96,7 +96,7 @@ impl Index {
 
     pub fn answer(&self, req: &Request) -> Answer {
         // In the app's language. One app asks this service, so its requests all agree.
-        openexplorer_i18n::set_english(req.english);
+        req.speak();
         let t = Instant::now();
         let volumes = self.vols.iter().map(|v| v.describe()).collect();
         let Some(query) = Query::new(&req.text) else { return Answer { header: Header { volumes, ..Header::default() }, rows: Vec::new() } };
@@ -123,10 +123,7 @@ impl Index {
         let error = match &req.within {
             Some(w) if !searched && !volumes.iter().any(|v: &Volume| w.get(..v.root.len()).is_some_and(|d| d.eq_ignore_ascii_case(&v.root))) => {
                 Some(
-                    openexplorer_i18n::t(
-                        "Este disco não está no índice: a pesquisa lê só discos NTFS fixos (não pen drives nem unidades de rede).",
-                        "This disk isn't in the index: the search reads only fixed NTFS disks (not USB drives or network drives).",
-                    )
+                    openexplorer_i18n::t!("index.this_disk_isnt_in_the")
                     .into(),
                 )
             }

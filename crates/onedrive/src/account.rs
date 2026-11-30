@@ -65,8 +65,8 @@ impl Area {
 
     pub fn label(self) -> &'static str {
         match self {
-            Area::Files => t("Meus arquivos", "My files"),
-            Area::Bin => t("Lixeira", "Recycle bin"),
+            Area::Files => t!("onedrive.my_files"),
+            Area::Bin => t!("onedrive.recycle_bin"),
         }
     }
 
@@ -231,19 +231,19 @@ fn area_item(a: Area) -> Item {
 /// Names OneDrive refuses (on either kind of account).
 fn check_name(name: &str) -> Res<()> {
     if name.trim().is_empty() || name == "." || name == ".." {
-        return Err(Fail::new(t("Esse nome não pode ser usado.", "That name can't be used.")));
+        return Err(Fail::new(t!("common.that_name_cant_be_used")));
     }
     if let Some(c) = name.chars().find(|c| r#"/\*<>?:|""#.contains(*c)) {
-        return Err(Fail::new(tr!("O OneDrive não aceita {c} em nomes.", "OneDrive doesn't accept {c} in names.")));
+        return Err(Fail::new(tr!("onedrive.onedrive_doesnt_accept_character_in", character = c)));
     }
     if name.ends_with('.') || name.ends_with(' ') {
-        return Err(Fail::new(t("O OneDrive não aceita nomes terminados em ponto ou espaço.", "OneDrive doesn't accept names ending in a dot or a space.")));
+        return Err(Fail::new(t!("onedrive.onedrive_doesnt_accept_names_ending")));
     }
     Ok(())
 }
 
 fn not_found(path: &str) -> Fail {
-    Fail { status: 404, code: "itemNotFound".into(), text: tr!("Não encontrei {path} no OneDrive.", "Couldn't find {path} on OneDrive.") }
+    Fail { status: 404, code: "itemNotFound".into(), text: tr!("onedrive.couldnt_find_path_on_onedrive", path) }
 }
 
 impl Account {
@@ -288,10 +288,10 @@ impl Account {
 
     /// A delta position from now (`token=latest`, no enumeration) and the drive's top.
     fn establish(&self) -> Res<()> {
-        let v = self.graph.get(&format!("/drives/{}/root/delta?$select={SELECT}&$top={PAGE}&token=latest", segment(self.drive())), t("Ler as mudanças", "Read the changes"))?;
-        let link = v.get("@odata.deltaLink").and_then(Value::as_str).ok_or_else(|| Fail::new(t("O OneDrive não deu a posição das mudanças.", "OneDrive gave no change position.")))?.to_string();
+        let v = self.graph.get(&format!("/drives/{}/root/delta?$select={SELECT}&$top={PAGE}&token=latest", segment(self.drive())), t!("onedrive.read_the_changes"))?;
+        let link = v.get("@odata.deltaLink").and_then(Value::as_str).ok_or_else(|| Fail::new(t!("onedrive.onedrive_gave_no_change_position")))?.to_string();
         let need_root = self.st().tree.root.is_none();
-        let root = if need_root { Some(self.graph.get(&format!("/drives/{}/root?$select={SELECT}", segment(self.drive())), t("Abrir o OneDrive", "Open OneDrive"))?) } else { None };
+        let root = if need_root { Some(self.graph.get(&format!("/drives/{}/root?$select={SELECT}", segment(self.drive())), t!("onedrive.open_onedrive"))?) } else { None };
         let mut st = self.st();
         if let Some(r) = root.as_ref().and_then(Seen::of) {
             st.tree.set_root(&Seen { root: true, ..r });
@@ -342,7 +342,7 @@ impl Account {
                 log(&format!("OneDrive {}: posição de mudanças recusada (410); listas de novo", self.meta.id));
                 return self.resync();
             }
-            let v = reply.json(t("Ler as mudanças", "Read the changes"))?;
+            let v = reply.json(t!("onedrive.read_the_changes"))?;
             seen.extend(v.get("value").and_then(Value::as_array).into_iter().flatten().filter_map(Seen::of));
             if let Some(next) = v.get("@odata.nextLink").and_then(Value::as_str) {
                 pages += 1;
@@ -355,7 +355,7 @@ impl Account {
             }
             match v.get("@odata.deltaLink").and_then(Value::as_str) {
                 Some(l) => break l.to_string(),
-                None => return Err(Fail::new(t("O OneDrive não deu a posição das mudanças.", "OneDrive gave no change position."))),
+                None => return Err(Fail::new(t!("onedrive.onedrive_gave_no_change_position"))),
             }
         };
         let mut touched = HashSet::new();
@@ -463,7 +463,7 @@ impl Account {
     /// Lists the folders `ids` in one `$batch` into the tree, unless it changed since `epoch`.
     fn list_batch(&self, ids: &[String], epoch: u64) {
         let subs: Vec<Sub> = ids.iter().map(|id| Sub { method: "GET", url: format!("/drives/{}/items/{}/children?$select={LIST}&$top={PAGE}", segment(self.drive()), segment(id)), body: None }).collect();
-        let answers = self.graph.batch(&subs, t("Listar a pasta", "List the folder"));
+        let answers = self.graph.batch(&subs, t!("onedrive.list_the_folder"));
         let mut st = self.st();
         // Changes taken in meanwhile may make these listings out of date: an opening reads them.
         if st.epoch != epoch {
@@ -640,7 +640,7 @@ impl Account {
             (st.epoch, st.tree.find(id).map_or(0, |ix| st.tree.get(ix).kids))
         };
         let url = format!("/drives/{}/items/{}/children", segment(self.drive()), segment(id));
-        let Some(seen) = self.children_each(&url, kids, t("Listar a pasta", "List the folder"), each)? else { return Ok(None) };
+        let Some(seen) = self.children_each(&url, kids, t!("onedrive.list_the_folder"), each)? else { return Ok(None) };
         let mut st = self.st();
         if st.epoch == epoch
             && let Some(ix) = st.tree.find(id)
@@ -664,9 +664,9 @@ impl Account {
 
     /// An item asked of Graph by its address.
     fn live(&self, addr: &Addr) -> Res<Option<Loc>> {
-        match self.graph.get(&format!("{}?$select={SELECT}", addr.url()), t("Abrir", "Open")) {
+        match self.graph.get(&format!("{}?$select={SELECT}", addr.url()), t!("common.open")) {
             Ok(v) => {
-                let s = Seen::of(&v).ok_or_else(|| Fail::new(t("Resposta inesperada do OneDrive.", "Unexpected answer from OneDrive.")))?;
+                let s = Seen::of(&v).ok_or_else(|| Fail::new(t!("onedrive.unexpected_answer_from_onedrive")))?;
                 let drive = v.pointer("/parentReference/driveId").and_then(Value::as_str).unwrap_or(&addr.drive).to_string();
                 let a = match &s.remote {
                     Some(r) => Addr { drive: r.drive.clone(), id: r.id.clone(), rest: Vec::new() },
@@ -735,7 +735,7 @@ impl Account {
     fn found(&self, path: &str) -> Res<Loc> {
         match self.locate(path)? {
             Place::Found(l) => Ok(l),
-            Place::Top => Err(Fail::new(t("O topo da conta não pode mudar.", "The account's top can't change."))),
+            Place::Top => Err(Fail::new(t!("onedrive.the_accounts_top_cant_change"))),
             Place::Missing => Err(not_found(path)),
         }
     }
@@ -744,13 +744,13 @@ impl Account {
     fn parent_of(&self, path: &str) -> Res<(Loc, String)> {
         let segs = parts(path);
         if segs.len() < 2 {
-            return Err(Fail::new(t("O topo da conta só tem Meus arquivos: abra essa pasta.", "The account's top only holds My files: open that folder.")));
+            return Err(Fail::new(t!("onedrive.the_accounts_top_only_holds")));
         }
         let name = segs[segs.len() - 1].clone();
         let parent = format!("/{}", segs[..segs.len() - 1].join("/"));
         let loc = self.found(&parent)?;
         if !loc.item.is_dir {
-            return Err(Fail::new(tr!("{parent} não é uma pasta.", "{parent} isn't a folder.")));
+            return Err(Fail::new(tr!("onedrive.parent_isnt_a_folder", parent)));
         }
         Ok((loc, name))
     }
@@ -787,7 +787,7 @@ impl Account {
             Place::Found(l) => l,
         };
         if !loc.item.is_dir {
-            return Err(tr!("{path} não é uma pasta.", "{path} isn't a folder."));
+            return Err(tr!("onedrive.path_isnt_a_folder", path));
         }
         let mut each = |seen: &[Seen], more: bool| page(seen.iter().map(item_of).collect(), more);
         if loc.own {
@@ -807,7 +807,7 @@ impl Account {
             return Ok(());
         }
         let url = format!("{}/children", loc.addr.url());
-        self.children_each(&url, 0, t("Listar a pasta", "List the folder"), &mut each)?;
+        self.children_each(&url, 0, t!("onedrive.list_the_folder"), &mut each)?;
         Ok(())
     }
 
@@ -881,7 +881,7 @@ impl Account {
         let (parent, name) = self.parent_of(path)?;
         check_name(&name)?;
         let body = json!({ "name": name, "folder": {}, "@microsoft.graph.conflictBehavior": "fail" });
-        let v = self.graph.call("POST", &format!("{}/children", parent.addr.url()), Some(&body), t("Criar a pasta", "Create the folder"))?;
+        let v = self.graph.call("POST", &format!("{}/children", parent.addr.url()), Some(&body), t!("onedrive.create_the_folder"))?;
         self.took(&v);
         Ok(Seen::of(&v).map(|s| item_of(&s)).unwrap_or_else(|| Item { name, is_dir: true, size: None, modified: None, id: None }))
     }
@@ -895,16 +895,16 @@ impl Account {
         if let Place::Found(there) = self.locate(to)?
             && there.addr != src.addr
         {
-            return Err(tr!("Já existe {to} no OneDrive.", "{to} already exists on OneDrive."));
+            return Err(tr!("onedrive.to_already_exists_on_onedrive", to));
         }
         if src.addr.drive != dst.addr.drive {
-            return Err(t("O OneDrive não move itens entre o seu drive e uma pasta compartilhada: copie e depois exclua.", "OneDrive doesn't move items between your drive and a shared folder: copy, then delete.").into());
+            return Err(t!("onedrive.onedrive_doesnt_move_items_between").into());
         }
         let mut body = json!({ "name": name });
         if src.parent.as_deref() != Some(dst.addr.id.as_str()) {
             body["parentReference"] = json!({ "id": dst.addr.id });
         }
-        let v = self.graph.call("PATCH", &src.addr.url(), Some(&body), t("Renomear", "Rename"))?;
+        let v = self.graph.call("PATCH", &src.addr.url(), Some(&body), t!("common.rename"))?;
         self.took(&v);
         Ok(())
     }
@@ -914,7 +914,7 @@ impl Account {
         let src = self.found(path)?;
         let r = self.graph.send("DELETE", &src.addr.url(), Body::None, &[])?;
         if !r.ok() && r.status != 404 {
-            return Err(crate::graph::failure(r.status, &r.body, t("Excluir", "Delete")).into());
+            return Err(crate::graph::failure(r.status, &r.body, t!("common.delete")).into());
         }
         self.gone(&src.addr.id);
         Ok(())
@@ -924,15 +924,15 @@ impl Account {
     /// the kept listing): undoing Nova pasta must never take what arrived in it since.
     pub fn remove_empty_dir(&self, path: &str) -> Result<()> {
         let src = self.found(path)?;
-        let v = self.graph.get(&format!("{}?$select=id,folder", src.addr.url()), t("Excluir", "Delete"))?;
+        let v = self.graph.get(&format!("{}?$select=id,folder", src.addr.url()), t!("common.delete"))?;
         match v.pointer("/folder/childCount").and_then(Value::as_u64) {
-            None => return Err(tr!("{path} não é uma pasta.", "{path} isn't a folder.")),
-            Some(n) if n > 0 => return Err(tr!("A pasta {path} não está vazia.", "The folder {path} isn't empty.")),
+            None => return Err(tr!("onedrive.path_isnt_a_folder", path)),
+            Some(n) if n > 0 => return Err(tr!("onedrive.the_folder_path_isnt_empty", path)),
             Some(_) => {}
         }
         let r = self.graph.send("DELETE", &src.addr.url(), Body::None, &[])?;
         if !r.ok() && r.status != 404 {
-            return Err(crate::graph::failure(r.status, &r.body, t("Excluir", "Delete")).into());
+            return Err(crate::graph::failure(r.status, &r.body, t!("common.delete")).into());
         }
         self.gone(&src.addr.id);
         Ok(())
@@ -943,7 +943,7 @@ impl Account {
         let since = chrono::Utc::now().timestamp();
         let r = self.graph.send("DELETE", &format!("/drives/{}/items/{}", segment(self.drive()), segment(id)), Body::None, &[])?;
         if !r.ok() {
-            return Err(crate::graph::failure(r.status, &r.body, t("Excluir", "Delete")).into());
+            return Err(crate::graph::failure(r.status, &r.body, t!("common.delete")).into());
         }
         self.gone(id);
         // On a work account, its new recycle bin item, for Desfazer again.
@@ -973,7 +973,7 @@ impl Account {
         let subs: Vec<Sub> = locs.iter().map(|l| Sub { method: "DELETE", url: l.addr.url(), body: None }).collect();
         // Each one as it went: a `$batch` that failed midway leaves what earlier ones deleted
         // deleted (out of the tree, and undoable).
-        let answers = self.graph.batch(&subs, t("Excluir", "Delete"));
+        let answers = self.graph.batch(&subs, t!("common.delete"));
         let mut done = Vec::new();
         let mut first = None;
         let mut noted = Vec::new();
@@ -1007,14 +1007,14 @@ impl Account {
             return self.restore_business(ids);
         }
         let subs: Vec<Sub> = ids.iter().map(|id| Sub { method: "POST", url: format!("/drives/{}/items/{}/restore", segment(self.drive()), segment(id)), body: Some(json!({})) }).collect();
-        let answers = self.graph.batch(&subs, t("Restaurar", "Restore"));
+        let answers = self.graph.batch(&subs, t!("common.restore"));
         let mut done = Vec::new();
         let mut first = None;
         for (id, answer) in ids.iter().zip(answers) {
             match answer {
                 Ok((status, _)) if (200..300).contains(&status) => done.push(id.clone()),
                 Ok((status, body)) => {
-                    first.get_or_insert_with(|| crate::graph::failure(status, &body.to_string(), t("Restaurar", "Restore")).text);
+                    first.get_or_insert_with(|| crate::graph::failure(status, &body.to_string(), t!("common.restore")).text);
                 }
                 Err(f) => {
                     first.get_or_insert(f.text);
@@ -1025,7 +1025,7 @@ impl Account {
         // the parent): into the tree at once. What isn't read now, the delta feed brings.
         let subs: Vec<Sub> = done.iter().map(|id| Sub { method: "GET", url: format!("/drives/{}/items/{}?$select={SELECT}", segment(self.drive()), segment(id)), body: None }).collect();
         if !subs.is_empty() {
-            for (status, body) in self.graph.batch(&subs, t("Restaurar", "Restore")).into_iter().flatten() {
+            for (status, body) in self.graph.batch(&subs, t!("common.restore")).into_iter().flatten() {
                 if (200..300).contains(&status) {
                     self.took(&body);
                 }
@@ -1045,18 +1045,18 @@ impl Account {
         let (dst, name) = self.parent_of(to)?;
         check_name(&name)?;
         if let Place::Found(_) = self.locate(to)? {
-            return Err(tr!("Já existe {to} no OneDrive.", "{to} already exists on OneDrive."));
+            return Err(tr!("onedrive.to_already_exists_on_onedrive", to));
         }
         let body = json!({ "parentReference": { "driveId": dst.addr.drive, "id": dst.addr.id }, "name": name });
         let r = self.graph.send("POST", &format!("{}/copy", src.addr.url()), Body::Json(&body), &[])?;
         if !r.ok() {
-            return Err(crate::graph::failure(r.status, &r.body, t("Copiar", "Copy")).into());
+            return Err(crate::graph::failure(r.status, &r.body, t!("common.copy")).into());
         }
-        let monitor = r.location.ok_or_else(|| t("O OneDrive não deu como acompanhar a cópia.", "OneDrive gave no way to follow the copy."))?;
+        let monitor = r.location.ok_or_else(|| t!("onedrive.onedrive_gave_no_way_to"))?;
         let id = wait_copy(&monitor)?;
         if dst.addr.drive == self.meta.id
             && let Some(id) = id
-            && let Ok(v) = self.graph.get(&format!("/drives/{}/items/{}?$select={SELECT}", segment(self.drive()), segment(&id)), t("Copiar", "Copy"))
+            && let Ok(v) = self.graph.get(&format!("/drives/{}/items/{}?$select={SELECT}", segment(self.drive()), segment(&id)), t!("common.copy"))
         {
             self.took(&v);
         }
@@ -1064,7 +1064,7 @@ impl Account {
     }
 
     pub fn quota(&self) -> Result<Quota> {
-        let v = self.graph.get(&format!("/drives/{}?$select=quota", segment(self.drive())), t("Ler a cota", "Read the quota"))?;
+        let v = self.graph.get(&format!("/drives/{}?$select=quota", segment(self.drive())), t!("onedrive.read_the_quota"))?;
         Ok(Quota::parse(&v))
     }
 
@@ -1072,7 +1072,7 @@ impl Account {
     // Sharing links
 
     fn link_permissions(&self, loc: &Loc) -> Res<Vec<Value>> {
-        let v = self.graph.get(&format!("{}/permissions", loc.addr.url()), t("Ler o compartilhamento", "Read the sharing"))?;
+        let v = self.graph.get(&format!("{}/permissions", loc.addr.url()), t!("onedrive.read_the_sharing"))?;
         Ok(v.get("value")
             .and_then(Value::as_array)
             .into_iter()
@@ -1097,8 +1097,8 @@ impl Account {
         if !v.ok() && self.meta.kind == Kind::Business && v.status != 404 {
             v = self.graph.send("POST", &url, Body::Json(&json!({ "type": "view", "scope": "organization" })), &[])?;
         }
-        let v = v.json(t("Criar o link", "Make the link"))?;
-        v.pointer("/link/webUrl").and_then(Value::as_str).map(str::to_string).ok_or_else(|| t("O OneDrive não deu o link.", "OneDrive gave no link.").into())
+        let v = v.json(t!("onedrive.make_the_link"))?;
+        v.pointer("/link/webUrl").and_then(Value::as_str).map(str::to_string).ok_or_else(|| t!("onedrive.onedrive_gave_no_link").into())
     }
 
     /// Removes the item's sharing links; how many went.
@@ -1109,7 +1109,7 @@ impl Account {
             let id = p.get("id").and_then(Value::as_str).unwrap_or_default();
             let r = self.graph.send("DELETE", &format!("{}/permissions/{}", loc.addr.url(), segment(id)), Body::None, &[])?;
             if !r.ok() && r.status != 404 {
-                return Err(crate::graph::failure(r.status, &r.body, t("Remover o link", "Remove the link")).into());
+                return Err(crate::graph::failure(r.status, &r.body, t!("onedrive.remove_the_link")).into());
             }
         }
         Ok(perms.len())
@@ -1159,10 +1159,7 @@ impl Account {
 }
 
 pub fn business_bin() -> &'static str {
-    t(
-        "Contas corporativas ou de estudante não deixam aplicativos restaurar da lixeira: restaure pela lixeira do OneDrive no site.",
-        "Work or school accounts don't let apps restore from the recycle bin: restore it from OneDrive's recycle bin on the website.",
-    )
+    t!("onedrive.work_or_school_accounts_dont")
 }
 
 /// Follows a copy's monitor (no token: the address is its own key) until it ends: the new
@@ -1172,7 +1169,7 @@ fn wait_copy(monitor: &str) -> Result<Option<String>> {
     let started = Instant::now();
     let mut wait = Duration::from_millis(250);
     loop {
-        let mut resp = agent.get(monitor).call().map_err(|e| tr!("Não consegui acompanhar a cópia: {e}", "Couldn't follow the copy: {e}"))?;
+        let mut resp = agent.get(monitor).call().map_err(|e| tr!("onedrive.couldnt_follow_the_copy_error", error = e))?;
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
             // Done: the monitor sends to the new item.
@@ -1185,7 +1182,7 @@ fn wait_copy(monitor: &str) -> Result<Option<String>> {
             continue;
         }
         if !(200..300).contains(&status) {
-            return Err(crate::graph::failure(status, &body, t("Copiar", "Copy")).text);
+            return Err(crate::graph::failure(status, &body, t!("common.copy")).text);
         }
         let v: Value = serde_json::from_str(&body).unwrap_or_default();
         match v.get("status").and_then(Value::as_str).unwrap_or("inProgress") {
@@ -1193,15 +1190,15 @@ fn wait_copy(monitor: &str) -> Result<Option<String>> {
             "failed" | "deleteFailed" => {
                 let code = v.pointer("/error/code").and_then(Value::as_str).unwrap_or_default();
                 return Err(if code == "nameAlreadyExists" {
-                    t("Copiar: já existe um item com esse nome.", "Copy: an item with that name already exists.").into()
+                    t!("onedrive.copy_an_item_with_that").into()
                 } else {
-                    tr!("O OneDrive não conseguiu copiar: {}", "OneDrive couldn't copy: {}", v.pointer("/error/message").and_then(Value::as_str).unwrap_or(code))
+                    tr!("onedrive.onedrive_couldnt_copy_reason", reason = v.pointer("/error/message").and_then(Value::as_str).unwrap_or(code))
                 });
             }
             _ => {}
         }
         if started.elapsed() > Duration::from_secs(60 * 60) {
-            return Err(t("A cópia no OneDrive não terminou em uma hora.", "The copy on OneDrive didn't end within an hour.").into());
+            return Err(t!("onedrive.the_copy_on_onedrive_didnt").into());
         }
         std::thread::sleep(wait);
         wait = (wait * 2).min(Duration::from_secs(2));
@@ -1269,9 +1266,9 @@ pub fn connect(login: &PendingLogin) -> Result<Arc<Account>> {
     let answer = login.finish()?;
     let held: Held = Arc::new(Mutex::new(None));
     let graph = Graph::from_login(login.cfg.clone(), login.ends.clone(), &answer, keeper(held.clone()))?;
-    let me = graph.get("/me?$select=displayName,mail,userPrincipalName", t("Ler a conta", "Read the account"))?;
-    let drive = graph.get("/me/drive?$select=id,driveType", t("Abrir o OneDrive", "Open OneDrive"))?;
-    let id = drive.get("id").and_then(Value::as_str).ok_or_else(|| t("A conta não tem OneDrive.", "The account has no OneDrive."))?.to_string();
+    let me = graph.get("/me?$select=displayName,mail,userPrincipalName", t!("onedrive.read_the_account"))?;
+    let drive = graph.get("/me/drive?$select=id,driveType", t!("onedrive.open_onedrive"))?;
+    let id = drive.get("id").and_then(Value::as_str).ok_or_else(|| t!("onedrive.the_account_has_no_onedrive"))?.to_string();
     let business = drive.get("driveType").and_then(Value::as_str) != Some("personal");
     let email = me.get("mail").and_then(Value::as_str).filter(|m| !m.is_empty()).or_else(|| me.get("userPrincipalName").and_then(Value::as_str)).unwrap_or(&id).to_string();
     let name = me.get("displayName").and_then(Value::as_str).unwrap_or(&email).to_string();
@@ -1295,8 +1292,8 @@ pub fn connect(login: &PendingLogin) -> Result<Arc<Account>> {
 /// a real account, tools). New refresh tokens go to `rotated`.
 pub fn open_with_refresh(cfg: crate::ClientConfig, refresh: &str, rotated: Box<dyn Fn(&str) + Send + Sync>) -> Result<Account> {
     let graph = Graph::new(cfg, Endpoints::default(), refresh.to_string(), rotated);
-    let me = graph.get("/me?$select=displayName,mail,userPrincipalName", t("Ler a conta", "Read the account"))?;
-    let drive = graph.get("/me/drive?$select=id,driveType", t("Abrir o OneDrive", "Open OneDrive"))?;
+    let me = graph.get("/me?$select=displayName,mail,userPrincipalName", t!("onedrive.read_the_account"))?;
+    let drive = graph.get("/me/drive?$select=id,driveType", t!("onedrive.open_onedrive"))?;
     let id = drive.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     let kind = if drive.get("driveType").and_then(Value::as_str) == Some("personal") { Kind::Personal } else { Kind::Business };
     let email = me.get("mail").and_then(Value::as_str).or_else(|| me.get("userPrincipalName").and_then(Value::as_str)).unwrap_or_default().to_string();

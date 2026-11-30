@@ -109,7 +109,7 @@ pub fn tick(s: &mut State, now: f64) -> bool {
         drive_task(
             s,
             &email,
-            t("ler as mudanças do Drive", "read the changes in Drive"),
+            t!("common.read_the_changes_in_drive"),
             move |d| match token {
                 None => Ok(Fetched::Start { token: d.start_page_token()?, root: d.root_id()? }),
                 Some(t) => d.changes(&t).map(|(changes, token)| Fetched::Changes { changes, token }),

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use chrono::{Datelike, Duration as ChronoDuration, NaiveDate, NaiveDateTime, Timelike};
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{Key, key, t, text, tn, tr};
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use regex::{NoExpand, Regex, RegexBuilder};
@@ -65,24 +65,24 @@ impl RuleKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Insert => t("Inserir", "Insert"),
-            Self::Delete => t("Excluir", "Delete"),
-            Self::Remove => t("Remover", "Remove"),
-            Self::Replace => t("Substituir", "Replace"),
-            Self::Rearrange => t("Reorganizar", "Rearrange"),
-            Self::Extension => t("Extensão", "Extension"),
-            Self::Strip => t("Retirar", "Strip"),
-            Self::Case => t("Maiúsculo/Minúsculo", "Case"),
-            Self::Serialize => t("Serializar", "Serialize"),
-            Self::Random => t("Aleatório", "Random"),
-            Self::Padding => t("Preenchimento", "Padding"),
-            Self::CleanUp => t("Limpar", "Clean Up"),
+            Self::Insert => t!("common.insert"),
+            Self::Delete => t!("common.delete"),
+            Self::Remove => t!("common.remove"),
+            Self::Replace => t!("common.replace"),
+            Self::Rearrange => t!("rules_rename.rearrange"),
+            Self::Extension => t!("common.extension"),
+            Self::Strip => t!("rules_rename.strip"),
+            Self::Case => t!("rules_rename.case"),
+            Self::Serialize => t!("rules_rename.serialize"),
+            Self::Random => t!("rules_rename.random"),
+            Self::Padding => t!("rules_rename.padding"),
+            Self::CleanUp => t!("rules_rename.clean_up"),
             Self::Translit => "Translit",
-            Self::ReformatDate => t("Reformatar Data", "Reformat Date"),
-            Self::Regex => t("Expressões Regulares", "Regular Expressions"),
+            Self::ReformatDate => t!("rules_rename.reformat_date"),
+            Self::Regex => t!("rules_rename.regular_expressions"),
             Self::PascalScript => "Script Pascal",
-            Self::UserInput => t("Entrada do Usuário", "User Input"),
-            Self::Mapping => t("Mapeamento", "Mapping"),
+            Self::UserInput => t!("rules_rename.user_input"),
+            Self::Mapping => t!("rules_rename.mapping"),
         }
     }
 }
@@ -181,14 +181,14 @@ impl NumSystem {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::None => t("Sem numeração", "No numbering"),
-            Self::Decimal => t("Dígitos decimais (0..9)", "Decimal digits (0..9)"),
-            Self::EnglishLetters => t("Letras inglesas (a..z, ba...)", "English letters (a..z, ba...)"),
-            Self::Roman => t("Algarismos romanos (I, II...)", "Roman numerals (I, II...)"),
-            Self::SimplifiedChinese => t("Chinês simplificado", "Simplified Chinese"),
-            Self::CustomAlphabetic => t("Alfabético personalizado", "Custom alphabetic"),
-            Self::CustomNumeric => t("Numérico personalizado", "Custom numeric"),
-            Self::MusicNotes => t("Notas musicais (C0, C#0...)", "Music notes (C0, C#0...)"),
+            Self::None => t!("rules_rename.no_numbering"),
+            Self::Decimal => t!("rules_rename.decimal_digits_0_9"),
+            Self::EnglishLetters => t!("rules_rename.english_letters_a_z_ba"),
+            Self::Roman => t!("rules_rename.roman_numerals_i_ii"),
+            Self::SimplifiedChinese => t!("rules_rename.simplified_chinese"),
+            Self::CustomAlphabetic => t!("rules_rename.custom_alphabetic"),
+            Self::CustomNumeric => t!("rules_rename.custom_numeric"),
+            Self::MusicNotes => t!("rules_rename.music_notes"),
         }
     }
 
@@ -228,12 +228,12 @@ impl TimeUnit {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Seconds => t("Segundos", "Seconds"),
-            Self::Minutes => t("Minutos", "Minutes"),
-            Self::Hours => t("Horas", "Hours"),
-            Self::Days => t("Dias", "Days"),
-            Self::Months => t("Meses", "Months"),
-            Self::Years => t("Anos", "Years"),
+            Self::Seconds => t!("rules_rename.seconds"),
+            Self::Minutes => t!("rules_rename.minutes"),
+            Self::Hours => t!("rules_rename.hours"),
+            Self::Days => t!("rules_rename.days"),
+            Self::Months => t!("rules_rename.months"),
+            Self::Years => t!("rules_rename.years"),
         }
     }
 }
@@ -658,8 +658,8 @@ impl Rule {
     }
 
     pub fn summary(&self) -> String {
-        let flags_suffix = |flags: &[(&'static str, &'static str, bool)]| -> String {
-            let active: Vec<&str> = flags.iter().filter(|(_, _, on)| *on).map(|(pt, en, _)| t(*pt, *en)).collect();
+        let flags_suffix = |flags: &[(Key, bool)]| -> String {
+            let active: Vec<&str> = flags.iter().filter(|(_, on)| *on).map(|(name, _)| text(*name)).collect();
             if active.is_empty() {
                 String::new()
             } else {
@@ -667,145 +667,145 @@ impl Rule {
             }
         };
         let occ_label = |occ: Occurrences| match occ {
-            Occurrences::All => t("todos", "all"),
-            Occurrences::First => t("primeiro", "first"),
-            Occurrences::Last => t("último", "last"),
+            Occurrences::All => t!("rules_rename.all"),
+            Occurrences::First => t!("rules_rename.first"),
+            Occurrences::Last => t!("rules_rename.last"),
         };
         let where_desc = |wm: InsertWhere, pos: usize, rtl: bool, after: &str, before: &str| -> String {
             match wm {
-                InsertWhere::Prefix => t("como Prefixo", "as Prefix").into(),
-                InsertWhere::Suffix => t("como Sufixo", "as Suffix").into(),
+                InsertWhere::Prefix => t!("rules_rename.as_prefix").into(),
+                InsertWhere::Suffix => t!("rules_rename.as_suffix").into(),
                 InsertWhere::Position => {
                     if rtl {
-                        tr!("na posição {pos} (dir→esq)", "at position {pos} (RTL)")
+                        tr!("rules_rename.at_position_pos_rtl", pos)
                     } else {
-                        tr!("na posição {pos}", "at position {pos}")
+                        tr!("rules_rename.at_position_pos", pos)
                     }
                 }
-                InsertWhere::AfterText => tr!("após texto \"{after}\"", "after text \"{after}\""),
-                InsertWhere::BeforeText => tr!("antes do texto \"{before}\"", "before text \"{before}\""),
-                InsertWhere::ReplaceCurrent => t("substituindo nome atual", "replacing current name").into(),
+                InsertWhere::AfterText => tr!("rules_rename.after_text_after", after),
+                InsertWhere::BeforeText => tr!("rules_rename.before_text_before", before),
+                InsertWhere::ReplaceCurrent => t!("rules_rename.replacing_current_name").into(),
             }
         };
 
         match &self.config {
             RuleConfig::Insert { text, where_mode, position, rtl, after_text, before_text, skip_ext } => {
                 let pos_str = where_desc(*where_mode, *position, *rtl, after_text, before_text);
-                let tail = flags_suffix(&[("ignorar extensão", "skip extension", *skip_ext)]);
-                tr!("Inserir \"{text}\" {pos_str}{tail}", "Insert \"{text}\" {pos_str}{tail}")
+                let tail = flags_suffix(&[(key!("rules_rename.skip_extension"), *skip_ext)]);
+                tr!("rules_rename.insert_text_position_tail", text, position = pos_str, tail)
             }
             RuleConfig::Delete { from_mode, from_pos, from_delim, until_mode, until_count, until_delim, delete_current, skip_ext, rtl, keep_delimiters } => {
                 let tail = flags_suffix(&[
-                    ("não remover delimitadores", "do not remove delimiters", *keep_delimiters),
-                    ("direita-para-esquerda", "right-to-left", *rtl),
-                    ("ignorar extensão", "skip extension", *skip_ext),
+                    (key!("rules_rename.do_not_remove_delimiters"), *keep_delimiters),
+                    (key!("rules_rename.right_to_left"), *rtl),
+                    (key!("rules_rename.skip_extension"), *skip_ext),
                 ]);
                 if *delete_current {
-                    format!("{}{tail}", t("Excluir nome atual", "Delete current name"))
+                    format!("{}{tail}", t!("common.delete_current_name"))
                 } else {
                     let f = match from_mode {
-                        DeleteFrom::Position => tr!("posição {from_pos}", "position {from_pos}"),
-                        DeleteFrom::Delimiter => tr!("delimitador \"{from_delim}\"", "delimiter \"{from_delim}\""),
+                        DeleteFrom::Position => tr!("rules_rename.position_from_pos", from_pos),
+                        DeleteFrom::Delimiter => tr!("rules_rename.delimiter_from_delim", from_delim),
                     };
                     let u = match until_mode {
-                        DeleteUntil::Count => tr!("contagem {until_count}", "count {until_count}"),
-                        DeleteUntil::Delimiter => tr!("delimitador \"{until_delim}\"", "delimiter \"{until_delim}\""),
-                        DeleteUntil::UntilEnd => t("o final", "the end").into(),
+                        DeleteUntil::Count => tr!("rules_rename.count_until_count", until_count),
+                        DeleteUntil::Delimiter => tr!("rules_rename.delimiter_until_delim", until_delim),
+                        DeleteUntil::UntilEnd => t!("rules_rename.the_end").into(),
                     };
-                    tr!("Excluir de {f} até {u}{tail}", "Delete from {f} until {u}{tail}")
+                    tr!("rules_rename.delete_from_from_until_until", from = f, until = u, tail)
                 }
             }
             RuleConfig::Remove { text, occurrences, case_sensitive, whole_words, skip_ext, wildcards } => {
                 let occ = occ_label(*occurrences);
                 let tail = flags_suffix(&[
-                    ("diferenciar maiúsculas", "case sensitive", *case_sensitive),
-                    ("palavras inteiras", "whole words", *whole_words),
-                    ("curingas", "wildcards", *wildcards),
-                    ("ignorar extensão", "skip extension", *skip_ext),
+                    (key!("rules_rename.case_sensitive"), *case_sensitive),
+                    (key!("rules_rename.whole_words"), *whole_words),
+                    (key!("rules_rename.wildcards"), *wildcards),
+                    (key!("rules_rename.skip_extension"), *skip_ext),
                 ]);
-                tr!("Remover {occ} \"{text}\"{tail}", "Remove {occ} \"{text}\"{tail}")
+                tr!("rules_rename.remove_which_text_tail", which = occ, text, tail)
             }
             RuleConfig::Replace { find, replace, occurrences, case_sensitive, whole_words, skip_ext, wildcards } => {
                 let occ = occ_label(*occurrences);
                 let tail = flags_suffix(&[
-                    ("diferenciar maiúsculas", "case sensitive", *case_sensitive),
-                    ("palavras inteiras", "whole words", *whole_words),
-                    ("curingas", "wildcards", *wildcards),
-                    ("ignorar extensão", "skip extension", *skip_ext),
+                    (key!("rules_rename.case_sensitive"), *case_sensitive),
+                    (key!("rules_rename.whole_words"), *whole_words),
+                    (key!("rules_rename.wildcards"), *wildcards),
+                    (key!("rules_rename.skip_extension"), *skip_ext),
                 ]);
-                tr!("Substituir {occ} \"{find}\" com \"{replace}\"{tail}", "Replace {occ} \"{find}\" with \"{replace}\"{tail}")
+                tr!("rules_rename.replace_which_find_with_replace", which = occ, find, replace, tail)
             }
             RuleConfig::Rearrange { split_mode, delimiters, new_pattern, skip_ext, rtl } => {
                 let how = match split_mode {
-                    RearrangeSplit::Delimiters => tr!("Dividir por delimitadores \"{delimiters}\"", "Split by delimiters \"{delimiters}\""),
-                    RearrangeSplit::Positions => tr!("Dividir nas posições \"{delimiters}\"", "Split at positions \"{delimiters}\""),
-                    RearrangeSplit::ExactPattern => tr!("Dividir por padrão exato \"{delimiters}\"", "Split by exact pattern \"{delimiters}\""),
+                    RearrangeSplit::Delimiters => tr!("rules_rename.split_by_delimiters_delimiters", delimiters),
+                    RearrangeSplit::Positions => tr!("rules_rename.split_at_positions_delimiters", delimiters),
+                    RearrangeSplit::ExactPattern => tr!("rules_rename.split_by_exact_pattern_delimiters", delimiters),
                 };
                 let tail = flags_suffix(&[
-                    ("direita-para-esquerda", "right-to-left", *rtl),
-                    ("ignorar extensão", "skip extension", *skip_ext),
+                    (key!("rules_rename.right_to_left"), *rtl),
+                    (key!("rules_rename.skip_extension"), *skip_ext),
                 ]);
-                tr!("{how}, Novo padrão \"{new_pattern}\"{tail}", "{how}, New pattern \"{new_pattern}\"{tail}")
+                tr!("rules_rename.how_new_pattern_new_pattern", how, new_pattern, tail)
             }
             RuleConfig::Extension { set_new, new_ext, append_original, detect_binary, remove_duplicates, dup_case_sensitive } => {
                 let mut parts: Vec<String> = Vec::new();
                 if *detect_binary {
-                    parts.push(t("Detectar assinatura binária", "Detect binary signature").into());
+                    parts.push(t!("rules_rename.detect_binary_signature").into());
                 } else if *set_new {
-                    parts.push(tr!("Alterar extensão para \".{new_ext}\"", "Set extension to \".{new_ext}\""));
+                    parts.push(tr!("rules_rename.set_extension_to_new_ext", new_ext));
                 }
                 if *append_original {
-                    parts.push(t("anexar ao nome original", "append to original").into());
+                    parts.push(t!("rules_rename.append_to_original").into());
                 }
                 if *remove_duplicates {
-                    parts.push(t("remover extensões duplicadas", "remove duplicate extensions").into());
+                    parts.push(t!("rules_rename.remove_duplicate_extensions").into());
                 }
                 if parts.is_empty() {
-                    parts.push(t("Sem alteração de extensão", "No extension changes").into());
+                    parts.push(t!("rules_rename.no_extension_changes").into());
                 }
-                let tail = flags_suffix(&[("diferenciar maiúsculas", "case sensitive", *dup_case_sensitive)]);
+                let tail = flags_suffix(&[(key!("rules_rename.case_sensitive"), *dup_case_sensitive)]);
                 format!("{}{tail}", parts.join(", "))
             }
             RuleConfig::Strip { english, digits, symbols, brackets, custom, custom_chars, unicode_range, where_mode, invert, case_sensitive, skip_ext, .. } => {
                 let mut sets: Vec<String> = Vec::new();
-                if *english { sets.push(t("inglês", "English").into()); }
-                if *digits { sets.push(t("dígitos", "digits").into()); }
-                if *symbols { sets.push(t("símbolos", "symbols").into()); }
-                if *brackets { sets.push(t("colchetes", "brackets").into()); }
-                if *custom { sets.push(tr!("\"{custom_chars}\"", "\"{custom_chars}\"")); }
-                if *unicode_range { sets.push(t("unicode", "unicode").into()); }
-                let what = if sets.is_empty() { t("nenhum conjunto", "none").into() } else { sets.join(", ") };
+                if *english { sets.push(t!("rules_rename.english").into()); }
+                if *digits { sets.push(t!("rules_rename.digits").into()); }
+                if *symbols { sets.push(t!("rules_rename.symbols").into()); }
+                if *brackets { sets.push(t!("rules_rename.brackets").into()); }
+                if *custom { sets.push(tr!("rules_rename.custom_chars", custom_chars)); }
+                if *unicode_range { sets.push(t!("rules_rename.unicode").into()); }
+                let what = if sets.is_empty() { t!("rules_rename.none").into() } else { sets.join(", ") };
                 let loc = match where_mode {
-                    StripWhere::Everywhere => t("em todo lugar", "everywhere"),
-                    StripWhere::Main => t("no início", "leading"),
-                    StripWhere::Right => t("à direita", "trailing"),
-                    StripWhere::Everything => t("nome inteiro", "everything"),
+                    StripWhere::Everywhere => t!("rules_rename.everywhere"),
+                    StripWhere::Main => t!("rules_rename.leading"),
+                    StripWhere::Right => t!("rules_rename.trailing"),
+                    StripWhere::Everything => t!("rules_rename.everything"),
                 };
                 let tail = flags_suffix(&[
-                    ("inverter seleção", "invert selection", *invert),
-                    ("diferenciar maiúsculas", "case sensitive", *case_sensitive),
-                    ("ignorar extensão", "skip extension", *skip_ext),
+                    (key!("rules_rename.invert_selection"), *invert),
+                    (key!("rules_rename.case_sensitive"), *case_sensitive),
+                    (key!("rules_rename.skip_extension"), *skip_ext),
                 ]);
-                tr!("Retirar ({what}) {loc}{tail}", "Strip ({what}) {loc}{tail}")
+                tr!("rules_rename.strip_what_where_tail", what, where = loc, tail)
             }
             RuleConfig::Case { mode, preserve_case, skip_ext, force_fragments, fragments, ext_lower, ext_upper } => {
                 let base = match mode {
-                    CaseMode::TitleCase => t("Primeira Letra Da Palavra Em Maiúscula", "Capitalize Every Word"),
-                    CaseMode::Lower => t("tudo em minúsculo", "all lower case"),
-                    CaseMode::Upper => t("TUDO EM MAIÚSCULO", "ALL UPPER CASE"),
-                    CaseMode::Invert => t("iNVERTER mAIÚSCULAS/mINÚSCULAS", "iNVERT cASE"),
-                    CaseMode::FirstLetter => t("Primeira letra maiúscula", "First letter capital"),
-                    CaseMode::Sentence => t("Iniciar sentença em maiúsculas", "Sentence case"),
-                    CaseMode::None => t("(nenhum)", "(none)"),
+                    CaseMode::TitleCase => t!("common.capitalize_every_word"),
+                    CaseMode::Lower => t!("common.all_lower_case"),
+                    CaseMode::Upper => t!("common.all_upper_case"),
+                    CaseMode::Invert => t!("common.invert_case"),
+                    CaseMode::FirstLetter => t!("common.first_letter_capital"),
+                    CaseMode::Sentence => t!("common.sentence_case"),
+                    CaseMode::None => t!("rules_rename.case_none"),
                 };
                 let mut extra: Vec<String> = Vec::new();
-                if *preserve_case { extra.push(t("preservar existentes", "preserve existing").into()); }
+                if *preserve_case { extra.push(t!("rules_rename.preserve_existing").into()); }
                 if *force_fragments && !fragments.trim().is_empty() {
-                    extra.push(tr!("fragmentos \"{fragments}\"", "fragments \"{fragments}\""));
+                    extra.push(tr!("rules_rename.fragments_fragments", fragments));
                 }
-                if *ext_lower { extra.push(t("ext. minúscula", "ext. lower").into()); }
-                if *ext_upper { extra.push(t("ext. maiúscula", "ext. UPPER").into()); }
-                if *skip_ext { extra.push(t("ignorar extensão", "skip extension").into()); }
+                if *ext_lower { extra.push(t!("rules_rename.ext_lower").into()); }
+                if *ext_upper { extra.push(t!("rules_rename.ext_upper").into()); }
+                if *skip_ext { extra.push(t!("rules_rename.skip_extension").into()); }
                 if extra.is_empty() {
                     base.into()
                 } else {
@@ -815,76 +815,70 @@ impl Rule {
             RuleConfig::Serialize { start, step, pad_zeros, pad_length, num_system, custom_symbols, where_mode, position, skip_ext, .. } => {
                 let pos_str = where_desc(*where_mode, *position, false, "", "");
                 let tail = flags_suffix(&[
-                    ("ignorar extensão", "skip extension", *skip_ext),
+                    (key!("rules_rename.skip_extension"), *skip_ext),
                 ]);
                 let sys_note = if num_system.is_custom() {
-                    tr!(", símbolos \"{custom_symbols}\"", ", symbols \"{custom_symbols}\"")
+                    tr!("rules_rename.symbols_custom_symbols", custom_symbols)
                 } else if *num_system != NumSystem::Decimal {
                     format!(", {}", num_system.label())
                 } else {
                     String::new()
                 };
                 let pad_note = if *pad_zeros {
-                    tr!(", preencher zeros={pad_length}", ", pad zeros={pad_length}")
+                    tr!("rules_rename.pad_zeros_pad_length", pad_length)
                 } else {
                     String::new()
                 };
-                tr!(
-                    "Serializar incremental de {start} (passo {step}{pad_note}{sys_note}) {pos_str}{tail}",
-                    "Serialize incremental from {start} (step {step}{pad_note}{sys_note}) {pos_str}{tail}"
-                )
+                tr!("rules_rename.serialize_incremental_from_start_step", start, step, pad_note, sys_note, position = pos_str, tail)
             }
             RuleConfig::Random { length, digits, letters, custom, where_mode, position, skip_ext, .. } => {
                 let pos_str = where_desc(*where_mode, *position, false, "", "");
                 let mut pool = Vec::new();
-                if *digits { pool.push(t("dígitos", "digits")); }
-                if *letters { pool.push(t("letras", "letters")); }
-                if *custom { pool.push(t("usuário", "custom")); }
-                let pool_s = if pool.is_empty() { t("padrão", "default").into() } else { pool.join("+") };
-                let tail = flags_suffix(&[("ignorar extensão", "skip extension", *skip_ext)]);
-                tr!(
-                    "Aleatório de {length} car. ({pool_s}) {pos_str}{tail}",
-                    "Random {length} chars ({pool_s}) {pos_str}{tail}"
-                )
+                if *digits { pool.push(t!("rules_rename.digits")); }
+                if *letters { pool.push(t!("rules_rename.letters")); }
+                if *custom { pool.push(t!("rules_rename.custom")); }
+                let pool_s = if pool.is_empty() { t!("rules_rename.default").into() } else { pool.join("+") };
+                let tail = flags_suffix(&[(key!("rules_rename.skip_extension"), *skip_ext)]);
+                tr!("rules_rename.random_length_chars_sets_position", length, sets = pool_s, position = pos_str, tail)
             }
             RuleConfig::Padding { pad_numbers, pad_numbers_len, strip_zeros, pad_text, pad_text_len, pad_text_chars, skip_ext, .. } => {
                 let mut ops: Vec<String> = Vec::new();
-                if *pad_numbers { ops.push(tr!("zeros até compr. {pad_numbers_len}", "zeros to len {pad_numbers_len}")); }
-                if *strip_zeros { ops.push(t("remover zeros à esquerda", "strip leading zeros").into()); }
-                if *pad_text { ops.push(tr!("texto com \"{pad_text_chars}\" até {pad_text_len}", "text \"{pad_text_chars}\" to {pad_text_len}")); }
-                let what = if ops.is_empty() { t("sem preenchimento", "no padding").into() } else { ops.join(", ") };
-                let tail = flags_suffix(&[("ignorar extensão", "skip extension", *skip_ext)]);
-                tr!("Preencher ({what}){tail}", "Padding ({what}){tail}")
+                if *pad_numbers { ops.push(tr!("rules_rename.zeros_to_len_pad_numbers", pad_numbers_len)); }
+                if *strip_zeros { ops.push(t!("rules_rename.strip_leading_zeros").into()); }
+                if *pad_text { ops.push(tr!("rules_rename.text_pad_text_chars_to", pad_text_chars, pad_text_len)); }
+                let what = if ops.is_empty() { t!("rules_rename.no_padding").into() } else { ops.join(", ") };
+                let tail = flags_suffix(&[(key!("rules_rename.skip_extension"), *skip_ext)]);
+                tr!("rules_rename.padding_what_tail", what, tail)
             }
             RuleConfig::CleanUp { strip_parens, strip_brackets, strip_braces, fix_spaces, strip_accents, skip_ext, .. } => {
                 let mut acts: Vec<&str> = Vec::new();
                 if *strip_parens || *strip_brackets || *strip_braces {
-                    acts.push(t("retirar colchetes", "strip brackets"));
+                    acts.push(t!("rules_rename.strip_brackets"));
                 }
                 if *fix_spaces {
-                    acts.push(t("corrigir espaços", "fix spaces"));
+                    acts.push(t!("rules_rename.fix_spaces"));
                 }
                 if *strip_accents {
-                    acts.push(t("remover acentos", "strip accents"));
+                    acts.push(t!("rules_rename.strip_accents"));
                 }
                 let head = if acts.is_empty() {
-                    t("Limpar caracteres e espaços", "Clean up characters and spaces").into()
+                    t!("rules_rename.clean_up_characters_and_spaces").into()
                 } else {
                     acts.join(", ")
                 };
-                let tail = flags_suffix(&[("ignorar extensão", "skip extension", *skip_ext)]);
+                let tail = flags_suffix(&[(key!("rules_rename.skip_extension"), *skip_ext)]);
                 format!("{head}{tail}")
             }
             RuleConfig::Translit { direction, auto_case, skip_ext, .. } => {
                 let d = match direction {
-                    TranslitDir::Forward => t("Avançar", "Forward"),
-                    TranslitDir::Backward => t("Retroceder", "Backward"),
+                    TranslitDir::Forward => t!("common.forward"),
+                    TranslitDir::Backward => t!("common.backward"),
                 };
                 let tail = flags_suffix(&[
-                    ("ajuste automático", "auto case", *auto_case),
-                    ("ignorar extensão", "skip extension", *skip_ext),
+                    (key!("rules_rename.auto_case"), *auto_case),
+                    (key!("rules_rename.skip_extension"), *skip_ext),
                 ]);
-                tr!("Transliterar ({d}){tail}", "Transliterate ({d}){tail}")
+                tr!("rules_rename.transliterate_direction_tail", direction = d, tail)
             }
             RuleConfig::ReformatDate { find_fmt, replace_fmt, whole_words, skip_ext, adjust_on, adjust_amount, adjust_unit, .. } => {
                 let adj = if *adjust_on && *adjust_amount != 0 {
@@ -894,28 +888,22 @@ impl Rule {
                     String::new()
                 };
                 let tail = flags_suffix(&[
-                    ("palavras inteiras", "whole words", *whole_words),
-                    ("ignorar extensão", "skip extension", *skip_ext),
+                    (key!("rules_rename.whole_words"), *whole_words),
+                    (key!("rules_rename.skip_extension"), *skip_ext),
                 ]);
-                tr!(
-                    "Converter formato \"{find_fmt}\" para \"{replace_fmt}\"{adj}{tail}",
-                    "Reformat \"{find_fmt}\" to \"{replace_fmt}\"{adj}{tail}"
-                )
+                tr!("rules_rename.reformat_find_fmt_to_replace", find_fmt, replace_fmt, adjustment = adj, tail)
             }
             RuleConfig::Regex { pattern, replace, case_sensitive, skip_ext } => {
                 let tail = flags_suffix(&[
-                    ("diferenciar maiúsculas", "case sensitive", *case_sensitive),
-                    ("ignorar extensão", "skip extension", *skip_ext),
+                    (key!("rules_rename.case_sensitive"), *case_sensitive),
+                    (key!("rules_rename.skip_extension"), *skip_ext),
                 ]);
-                tr!(
-                    "Substituir expressão \"{pattern}\" com \"{replace}\"{tail}",
-                    "Replace regex \"{pattern}\" with \"{replace}\"{tail}"
-                )
+                tr!("rules_rename.replace_regex_pattern_with_replace", pattern, replace, tail)
             }
             RuleConfig::PascalScript { code } => {
                 let flat: Vec<&str> = code.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
                 if flat.is_empty() {
-                    t("(Script Pascal vazio)", "(Empty Pascal Script)").into()
+                    t!("rules_rename.empty_pascal_script").into()
                 } else {
                     flat.join(" ")
                 }
@@ -923,21 +911,21 @@ impl Rule {
             RuleConfig::UserInput { lines, mode, skip_ext, .. } => {
                 let n = lines.lines().count();
                 let m = match mode {
-                    UserInputMode::Before => t("na frente", "before"),
-                    UserInputMode::After => t("após", "after"),
-                    UserInputMode::Replace => t("substituir", "replace"),
+                    UserInputMode::Before => t!("rules_rename.before"),
+                    UserInputMode::After => t!("rules_rename.after"),
+                    UserInputMode::Replace => t!("rules_rename.replace"),
                 };
-                let tail = flags_suffix(&[("ignorar extensão", "skip extension", *skip_ext)]);
-                tr!("Entrada ({m}, {n} linha(s)){tail}", "User input ({m}, {n} line(s)){tail}")
+                let tail = flags_suffix(&[(key!("rules_rename.skip_extension"), *skip_ext)]);
+                tn!("rules_rename.user_input_lines", n, mode = m, tail)
             }
             RuleConfig::Mapping { entries, partial_match, inverse, case_sensitive, skip_ext, .. } => {
                 let tail = flags_suffix(&[
-                    ("corresp. parcial", "partial match", *partial_match),
-                    ("inverso", "inverse", *inverse),
-                    ("diferenciar maiúsculas", "case sensitive", *case_sensitive),
-                    ("ignorar extensão", "skip extension", *skip_ext),
+                    (key!("rules_rename.partial_match"), *partial_match),
+                    (key!("rules_rename.inverse"), *inverse),
+                    (key!("rules_rename.case_sensitive"), *case_sensitive),
+                    (key!("rules_rename.skip_extension"), *skip_ext),
                 ]);
-                tr!("Mapear {} entrada(s){tail}", "Map {} entry(ies){tail}", entries.len())
+                tn!("rules_rename.map_entries", entries.len(), tail)
             }
         }
     }
@@ -969,7 +957,7 @@ pub fn save_presets(presets: &[RulePreset]) {
 pub fn builtin_presets() -> Vec<RulePreset> {
     vec![
         RulePreset {
-            name: t("Limpar nome para web / mídia", "Clean up name for web / media").into(),
+            name: t!("rules_rename.clean_up_name_for_web").into(),
             rules: vec![
                 Rule::new(RuleConfig::CleanUp {
                     strip_parens: false,
@@ -1002,7 +990,7 @@ pub fn builtin_presets() -> Vec<RulePreset> {
             ],
         },
         RulePreset {
-            name: t("Numerar com zeros (01, 02...)", "Zero-padded numbering (01, 02...)").into(),
+            name: t!("rules_rename.zero_padded_numbering_01_02").into(),
             rules: vec![Rule::new(RuleConfig::Serialize {
                 start: 1,
                 repeat: 1,
@@ -1021,7 +1009,7 @@ pub fn builtin_presets() -> Vec<RulePreset> {
             })],
         },
         RulePreset {
-            name: t("Remover acentos e normalizar espaços", "Strip accents and normalize spaces").into(),
+            name: t!("rules_rename.strip_accents_and_normalize_spaces").into(),
             rules: vec![Rule::new(RuleConfig::CleanUp {
                 strip_parens: false,
                 strip_brackets: false,
@@ -1515,7 +1503,7 @@ impl RulesState {
 
     pub fn export_rules_text(&self) -> String {
         let mut lines = Vec::with_capacity(self.rules.len() + 1);
-        lines.push(format!("#\t{}\t{}\t{}", t("Ativo", "Active"), t("Regra", "Rule"), t("Instrução", "Instruction")));
+        lines.push(format!("#\t{}\t{}\t{}", t!("rules_rename.active"), t!("common.rule"), t!("common.instruction")));
         for (i, r) in self.rules.iter().enumerate() {
             let mark = if r.enabled { "[x]" } else { "[ ]" };
             let cmt = if r.comment.trim().is_empty() {
@@ -1886,7 +1874,7 @@ impl<'a> Prepared<'a> {
 }
 
 fn pattern_regex(pattern: &str, case_sensitive: bool) -> Result<Regex, String> {
-    RegexBuilder::new(pattern).case_insensitive(!case_sensitive).build().map_err(|e| tr!("Regex inválida: {e}", "Invalid regex: {e}"))
+    RegexBuilder::new(pattern).case_insensitive(!case_sensitive).build().map_err(|e| tr!("rules_rename.invalid_regex_error", error = e))
 }
 
 fn apply_single_rule(cfg: &RuleConfig, prepared: &Prepared, current: &str, item: &Entry, loc: &Location) -> Result<String, String> {

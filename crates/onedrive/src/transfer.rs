@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::time::Duration;
 
 use openexplorer_cloud::fill;
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use serde_json::{Value, json};
 
 use crate::account::{Account, Item};
@@ -37,10 +37,7 @@ fn graph_hash(v: &Value) -> Option<String> {
 }
 
 fn mismatch(name: &str) -> String {
-    tr!(
-        "\"{name}\" chegou diferente do que saiu (o hash QuickXor não confere). Tente de novo.",
-        "\"{name}\" arrived different from what was sent (the QuickXor hash doesn't match). Try again."
-    )
+    tr!("onedrive.name_arrived_different_from_what", name)
 }
 
 impl Account {
@@ -49,7 +46,7 @@ impl Account {
         let mut item = self.item_with_url(path)?;
         let name = item.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
         if item.get("folder").is_some() {
-            return Err(tr!("\"{name}\" é uma pasta.", "\"{name}\" is a folder."));
+            return Err(tr!("onedrive.name_is_a_folder", name));
         }
         let size = item.get("size").and_then(Value::as_u64).unwrap_or(0);
         let want = graph_hash(&item);
@@ -59,7 +56,7 @@ impl Account {
         let mut tries = 0;
         let mut buf = vec![0u8; 256 * 1024];
         while done < size {
-            let url = item.get("@microsoft.graph.downloadUrl").and_then(Value::as_str).map(str::to_string).ok_or_else(|| t("O OneDrive não deu o endereço do arquivo.", "OneDrive gave no address for the file."))?;
+            let url = item.get("@microsoft.graph.downloadUrl").and_then(Value::as_str).map(str::to_string).ok_or_else(|| t!("onedrive.onedrive_gave_no_address_for"))?;
             let mut req = agent.get(&url);
             if done > 0 {
                 req = req.header("Range", format!("bytes={done}-"));
@@ -87,7 +84,7 @@ impl Account {
                                     if fresh.is_empty() {
                                         continue;
                                     }
-                                    out.write_all(fresh).map_err(|e| tr!("Não consegui gravar o arquivo: {e}", "Couldn't write the file: {e}"))?;
+                                    out.write_all(fresh).map_err(|e| tr!("common.couldnt_write_the_file_error", error = e))?;
                                     hash.update(fresh);
                                     done += fresh.len() as u64;
                                     if !progress(done) {
@@ -103,7 +100,7 @@ impl Account {
                         }
                         match failed {
                             None if done >= size => break,
-                            None => t("a conexão terminou antes do fim", "the connection ended early").to_string(),
+                            None => t!("common.the_connection_ended_early").to_string(),
                             Some(e) => e,
                         }
                     }
@@ -112,7 +109,7 @@ impl Account {
             };
             tries += 1;
             if tries > RETRIES {
-                return Err(tr!("O download de \"{name}\" parou: {dropped}", "The download of \"{name}\" stopped: {dropped}"));
+                return Err(tr!("onedrive.the_download_of_name_stopped", name, dropped));
             }
             log(&format!("OneDrive: download de {name} caiu em {done} de {size} ({dropped}); retomando"));
             std::thread::sleep(Duration::from_millis(500 << tries.min(4)));
@@ -120,7 +117,7 @@ impl Account {
             item = self.item_with_url(path)?;
         }
         if done != size {
-            return Err(tr!("\"{name}\" veio com {done} bytes de {size}.", "\"{name}\" came with {done} bytes of {size}."));
+            return Err(tn!("onedrive.came_short", done, name, size));
         }
         if want.as_ref().is_some_and(|w| *w != hash.base64()) {
             return Err(mismatch(&name));
@@ -131,7 +128,7 @@ impl Account {
     /// The item at `path` with its download address (which `$select` can't ask for).
     fn item_with_url(&self, path: &str) -> Result<Value> {
         let addr = self.addr_of(path)?;
-        Ok(self.graph.get(&addr, t("Baixar", "Download"))?)
+        Ok(self.graph.get(&addr, t!("onedrive.download"))?)
     }
 
     /// Creates or replaces the file at `path` with the `len` bytes of `src`.
@@ -140,14 +137,14 @@ impl Account {
         let mut hash = QuickXor::new();
         let v = if len <= SIMPLE {
             let mut data = vec![0u8; len as usize];
-            let n = fill(src, &mut data).map_err(|e| tr!("Não consegui ler o arquivo: {e}", "Couldn't read the file: {e}"))?;
+            let n = fill(src, &mut data).map_err(|e| tr!("common.couldnt_read_the_file_error", error = e))?;
             if n as u64 != len {
-                return Err(tr!("\"{name}\" mudou de tamanho durante o envio.", "\"{name}\" changed size while being sent."));
+                return Err(tr!("onedrive.name_changed_size_while_being", name));
             }
             hash.update(&data);
             // Cancelar cuts the body short, so the file is never made; once all of it went, the
             // upload is done, and isn't undone by a Cancelar that came while Graph answered.
-            self.graph.send_counted("PUT", &format!("{url}/content"), &data, "application/octet-stream", progress)?.json(t("Enviar", "Upload"))?
+            self.graph.send_counted("PUT", &format!("{url}/content"), &data, "application/octet-stream", progress)?.json(t!("onedrive.upload"))?
         } else {
             self.upload_session(&url, &name, src, len, &mut hash, progress)?
         };
@@ -161,13 +158,13 @@ impl Account {
             return Err(mismatch(&name));
         }
         self.took(&v);
-        Seen::of(&v).map(|s| Item { name: s.name.clone().unwrap_or(name.clone()), is_dir: false, size: Some(len), modified: Some(s.modified), id: Some(s.id) }).ok_or_else(|| t("Resposta inesperada do OneDrive.", "Unexpected answer from OneDrive.").into())
+        Seen::of(&v).map(|s| Item { name: s.name.clone().unwrap_or(name.clone()), is_dir: false, size: Some(len), modified: Some(s.modified), id: Some(s.id) }).ok_or_else(|| t!("onedrive.unexpected_answer_from_onedrive").into())
     }
 
     fn upload_session(&self, url: &str, name: &str, src: &mut dyn Read, len: u64, hash: &mut QuickXor, progress: &mut dyn FnMut(u64) -> bool) -> Result<Value> {
         let body = json!({ "item": { "@microsoft.graph.conflictBehavior": "replace" } });
-        let session = self.graph.call("POST", &format!("{url}/createUploadSession"), Some(&body), t("Enviar", "Upload"))?;
-        let up = session.get("uploadUrl").and_then(Value::as_str).ok_or_else(|| t("O OneDrive não abriu a sessão de envio.", "OneDrive didn't open the upload session."))?.to_string();
+        let session = self.graph.call("POST", &format!("{url}/createUploadSession"), Some(&body), t!("onedrive.upload"))?;
+        let up = session.get("uploadUrl").and_then(Value::as_str).ok_or_else(|| t!("onedrive.onedrive_didnt_open_the_upload"))?.to_string();
         let agent = transfer_agent();
         let cancel = |agent: &ureq::Agent| {
             let _ = agent.delete(&up).call();
@@ -178,11 +175,11 @@ impl Account {
             let want = (len - offset).min(PART as u64) as usize;
             let n = fill(src, &mut part[..want]).map_err(|e| {
                 cancel(&agent);
-                tr!("Não consegui ler o arquivo: {e}", "Couldn't read the file: {e}")
+                tr!("common.couldnt_read_the_file_error", error = e)
             })?;
             if n != want {
                 cancel(&agent);
-                return Err(tr!("\"{name}\" mudou de tamanho durante o envio.", "\"{name}\" changed size while being sent."));
+                return Err(tr!("onedrive.name_changed_size_while_being", name));
             }
             hash.update(&part[..n]);
             // Within this part, from where the session says it's missing bytes.
@@ -213,14 +210,14 @@ impl Account {
                         match status {
                             200 | 201 => break Some(serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())?),
                             202 => break None,
-                            404 => return Err(tr!("A sessão de envio de \"{name}\" expirou; envie de novo.", "The upload session of \"{name}\" expired; send it again.")),
+                            404 => return Err(tr!("onedrive.the_upload_session_of_name", name)),
                             429 | 503 => {
                                 std::thread::sleep(Duration::from_secs(crate::graph::retry_after(&resp).unwrap_or(2).min(60)));
                                 format!("HTTP {status}")
                             }
                             s if (400..500).contains(&s) && s != 416 => {
                                 cancel(&agent);
-                                return Err(crate::graph::failure(s, &text, t("Enviar", "Upload")).text);
+                                return Err(crate::graph::failure(s, &text, t!("onedrive.upload")).text);
                             }
                             s => format!("HTTP {s}"),
                         }
@@ -230,7 +227,7 @@ impl Account {
                 tries += 1;
                 if tries > RETRIES {
                     cancel(&agent);
-                    return Err(tr!("O envio de \"{name}\" parou: {problem}", "The upload of \"{name}\" stopped: {problem}"));
+                    return Err(tr!("onedrive.the_upload_of_name_stopped", name, problem));
                 }
                 log(&format!("OneDrive: parte de {name} em {start} caiu ({problem}); perguntando à sessão"));
                 std::thread::sleep(Duration::from_millis(500 << tries.min(4)));
@@ -247,7 +244,7 @@ impl Account {
             }
             if offset >= len {
                 // Every byte went, but the session never gave the file: ask it once more.
-                return Err(tr!("O OneDrive não confirmou o envio de \"{name}\".", "OneDrive didn't confirm the upload of \"{name}\"."));
+                return Err(tr!("onedrive.onedrive_didnt_confirm_the_upload", name));
             }
         }
     }

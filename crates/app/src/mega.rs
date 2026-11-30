@@ -74,28 +74,25 @@ pub fn bin_top(loc: &Location) -> bool {
 pub fn why_not(loc: &Location) -> Option<String> {
     let (_, path) = at(loc)?;
     match (area_of(path), path.len()) {
-        (_, 0) => Some(t("O topo da conta MEGA só tem Drive na nuvem, Lixeira e Compartilhados comigo: abra uma delas.", "The MEGA account's top only holds Cloud Drive, Rubbish Bin and Incoming shares: open one of them.").into()),
-        (Some(Area::Incoming), 1) => Some(t("Compartilhados comigo lista as pastas que outras pessoas compartilham: abra uma delas.", "Incoming shares lists the folders other people share: open one of them.").into()),
-        (Some(Area::Rubbish), _) => Some(t("A Lixeira do MEGA não recebe itens: exclua para mandar algo para ela, ou use Restaurar.", "The MEGA Rubbish Bin doesn't take items: delete something to send it there, or use Restore.").into()),
+        (_, 0) => Some(t!("mega.the_mega_accounts_top_only").into()),
+        (Some(Area::Incoming), 1) => Some(t!("mega.incoming_shares_lists_the_folders").into()),
+        (Some(Area::Rubbish), _) => Some(t!("mega.the_mega_rubbish_bin_doesnt_take_items").into()),
         _ => None,
     }
 }
 
 /// What the Excluir question says of where the items go.
 pub fn delete_note() -> &'static str {
-    t("Os itens vão para a Lixeira do MEGA, de onde podem ser restaurados.", "The items go to the MEGA Rubbish Bin, where they can be restored.")
+    t!("mega.the_items_go_to_the")
 }
 
 /// What the Excluir permanentemente question says in `loc`: in the Rubbish Bin, or in a folder
 /// shared with the account (deleting there is for good too).
 pub fn purge_note(loc: &Location) -> &'static str {
     if in_bin(loc) {
-        t("Os itens serão apagados para sempre da Lixeira do MEGA. Isso não pode ser desfeito.", "The items will be deleted from the MEGA Rubbish Bin for good. This can't be undone.")
+        t!("mega.the_items_will_be_deleted")
     } else {
-        t(
-            "Itens de uma pasta compartilhada com você pertencem a quem compartilhou: serão apagados para sempre, sem passar pela Lixeira. Isso não pode ser desfeito.",
-            "Items in a folder shared with you belong to whoever shared it: they'll be deleted for good, skipping the Rubbish Bin. This can't be undone.",
-        )
+        t!("mega.items_in_a_folder_shared")
     }
 }
 
@@ -149,7 +146,7 @@ pub fn arrived(s: &mut State, a: Answer, tx: &mut Tx, now: f64) {
         Answer::Changes { id, result } => changes_arrived(s, id, result, now),
         Answer::Link { server, path, item, result } => match result {
             Ok(Some(link)) => {
-                crate::actions::copy_and_say(s, tx, link, tr!("Link copiado: qualquer pessoa com o link pode abrir \"{}\".", "Link copied: anyone with the link can open \"{}\".", item.name));
+                crate::actions::copy_and_say(s, tx, link, tr!("common.link_copied_anyone_with_the", name = item.name));
             }
             Ok(None) if item.is_dir => s.status = folder_link_note().into(),
             Ok(None) => s.dialog = Some(Dialog::MegaLink(Box::new(MakeLink { server: *server, path, item }))),
@@ -157,19 +154,16 @@ pub fn arrived(s: &mut State, a: Answer, tx: &mut Tx, now: f64) {
         },
         Answer::Linked { name, result } => match result {
             Ok(Some(link)) => {
-                crate::actions::copy_and_say(s, tx, link, tr!("Link criado e copiado: qualquer pessoa com o link pode abrir \"{name}\".", "Link made and copied: anyone with the link can open \"{name}\"."));
+                crate::actions::copy_and_say(s, tx, link, tr!("mega.link_made_and_copied_anyone", name));
             }
-            Ok(None) => s.status = tr!("Link removido: \"{name}\" não abre mais pelo link.", "Link removed: \"{name}\" no longer opens from the link."),
+            Ok(None) => s.status = tr!("common.link_removed_name_no_longer", name),
             Err(e) => crate::fail(s, e),
         },
     }
 }
 
 fn folder_link_note() -> &'static str {
-    t(
-        "Esta pasta não tem link público. Links de pasta são criados no site do MEGA; depois o Open Explorer copia e remove o link.",
-        "This folder has no public link. Folder links are made on the MEGA website; then Open Explorer copies and removes the link.",
-    )
+    t!("mega.this_folder_has_no_public")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -185,15 +179,15 @@ pub fn submit(s: &mut State) {
     let password = f.password.text.clone();
     let code = f.code.text.trim().to_string();
     if email.is_empty() || !email.contains('@') {
-        f.error = Some(t("Digite o e-mail da conta MEGA.", "Enter the MEGA account's e-mail.").into());
+        f.error = Some(t!("mega.enter_the_mega_accounts_e").into());
         return;
     }
     if password.is_empty() {
-        f.error = Some(t("Digite a senha da conta MEGA.", "Enter the MEGA account's password.").into());
+        f.error = Some(t!("mega.enter_the_mega_accounts_password").into());
         return;
     }
     if f.needs_code && code.is_empty() {
-        f.error = Some(t("Digite o código de 6 dígitos do app autenticador.", "Enter the 6-digit code from the authenticator app.").into());
+        f.error = Some(t!("mega.enter_the_6_digit_code").into());
         return;
     }
     s.servers.attempts += 1;
@@ -203,7 +197,7 @@ pub fn submit(s: &mut State) {
     background(s, move |emit| {
         let code = (!code.is_empty()).then_some(code);
         let result = std::panic::catch_unwind(|| mega::connect(&email, &password, code.as_deref()).map(|a| a.email.clone()))
-            .unwrap_or_else(|_| Err(Refused::Failed(t("Erro interno ao conectar ao MEGA. Detalhes no log.", "Internal error connecting to MEGA. Details in the log.").into())));
+            .unwrap_or_else(|_| Err(Refused::Failed(t!("mega.internal_error_connecting_to_mega").into())));
         emit(Msg::Mega(Answer::Connected { attempt, result }));
     });
 }
@@ -250,7 +244,7 @@ fn connected(s: &mut State, attempt: u64, result: Result<String, Refused>) {
     s.servers.pool.forget(&server.id);
     s.tree.server_changed(&server.id);
     s.tree.server_opened(&server.id);
-    s.status = tr!("Conta MEGA conectada: {email}", "MEGA account connected: {email}");
+    s.status = tr!("mega.mega_account_connected_email", email);
     let p = s.active;
     crate::navigate(s, p, cloud(&server));
 }
@@ -274,11 +268,11 @@ pub fn remove(s: &mut State, server: &Server) -> bool {
 /// The node a listed item is, checked to still be what the pane shows (a twin renamed on the
 /// website could otherwise take its name).
 fn node_of(a: &Account, loc: &Location, e: &Entry) -> Result<Node, String> {
-    let path = path_of(loc, e).ok_or(t("Isso não é um item do MEGA.", "That isn't a MEGA item."))?;
+    let path = path_of(loc, e).ok_or(t!("mega.that_isnt_a_mega_item"))?;
     let n = a.node(&path)?;
     let same = n.kind.is_dir() == e.is_dir && (e.is_dir || e.size.is_none_or(|s| s == n.size));
     if !same {
-        return Err(tr!("“{}” mudou no MEGA: atualize a pasta e tente de novo.", "“{}” changed on MEGA: refresh the folder and try again.", e.name));
+        return Err(tr!("mega.name_changed_on_mega_refresh", name = e.name));
     }
     Ok(n)
 }
@@ -296,12 +290,12 @@ pub fn trash(s: &mut State, loc: &Location, items: Vec<Entry>) {
     let reload = panes_on(s, &server.id);
     let n = items.len();
     let (at_server, loc) = (server.clone(), loc.clone());
-    undo::mega_job(s, &server, reload, move |n| tr!("mover {} para a Lixeira do MEGA", "move {} to the MEGA Rubbish Bin", crate::actions::count(n)), move |a, rec| {
+    undo::mega_job(s, &server, reload, move |n| tr!("mega.move_items_to_the_mega", items = crate::actions::count(n)), move |a, rec| {
         for (i, node) in nodes_of(a, &loc, &items)?.into_iter().enumerate() {
-            a.trash(&node).map_err(|err| if i == 0 { err } else { tr!("{err} (já na Lixeira: {i})", "{err} (already in the Rubbish Bin: {i})") })?;
+            a.trash(&node).map_err(|err| if i == 0 { err } else { tr!("mega.error_already_in_the_rubbish", error = err, done = i) })?;
             rec.add([Step::MegaRestore { server: at_server.clone(), node: node.handle.to_string(), name: node.name }]);
         }
-        Ok(tr!("Movido para a Lixeira do MEGA: {}.", "Moved to the MEGA Rubbish Bin: {}.", crate::actions::count(n)))
+        Ok(tr!("mega.moved_to_the_mega_rubbish", items = crate::actions::count(n)))
     });
 }
 
@@ -315,12 +309,12 @@ pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>) {
     task(
         s,
         &server,
-        t("excluir do MEGA", "delete from MEGA"),
+        t!("mega.delete_from_mega"),
         move |a| {
             for (i, node) in nodes_of(a, &loc, &items)?.iter().enumerate() {
-                a.delete(node).map_err(|err| if i == 0 { err } else { tr!("{err} (já excluídos para sempre: {i})", "{err} (already deleted for good: {i})") })?;
+                a.delete(node).map_err(|err| if i == 0 { err } else { tr!("mega.error_already_deleted_for_good", error = err, done = i) })?;
             }
-            Ok(tr!("Excluído para sempre: {}.", "Deleted for good: {}.", crate::actions::count(n)))
+            Ok(tr!("mega.deleted_for_good_items", items = crate::actions::count(n)))
         },
         move |result| Msg::Done { reload, result },
     );
@@ -336,14 +330,14 @@ pub fn restore(s: &mut State, p: usize) {
     let reload = panes_on(s, &server.id);
     let n = items.len();
     let at_server = server.clone();
-    undo::mega_job(s, &server, reload, move |n| tr!("restaurar {}", "restore {}", crate::actions::count(n)), move |a, rec| {
+    undo::mega_job(s, &server, reload, move |n| tr!("mega.restore_items", items = crate::actions::count(n)), move |a, rec| {
         for node in nodes_of(a, &loc, &items)? {
             a.restore(&node)?;
             rec.add([Step::MegaTrash { server: at_server.clone(), node: node.handle.to_string(), name: node.name }]);
         }
-        Ok(tr!("Restaurado: {}.", "Restored: {}.", crate::actions::count(n)))
+        Ok(tr!("common.restored_items", items = crate::actions::count(n)))
     });
-    s.status = tr!("Restaurando {}…", "Restoring {}…", crate::actions::count(n));
+    s.status = tr!("common.restoring_items", items = crate::actions::count(n));
 }
 
 /// Esvaziar lixeira, confirmed: everything in the Rubbish Bin is deleted for good.
@@ -353,18 +347,18 @@ pub fn empty_bin(s: &mut State, id: &str) {
     task(
         s,
         &server,
-        t("esvaziar a Lixeira do MEGA", "empty the MEGA Rubbish Bin"),
+        t!("mega.empty_the_mega_rubbish_bin"),
         |a| {
             // By handle: twins' shown names shift as one of them goes.
             let items = a.list(&format!("/{}", Area::Rubbish.label()))?;
             for h in items.iter().filter_map(|it| it.handle.as_deref()) {
                 a.delete(&a.node(&mega::handle_path(h))?)?;
             }
-            Ok(tr!("Lixeira do MEGA esvaziada: {}.", "MEGA Rubbish Bin emptied: {}.", crate::actions::count(items.len())))
+            Ok(tr!("mega.mega_rubbish_bin_emptied_items", items = crate::actions::count(items.len())))
         },
         move |result| Msg::Done { reload, result },
     );
-    s.status = t("Esvaziando a Lixeira do MEGA…", "Emptying the MEGA Rubbish Bin…").into();
+    s.status = t!("mega.emptying_the_mega_rubbish_bin").into();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -382,12 +376,12 @@ fn one_item(s: &mut State, p: usize) -> Option<(Server, String, Entry)> {
     let items = selected(s, p);
     let (Some((server, _)), [item]) = (at(&loc), items.as_slice()) else {
         if items.len() > 1 {
-            s.status = t("Selecione um item só.", "Select just one item.").into();
+            s.status = t!("common.select_just_one_item").into();
         }
         return None;
     };
     if in_bin(&loc) {
-        s.status = t("Restaure o item da Lixeira antes de compartilhar.", "Restore the item from the Rubbish Bin before sharing it.").into();
+        s.status = t!("mega.restore_the_item_from_the").into();
         return None;
     }
     let path = path_of(&loc, item)?;
@@ -397,33 +391,29 @@ fn one_item(s: &mut State, p: usize) -> Option<(Server, String, Entry)> {
 /// Copiar link: the item's link to the clipboard; with none yet, asks before making one.
 pub fn copy_link(s: &mut State, p: usize, _: &mut Tx) {
     let Some((server, path, item)) = one_item(s, p) else { return };
-    s.status = tr!("Buscando o link de \"{}\"…", "Getting the link for \"{}\"…", item.name);
+    s.status = tr!("common.getting_the_link_for_name", name = item.name);
     let (sv, at_path, it) = (server.clone(), path.clone(), item.clone());
-    task(s, &server, t("copiar o link", "copy the link"), move |a| Ok(a.link_of(&a.node(&path)?)), move |result| Msg::Mega(Answer::Link { server: Box::new(sv), path: at_path, item: it, result }));
+    task(s, &server, t!("common.copy_the_link"), move |a| Ok(a.link_of(&a.node(&path)?)), move |result| Msg::Mega(Answer::Link { server: Box::new(sv), path: at_path, item: it, result }));
 }
 
 /// Criar link e copiar, from the question.
 pub fn make_link(s: &mut State) {
     let Some(Dialog::MegaLink(m)) = s.dialog.take() else { return };
     let MakeLink { server, path, item } = *m;
-    s.status = tr!("Criando o link de \"{}\"…", "Making the link for \"{}\"…", item.name);
+    s.status = tr!("common.making_the_link_for_name", name = item.name);
     let name = item.name.clone();
-    task(s, &server, t("criar o link", "make the link"), move |a| a.create_link(&a.node(&path)?).map(Some), move |result| Msg::Mega(Answer::Linked { name, result }));
+    task(s, &server, t!("common.make_the_link"), move |a| a.create_link(&a.node(&path)?).map(Some), move |result| Msg::Mega(Answer::Linked { name, result }));
 }
 
 /// Remover link: whoever has the link can't open the item any more.
 pub fn remove_link(s: &mut State, p: usize, _: &mut Tx) {
     let Some((server, path, item)) = one_item(s, p) else { return };
     let name = item.name.clone();
-    task(s, &server, t("remover o link", "remove the link"), move |a| a.remove_link(&a.node(&path)?).map(|_| None), move |result| Msg::Mega(Answer::Linked { name, result }));
+    task(s, &server, t!("common.remove_the_link"), move |a| a.remove_link(&a.node(&path)?).map(|_| None), move |result| Msg::Mega(Answer::Linked { name, result }));
 }
 
 pub fn link_dialog(k: &Kit, m: &MakeLink, layer: &mut Vec<El>) {
-    let note = tr!(
-        "\"{}\" ainda não tem link público. Criar um link deixa qualquer pessoa que o tenha ver e baixar o arquivo. Dá para remover depois em Remover link.",
-        "\"{}\" has no public link yet. Making one lets anyone who has it see and download the file. You can remove it later with Remove link.",
-        m.item.name
-    );
+    let note = tr!("mega.name_has_no_public_link_yet_making", name = m.item.name);
     let close = |s: &mut State| s.dialog = None;
     let body = col()
         .key("content")
@@ -439,10 +429,10 @@ pub fn link_dialog(k: &Kit, m: &MakeLink, layer: &mut Vec<El>) {
                 .pt(8.0)
                 .gap(8.0)
                 .justify_end()
-                .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer))
-                .child(Button::new(t("Criar link e copiar", "Make link and copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button()),
+                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer))
+                .child(Button::new(t!("common.make_link_and_copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button()),
         );
-    Modal::new("mega-link", t("Criar link público?", "Make a public link?")).open(true).child(body).width(480.0).fit().on_close(close).build(k, layer);
+    Modal::new("mega-link", t!("mega.make_a_public_link")).open(true).child(body).width(480.0).fit().on_close(close).build(k, layer);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -459,7 +449,7 @@ pub fn ask_quota(s: &mut State, server: &Server) {
         }
     }
     let id = server.id.clone();
-    task(s, server, t("ler a cota", "read the storage quota"), |a| a.quota(), move |result| Msg::Mega(Answer::Quota { id, result }));
+    task(s, server, t!("common.read_the_storage_quota"), |a| a.quota(), move |result| Msg::Mega(Answer::Quota { id, result }));
 }
 
 /// The storage the status bar shows beside a MEGA location.
@@ -469,17 +459,11 @@ pub fn quota_of(s: &State, loc: &Location) -> Option<mega::Quota> {
 }
 
 pub fn quota_label(q: &mega::Quota) -> String {
-    tr!("{} livres de {}", "{} free of {}", crate::model::format_size(q.total.saturating_sub(q.used)), crate::ui::whole_size(q.total))
+    tr!("common.free_free_of_total", free = crate::model::format_size(q.total.saturating_sub(q.used)), total = crate::ui::whole_size(q.total))
 }
 
 pub fn quota_help(q: mega::Quota) -> String {
-    tr!(
-        "Usado: {} de {}\nNa Lixeira: {}",
-        "Used: {} of {}\nIn the Rubbish Bin: {}",
-        crate::model::format_size(q.used),
-        crate::ui::whole_size(q.total),
-        crate::model::format_size(q.in_rubbish)
-    )
+    tr!("mega.used_used_of_total_in", used = crate::model::format_size(q.used), total = crate::ui::whole_size(q.total), in_rubbish = crate::model::format_size(q.in_rubbish))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -516,7 +500,7 @@ pub fn tick(s: &mut State, now: f64) {
         }
         w.busy = true;
         let id = server.id.clone();
-        task(s, &server, t("ver o que mudou no MEGA", "see what changed on MEGA"), |a| a.poll(), move |result| Msg::Mega(Answer::Changes { id, result }));
+        task(s, &server, t!("mega.see_what_changed_on_mega"), |a| a.poll(), move |result| Msg::Mega(Answer::Changes { id, result }));
     }
 }
 

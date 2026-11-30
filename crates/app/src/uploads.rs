@@ -325,7 +325,7 @@ fn open_folder(d: &Drive, row: usize, dir: &Path, name: &str, parent: &str, into
         None => (d.create_folder(name, parent)?.id, Vec::new()),
     };
     let items: Vec<(PathBuf, String, bool)> = std::fs::read_dir(dir)
-        .map_err(|e| openexplorer_i18n::tr!("Não consegui ler \"{}\": {e}", "Couldn't read \"{}\": {e}", dir.display()))?
+        .map_err(|e| openexplorer_i18n::tr!("uploads.couldnt_read_dir_error", dir = dir.display(), error = e))?
         .flatten()
         .map(|item| {
             let path = item.path();
@@ -676,7 +676,7 @@ fn open_folder_conflict(
         None => (d.create_folder(name, parent)?.id, Vec::new()),
     };
     let items: Vec<(PathBuf, String, bool)> = std::fs::read_dir(dir)
-        .map_err(|e| openexplorer_i18n::tr!("Não consegui ler \"{}\": {e}", "Couldn't read \"{}\": {e}", dir.display()))?
+        .map_err(|e| openexplorer_i18n::tr!("uploads.couldnt_read_dir_error", dir = dir.display(), error = e))?
         .flatten()
         .map(|item| {
             let path = item.path();

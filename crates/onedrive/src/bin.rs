@@ -130,18 +130,12 @@ pub fn show(drive: &str, items: Vec<BinItem>, access: Access) {
 
 /// What can't be done in the Lixeira.
 pub fn fixed() -> &'static str {
-    t(
-        "A Lixeira do OneDrive não recebe itens nem abre o que tem: use Restaurar ou Excluir permanentemente.",
-        "The OneDrive recycle bin doesn't take items or open what it holds: use Restore or Delete forever.",
-    )
+    t!("onedrive.the_onedrive_recycle_bin_doesnt")
 }
 
 /// What the person has to do for the Lixeira of a work or school account.
 pub fn consent_help() -> String {
-    t(
-        "A Lixeira de uma conta corporativa ou de estudante é lida pela API do SharePoint, que precisa de uma permissão a mais no registro do aplicativo: no portal do Microsoft Entra, em Permissões de API › Adicionar uma permissão › SharePoint › Permissões delegadas, marque AllSites.Write. Depois clique em Autorizar no navegador (ou peça a um administrador que conceda o consentimento para a organização). Sem isso a conta continua funcionando; só a Lixeira e o Desfazer da exclusão ficam de fora.",
-        "A work or school account's recycle bin is read through SharePoint's API, which needs one more permission in the app registration: in the Microsoft Entra portal, under API permissions › Add a permission › SharePoint › Delegated permissions, check AllSites.Write. Then click Authorize in browser (or ask an administrator to grant consent for the organization). Without it the account keeps working; only the recycle bin and undoing deletes are left out.",
-    )
+    t!("onedrive.a_work_or_school_accounts")
     .into()
 }
 
@@ -255,7 +249,7 @@ fn guid(id: &str) -> Res<&str> {
     if !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         Ok(id)
     } else {
-        Err(Fail::new(t("Resposta inesperada do SharePoint.", "Unexpected answer from SharePoint.")))
+        Err(Fail::new(t!("onedrive.unexpected_answer_from_sharepoint")))
     }
 }
 
@@ -280,9 +274,9 @@ pub(crate) fn sp_failure(status: u16, body: &str, what: &str) -> Fail {
     let code = err.get("code").and_then(Value::as_str).unwrap_or_default().to_string();
     let message = err.pointer("/message/value").or_else(|| err.get("message")).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| body.chars().take(300).collect());
     let text = match status {
-        404 => tr!("{what}: o item não está mais na lixeira.", "{what}: the item is no longer in the recycle bin."),
-        401 | 403 => tr!("{what}: o SharePoint negou o acesso ({message}).", "{what}: SharePoint denied access ({message})."),
-        _ => tr!("{what}: o SharePoint respondeu {status}: {message}", "{what}: SharePoint answered {status}: {message}"),
+        404 => tr!("onedrive.what_the_item_is_no", what),
+        401 | 403 => tr!("onedrive.what_sharepoint_denied_access_message", what, message),
+        _ => tr!("onedrive.what_sharepoint_answered_status_message", what, status, message),
     };
     Fail { status, code, text }
 }
@@ -358,7 +352,7 @@ impl Account {
         if self.meta.kind == Kind::Business {
             Ok(())
         } else {
-            Err(Fail::new(t("Contas pessoais não mostram a lixeira: o Microsoft Graph não a lista.", "Personal accounts don't show the recycle bin: Microsoft Graph doesn't list it.")))
+            Err(Fail::new(t!("onedrive.personal_accounts_dont_show_the")))
         }
     }
 
@@ -368,9 +362,9 @@ impl Account {
             return Ok(s);
         }
         self.business()?;
-        let v = self.graph.get(&format!("/drives/{}/root?$select=id,webUrl,sharepointIds", segment(&self.meta.id)), t("Abrir a lixeira", "Open the recycle bin"))?;
+        let v = self.graph.get(&format!("/drives/{}/root?$select=id,webUrl,sharepointIds", segment(&self.meta.id)), t!("onedrive.open_the_recycle_bin"))?;
         let web = v.get("webUrl").and_then(Value::as_str).unwrap_or_default();
-        let site = Site::of(web, v.pointer("/sharepointIds/siteUrl").and_then(Value::as_str)).ok_or_else(|| Fail::new(t("O OneDrive não deu o endereço do site da conta.", "OneDrive gave no address for the account's site.")))?;
+        let site = Site::of(web, v.pointer("/sharepointIds/siteUrl").and_then(Value::as_str)).ok_or_else(|| Fail::new(t!("onedrive.onedrive_gave_no_address_for_the_accounts")))?;
         *lock(&self.bin.site) = Some(site.clone());
         Ok(site)
     }
@@ -386,7 +380,7 @@ impl Account {
             _ => false,
         };
         if !same_host {
-            return Err(Fail::new(t("Resposta inesperada do SharePoint.", "Unexpected answer from SharePoint.")));
+            return Err(Fail::new(t!("onedrive.unexpected_answer_from_sharepoint")));
         }
         for asked_digest in [false, true] {
             let digest = lock(&self.bin.digest).clone();
@@ -420,9 +414,9 @@ impl Account {
             if reply.body.trim().is_empty() {
                 return Ok(Value::Null);
             }
-            return serde_json::from_str(&reply.body).map_err(|e| Fail::new(tr!("{what}: resposta inesperada: {e}", "{what}: unexpected answer: {e}")));
+            return serde_json::from_str(&reply.body).map_err(|e| Fail::new(tr!("common.what_unexpected_answer_error", what, error = e)));
         }
-        Err(Fail::new(tr!("{what}: o SharePoint recusou a validação do pedido.", "{what}: SharePoint refused the request's validation.")))
+        Err(Fail::new(tr!("onedrive.what_sharepoint_refused_the_requests", what)))
     }
 
     fn collection(&self) -> &'static str {
@@ -433,7 +427,7 @@ impl Account {
     /// just read calls for the next. The site collection's bin refused, the site's is read
     /// instead (and from then on); refused there too, what to grant.
     fn bin_pages(&self, query: &str, mut more: impl FnMut(&[Value]) -> bool) -> Res<Vec<Value>> {
-        let what = t("Ler a lixeira", "Read the recycle bin");
+        let what = t!("onedrive.read_the_recycle_bin");
         let mut url = format!("{}?{query}", self.collection());
         let mut raw: Vec<Value> = Vec::new();
         let mut retried_web = false;
@@ -570,7 +564,7 @@ impl Account {
 
     pub(crate) fn bin_list_at(&self, rest: &[String]) -> Result<Vec<Item>> {
         if !rest.is_empty() {
-            return Err(t("Uma pasta na lixeira não abre: restaure-a para ver o que tem dentro.", "A folder in the recycle bin doesn't open: restore it to see what it holds.").into());
+            return Err(t!("onedrive.a_folder_in_the_recycle").into());
         }
         Ok(self.bin_items()?.into_iter().map(|b| Item { name: b.name, is_dir: b.is_dir, size: (!b.is_dir).then_some(b.size), modified: (b.deleted > 0).then_some(b.deleted), id: Some(b.id) }).collect())
     }
@@ -593,7 +587,7 @@ impl Account {
     /// The listed items named `names` (as shown), all found before anything changes.
     fn bin_named(&self, names: &[String]) -> Res<Vec<BinItem>> {
         let shown = self.bin_shown();
-        names.iter().map(|n| shown.iter().find(|b| b.name == *n).cloned().ok_or_else(|| Fail::new(tr!("“{n}” não está mais na lixeira: atualize a pasta.", "“{n}” is no longer in the recycle bin: refresh the folder.")))).collect()
+        names.iter().map(|n| shown.iter().find(|b| b.name == *n).cloned().ok_or_else(|| Fail::new(tr!("onedrive.name_is_no_longer_in", name = n)))).collect()
     }
 
     fn bin_each(&self, items: &[BinItem], verb: &str, what: &'static str) -> (Vec<String>, Option<String>) {
@@ -622,7 +616,7 @@ impl Account {
             Ok(i) => i,
             Err(e) => return (Vec::new(), Some(e.text)),
         };
-        let out = self.bin_each(&items, "restore", t("Restaurar", "Restore"));
+        let out = self.bin_each(&items, "restore", t!("common.restore"));
         if !out.0.is_empty() {
             let _ = self.catch_up();
         }
@@ -632,7 +626,7 @@ impl Account {
     /// Excluir permanentemente: the items (by the names shown) are deleted for good.
     pub fn bin_purge(&self, names: &[String]) -> (Vec<String>, Option<String>) {
         match self.bin_named(names) {
-            Ok(items) => self.bin_each(&items, "deleteObject", t("Excluir", "Delete")),
+            Ok(items) => self.bin_each(&items, "deleteObject", t!("common.delete")),
             Err(e) => (Vec::new(), Some(e.text)),
         }
     }
@@ -641,10 +635,10 @@ impl Account {
     /// (what arrives meanwhile stays). How many went, or the first error.
     pub fn bin_empty(&self) -> Result<usize> {
         let items = self.bin_items()?;
-        let (done, err) = self.bin_each(&items, "deleteObject", t("Esvaziar", "Empty"));
+        let (done, err) = self.bin_each(&items, "deleteObject", t!("onedrive.empty"));
         match err {
             Some(e) if done.is_empty() => Err(e),
-            Some(e) => Err(tr!("{e} (já excluídos para sempre: {})", "{e} (already deleted for good: {})", done.len())),
+            Some(e) => Err(tr!("onedrive.error_already_deleted_for_good", error = e, done = done.len())),
             None => Ok(done.len()),
         }
     }
@@ -757,7 +751,7 @@ impl Account {
         let mut first = None;
         let ready: Vec<(String, Gone)> = found.into_iter().filter(|(_, g)| g.bin.is_some()).collect();
         if ready.len() < ids.len() {
-            first = Some(t("O item não pode ser restaurado por aqui: autorize a Lixeira da conta ou restaure pelo site.", "The item can't be restored from here: authorize the account's recycle bin or restore it on the website.").to_string());
+            first = Some(t!("onedrive.the_item_cant_be_restored").to_string());
         }
         let coll = self.collection();
         let results = openexplorer_cloud::each(&ready, AT_ONCE, |(_, g)| guid(g.bin.as_deref().unwrap_or_default()).and_then(|b| self.sp("POST", &format!("{coll}('{b}')/restore()"), &g.leaf)).map(|_| ()));

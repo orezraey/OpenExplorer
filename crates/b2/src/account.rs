@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -199,16 +199,16 @@ pub(crate) fn within(name_prefix: Option<&str>, prefix: &str) -> Within {
 /// Names B2 refuses, or the panes couldn't tell apart.
 pub fn check_name(name: &str) -> Result<()> {
     if name.trim().is_empty() || name == "." || name == ".." {
-        return Err(t("Esse nome não pode ser usado.", "That name can't be used.").into());
+        return Err(t!("common.that_name_cant_be_used").into());
     }
     if name.contains('/') {
-        return Err(t("O nome não pode ter /.", "The name can't have /.").into());
+        return Err(t!("common.the_name_cant_have").into());
     }
     if name.chars().any(|c| (c as u32) < 32 || c == '\u{7f}') {
-        return Err(t("O nome não pode ter caracteres de controle.", "The name can't have control characters.").into());
+        return Err(t!("b2.the_name_cant_have_control").into());
     }
     if name == EMPTY_MARKER {
-        return Err(tr!("“{EMPTY_MARKER}” é o nome que o B2 usa para pastas vazias.", "“{EMPTY_MARKER}” is the name B2 uses for empty folders."));
+        return Err(tr!("b2.empty_marker_is_the_name", empty_marker = EMPTY_MARKER));
     }
     Ok(())
 }
@@ -224,7 +224,7 @@ pub(crate) fn each<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> Result<R>
 
 /// An error that stopped a batch, with how many were done before it.
 pub(crate) fn with_done(e: String, done: usize) -> String {
-    if done == 0 { e } else { tr!("{e} (feitos antes do erro: {done})", "{e} (done before the error: {done})") }
+    if done == 0 { e } else { tr!("b2.error_done_before_the_error", error = e, done) }
 }
 
 /// Like [`each`], but what was done before the error comes back with it (in the items'
@@ -304,7 +304,7 @@ impl std::fmt::Debug for Account {
 }
 
 fn not_there(name: &str) -> String {
-    tr!("“{name}” não está mais no B2.", "“{name}” is no longer on B2.")
+    tr!("b2.name_is_no_longer_on", name)
 }
 
 fn last(path: &str) -> String {
@@ -373,7 +373,7 @@ impl Account {
         if let Some(b) = known(&self.buckets.lock().unwrap_or_else(|e| e.into_inner())) {
             return Ok(b);
         }
-        known(&self.buckets_fresh()?).ok_or_else(|| tr!("O bucket “{name}” não existe ou esta chave não o alcança.", "The bucket “{name}” doesn't exist or this key doesn't reach it."))
+        known(&self.buckets_fresh()?).ok_or_else(|| tr!("b2.the_bucket_name_doesnt_exist", name))
     }
 
     /// The buckets as last seen, without asking B2 (the address bar picks an account by them).
@@ -505,7 +505,7 @@ impl Account {
             Within::Inside => self.names(bucket, prefix, prefix, patient),
             Within::Toward(seg) => Ok(vec![Item::dir(&seg)]),
             Within::Partial(np) => self.names(bucket, &np, prefix, patient),
-            Within::Outside => Err(Fail::Other(t("Esta chave de aplicação só alcança outra pasta deste bucket.", "This application key only reaches another folder of this bucket.").into())),
+            Within::Outside => Err(Fail::Other(t!("b2.this_application_key_only_reaches").into())),
         }
     }
 
@@ -545,14 +545,14 @@ impl Account {
     /// folder by folder took one a folder). Each comes as its path below the folder and its
     /// item; `page` returns `false` to stop.
     pub fn walk(&self, path: &str, page: &mut dyn FnMut(Vec<(String, Item)>) -> bool) -> Result<()> {
-        let s = Spot::of(path).ok_or_else(|| t("Pesquise dentro de um bucket.", "Search inside a bucket.").to_string())?;
+        let s = Spot::of(path).ok_or_else(|| t!("b2.search_inside_a_bucket").to_string())?;
         let bucket = self.bucket(&s.bucket)?;
         let prefix = s.prefix();
         let auth = self.api.auth()?;
         // A key limited to a prefix lists within it, wherever above it the search starts.
         let list_prefix = match (within(auth.allowed.name_prefix.as_deref(), &prefix), auth.allowed.name_prefix.as_deref()) {
             (Within::Inside, _) => prefix.clone(),
-            (Within::Outside, _) => return Err(t("Esta chave de aplicação só alcança outra pasta deste bucket.", "This application key only reaches another folder of this bucket.").into()),
+            (Within::Outside, _) => return Err(t!("b2.this_application_key_only_reaches").into()),
             (_, np) => np.unwrap_or_default().to_string(),
         };
         let mut start: Option<String> = None;
@@ -702,8 +702,8 @@ impl Account {
                 check_name(s.parent().1)?;
                 Ok(s)
             }
-            Some(_) => Err(t("Buckets são criados, renomeados e apagados no site da Backblaze.", "Buckets are made, renamed and deleted on the Backblaze website.").into()),
-            None => Err(t("O topo da conta B2 só lista os buckets: abra um deles.", "The B2 account's top only lists the buckets: open one of them.").into()),
+            Some(_) => Err(t!("b2.buckets_are_made_renamed_and").into()),
+            None => Err(t!("b2.the_b2_accounts_top_only").into()),
         }
     }
 
@@ -729,7 +729,7 @@ impl Account {
     pub fn mkdir(&self, up: &mut Uploads, path: &str) -> Result<()> {
         let s = Self::spot_for_change(path)?;
         if self.stat(path)?.is_some() {
-            return Err(tr!("Já existe “{}” nessa pasta do B2.", "“{}” already exists in that B2 folder.", s.parent().1));
+            return Err(tr!("b2.name_already_exists_in_that", name = s.parent().1));
         }
         let bucket = self.bucket(&s.bucket)?;
         self.put_bytes(up, &bucket, &format!("{}{EMPTY_MARKER}", s.prefix()), Vec::new())?;
@@ -849,10 +849,10 @@ impl Account {
         let (src, dst) = (Self::spot_for_change(from)?, Self::spot_for_change(to)?);
         let found = self.lookup(&src)?.ok_or_else(|| not_there(&last(from)))?;
         if matches!(found, Found::Dir) && src.bucket == dst.bucket && (dst.key == src.key || dst.key.starts_with(&src.prefix())) {
-            return Err(tr!("Não dá para pôr a pasta “{}” dentro dela mesma.", "Can't put the folder “{}” inside itself.", last(from)));
+            return Err(tr!("b2.cant_put_the_folder_name", name = last(from)));
         }
         if self.lookup(&dst)?.is_some() {
-            return Err(tr!("Já existe “{}” nessa pasta do B2.", "“{}” already exists in that B2 folder.", dst.parent().1));
+            return Err(tr!("b2.name_already_exists_in_that", name = dst.parent().1));
         }
         Ok((src, dst, found))
     }
@@ -890,7 +890,7 @@ impl Account {
                 });
                 Err(match left {
                     None => e,
-                    Some(l) => tr!("{e} (e parte da cópia ficou em “{}”: {l})", "{e} (and part of the copy stayed in “{}”: {l})", last(&dst.key)),
+                    Some(l) => tr!("b2.error_and_part_of_the", error = e, name = last(&dst.key), problem = l),
                 })
             }
         };
@@ -904,7 +904,7 @@ impl Account {
             return self.copy_large(v, into, name);
         }
         let made = self.api.run("b2_copy_file", &json!({"sourceFileId": v.id, "destinationBucketId": into.id, "fileName": name, "metadataDirective": "COPY"}))?;
-        made.get("fileId").and_then(Value::as_str).map(str::to_string).ok_or_else(|| t("Resposta inesperada do B2 ao copiar.", "Unexpected answer from B2 copying.").into())
+        made.get("fileId").and_then(Value::as_str).map(str::to_string).ok_or_else(|| t!("b2.unexpected_answer_from_b2_copying").into())
     }
 
     /// Copies the file or folder at `from` to `to` on B2's side: no bytes go through the app.
@@ -924,13 +924,7 @@ impl Account {
         let result = self.retire(&src, is_dir, &copied);
         self.changed(&src, is_dir);
         result.map_err(|(left, e)| {
-            tr!(
-                "Tudo foi copiado para “{}”, mas {left} de {} item(ns) ficaram também em “{}”: {e}",
-                "Everything was copied to “{}”, but {left} of {} item(s) also stayed in “{}”: {e}",
-                last(to),
-                copied.len(),
-                last(from)
-            )
+            tn!("b2.copied_but_some_stayed", copied.len(), to = last(to), left, from = last(from), error = e)
         })
     }
 

@@ -136,7 +136,7 @@ impl Account {
                 None => return Ok(sizes),
             }
         }
-        Err(tr!("O bucket “{bucket}” tem versões demais para somar o tamanho.", "The bucket “{bucket}” has too many versions to add up its size."))
+        Err(tr!("b2.the_bucket_bucket_has_too", bucket))
     }
 }
 

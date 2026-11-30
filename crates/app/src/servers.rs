@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use openexplorer_remote::{self as remote, Brand, Conn, Item, Pool, Protocol, Refusal, Rejected, Server, Store};
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use rune::{Icon, TextEdit, Tx};
 
 use crate::accounts::Account;
@@ -161,7 +161,7 @@ pub fn load(s: &mut State, p: usize, request: u64) {
         let alive = || live.load(Ordering::Relaxed) == request;
         let mut first = true;
         let Some(text) = find else {
-            let result = catch_panic(t("listar", "list"), || {
+            let result = catch_panic(t!("common.list"), || {
                 with(&pool, &server, |c| {
                     c.list_pages(&dir, &mut |items, more| {
                         let entries = items.into_iter().filter(|i| show_hidden || !i.name.starts_with('.')).map(entry).collect();
@@ -176,7 +176,7 @@ pub fn load(s: &mut State, p: usize, request: u64) {
             }
             return;
         };
-        let result = catch_panic(t("pesquisar", "search"), || {
+        let result = catch_panic(t!("common.search_task"), || {
             with(&pool, &server, |c| {
                 search(c, &dir, &text, show_hidden, &alive, &mut |entries, more| {
                     emit(listed(Part::Page { first, more }, Ok(entries)));
@@ -253,7 +253,7 @@ pub fn open_file(s: &mut State, p: usize, item: &Entry) {
         return;
     }
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        crate::fail(s, tr!("Não consegui criar a pasta temporária: {e}", "Couldn't create the temporary folder: {e}"));
+        crate::fail(s, tr!("common.couldnt_create_the_temporary_folder", error = e));
         return;
     }
     let _ = std::fs::remove_file(&ready);
@@ -263,7 +263,7 @@ pub fn open_file(s: &mut State, p: usize, item: &Entry) {
 /// Runs a server job on a thread, then reloads `reload` and says how it went.
 fn job(s: &State, server: &Server, reload: Vec<Location>, work: impl FnOnce(&mut dyn Conn) -> Result<String, String> + Send + 'static) {
     let (pool, server) = (s.servers.pool.clone(), server.clone());
-    background(s, move |emit| emit(Msg::Done { reload, result: catch_panic(t("operar no servidor", "work on the server"), || with(&pool, &server, work)) }));
+    background(s, move |emit| emit(Msg::Done { reload, result: catch_panic(t!("common.work_on_the_server"), || with(&pool, &server, work)) }));
 }
 
 /// How deep a download goes into folders (links followed, as the copy follows them): a link back
@@ -313,7 +313,7 @@ fn transfer<P: Send + Sync + 'static>(
     let workers = at_once.min(server.limit().saturating_sub(1)).min(batch.rows().len()).max(1);
     let (pool, server) = (s.servers.pool.clone(), server.clone());
     background(s, move |emit| {
-        let result = catch_panic(t("transferir", "transfer"), || {
+        let result = catch_panic(t!("servers.transfer"), || {
             let shared = with(&pool, &server, |c| prepare(c, &batch))?;
             let next = std::sync::atomic::AtomicUsize::new(0);
             let failed = std::sync::Mutex::new(None);
@@ -544,10 +544,10 @@ fn fetch(
     }
     if is_dir {
         if depth > DEEPEST {
-            return Err(tr!("{path}: pastas demais umas dentro das outras (um link que volta para cima?).", "{path}: too many folders inside one another (a link that loops back up?)."));
+            return Err(tr!("common.path_too_many_folders_inside", path));
         }
         if created || !local.exists() {
-            std::fs::create_dir_all(local).map_err(|e| tr!("Não consegui criar {}: {e}", "Couldn't create {}: {e}", local.display()))?;
+            std::fs::create_dir_all(local).map_err(|e| tr!("servers.couldnt_create_local_error", local = local.display(), error = e))?;
         }
         let mut child_taken = HashSet::<PathBuf>::new();
         for it in c.list(path)? {
@@ -610,7 +610,7 @@ fn fetch(
         return Ok(());
     }
     let part = ops::part_path(local);
-    let mut file = std::fs::File::create_new(&part).map_err(|e| tr!("Não consegui criar {}: {e}", "Couldn't create {}: {e}", local.display()))?;
+    let mut file = std::fs::File::create_new(&part).map_err(|e| tr!("servers.couldnt_create_local_error", local = local.display(), error = e))?;
     let mut last = 0;
     let got = c.download(path, &mut file, &mut |n| {
         p.reached(&mut last, n);
@@ -628,7 +628,7 @@ fn fetch(
     drop(file);
     if let Err(e) = std::fs::rename(&part, local) {
         let _ = std::fs::remove_file(&part);
-        return Err(tr!("Não consegui criar {}: {e}", "Couldn't create {}: {e}", local.display()));
+        return Err(tr!("servers.couldnt_create_local_error", local = local.display(), error = e));
     }
     Ok(())
 }
@@ -639,7 +639,7 @@ fn fetch(
 /// of it arrived without skipped items.
 pub fn upload(s: &mut State, sources: Vec<PathBuf>, to: &Location, remove: bool, reload: Vec<Location>) {
     let Some((server, dir)) = target(to) else {
-        s.status = t("Abra uma pasta do servidor para enviar para ela.", "Open a folder on the server to upload to it.").into();
+        s.status = t!("servers.open_a_folder_on_the").into();
         return;
     };
     let server = server.clone();
@@ -757,7 +757,7 @@ pub fn upload(s: &mut State, sources: Vec<PathBuf>, to: &Location, remove: bool,
                         return Err(e);
                     }
                     if remove {
-                        trash::delete(&sources[*i]).map_err(|e| tr!("Enviado, mas não consegui mover o original para a Lixeira: {e}", "Uploaded, but couldn't move the original to the Recycle Bin: {e}"))?;
+                        trash::delete(&sources[*i]).map_err(|e| tr!("servers.uploaded_but_couldnt_move_the", error = e))?;
                     }
                     Ok(())
                 })
@@ -785,7 +785,7 @@ pub fn upload(s: &mut State, sources: Vec<PathBuf>, to: &Location, remove: bool,
                         return Err(e);
                     }
                     if remove && !kept {
-                        trash::delete(&sources[*i]).map_err(|e| tr!("Enviado, mas não consegui mover o original para a Lixeira: {e}", "Uploaded, but couldn't move the original to the Recycle Bin: {e}"))?;
+                        trash::delete(&sources[*i]).map_err(|e| tr!("servers.uploaded_but_couldnt_move_the", error = e))?;
                     }
                     Ok(())
                 }
@@ -821,12 +821,12 @@ fn send(c: &mut dyn Conn, src: &Path, target: &str, merge: bool, dst_place: &str
             HashMap::new()
         };
         let mut taken: HashSet<String> = existing.keys().cloned().collect();
-        let items = std::fs::read_dir(src).map_err(|e| tr!("Não consegui ler {}: {e}", "Couldn't read {}: {e}", src.display()))?;
+        let items = std::fs::read_dir(src).map_err(|e| tr!("servers.couldnt_read_src_error", src = src.display(), error = e))?;
         // Where the server takes files in batches, the folder's small files go together.
         let (most, largest) = c.batches();
         let mut small = Vec::new();
         for item in items {
-            let item = item.map_err(|e| tr!("Não consegui ler {}: {e}", "Couldn't read {}: {e}", src.display()))?;
+            let item = item.map_err(|e| tr!("servers.couldnt_read_src_error", src = src.display(), error = e))?;
             let from = item.path();
             let raw_name = item.file_name().to_string_lossy().into_owned();
             let is_dir = from.is_dir();
@@ -902,7 +902,7 @@ pub fn move_within(s: &mut State, from: &Location, items: Vec<Entry>, to: &Locat
     let paths: Vec<String> = items.iter().filter_map(|e| path_of(from, e)).collect();
     let batch = transfers::queue(&mut s.transfers, s.waker.clone(), Op::Move, items.iter().map(|e| (end(from, Some(&e.name)), end(to, None))));
     let at = server.clone();
-    undo::server_job(s, &server, reload, |n| tr!("mover {}", "move {}", undo::items(n)), move |c, rec| {
+    undo::server_job(s, &server, reload, |n| tr!("servers.move_items", items = undo::items(n)), move |c, rec| {
         let pinned = pin_all(c, &paths);
         // As many at once as the server takes in a batch (Dropbox's), else one at a time.
         let most = c.batches().0.max(1);
@@ -920,7 +920,7 @@ pub fn move_within(s: &mut State, from: &Location, items: Vec<Entry>, to: &Locat
                 if *path == into {
                     p.end(Ok(()));
                 } else if e.is_dir && (dst == *path || dst.starts_with(&format!("{path}/"))) {
-                    p.end(Err(tr!("Não dá para mover a pasta \"{}\" para dentro dela mesma.", "Can't move the folder \"{}\" into itself.", e.name)));
+                    p.end(Err(tr!("common.cant_move_the_folder_name", name = e.name)));
                 } else {
                     rows.push((i, p, into));
                 }
@@ -949,11 +949,11 @@ pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>, reload: Vec<Loca
         let pinned = pin_all(c, &paths.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>());
         for (i, ((path, is_dir), at)) in paths.iter().zip(&pinned).enumerate() {
             c.remove(at, *is_dir).map_err(|e| {
-                let done = if i == 0 { String::new() } else { tr!(" (já excluídos para sempre: {i})", " (already deleted for good: {i})") };
-                tr!("Não consegui excluir {path}: {e}{done}", "Couldn't delete {path}: {e}{done}")
+                let done = if i == 0 { String::new() } else { tr!("common.already_deleted_for_good_done", done = i) };
+                tr!("common.couldnt_delete_path_error_done", path, error = e, done)
             })?;
         }
-        Ok(if n == 1 { t("Excluído para sempre: 1 item.", "Deleted for good: 1 item.").to_string() } else { tr!("Excluído para sempre: {n} itens.", "Deleted for good: {n} items.") })
+        Ok(tn!("servers.deleted_for_good", n))
     });
 }
 
@@ -965,20 +965,20 @@ pub fn name(s: &mut State, loc: &Location, item: Option<Entry>, name: String) {
         Some(item) => {
             let Some(from) = path_of(loc, &item) else { return };
             let to = child(from.rsplit_once('/').map_or("", |(d, _)| d), &name);
-            let (what, at) = (tr!("renomear “{}” para “{name}”", "rename “{}” to “{name}”", item.name), Server::clone(server));
+            let (what, at) = (tr!("common.rename_name_to_new_name", name = item.name, new_name = name), Server::clone(server));
             undo::server_job(s, server, reload, move |_| what, move |c, rec| {
                 c.rename(&from, &to)?;
                 rec.add([undo::Step::ServerMove { server: at, from: to, to: from }]);
-                Ok(tr!("Renomeado para \"{name}\".", "Renamed to \"{name}\"."))
+                Ok(tr!("common.renamed_to_name", name))
             });
         }
         None => {
             let to = child(&server.path(path), &name);
-            let (what, at) = (tr!("criar a pasta “{name}”", "create the folder “{name}”"), Server::clone(server));
+            let (what, at) = (tr!("common.create_the_folder_name", name), Server::clone(server));
             undo::server_job(s, server, reload, move |_| what, move |c, rec| {
                 c.mkdir(&to)?;
                 rec.add([undo::Step::ServerRemoveDir { server: at, path: to }]);
-                Ok(tr!("Pasta \"{name}\" criada.", "Folder \"{name}\" created."))
+                Ok(tr!("common.folder_name_created", name))
             });
         }
     }
@@ -1002,9 +1002,9 @@ impl Category {
 
     pub fn label(self) -> &'static str {
         match self {
-            Category::All => t("Todos", "All"),
-            Category::Personal => t("Pessoal", "Personal"),
-            Category::Business => t("Empresarial", "Business"),
+            Category::All => t!("common.filter_all"),
+            Category::Personal => t!("servers.personal"),
+            Category::Business => t!("servers.business"),
             Category::Nas => "NAS",
         }
     }
@@ -1133,23 +1133,23 @@ impl ProviderVariant {
 
     pub fn description(self) -> &'static str {
         match self {
-            ProviderVariant::B2 => t("Use o ID da chave e a chave de aplicação", "Use your key ID and application key"),
-            ProviderVariant::Dropbox => t("Faça login com sua conta do Dropbox", "Sign in with your Dropbox account"),
-            ProviderVariant::DropboxCustom => t("Use seu próprio app do Dropbox", "Use your own Dropbox app"),
-            ProviderVariant::Ftp => t("Conexão FTP padrão (porta 21)", "Standard FTP connection (port 21)"),
-            ProviderVariant::Ftps => t("FTP explícito com criptografia SSL/TLS", "Explicit FTP with SSL/TLS encryption"),
-            ProviderVariant::GoogleDrive => t("Faça login com sua conta do Google", "Sign in with your Google account"),
-            ProviderVariant::GoogleDriveCustom => t("Use seu próprio app do Google Cloud", "Use your own Google Cloud app"),
-            ProviderVariant::Mega => t("Faça login com e-mail e senha", "Sign in with e-mail and password"),
-            ProviderVariant::Nextcloud => t("Conecte seu servidor Nextcloud via WebDAV", "Connect your Nextcloud server via WebDAV"),
-            ProviderVariant::OneDrive => t("Faça login com sua conta pessoal da Microsoft", "Sign in with your personal Microsoft account"),
-            ProviderVariant::OneDriveBusiness => t("Faça login com sua conta corporativa ou escolar", "Sign in with your work or school account"),
-            ProviderVariant::OneDriveCustom => t("Use seu próprio app do Microsoft Entra", "Use your own Microsoft Entra app"),
-            ProviderVariant::OwnCloud => t("Conecte seu servidor ownCloud via WebDAV", "Connect your ownCloud server via WebDAV"),
-            ProviderVariant::Sftp => t("Transferência segura sobre SSH (porta 22)", "Secure transfer over SSH (port 22)"),
-            ProviderVariant::Telegram => t("Canal privado de armazenamento na sua conta", "Private storage channel in your account"),
-            ProviderVariant::WebDav => t("Servidor WebDAV seguro via HTTPS", "Secure WebDAV server over HTTPS"),
-            ProviderVariant::WebDavHttp => t("Servidor WebDAV sem criptografia (porta 80)", "Unencrypted WebDAV server (port 80)"),
+            ProviderVariant::B2 => t!("servers.use_your_key_id_and"),
+            ProviderVariant::Dropbox => t!("servers.sign_in_with_your_dropbox"),
+            ProviderVariant::DropboxCustom => t!("servers.use_your_own_dropbox_app"),
+            ProviderVariant::Ftp => t!("servers.standard_ftp_connection_port_21"),
+            ProviderVariant::Ftps => t!("servers.explicit_ftp_with_ssl_tls"),
+            ProviderVariant::GoogleDrive => t!("servers.sign_in_with_your_google"),
+            ProviderVariant::GoogleDriveCustom => t!("servers.use_your_own_google_cloud"),
+            ProviderVariant::Mega => t!("servers.sign_in_with_e_mail"),
+            ProviderVariant::Nextcloud => t!("servers.connect_your_nextcloud_server_via"),
+            ProviderVariant::OneDrive => t!("servers.sign_in_with_your_personal"),
+            ProviderVariant::OneDriveBusiness => t!("servers.sign_in_with_your_work"),
+            ProviderVariant::OneDriveCustom => t!("servers.use_your_own_microsoft_entra"),
+            ProviderVariant::OwnCloud => t!("servers.connect_your_owncloud_server_via"),
+            ProviderVariant::Sftp => t!("servers.secure_transfer_over_ssh_port"),
+            ProviderVariant::Telegram => t!("servers.private_storage_channel_in_your"),
+            ProviderVariant::WebDav => t!("servers.secure_webdav_server_over_https"),
+            ProviderVariant::WebDavHttp => t!("servers.unencrypted_webdav_server_port_80"),
             ProviderVariant::Service(b) => Provider::Service(b).subtitle(),
         }
     }
@@ -1279,16 +1279,16 @@ impl Provider {
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            Provider::GoogleDrive => t("OAuth no navegador", "OAuth in the browser"),
-            Provider::Mega => t("E-mail e senha · criptografia de ponta a ponta", "E-mail and password · end-to-end encrypted"),
-            Provider::Dropbox => t("OAuth no navegador · contas pessoais e de times", "OAuth in the browser · personal and team accounts"),
-            Provider::B2 => t("Armazenamento de objetos · chave de aplicação", "Object storage · application key"),
-            Provider::OneDrive => t("Pessoal ou corporativo · OAuth no navegador", "Personal or work · OAuth in the browser"),
-            Provider::Telegram => t("Canal privado da sua conta · telefone e código", "Your account's private channel · phone and code"),
-            Provider::Nextcloud => t("Nuvem via WebDAV", "Cloud via WebDAV"),
-            Provider::OwnCloud => t("Nuvem via WebDAV", "Cloud via WebDAV"),
-            Provider::Sftp => t("SSH seguro · porta 22", "Secure SSH · port 22"),
-            Provider::Ftp => t("FTP / FTPS · porta 21", "FTP / FTPS · port 21"),
+            Provider::GoogleDrive => t!("servers.oauth_in_the_browser"),
+            Provider::Mega => t!("servers.e_mail_and_password_end"),
+            Provider::Dropbox => t!("servers.oauth_in_the_browser_personal"),
+            Provider::B2 => t!("servers.object_storage_application_key"),
+            Provider::OneDrive => t!("servers.personal_or_work_oauth_in"),
+            Provider::Telegram => t!("servers.your_accounts_private_channel_phone"),
+            Provider::Nextcloud => t!("servers.cloud_via_webdav"),
+            Provider::OwnCloud => t!("servers.cloud_via_webdav"),
+            Provider::Sftp => t!("servers.secure_ssh_port_22"),
+            Provider::Ftp => t!("servers.ftp_ftps_port_21"),
             Provider::WebDav => "HTTPS / HTTP",
             Provider::Service(b) => crate::services::of(b).map_or("WebDAV", |s| s.about()),
         }
@@ -1813,7 +1813,7 @@ impl Form {
         // A whole address pasted in the Servidor field fills the rest; an unschemed `host:port` splits cleanly.
         let (host, parsed_port) = if raw_host.contains("://") {
             let Some(a) = parse_address(raw_host) else {
-                return Err(t("Endereço inválido. Use o formato protocolo://servidor:porta/pasta ou informe apenas o servidor.", "Invalid address. Use the form protocol://server:port/folder or give just the server.").into());
+                return Err(t!("servers.invalid_address_use_the_form").into());
             };
             protocol = a.protocol;
             if user.is_empty() {
@@ -1836,17 +1836,17 @@ impl Form {
             // A service's server comes from the field it shows, under that field's name.
             let field = match service.map(|s| (s, s.host)) {
                 Some((s, Host::FromUser(_))) => Some(s.user_label()),
-                Some((_, Host::Part { label, .. })) => Some(t(label.0, label.1)),
-                Some((_, Host::Pasted { .. })) => Some(t("Endereço WebDAV", "WebDAV address")),
+                Some((_, Host::Part { label, .. })) => Some(openexplorer_i18n::text(label)),
+                Some((_, Host::Pasted { .. })) => Some(t!("common.webdav_address")),
                 Some((_, Host::Fixed(_))) | None => None,
             };
             return Err(match field {
-                Some(field) => tr!("Preencha \"{field}\".", "Fill in \"{field}\"."),
-                None => t("Escreva o endereço do servidor.", "Type the server's address.").into(),
+                Some(field) => tr!("servers.fill_in_field", field),
+                None => t!("servers.type_the_servers_address").into(),
             });
         }
         if host.contains('/') || host.contains(' ') {
-            return Err(t("O servidor é só o nome ou o IP, sem pastas: a pasta vai em Pasta inicial.", "The server is just the name or IP, without folders: the folder goes in Start folder.").into());
+            return Err(t!("servers.the_server_is_just_the").into());
         }
         // Nextcloud and ownCloud speak WebDAV under `/remote.php/webdav` (which maps to the
         // authenticated user's root even when logging in by e-mail), unless a full `/remote.php/…`
@@ -1863,7 +1863,7 @@ impl Form {
         let port = match (self.port.text.trim(), parsed_port) {
             ("", Some(p)) => p,
             ("", None) => protocol.default_port(),
-            (t, _) => t.parse::<u16>().ok().filter(|p| *p > 0).ok_or(openexplorer_i18n::t("A porta é um número de 1 a 65535.", "The port is a number from 1 to 65535."))?,
+            (t, _) => t.parse::<u16>().ok().filter(|p| *p > 0).ok_or(openexplorer_i18n::t!("servers.the_port_is_a_number"))?,
         };
         if !root.is_empty() && !root.starts_with('/') {
             root.insert(0, '/');
@@ -1886,11 +1886,11 @@ impl Form {
         if let Some(k) = &key
             && !Path::new(k).is_file()
         {
-            return Err(tr!("A chave {k} não existe.", "The key {k} doesn't exist."));
+            return Err(tr!("servers.the_key_key_doesnt_exist", key = k));
         }
         let connections = match self.connections.text.trim() {
             "" => remote::USUAL_CONNECTIONS,
-            t => t.parse::<u8>().ok().filter(|n| (1..=remote::MOST_CONNECTIONS).contains(n)).ok_or(tr!("Conexões simultâneas é um número de 1 a {}.", "Simultaneous connections is a number from 1 to {}.", remote::MOST_CONNECTIONS))?,
+            t => t.parse::<u8>().ok().filter(|n| (1..=remote::MOST_CONNECTIONS).contains(n)).ok_or(tr!("servers.simultaneous_connections_is_a_number", most = remote::MOST_CONNECTIONS))?,
         };
         // A certificate trusted applies only to the exact `(host, port)` over TLS.
         let cert = self.trusted.clone().filter(|_| {
@@ -1953,15 +1953,15 @@ fn split_host_port(raw: &str) -> Result<(String, Option<u16>), String> {
     }
     if let Some(v6) = raw.strip_prefix('[') {
         let Some((h, after)) = v6.split_once(']') else {
-            return Err(t("Endereço IPv6 inválido (falta fechar ']').", "Invalid IPv6 address (missing the closing ']').").into());
+            return Err(t!("servers.invalid_ipv6_address_missing_the").into());
         };
         if after.is_empty() {
             return Ok((h.to_string(), None));
         }
         let Some(p_str) = after.strip_prefix(':') else {
-            return Err(t("O servidor é só o nome ou o IP, sem pastas: a pasta vai em Pasta inicial.", "The server is just the name or IP, without folders: the folder goes in Start folder.").into());
+            return Err(t!("servers.the_server_is_just_the").into());
         };
-        let port = p_str.parse::<u16>().ok().filter(|p| *p > 0).ok_or(openexplorer_i18n::t("A porta é um número de 1 a 65535.", "The port is a number from 1 to 65535."))?;
+        let port = p_str.parse::<u16>().ok().filter(|p| *p > 0).ok_or(openexplorer_i18n::t!("servers.the_port_is_a_number"))?;
         return Ok((h.to_string(), Some(port)));
     }
     // Bare IPv6 address (two or more colons) has no port suffix; single colon is `host:port`.
@@ -1969,7 +1969,7 @@ fn split_host_port(raw: &str) -> Result<(String, Option<u16>), String> {
     if colons == 1
         && let Some((h, p_str)) = raw.split_once(':')
     {
-        let port = p_str.parse::<u16>().ok().filter(|p| *p > 0).ok_or(openexplorer_i18n::t("A porta é um número de 1 a 65535.", "The port is a number from 1 to 65535."))?;
+        let port = p_str.parse::<u16>().ok().filter(|p| *p > 0).ok_or(openexplorer_i18n::t!("servers.the_port_is_a_number"))?;
         return Ok((h.to_string(), Some(port)));
     }
     Ok((raw.to_string(), None))
@@ -1987,19 +1987,19 @@ pub fn ask_add(s: &mut State) {
 
 pub fn ask_edit(s: &mut State, id: &str) {
     if id.starts_with("b2:") {
-        s.status = t("Contas B2 não têm o que editar: para trocar a chave, remova e conecte de novo.", "B2 accounts have nothing to edit: to change the key, remove it and connect again.").into();
+        s.status = t!("servers.b2_accounts_have_nothing_to").into();
         return;
     }
     if id.starts_with("mega:") || id.starts_with("onedrive:") {
-        s.status = t("Contas MEGA e OneDrive não têm o que editar: para trocar de conta, remova e conecte de novo.", "MEGA and OneDrive accounts have nothing to edit: to switch accounts, remove it and connect again.").into();
+        s.status = t!("servers.mega_and_onedrive_accounts_have").into();
         return;
     }
     if id.starts_with("telegram:") {
-        s.status = t("Contas do Telegram não têm o que editar: para trocar de conta, remova e conecte de novo.", "Telegram accounts have nothing to edit: to switch accounts, remove it and connect again.").into();
+        s.status = t!("servers.telegram_accounts_have_nothing_to").into();
         return;
     }
     if id.starts_with("dropbox:") {
-        s.status = t("Contas Dropbox não têm o que editar: para trocar de conta, remova e conecte de novo.", "Dropbox accounts have nothing to edit: to switch accounts, remove it and connect again.").into();
+        s.status = t!("servers.dropbox_accounts_have_nothing_to").into();
         return;
     }
     if let Some(server) = s.servers.list.iter().find(|sv| sv.id == id).cloned() {
@@ -2129,7 +2129,7 @@ pub fn submit_google(s: &mut State, tx: &mut Tx) {
             } else if secret.starts_with('{') {
                 openexplorer_gdrive::ClientConfig::parse(secret)
             } else if id.is_empty() || secret.is_empty() {
-                Err(t("Informe o Client ID e o Client Secret (ou cole o JSON completo no campo Client ID).", "Enter the Client ID and the Client Secret (or paste the full JSON into the Client ID field).").into())
+                Err(t!("servers.enter_the_client_id_and").into())
             } else {
                 Ok(openexplorer_gdrive::ClientConfig { client_id: id.to_string(), client_secret: secret.to_string() })
             };
@@ -2201,7 +2201,7 @@ pub fn submit(s: &mut State) {
     }
     background(s, move |emit| {
         let tried = format!("{}{}", server.address(), server.root);
-        let checked = catch_panic(t("conectar ao servidor", "connect to the server"), || {
+        let checked = catch_panic(t!("servers.connect_to_the_server"), || {
             let mut server = server;
             Ok(remote::probe(&mut server, secret.as_deref()).map(|_| server))
         });
@@ -2254,7 +2254,7 @@ pub fn checked(s: &mut State, attempt: u64, result: Result<Server, Refusal>, sec
     if let Some(id) = &form.editing
         && !s.servers.list.iter().any(|sv| &sv.id == id)
     {
-        form.error = Some(t("Esse servidor foi removido enquanto era editado.", "This server was removed while it was being edited.").into());
+        form.error = Some(t!("servers.this_server_was_removed_while").into());
         s.notify_account();
         return;
     }
@@ -2304,13 +2304,13 @@ pub fn checked(s: &mut State, attempt: u64, result: Result<Server, Refusal>, sec
         }
     }
     let key = match &server.host_key {
-        Some(k) if !edited => tr!(" Chave do servidor: {k}.", " Server key: {k}."),
+        Some(k) if !edited => tr!("servers.server_key_key", key = k),
         _ => String::new(),
     };
     s.status = if edited {
-        tr!("Servidor alterado {}: {}.{key}", "Server changed {}: {}.{key}", server.name, server.address())
+        tr!("servers.server_changed_name_address_key", name = server.name, address = server.address(), key)
     } else {
-        tr!("Servidor adicionado {}: {}.{key}", "Server added {}: {}.{key}", server.name, server.address())
+        tr!("servers.server_added_name_address_key", name = server.name, address = server.address(), key)
     };
     if !edited {
         let p = s.active;
@@ -2354,7 +2354,7 @@ pub fn remove(s: &mut State, id: &str) {
     crate::tabs::purge_locations(s, on, &Location::home());
     s.status = match account {
         Some((account, _)) => crate::accounts::removed(account, name),
-        None => tr!("Servidor removido: {name}", "Server removed: {name}"),
+        None => tr!("servers.server_removed_name", name),
     };
 }
 
@@ -2497,7 +2497,7 @@ pub fn reach(servers: &[Server], a: &Address) -> Result<Location, String> {
         })
         .max_by_key(|sv| sv.root.trim_end_matches('/').len());
     let Some(sv) = best else {
-        return Err(tr!("{} fica fora da pasta inicial do servidor ({}).", "{} is outside the server's start folder ({}).", a.path, candidates[0].root));
+        return Err(tr!("servers.path_is_outside_the_servers", path = a.path, root = candidates[0].root));
     };
     let rest = wanted[sv.root.trim_end_matches('/').len()..].trim_start_matches('/');
     let path = rest.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect();

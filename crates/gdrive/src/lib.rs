@@ -97,18 +97,14 @@ impl ClientConfig {
         }
         match from_env {
             (Some(id), Some(secret)) => return Ok(ClientConfig { client_id: id, client_secret: secret }),
-            (Some(_), None) => return Err(t("OPENEXPLORER_GOOGLE_CLIENT_ID está definida, mas falta OPENEXPLORER_GOOGLE_CLIENT_SECRET.", "OPENEXPLORER_GOOGLE_CLIENT_ID is set, but OPENEXPLORER_GOOGLE_CLIENT_SECRET is missing.").into()),
-            (None, Some(_)) => return Err(t("OPENEXPLORER_GOOGLE_CLIENT_SECRET está definida, mas falta OPENEXPLORER_GOOGLE_CLIENT_ID.", "OPENEXPLORER_GOOGLE_CLIENT_SECRET is set, but OPENEXPLORER_GOOGLE_CLIENT_ID is missing.").into()),
+            (Some(_), None) => return Err(t!("gdrive.openexplorer_google_client_id_is").into()),
+            (None, Some(_)) => return Err(t!("gdrive.openexplorer_google_client_secret_is").into()),
             (None, None) => {}
         }
         if let Some(cfg) = built_in {
             return Ok(cfg);
         }
-        Err(tr!(
-            "Credenciais do Google não encontradas. Salve o JSON do cliente OAuth (tipo \"App para computador\") em {}",
-            "Google credentials not found. Save the OAuth client's JSON (type \"Desktop app\") to {}",
-            path.display()
-        ))
+        Err(tr!("gdrive.google_credentials_not_found_save", path = path.display()))
     }
 
     pub fn parse(text: &str) -> Result<ClientConfig> {
@@ -124,14 +120,14 @@ impl ClientConfig {
             client_secret: Option<String>,
         }
         let text = text.trim_start_matches('\u{feff}');
-        let f: File = serde_json::from_str(text).map_err(|e| tr!("não é um JSON válido: {e}", "is not valid JSON: {e}"))?;
+        let f: File = serde_json::from_str(text).map_err(|e| tr!("common.is_not_valid_json_error", error = e))?;
         let (id, secret) = match (f.installed, f.client_id, f.client_secret) {
             (Some(i), _, _) => (i.client_id, i.client_secret),
             (None, Some(id), Some(secret)) => (id, secret),
-            _ => return Err(t("não tem client_id e client_secret de um app para computador (um cliente \"web\" não serve).", "has no client_id and client_secret of a desktop app (a \"web\" client won't do).").into()),
+            _ => return Err(t!("gdrive.has_no_client_id_and").into()),
         };
         if id.trim().is_empty() || secret.trim().is_empty() {
-            return Err(t("client_id e client_secret não podem estar vazios.", "client_id and client_secret can't be empty.").into());
+            return Err(t!("gdrive.client_id_and_client_secret").into());
         }
         Ok(ClientConfig { client_id: id.trim().to_string(), client_secret: secret.trim().to_string() })
     }
@@ -140,7 +136,7 @@ impl ClientConfig {
     pub fn save(&self) -> Result<()> {
         use std::io::Write;
         let dir = config_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| tr!("Não consegui criar {}: {e}", "Couldn't create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir).map_err(|e| tr!("common.couldnt_create_dir_error", dir = dir.display(), error = e))?;
         let path = client_file();
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         let mut opts = std::fs::OpenOptions::new();
@@ -150,8 +146,8 @@ impl ClientConfig {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let mut f = opts.open(&path).map_err(|e| tr!("Não consegui salvar {}: {e}", "Couldn't save {}: {e}", path.display()))?;
-        f.write_all(text.as_bytes()).map_err(|e| tr!("Não consegui salvar {}: {e}", "Couldn't save {}: {e}", path.display()))
+        let mut f = opts.open(&path).map_err(|e| tr!("gdrive.couldnt_save_path_error", path = path.display(), error = e))?;
+        f.write_all(text.as_bytes()).map_err(|e| tr!("gdrive.couldnt_save_path_error", path = path.display(), error = e))
     }
 }
 
@@ -211,7 +207,7 @@ pub fn clear_log() -> Result<()> {
     match std::fs::OpenOptions::new().write(true).truncate(true).open(&path) {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(tr!("Não consegui limpar {}: {e}", "Couldn't clear {}: {e}", path.display())),
+        Err(e) => Err(tr!("gdrive.couldnt_clear_path_error", path = path.display(), error = e)),
     }
 }
 
@@ -262,7 +258,7 @@ pub(crate) fn json<T: serde::de::DeserializeOwned>(mut resp: ureq::http::Respons
     if !(200..300).contains(&status) {
         return Err(format!("{what}: HTTP {status}: {}", google_reason(&body)));
     }
-    serde_json::from_str(&body).map_err(|e| tr!("{what}: resposta inesperada: {e}", "{what}: unexpected answer: {e}"))
+    serde_json::from_str(&body).map_err(|e| tr!("common.what_unexpected_answer_error", what, error = e))
 }
 
 /// The human part of a Google error body (`error_description`, `error.message`), else the body.

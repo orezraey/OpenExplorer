@@ -27,7 +27,7 @@ impl Quota {
 
     /// Reads `about`'s `storageQuota`, whose numbers come as strings (int64 in JSON).
     pub fn parse(about: &serde_json::Value) -> Result<Quota> {
-        let q = about.get("storageQuota").ok_or(t("Espaço da conta: o Google não informou a cota.", "Account storage: Google didn't send the quota."))?;
+        let q = about.get("storageQuota").ok_or(t!("gdrive.account_storage_google_didnt_send"))?;
         let n = |k: &str| q.get(k).and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_u64()));
         Ok(Quota { limit: n("limit"), usage: n("usage").unwrap_or(0), in_drive: n("usageInDrive").unwrap_or(0), in_trash: n("usageInDriveTrash").unwrap_or(0) })
     }
@@ -35,7 +35,7 @@ impl Quota {
 
 impl Drive {
     pub fn quota(&self) -> Result<Quota> {
-        let v = self.call("GET", "/about", &[("fields", "storageQuota")], None, t("Espaço da conta", "Account storage"))?;
+        let v = self.call("GET", "/about", &[("fields", "storageQuota")], None, t!("gdrive.account_storage"))?;
         Quota::parse(&v)
     }
 }

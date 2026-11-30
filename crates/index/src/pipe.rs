@@ -38,7 +38,7 @@ const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 /// Answers searches from `index`, a thread per connection, until the process ends.
 pub fn serve(index: Arc<Index>) -> Result<(), String> {
     let mut sd = PSECURITY_DESCRIPTOR::default();
-    unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(SDDL, SDDL_REVISION_1, &mut sd, None) }.map_err(|e| tr!("Permissões do pipe: {e}", "Pipe permissions: {e}"))?;
+    unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(SDDL, SDDL_REVISION_1, &mut sd, None) }.map_err(|e| tr!("index.pipe_permissions_error", error = e))?;
     let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
     let name = HSTRING::from(PIPE);
     let clients = Arc::new(AtomicUsize::new(0));
@@ -48,7 +48,7 @@ pub fn serve(index: Arc<Index>) -> Result<(), String> {
         let mode = if first { PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_DUPLEX };
         let h = unsafe { CreateNamedPipeW(&name, mode, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, BUFFER, BUFFER, 0, Some(&sa)) };
         if h == INVALID_HANDLE_VALUE {
-            break Err(tr!("Criar o pipe: {}", "Create the pipe: {}", windows::core::Error::from_thread()));
+            break Err(tr!("index.create_the_pipe_from_thread", from_thread = windows::core::Error::from_thread()));
         }
         first = false;
         let connected = match unsafe { ConnectNamedPipe(h, None) } {
@@ -89,12 +89,12 @@ pub fn ask(req: &Request) -> Result<Answer, String> {
     let file = open()?;
     if std::env::var_os("OE_INDEX_CONSOLE").is_none() {
         let mut pid = 0;
-        unsafe { GetNamedPipeServerProcessId(HANDLE(file.as_raw_handle()), &mut pid) }.map_err(|e| tr!("Pipe do índice: {e}", "Index pipe: {e}"))?;
+        unsafe { GetNamedPipeServerProcessId(HANDLE(file.as_raw_handle()), &mut pid) }.map_err(|e| tr!("index.index_pipe_error", error = e))?;
         if crate::service::process_id() != Some(pid) {
-            return Err(t("O pipe do índice não é do serviço do Open Explorer.", "The index pipe doesn't belong to the Open Explorer service.").into());
+            return Err(t!("index.the_index_pipe_doesnt_belong").into());
         }
     }
-    proto::write_request(&mut &file, req).map_err(|e| tr!("Falar com o serviço: {e}", "Talking to the service: {e}"))?;
+    proto::write_request(&mut &file, req).map_err(|e| tr!("index.talking_to_the_service_error", error = e))?;
     proto::read_answer(&mut BufReader::with_capacity(BUFFER as usize, &file))
 }
 
@@ -105,8 +105,8 @@ fn open() -> Result<File, String> {
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
                 let _ = unsafe { WaitNamedPipeW(&HSTRING::from(PIPE), 2000) };
             }
-            Err(e) => return Err(tr!("O serviço de pesquisa não está rodando ({e}).", "The search service isn't running ({e}).")),
+            Err(e) => return Err(tr!("index.the_search_service_isnt_running", error = e)),
         }
     }
-    Err(t("O serviço de pesquisa está ocupado.", "The search service is busy.").into())
+    Err(t!("index.the_search_service_is_busy").into())
 }

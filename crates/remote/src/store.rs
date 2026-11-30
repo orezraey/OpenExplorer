@@ -26,10 +26,10 @@ impl Store {
 
     fn write(&self, list: &[Server]) -> Result<()> {
         if let Some(dir) = self.file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| tr!("Não consegui criar {}: {e}", "Couldn't create {}: {e}", dir.display()))?;
+            std::fs::create_dir_all(dir).map_err(|e| tr!("common.couldnt_create_dir_error", dir = dir.display(), error = e))?;
         }
         let text = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-        std::fs::write(&self.file, text).map_err(|e| tr!("Não consegui salvar a lista de servidores: {e}", "Couldn't save the list of servers: {e}"))
+        std::fs::write(&self.file, text).map_err(|e| tr!("remote.couldnt_save_the_list_of", error = e))
     }
 
     /// Adds or replaces `server`, and its password: `None` keeps the one stored, `Some("")`
@@ -38,20 +38,20 @@ impl Store {
         // MEGA accounts live in the MEGA crate's store; one here would make an older app read
         // the whole list as empty.
         if server.is_mega() || server.is_onedrive() {
-            return Err(openexplorer_i18n::t("Contas MEGA e OneDrive não ficam na lista de servidores.", "MEGA and OneDrive accounts aren't kept in the list of servers.").into());
+            return Err(openexplorer_i18n::t!("remote.mega_and_onedrive_accounts_arent").into());
         }
         if server.is_dropbox() {
-            return Err(openexplorer_i18n::t("Contas Dropbox não ficam na lista de servidores.", "Dropbox accounts aren't kept in the list of servers.").into());
+            return Err(openexplorer_i18n::t!("remote.dropbox_accounts_arent_kept_in").into());
         }
         if server.is_b2() {
-            return Err(openexplorer_i18n::t("Contas B2 não ficam na lista de servidores.", "B2 accounts aren't kept in the list of servers.").into());
+            return Err(openexplorer_i18n::t!("remote.b2_accounts_arent_kept_in").into());
         }
         if server.is_telegram() {
-            return Err(openexplorer_i18n::t("Contas do Telegram não ficam na lista de servidores.", "Telegram accounts aren't kept in the list of servers.").into());
+            return Err(openexplorer_i18n::t!("remote.telegram_accounts_arent_kept_in").into());
         }
         match secret {
             Some("") => forget_secret(&server.id),
-            Some(s) => entry(&server.id)?.set_password(s).map_err(|e| tr!("Não consegui guardar a senha no cofre do sistema: {e}", "Couldn't keep the password in the system's credential store: {e}"))?,
+            Some(s) => entry(&server.id)?.set_password(s).map_err(|e| tr!("remote.couldnt_keep_the_password_in", error = e))?,
             None => {}
         }
         let mut list = self.servers();
@@ -72,7 +72,7 @@ impl Store {
 }
 
 fn entry(id: &str) -> Result<keyring::Entry> {
-    keyring::Entry::new(SERVICE, id).map_err(|e| tr!("Cofre de credenciais indisponível: {e}", "Credential store unavailable: {e}"))
+    keyring::Entry::new(SERVICE, id).map_err(|e| tr!("common.credential_store_unavailable_error", error = e))
 }
 
 fn forget_secret(id: &str) {

@@ -246,7 +246,7 @@ impl Account {
             match sent(r, body.stopped) {
                 Sent::Done(v) => {
                     up.urls.insert(bucket.id.clone(), target);
-                    return Version::of(&v).ok_or_else(|| t("Resposta inesperada do B2 ao enviar.", "Unexpected answer from B2 to an upload.").into());
+                    return Version::of(&v).ok_or_else(|| t!("b2.unexpected_answer_from_b2_to").into());
                 }
                 Sent::Stopped => {
                     up.urls.remove(&bucket.id);
@@ -286,7 +286,7 @@ impl Account {
     pub fn upload_dated(&self, up: &mut Uploads, path: &str, src: &mut dyn Read, len: u64, modified: Option<i64>, progress: Progress) -> Result<Version> {
         let s = match Spot::of(path) {
             Some(s) if !s.key.is_empty() => s,
-            _ => return Err(t("No B2, arquivos ficam dentro de um bucket: abra um deles.", "On B2, files go inside a bucket: open one of them.").into()),
+            _ => return Err(t!("b2.on_b2_files_go_inside").into()),
         };
         crate::account::check_name(s.parent().1)?;
         let bucket = self.bucket(&s.bucket)?;
@@ -295,7 +295,7 @@ impl Account {
         let result = if len <= part {
             let _held = hold(len);
             let mut data = vec![0u8; len as usize];
-            src.read_exact(&mut data).map_err(|e| tr!("Não consegui ler o que seria enviado: {e}", "Couldn't read what was to be sent: {e}"))?;
+            src.read_exact(&mut data).map_err(|e| tr!("b2.couldnt_read_what_was_to", error = e))?;
             self.send_small(up, &bucket, &s.key, &data, modified, progress)
         } else {
             self.upload_large(&bucket, &s.key, src, len, part, modified, progress)
@@ -308,8 +308,8 @@ impl Account {
     /// which file a large upload sends (see [`crate::notes`]) so the Envios inacabados dialog can
     /// take it up again if it stops midway.
     pub fn upload_file(&self, up: &mut Uploads, path: &str, local: &Path, progress: Progress) -> Result<Version> {
-        let mut file = std::fs::File::open(local).map_err(|e| tr!("Não consegui abrir {}: {e}", "Couldn't open {}: {e}", local.display()))?;
-        let meta = file.metadata().map_err(|e| tr!("Não consegui ler {}: {e}", "Couldn't read {}: {e}", local.display()))?;
+        let mut file = std::fs::File::open(local).map_err(|e| tr!("common.couldnt_open_local_error", local = local.display(), error = e))?;
+        let meta = file.metadata().map_err(|e| tr!("common.couldnt_read_local_error", local = local.display(), error = e))?;
         let len = meta.len();
         let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
         let auth = self.api.auth()?;
@@ -485,7 +485,7 @@ impl Account {
 
     fn start_large(&self, bucket: &Bucket, name: &str, content_type: &str, info: Value) -> Result<String> {
         let v = self.api.run("b2_start_large_file", &json!({"bucketId": bucket.id, "fileName": name, "contentType": content_type, "fileInfo": info}))?;
-        v.get("fileId").and_then(Value::as_str).map(str::to_string).ok_or_else(|| t("Resposta inesperada do B2 ao começar um envio grande.", "Unexpected answer from B2 starting a large upload.").into())
+        v.get("fileId").and_then(Value::as_str).map(str::to_string).ok_or_else(|| t!("b2.unexpected_answer_from_b2_starting").into())
     }
 
     /// Joins the parts of `file_id`. A retry of a finish that went through (its answer lost)
@@ -499,7 +499,7 @@ impl Account {
             },
             Err(f) => return Err(f.text()),
         };
-        Version::of(&answer).ok_or_else(|| t("Resposta inesperada do B2 ao terminar um envio grande.", "Unexpected answer from B2 finishing a large upload.").into())
+        Version::of(&answer).ok_or_else(|| t!("b2.unexpected_answer_from_b2_finishing").into())
     }
 
     /// Sends part `n` of `file_id` through the thread's part URL `target`, adding the bytes sent
@@ -620,7 +620,7 @@ impl Account {
                 let held = hold(size);
                 let mut data = vec![0u8; size as usize];
                 if let Err(e) = src.read_exact(&mut data) {
-                    fail(tr!("Não consegui ler o que seria enviado: {e}", "Couldn't read what was to be sent: {e}"));
+                    fail(tr!("b2.couldnt_read_what_was_to", error = e));
                     break;
                 }
                 let sha1 = sha1_hex(&data);
@@ -697,7 +697,7 @@ impl Account {
         });
         let joined = match sha1s {
             Ok(s) if s.iter().all(|x| !x.is_empty()) => self.finish_large(&file_id, &s),
-            Ok(_) => Err(tr!("O B2 não deu o SHA-1 das partes copiadas de “{}”; copie baixando e enviando.", "B2 didn't give the SHA-1 of the copied parts of “{}”; copy it by downloading and uploading.", name)),
+            Ok(_) => Err(tr!("b2.b2_didnt_give_the_sha", name)),
             Err(e) => Err(e),
         };
         if joined.is_err() {
@@ -722,7 +722,7 @@ fn retry_wait(f: &Fail, delay: Duration) -> Duration {
 fn target(v: &Value) -> Result<Target> {
     match (v.get("uploadUrl").and_then(Value::as_str), v.get("authorizationToken").and_then(Value::as_str)) {
         (Some(url), Some(token)) => Ok(Target { url: url.to_string(), token: token.to_string() }),
-        _ => Err(t("O B2 não deu um endereço de envio.", "B2 didn't give an upload address.").into()),
+        _ => Err(t!("b2.b2_didnt_give_an_upload").into()),
     }
 }
 

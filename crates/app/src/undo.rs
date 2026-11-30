@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use openexplorer_gdrive::{Drive, Status};
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use openexplorer_remote::{Conn, Pool, Server};
 
 use crate::model::Location;
@@ -116,7 +116,7 @@ impl Rec {
 
 /// "1 item", "3 itens".
 pub fn items(n: usize) -> String {
-    if n == 1 { "1 item".into() } else { tr!("{n} itens", "{n} items") }
+    tn!("common.items", n)
 }
 
 /// What a background job gives back for Desfazer.
@@ -215,7 +215,7 @@ pub(crate) fn did(rec: &Rec, what: impl FnOnce(usize) -> String, reload: Vec<Loc
 pub fn local_job(s: &State, reload: Vec<Location>, what: impl FnOnce(usize) -> String + Send + 'static, work: impl FnOnce(&Rec) -> Result<String, String> + Send + 'static) {
     background(s, move |emit| {
         let rec = Rec::default();
-        let result = catch_panic(t("operar no disco", "work on the disk"), || work(&rec));
+        let result = catch_panic(t!("common.work_on_the_disk"), || work(&rec));
         emit(did(&rec, what, reload, result));
     });
 }
@@ -230,7 +230,7 @@ pub fn drive_job(
 ) {
     let rec = Arc::new(Rec::default());
     let job = rec.clone();
-    drive_task(s, email, t("operar no Drive", "work in Drive"), move |d| Ok(work(d, &job)), move |result| did(&rec, what, reload, result.and_then(|r| r)));
+    drive_task(s, email, t!("common.work_in_drive"), move |d| Ok(work(d, &job)), move |result| did(&rec, what, reload, result.and_then(|r| r)));
 }
 
 /// [`local_job`] with MEGA account `server`.
@@ -244,7 +244,7 @@ pub fn mega_job(
     let email = server.user.clone();
     background(s, move |emit| {
         let rec = Rec::default();
-        let result = catch_panic(t("operar no MEGA", "work on MEGA"), || openexplorer_mega::reach(&email).and_then(|a| work(&a, &rec)));
+        let result = catch_panic(t!("undo.work_on_mega"), || openexplorer_mega::reach(&email).and_then(|a| work(&a, &rec)));
         emit(did(&rec, what, reload, result));
     });
 }
@@ -260,7 +260,7 @@ pub fn server_job(
     let (pool, server) = (s.servers.pool.clone(), server.clone());
     background(s, move |emit| {
         let rec = Rec::default();
-        let result = catch_panic(t("operar no servidor", "work on the server"), || crate::servers::with(&pool, &server, |c| work(c, &rec)));
+        let result = catch_panic(t!("common.work_on_the_server"), || crate::servers::with(&pool, &server, |c| work(c, &rec)));
         emit(did(&rec, what, reload, result));
     });
 }
@@ -272,17 +272,17 @@ pub fn server_job(
 /// background thread.
 pub fn undo(s: &mut State, redo: bool) {
     if s.undo.busy {
-        s.status = if redo { t("Espere: ainda refazendo a última ação.", "Wait: still redoing the last action.") } else { t("Espere: ainda desfazendo a última ação.", "Wait: still undoing the last action.") }.into();
+        s.status = if redo { t!("undo.wait_still_redoing_the_last") } else { t!("undo.wait_still_undoing_the_last") }.into();
         return;
     }
     let list = if redo { &mut s.undo.undone } else { &mut s.undo.done };
     let Some(record) = list.pop() else {
-        s.status = if redo { t("Nada para refazer.", "Nothing to redo.") } else { t("Nada para desfazer.", "Nothing to undo.") }.into();
+        s.status = if redo { t!("undo.nothing_to_redo") } else { t!("undo.nothing_to_undo") }.into();
         return;
     };
     s.undo.busy = true;
     s.undo.offer = None;
-    s.status = if redo { tr!("Refazendo: {}…", "Redoing: {}…", record.what) } else { tr!("Desfazendo: {}…", "Undoing: {}…", record.what) };
+    s.status = if redo { tr!("undo.redoing_what", what = record.what) } else { tr!("undo.undoing_what", what = record.what) };
     let mut accounts: Vec<AccountRef> = Vec::new();
     for step in &record.steps {
         if let Some(email) = step.account()
@@ -295,7 +295,7 @@ pub fn undo(s: &mut State, redo: bool) {
     background(s, move |emit| {
         let reload = record.reload.clone();
         let mut live = Live { accounts, open: HashMap::new(), megas: HashMap::new(), pool, emit };
-        let replayed = catch_panic(if redo { t("refazer", "redo") } else { t("desfazer", "undo") }, || Ok(replay(record, &mut live, redo)));
+        let replayed = catch_panic(if redo { t!("undo.redo") } else { t!("undo.undo") }, || Ok(replay(record, &mut live, redo)));
         let (back, left, result) = match replayed {
             Ok(r) => (r.back, r.left, r.result),
             Err(e) => (None, None, Err(e)),
@@ -319,7 +319,7 @@ pub fn replay(record: Record, reach: &mut dyn Reach, redo: bool) -> Replayed {
     let Record { what, steps, reload } = record;
     let mut bin = Bin::default();
     if let Some(why) = steps.iter().find_map(|step| step.check(&steps, reach, &mut bin).err()) {
-        let result = if redo { tr!("Não dá para refazer “{what}”: {why}", "Can't redo “{what}”: {why}") } else { tr!("Não dá para desfazer “{what}”: {why}", "Can't undo “{what}”: {why}") };
+        let result = if redo { tr!("undo.cant_redo_what_why", what, why) } else { tr!("undo.cant_undo_what_why", what, why) };
         return Replayed { back: None, left: None, result: Err(result) };
     }
     let mut back = Vec::new();
@@ -331,15 +331,15 @@ pub fn replay(record: Record, reach: &mut dyn Reach, redo: bool) -> Replayed {
                 let left = Some(Record { what: what.clone(), steps: steps[i..].to_vec(), reload: reload.clone() });
                 let back = (!back.is_empty()).then(|| Record { what: what.clone(), steps: back, reload });
                 let result = if redo {
-                    tr!("Refeito só em parte ({i} de {n}) — “{what}”: {e}", "Only partly redone ({i} of {n}) — “{what}”: {e}")
+                    tr!("undo.only_partly_redone_done_of", done = i, total = n, what, error = e)
                 } else {
-                    tr!("Desfeito só em parte ({i} de {n}) — “{what}”: {e}", "Only partly undone ({i} of {n}) — “{what}”: {e}")
+                    tr!("undo.only_partly_undone_done_of", done = i, total = n, what, error = e)
                 };
                 return Replayed { back, left, result: Err(result) };
             }
         }
     }
-    let result = if redo { tr!("Refeito: {what}.", "Redone: {what}.") } else { tr!("Desfeito: {what}.", "Undone: {what}.") };
+    let result = if redo { tr!("undo.redone_what", what) } else { tr!("undo.undone_what", what) };
     Replayed { back: Some(Record { what, steps: back, reload }), left: None, result: Ok(result) }
 }
 
@@ -429,7 +429,7 @@ struct Live<'a> {
 impl Reach for Live<'_> {
     fn drive(&mut self, email: &str) -> Result<&dyn DriveSide, String> {
         if !self.open.contains_key(email) {
-            let at = self.accounts.iter().position(|a| a.email == email).ok_or_else(|| tr!("A conta {email} não está conectada.", "The account {email} isn't connected."))?;
+            let at = self.accounts.iter().position(|a| a.email == email).ok_or_else(|| tr!("undo.the_account_email_isnt_connected", email))?;
             let drive = self.accounts.remove(at).open(self.emit)?;
             self.open.insert(email.to_string(), drive);
         }
@@ -513,12 +513,12 @@ impl Bin {
 
 #[cfg(any(windows, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
 fn read_bin() -> Result<Vec<Recycled>, String> {
-    trash::os_limited::list().map_err(|e| tr!("Não consegui ler a Lixeira: {e}", "Couldn't read the Recycle Bin: {e}"))
+    trash::os_limited::list().map_err(|e| tr!("undo.couldnt_read_the_recycle_bin", error = e))
 }
 
 #[cfg(not(any(windows, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))))]
 fn read_bin() -> Result<Vec<Recycled>, String> {
-    Err(t("Restaurar da Lixeira não é possível neste sistema.", "Restoring from the Recycle Bin isn't possible on this system.").into())
+    Err(t!("undo.restoring_from_the_recycle_bin").into())
 }
 
 #[cfg(any(windows, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
@@ -555,13 +555,13 @@ impl Step {
         match self {
             Step::Move { from, to } => {
                 if !there(from) {
-                    return Err(tr!("“{}” não está mais em {}.", "“{}” is no longer in {}.", name_of(from), dir_of(from)));
+                    return Err(tr!("undo.name_is_no_longer_in_folder", name = name_of(from), folder = dir_of(from)));
                 }
                 if there(to) && !same_path(from, to) {
-                    return Err(tr!("já existe “{}” em {}.", "“{}” already exists in {}.", name_of(to), dir_of(to)));
+                    return Err(tr!("undo.name_already_exists_in_folder", name = name_of(to), folder = dir_of(to)));
                 }
                 if !to.parent().is_some_and(Path::is_dir) {
-                    return Err(tr!("a pasta {} não existe mais.", "the folder {} no longer exists.", dir_of(to)));
+                    return Err(tr!("undo.the_folder_folder_no_longer", folder = dir_of(to)));
                 }
                 Ok(())
             }
@@ -570,53 +570,53 @@ impl Step {
                 let freed: std::collections::HashSet<PathBuf> = moves.iter().map(|(from, _)| path_key(from)).collect();
                 for (from, to) in moves {
                     if !there(from) {
-                        return Err(tr!("“{}” não está mais em {}.", "“{}” is no longer in {}.", name_of(from), dir_of(from)));
+                        return Err(tr!("undo.name_is_no_longer_in_folder", name = name_of(from), folder = dir_of(from)));
                     }
                     if there(to) && !freed.contains(&path_key(to)) {
-                        return Err(tr!("já existe “{}” em {}.", "“{}” already exists in {}.", name_of(to), dir_of(to)));
+                        return Err(tr!("undo.name_already_exists_in_folder", name = name_of(to), folder = dir_of(to)));
                     }
                     if !to.parent().is_some_and(Path::is_dir) {
-                        return Err(tr!("a pasta {} não existe mais.", "the folder {} no longer exists.", dir_of(to)));
+                        return Err(tr!("undo.the_folder_folder_no_longer", folder = dir_of(to)));
                     }
                 }
                 Ok(())
             }
             Step::Recycle { path } => {
                 if !there(path) {
-                    return Err(tr!("“{}” não está mais em {}.", "“{}” is no longer in {}.", name_of(path), dir_of(path)));
+                    return Err(tr!("undo.name_is_no_longer_in_folder", name = name_of(path), folder = dir_of(path)));
                 }
                 // Without a Recycle Bin (a shared folder, WSL, a USB stick) it would be gone for good.
                 if !has_recycle_bin(path) {
-                    return Err(tr!("{} não tem Lixeira, e “{}” seria apagado para sempre.", "{} has no Recycle Bin, and “{}” would be deleted for good.", dir_of(path), name_of(path)));
+                    return Err(tr!("undo.folder_has_no_recycle_bin", folder = dir_of(path), name = name_of(path)));
                 }
                 Ok(())
             }
             Step::Unrecycle { path, since } => {
                 if there(path) {
-                    return Err(tr!("já existe “{}” em {}.", "“{}” already exists in {}.", name_of(path), dir_of(path)));
+                    return Err(tr!("undo.name_already_exists_in_folder", name = name_of(path), folder = dir_of(path)));
                 }
                 match bin.find(path, *since)? {
                     Some(_) => Ok(()),
-                    None => Err(tr!("“{}” não está mais na Lixeira.", "“{}” is no longer in the Recycle Bin.", name_of(path))),
+                    None => Err(tr!("undo.name_is_no_longer_in_the_recycle", name = name_of(path))),
                 }
             }
             Step::MakeDir { path } => {
                 if there(path) {
-                    return Err(tr!("já existe “{}” em {}.", "“{}” already exists in {}.", name_of(path), dir_of(path)));
+                    return Err(tr!("undo.name_already_exists_in_folder", name = name_of(path), folder = dir_of(path)));
                 }
                 if !path.parent().is_some_and(Path::is_dir) {
-                    return Err(tr!("a pasta {} não existe mais.", "the folder {} no longer exists.", dir_of(path)));
+                    return Err(tr!("undo.the_folder_folder_no_longer", folder = dir_of(path)));
                 }
                 Ok(())
             }
             Step::RemoveDir { path } => {
-                let meta = std::fs::symlink_metadata(path).map_err(|_| tr!("“{}” não está mais em {}.", "“{}” is no longer in {}.", name_of(path), dir_of(path)))?;
+                let meta = std::fs::symlink_metadata(path).map_err(|_| tr!("undo.name_is_no_longer_in_folder", name = name_of(path), folder = dir_of(path)))?;
                 if !meta.is_dir() {
-                    return Err(tr!("“{}” não é mais uma pasta.", "“{}” is no longer a folder.", name_of(path)));
+                    return Err(tr!("undo.name_is_no_longer_a", name = name_of(path)));
                 }
                 let empty = std::fs::read_dir(path).map(|mut d| d.next().is_none()).unwrap_or(false);
                 if !empty {
-                    return Err(tr!("a pasta “{}” não está mais vazia.", "the folder “{}” is no longer empty.", name_of(path)));
+                    return Err(tr!("undo.the_folder_name_is_no_longer_empty", name = name_of(path)));
                 }
                 Ok(())
             }
@@ -631,7 +631,7 @@ impl Step {
                     && !freed
                     && d.taken(parent, to)?
                 {
-                    return Err(tr!("já existe “{to}” nessa pasta do Drive.", "“{to}” already exists in that Drive folder."));
+                    return Err(tr!("undo.to_already_exists_in_that", to));
                 }
                 Ok(())
             }
@@ -640,10 +640,10 @@ impl Step {
                 let st = d.status(id)?;
                 drive_alive(&st, name)?;
                 if !st.parents.contains(from) {
-                    return Err(tr!("“{name}” mudou de pasta no Drive.", "“{name}” moved to another folder in Drive."));
+                    return Err(tr!("undo.name_moved_to_another_folder", name));
                 }
                 if d.taken(to, name)? {
-                    return Err(tr!("já existe “{name}” na pasta de destino do Drive.", "“{name}” already exists in the destination folder in Drive."));
+                    return Err(tr!("undo.name_already_exists_in_the_destination_folder", name));
                 }
                 Ok(())
             }
@@ -651,7 +651,7 @@ impl Step {
                 let d = reach.drive(email)?;
                 drive_alive(&d.status(id)?, name)?;
                 if *empty && d.has_children(id)? {
-                    return Err(tr!("a pasta “{name}” não está mais vazia.", "the folder “{name}” is no longer empty."));
+                    return Err(tr!("undo.the_folder_name_is_no", name));
                 }
                 Ok(())
             }
@@ -659,40 +659,40 @@ impl Step {
                 let d = reach.drive(email)?;
                 let st = d.status(id)?;
                 if !st.trashed {
-                    return Err(tr!("“{name}” não está mais na lixeira do Drive.", "“{name}” is no longer in the Drive trash."));
+                    return Err(tr!("undo.name_is_no_longer_in", name));
                 }
                 if st.name != *name {
-                    return Err(tr!("“{name}” mudou de nome no Drive.", "“{name}” was renamed in Drive."));
+                    return Err(tr!("undo.name_was_renamed_in_drive", name));
                 }
                 if let Some(parent) = st.parents.first()
                     && d.taken(parent, name)?
                 {
-                    return Err(tr!("já existe “{name}” na pasta de onde ele saiu, no Drive.", "“{name}” already exists in the Drive folder it came from."));
+                    return Err(tr!("undo.name_already_exists_in_the", name));
                 }
                 Ok(())
             }
             Step::ServerMove { server, from, to } => reach.server(server, &mut |c| {
                 if c.stat(from)?.is_none() {
-                    return Err(tr!("“{}” não está mais no servidor.", "“{}” is no longer on the server.", server_name(from)));
+                    return Err(tr!("undo.server_name_is_no_longer_on_the", server_name = server_name(from)));
                 }
                 if c.stat(to)?.is_some() {
-                    return Err(tr!("já existe “{}” no servidor.", "“{}” already exists on the server.", server_name(to)));
+                    return Err(tr!("undo.server_name_already_exists_on", server_name = server_name(to)));
                 }
                 Ok(())
             }),
             Step::ServerMakeDir { server, path } => reach.server(server, &mut |c| match c.stat(path)? {
-                Some(_) => Err(tr!("já existe “{}” no servidor.", "“{}” already exists on the server.", server_name(path))),
+                Some(_) => Err(tr!("undo.server_name_already_exists_on", server_name = server_name(path))),
                 None => Ok(()),
             }),
             Step::MegaTrash { server, node, name } => match reach.mega(server)?.status(node)? {
-                None => Err(tr!("“{name}” não está mais no MEGA.", "“{name}” is no longer on MEGA.")),
-                Some(st) if st.in_bin => Err(tr!("“{name}” já está na Lixeira do MEGA.", "“{name}” is already in the MEGA Rubbish Bin.")),
-                Some(st) if st.name != *name => Err(tr!("“{name}” mudou de nome no MEGA (agora “{}”).", "“{name}” was renamed on MEGA (now “{}”).", st.name)),
+                None => Err(tr!("undo.name_is_no_longer_on", name)),
+                Some(st) if st.in_bin => Err(tr!("undo.name_is_already_in_the", name)),
+                Some(st) if st.name != *name => Err(tr!("undo.name_was_renamed_on_mega", name, new_name = st.name)),
                 Some(_) => Ok(()),
             },
             Step::MegaRestore { server, node, name } => match reach.mega(server)?.status(node)? {
-                None => Err(tr!("“{name}” foi apagado para sempre do MEGA.", "“{name}” was deleted from MEGA for good.")),
-                Some(st) if !st.in_bin => Err(tr!("“{name}” não está mais na Lixeira do MEGA.", "“{name}” is no longer in the MEGA Rubbish Bin.")),
+                None => Err(tr!("undo.name_was_deleted_from_mega", name)),
+                Some(st) if !st.in_bin => Err(tr!("undo.name_is_no_longer_in_the_mega", name)),
                 Some(_) => Ok(()),
             },
             Step::DropboxDelete { .. } | Step::DropboxRestore { .. } => crate::dropbox::check(self),
@@ -700,9 +700,9 @@ impl Step {
             // OneDrive says itself what's no longer there (or no longer in the bin).
             Step::OneDriveTrash { .. } | Step::OneDriveRestore { .. } => Ok(()),
             Step::ServerRemoveDir { server, path } => reach.server(server, &mut |c| match c.stat(path)? {
-                None => Err(tr!("“{}” não está mais no servidor.", "“{}” is no longer on the server.", server_name(path))),
-                Some(it) if !it.is_dir || it.link => Err(tr!("“{}” não é mais uma pasta.", "“{}” is no longer a folder.", server_name(path))),
-                Some(_) if !c.list(path)?.is_empty() => Err(tr!("a pasta “{}” não está mais vazia.", "the folder “{}” is no longer empty.", server_name(path))),
+                None => Err(tr!("undo.server_name_is_no_longer_on_the", server_name = server_name(path))),
+                Some(it) if !it.is_dir || it.link => Err(tr!("undo.server_name_is_no_longer", server_name = server_name(path))),
+                Some(_) if !c.list(path)?.is_empty() => Err(tr!("undo.the_folder_server_name_is", server_name = server_name(path))),
                 Some(_) => Ok(()),
             }),
         }
@@ -712,14 +712,14 @@ impl Step {
     fn run(&self, reach: &mut dyn Reach, bin: &mut Bin) -> Result<Step, String> {
         Ok(match self {
             Step::Move { from, to } => {
-                let into = to.parent().ok_or(t("Destino sem pasta.", "The destination has no folder."))?;
+                let into = to.parent().ok_or(t!("undo.the_destination_has_no_folder"))?;
                 if from.parent() == Some(into) {
                     ops::rename(from, &name_of(to))?;
                 } else if from.file_name() == to.file_name() {
                     // Across disks, a copy then a delete of the original, as the move was.
                     ops::move_into(from, into, &ops::Progress::new(None))?;
                 } else {
-                    std::fs::rename(from, to).map_err(|e| tr!("Não consegui mover “{}”: {e}", "Couldn't move “{}”: {e}", name_of(from)))?;
+                    std::fs::rename(from, to).map_err(|e| tr!("undo.couldnt_move_name_error", name = name_of(from), error = e))?;
                 }
                 Step::Move { from: to.clone(), to: from.clone() }
             }
@@ -736,20 +736,20 @@ impl Step {
             Step::Unrecycle { path, since } => {
                 #[cfg(any(windows, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
                 {
-                    let item = bin.find(path, *since)?.ok_or_else(|| tr!("“{}” não está mais na Lixeira.", "“{}” is no longer in the Recycle Bin.", name_of(path)))?;
-                    trash::os_limited::restore_all([item]).map_err(|e| tr!("Não consegui restaurar “{}” da Lixeira: {e}", "Couldn't restore “{}” from the Recycle Bin: {e}", name_of(path)))?;
+                    let item = bin.find(path, *since)?.ok_or_else(|| tr!("undo.name_is_no_longer_in_the_recycle", name = name_of(path)))?;
+                    trash::os_limited::restore_all([item]).map_err(|e| tr!("undo.couldnt_restore_name_from_the", name = name_of(path), error = e))?;
                 }
                 #[cfg(not(any(windows, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))))]
                 bin.find(path, *since)?;
                 Step::Recycle { path: path.clone() }
             }
             Step::MakeDir { path } => {
-                std::fs::create_dir(path).map_err(|e| tr!("Não consegui criar a pasta “{}”: {e}", "Couldn't create the folder “{}”: {e}", name_of(path)))?;
+                std::fs::create_dir(path).map_err(|e| tr!("undo.couldnt_create_the_folder_name", name = name_of(path), error = e))?;
                 Step::RemoveDir { path: path.clone() }
             }
             Step::RemoveDir { path } => {
                 // Fails if anything arrived in it since the check: it's never emptied here.
-                std::fs::remove_dir(path).map_err(|e| tr!("Não consegui remover a pasta “{}”: {e}", "Couldn't remove the folder “{}”: {e}", name_of(path)))?;
+                std::fs::remove_dir(path).map_err(|e| tr!("undo.couldnt_remove_the_folder_name", name = name_of(path), error = e))?;
                 Step::MakeDir { path: path.clone() }
             }
             Step::DriveRename { email, id, from, to } => {
@@ -792,11 +792,11 @@ impl Step {
             Step::DropboxDelete { .. } | Step::DropboxRestore { .. } => crate::dropbox::run(self)?,
             Step::B2Hide { .. } | Step::B2Unhide { .. } => crate::b2::run(self)?,
             Step::OneDriveTrash { server, id, name } => {
-                crate::onedrive::trash_id(server, id).map_err(|e| tr!("“{name}”: {e}", "“{name}”: {e}"))?;
+                crate::onedrive::trash_id(server, id).map_err(|e| tr!("undo.name_error", name, error = e))?;
                 Step::OneDriveRestore { server: server.clone(), id: id.clone(), name: name.clone() }
             }
             Step::OneDriveRestore { server, id, name } => {
-                crate::onedrive::restore_id(server, id).map_err(|e| tr!("“{name}”: {e}", "“{name}”: {e}"))?;
+                crate::onedrive::restore_id(server, id).map_err(|e| tr!("undo.name_error", name, error = e))?;
                 Step::OneDriveTrash { server: server.clone(), id: id.clone(), name: name.clone() }
             }
         })
@@ -806,10 +806,10 @@ impl Step {
 /// Whether a Drive item is still out of the trash under the name `name`.
 fn drive_alive(st: &Status, name: &str) -> Result<(), String> {
     if st.trashed {
-        return Err(tr!("“{name}” está na lixeira do Drive.", "“{name}” is in the Drive trash."));
+        return Err(tr!("undo.name_is_in_the_drive", name));
     }
     if st.name != name {
-        return Err(tr!("“{name}” mudou de nome no Drive (agora “{}”).", "“{name}” was renamed in Drive (now “{}”).", st.name));
+        return Err(tr!("undo.name_was_renamed_in_drive_now_new", name, new_name = st.name));
     }
     Ok(())
 }

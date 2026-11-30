@@ -83,11 +83,7 @@ pub struct ClientConfig {
 /// What the person has to register in Microsoft Entra for the login to work, said wherever the
 /// client is missing.
 pub fn registration_help() -> String {
-    tr!(
-        "Registre um aplicativo no portal do Microsoft Entra (entra.microsoft.com › Registros de aplicativo): tipos de conta \"Contas em qualquer diretório organizacional e contas pessoais da Microsoft\"; plataforma \"Aplicativos móveis e da área de trabalho\" com o URI de redirecionamento http://localhost; \"Permitir fluxos de clientes públicos\" ligado; permissões delegadas do Microsoft Graph Files.ReadWrite.All, offline_access e User.Read (e, para a Lixeira de contas corporativas ou de estudante, a do SharePoint AllSites.Write). Depois salve {{\"client_id\": \"<ID do aplicativo>\"}} em {} ou defina OPENEXPLORER_ONEDRIVE_CLIENT_ID.",
-        "Register an app in the Microsoft Entra portal (entra.microsoft.com › App registrations): account types \"Accounts in any organizational directory and personal Microsoft accounts\"; platform \"Mobile and desktop applications\" with the redirect URI http://localhost; \"Allow public client flows\" on; Microsoft Graph delegated permissions Files.ReadWrite.All, offline_access and User.Read (and, for work or school accounts' recycle bin, SharePoint's AllSites.Write). Then save {{\"client_id\": \"<Application ID>\"}} to {} or set OPENEXPLORER_ONEDRIVE_CLIENT_ID.",
-        client_file().display()
-    )
+    tr!("onedrive.register_an_app_in_the", client_file = client_file().display())
 }
 
 impl ClientConfig {
@@ -125,7 +121,7 @@ impl ClientConfig {
         }
         let text = text.trim().trim_start_matches('\u{feff}').trim();
         let cfg = if text.starts_with('{') {
-            let f: File = serde_json::from_str(text).map_err(|e| tr!("não é um JSON válido: {e}", "is not valid JSON: {e}"))?;
+            let f: File = serde_json::from_str(text).map_err(|e| tr!("common.is_not_valid_json_error", error = e))?;
             let id = f.client_id.or(f.app_id).unwrap_or_default();
             ClientConfig { client_id: id.trim().to_string(), tenant: f.tenant.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| "common".into()) }
         } else {
@@ -137,15 +133,12 @@ impl ClientConfig {
 
     fn check(&self) -> Result<()> {
         if !is_guid(&self.client_id) {
-            return Err(t(
-                "o client_id deve ser o \"ID do aplicativo (cliente)\" do registro, no formato 00000000-0000-0000-0000-000000000000.",
-                "client_id must be the registration's \"Application (client) ID\", shaped 00000000-0000-0000-0000-000000000000.",
-            )
+            return Err(t!("onedrive.client_id_must_be_the")
             .into());
         }
         let tenant_ok = matches!(self.tenant.as_str(), "common" | "consumers" | "organizations") || is_guid(&self.tenant) || self.tenant.contains('.');
         if !tenant_ok || self.tenant.contains('/') {
-            return Err(t("tenant deve ser common, consumers, organizations ou o ID (ou domínio) de um diretório.", "tenant must be common, consumers, organizations or a directory's ID (or domain).").into());
+            return Err(t!("onedrive.tenant_must_be_common_consumers").into());
         }
         Ok(())
     }
@@ -153,9 +146,9 @@ impl ClientConfig {
     /// Saves the client to [`client_file`].
     pub fn save(&self) -> Result<()> {
         let dir = config_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| tr!("Não consegui criar {}: {e}", "Couldn't create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir).map_err(|e| tr!("common.couldnt_create_dir_error", dir = dir.display(), error = e))?;
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(client_file(), text).map_err(|e| tr!("Não consegui salvar {}: {e}", "Couldn't save {}: {e}", client_file().display()))
+        std::fs::write(client_file(), text).map_err(|e| tr!("onedrive.couldnt_save_client_file_error", client_file = client_file().display(), error = e))
     }
 }
 

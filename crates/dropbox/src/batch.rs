@@ -227,7 +227,7 @@ impl Account {
             let len = match std::fs::metadata(local) {
                 Ok(m) => m.len(),
                 Err(e) => {
-                    out[i] = Some(Err(tr!("Não consegui ler {}: {e}", "Couldn't read {}: {e}", local.display())));
+                    out[i] = Some(Err(tr!("common.couldnt_read_local_error", local = local.display(), error = e)));
                     continue;
                 }
             };
@@ -261,7 +261,7 @@ impl Account {
             }
             out[i] = Some(match std::fs::File::open(&files[i].1) {
                 Ok(mut f) => self.upload(&files[i].0, &mut f, len, &mut |n| tell(i, n)),
-                Err(e) => Err(tr!("Não consegui abrir {}: {e}", "Couldn't open {}: {e}", files[i].1.display())),
+                Err(e) => Err(tr!("dropbox.couldnt_open_path_error", path = files[i].1.display(), error = e)),
             });
         }
         out.into_iter().map(|r| r.expect("every file ends")).collect()
@@ -281,7 +281,7 @@ impl Account {
             // The bytes, read once.
             match std::fs::read(&files[i].1) {
                 Ok(d) => data.push((i, d)),
-                Err(e) => out[i] = Some(Err(tr!("Não consegui ler {}: {e}", "Couldn't read {}: {e}", files[i].1.display()))),
+                Err(e) => out[i] = Some(Err(tr!("dropbox.couldnt_read_path_error", path = files[i].1.display(), error = e))),
             }
         }
         loop {
@@ -315,7 +315,7 @@ impl Account {
             }
         };
         if ids.len() != data.len() {
-            all(out, t("O Dropbox não abriu as sessões de envio.", "Dropbox didn't open the upload sessions."));
+            all(out, t!("dropbox.dropbox_didnt_open_the_upload_sessions"));
             return Ok(());
         }
         // All the bytes in one request, each file's closing its session.
@@ -388,7 +388,7 @@ impl Account {
             let mut h = Hasher::default();
             h.update(d);
             out[i] = Some(if !e.hash.is_empty() && e.hash != h.finish() {
-                Err(tr!("O arquivo “{}” chegou diferente ao Dropbox (hash não confere).", "The file “{}” reached Dropbox different (hash mismatch).", e.name))
+                Err(tr!("dropbox.the_file_name_reached_dropbox", name = e.name))
             } else {
                 changes.push(Change::Is(e.clone()));
                 Ok(e)
@@ -452,7 +452,7 @@ impl Account {
                     // A `FileMetadata` member is inlined beside the entry's tag.
                     Some((Some("success"), r)) => match r.get("success").and_then(entry).or_else(|| entry(r)) {
                         Some(e) => done(i, e, d, out),
-                        None => out[i] = Some(Err(t("O Dropbox respondeu sem os dados do arquivo.", "Dropbox answered without the file's details.").into())),
+                        None => out[i] = Some(Err(t!("dropbox.dropbox_answered_without_the_files").into())),
                     },
                     Some((_, r)) => match r.get("failure").map(failed) {
                         Some(Outcome::Failed(summary)) => out[i] = Some(Err(named(&files[i].0, &summary))),
@@ -468,7 +468,7 @@ impl Account {
             match self.finish(&id, d.len() as u64, &commit(&files[i].0), &hash_of(d)) {
                 Ok(v) => match entry(&v) {
                     Some(e) => done(i, e, d, out),
-                    None => out[i] = Some(Err(t("O Dropbox respondeu sem os dados do arquivo.", "Dropbox answered without the file's details.").into())),
+                    None => out[i] = Some(Err(t!("dropbox.dropbox_answered_without_the_files").into())),
                 },
                 Err(f) => out[i] = Some(Err(format!("“{}”: {}", last(&api_path(&files[i].0)), f.text()))),
             }

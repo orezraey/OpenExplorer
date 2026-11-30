@@ -34,10 +34,10 @@ impl Store {
 
     fn write(&self, list: &[StoredAccount]) -> Result<()> {
         if let Some(dir) = self.file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| tr!("Não consegui criar {}: {e}", "Couldn't create {}: {e}", dir.display()))?;
+            std::fs::create_dir_all(dir).map_err(|e| tr!("common.couldnt_create_dir_error", dir = dir.display(), error = e))?;
         }
         let text = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-        std::fs::write(&self.file, text).map_err(|e| tr!("Não consegui salvar a lista de contas do MEGA: {e}", "Couldn't save the list of MEGA accounts: {e}"))
+        std::fs::write(&self.file, text).map_err(|e| tr!("mega.couldnt_save_the_list_of", error = e))
     }
 
     /// Adds `email` to the list (once).
@@ -59,16 +59,16 @@ impl Store {
 }
 
 fn entry(email: &str) -> Result<keyring::Entry> {
-    keyring::Entry::new(SERVICE, &normal_email(email)).map_err(|e| tr!("Cofre de credenciais indisponível: {e}", "Credential store unavailable: {e}"))
+    keyring::Entry::new(SERVICE, &normal_email(email)).map_err(|e| tr!("common.credential_store_unavailable_error", error = e))
 }
 
 /// The session kept for `email`.
 pub fn session(email: &str) -> Result<String> {
-    entry(email)?.get_password().map_err(|_| t("A sessão desta conta do MEGA não está no cofre do sistema. Remova a conta e conecte de novo.", "This MEGA account's session isn't in the system's credential store. Remove the account and connect it again.").to_string())
+    entry(email)?.get_password().map_err(|_| t!("mega.this_mega_accounts_session_isnt").to_string())
 }
 
 pub fn set_session(email: &str, saved: &str) -> Result<()> {
-    entry(email)?.set_password(saved).map_err(|e| tr!("Não consegui guardar a sessão no cofre do sistema: {e}", "Couldn't keep the session in the system's credential store: {e}"))
+    entry(email)?.set_password(saved).map_err(|e| tr!("mega.couldnt_keep_the_session_in", error = e))
 }
 
 pub fn forget_session(email: &str) {
