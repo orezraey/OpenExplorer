@@ -208,16 +208,14 @@ pub fn arrived(s: &mut State, a: Answer, tx: &mut Tx, now: f64) {
         Answer::Changes { id, result } => changes_arrived(s, id, result, now),
         Answer::Link { server, path, item, result } => match result {
             Ok(Some(link)) => {
-                tx.copy(link);
-                s.status = tr!("Link copiado: quem tiver o link pode abrir \"{}\".", "Link copied: whoever has the link can open \"{}\".", item.name);
+                crate::actions::copy_and_say(s, tx, link, tr!("Link copiado: quem tiver o link pode abrir \"{}\".", "Link copied: whoever has the link can open \"{}\".", item.name));
             }
             Ok(None) => s.dialog = Some(Dialog::OneDriveLink(Box::new(MakeLink { server: *server, path, item }))),
             Err(e) => crate::fail(s, e),
         },
         Answer::Linked { name, result } => match result {
             Ok(Some(link)) => {
-                tx.copy(link);
-                s.status = tr!("Link criado e copiado: quem tiver o link pode abrir \"{name}\".", "Link made and copied: whoever has the link can open \"{name}\".");
+                crate::actions::copy_and_say(s, tx, link, tr!("Link criado e copiado: quem tiver o link pode abrir \"{name}\".", "Link made and copied: whoever has the link can open \"{name}\"."));
             }
             Ok(None) => s.status = tr!("Link removido: \"{name}\" não abre mais pelo link.", "Link removed: \"{name}\" no longer opens from the link."),
             Err(e) => crate::fail(s, e),

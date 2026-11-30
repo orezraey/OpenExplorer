@@ -149,7 +149,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_button(|s: &mut State, button, _: &mut Tx| crate::side_button_in_window(s, button))
         // Fluid 80 ms hover transition when hover animations are on; instant otherwise.
         .hover_motion_within(hover_motion(s), hover_motion(s))
-        .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
+        .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == rune::Key::Escape && (s.view_menu_open || s.view_mode_menu.is_some() || s.search_scope_menu.is_some()) {
                 s.view_menu_open = false;
                 s.view_mode_menu = None;
@@ -167,7 +167,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
                 return true;
             }
-            false
+            crate::browser_key_in_window(s, &ev.key, tx)
         });
     // Experimental, off Windows: the system's material behind the page, showing around the
     // panes and through their folder trees. Unfilled, it takes the material's own tint; where
@@ -1031,8 +1031,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                         .on_press_tx(|s: &mut State, tx: &mut Tx| {
                             // Joined on the press, not on every frame the tab is drawn.
                             let Some(Dialog::Options(opt)) = &s.dialog else { return };
-                            tx.copy(opt.filtered_logs().join("\n"));
-                            s.status = t("Log copiado para a área de transferência.", "Log copied to the clipboard.").into();
+                            let log = opt.filtered_logs().join("\n");
+                            actions::copy_and_say(s, tx, log, t("Log copiado para a área de transferência.", "Log copied to the clipboard."));
                         })
                         .build(k).cursor(Cursor::Pointer),
                 )
@@ -3997,8 +3997,8 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     };
 
     let refresh_help = match s.main_tab {
-        MainTab::Explore => t("Recarregar a pasta atual (F5)", "Reload the current folder (F5)"),
-        MainTab::Accounts => t("Atualizar o espaço utilizado nas contas (F5)", "Refresh storage usage across accounts (F5)"),
+        MainTab::Explore => t("Recarregar a pasta atual", "Reload the current folder"),
+        MainTab::Accounts => t("Atualizar o espaço utilizado nas contas", "Refresh storage usage across accounts"),
     };
 
     let view_label = t("Visualizar", "View");
@@ -4086,7 +4086,8 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 }
                 MainTab::Accounts => crate::refresh_all_quotas(s),
             })
-            .help(refresh_help),
+            .help(refresh_help)
+            .help_keys(["F5"]),
         )
         .child(view_btn)
         .child(el().grow(1.0))
@@ -5057,7 +5058,8 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
             .key(format!("tab-close-{p}-{}", slot.id))
             .role("button")
             .label(t("Fechar aba", "Close tab"))
-            .help(t("Fechar aba (Ctrl+W)", "Close tab (Ctrl+W)"))
+            .help(t("Fechar aba", "Close tab"))
+            .help_keys(["Ctrl", "W"])
             .size(18.0, 18.0)
             .mr(5.0)
             .center()
@@ -5101,7 +5103,8 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
             .key(format!("tab-plus-{p}"))
             .role("tab")
             .label(t("Nova aba", "New tab"))
-            .help(t("Abrir nova aba (Ctrl+T)", "Open new tab (Ctrl+T)"))
+            .help(t("Abrir nova aba", "Open new tab"))
+            .help_keys(["Ctrl", "T"])
             .checked(true)
             .w(48.0)
             .h(30.0)
@@ -5117,7 +5120,8 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
             .key(format!("tab-plus-{p}"))
             .role("tab")
             .label(t("Nova aba", "New tab"))
-            .help(t("Abrir nova aba (Ctrl+T)", "Open new tab (Ctrl+T)"))
+            .help(t("Abrir nova aba", "Open new tab"))
+            .help_keys(["Ctrl", "T"])
             .checked(false)
             .w(36.0)
             .h(30.0)
@@ -5575,12 +5579,26 @@ fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec<El>) -> El
         card = card.child(solid(new_tab_picker(s, k, p, layer)));
     } else {
         card = card
-            .on_drop_files(move |s: &mut State, files: &[PathBuf], _| {
+            .on_drop_files(move |s: &mut State, files: &[PathBuf], tx: &mut Tx| {
                 crate::autoscroll::left(&mut s.autoscroll, p);
-                dropped(s, p, files)
+                dropped(s, p, files, tx.drop_operation())
             })
-            .on_drop_hover(move |s: &mut State, over, _| {
-                s.panes[p].drop_over = over;
+            // Copiar, Mover or Enviar para this folder, or why not here, under the drag's picture.
+            .drop_feedback(move |s: &State, info: &rune::DropInfo<'_>| crate::drop_feedback(s, p, info))
+            .on_drop_hover(move |s: &mut State, over, tx: &mut Tx| {
+                // Lit only where the drop would do something. Where it can't, the status bar
+                // says why: only Windows writes it under the drag's picture.
+                let paths = tx.drag_paths().unwrap_or_default();
+                let plan = over.then(|| crate::drop_plan(s, p, paths, tx.drag_mods(), tx.drag_operations()));
+                s.panes[p].drop_over = plan.is_some_and(|plan| !matches!(plan, crate::DropPlan::Refuse(_)));
+                if let Some(crate::DropPlan::Refuse(Some(why))) = plan {
+                    s.status = format!("{why}.");
+                    s.drop_note = Some(s.status.clone());
+                } else if let Some(note) = s.drop_note.take()
+                    && s.status == note
+                {
+                    s.status.clear();
+                }
                 if !over {
                     crate::autoscroll::left(&mut s.autoscroll, p);
                 }
@@ -5759,12 +5777,13 @@ fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
         .child(icon(&icons::TOGGLE_TREE, 15.0).color(if tree_on { k.c.text_base } else { k.c.icon_muted }));
 
     let can_new = actions::editable(&s.panes[p].loc);
-    let new_help = t("Nova pasta (Ctrl+Shift+N)", "New folder (Ctrl+Shift+N)");
+    let new_help = t("Nova pasta", "New folder");
     let mut new_btn = row()
         .key(format!("pane-new-folder-{p}"))
         .role("button")
         .label(new_help.to_string())
         .help(new_help.to_string())
+        .help_keys(["Ctrl", "Shift", "N"])
         .size(28.0, 24.0)
         .center()
         .radius(k.radius.sm)
@@ -5795,7 +5814,7 @@ fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
 }
 
 /// A square icon button for the navigation bar.
-fn nav_button<F: Fn(&mut State) + 'static>(k: &Kit, key: &str, glyph: &'static Icon, help: &str, enabled: bool, f: F) -> El {
+fn nav_button<F: Fn(&mut State) + 'static>(k: &Kit, key: &str, glyph: &'static Icon, help: &str, keys: &[&'static str], enabled: bool, f: F) -> El {
     let mut b = row()
         .key(key.to_string())
         .role("button")
@@ -5804,11 +5823,45 @@ fn nav_button<F: Fn(&mut State) + 'static>(k: &Kit, key: &str, glyph: &'static I
         .center()
         .radius(k.radius.sm)
         .help(help.to_string())
+        .help_keys(keys.iter().copied())
         .child(icon(glyph, 16.0).color(if enabled { k.c.icon_base } else { k.c.icon_faint }));
     if enabled {
         b = b.hover(k.c.hover).press(k.c.pressed).cursor(Cursor::Pointer).on_press(f);
     }
     b
+}
+
+/// The id of Colar e ir in the address field's menu.
+const PASTE_AND_GO: &str = "paste-and-go";
+
+/// The address field's own menu with Colar e ir right after Colar, enabled as Colar is.
+pub(crate) fn with_paste_and_go(menu: rune::PopupMenu) -> rune::PopupMenu {
+    let go = |enabled| rune::PopupItem::new(PASTE_AND_GO, t("Colar e ir", "Paste and go")).enabled(enabled);
+    let mut out = rune::PopupMenu::new();
+    let mut placed = false;
+    for entry in menu.entries() {
+        out = match entry {
+            rune::PopupEntry::Item(item) if item.id() == "paste" => {
+                placed = true;
+                out.item(item.clone()).item(go(item.is_enabled()))
+            }
+            rune::PopupEntry::Item(item) => out.item(item.clone()),
+            rune::PopupEntry::Separator => out.separator(),
+            rune::PopupEntry::Submenu { title, menu, enabled } => out.submenu_enabled(title.clone(), menu.clone(), *enabled),
+            // An entry kind Rune adds later: the menu as Rune made it, Colar e ir at its end.
+            _ => return menu.clone().separator().item(go(true)),
+        };
+    }
+    if !placed {
+        out = out.separator().item(go(true));
+    }
+    if let Some(selected) = menu.selected_id() {
+        out = out.selected(selected);
+    }
+    match menu.menu_style() {
+        Some(style) => out.style(style.clone()),
+        None => out,
+    }
 }
 
 /// The path bar: each step of the path a link back to it, or, while editing, a field with the
@@ -5845,7 +5898,17 @@ fn path_bar(s: &State, k: &Kit, p: usize) -> El {
                 s.address[p] = None;
                 tx.focus(pane_key(p), false);
                 true
-            });
+            })
+            // Its right-click menu (Recortar, Copiar, Colar…) also goes where the clipboard
+            // leads, as a browser's address bar does.
+            .field_menu(
+                |_: &mut State, _: &rune::FieldMenuContext, menu: rune::PopupMenu| with_paste_and_go(menu),
+                move |s: &mut State, id: &str, _: &rune::FieldMenuContext, tx: &mut Tx| {
+                    if id == PASTE_AND_GO {
+                        actions::paste_and_go(s, p, tx);
+                    }
+                },
+            );
         return bar.key("address").border(1.0, k.c.border_strong).child(field);
     }
     let mut path = bar.key("crumbs").clip_soft(8.0).on_secondary_press(move |s: &mut State, at: rune::PointerPress, _: &mut Tx| s.address_menu = Some((p, at)));
@@ -5899,12 +5962,12 @@ fn navbar(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
         .gap(2.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(nav_button(k, "back", &icons::BACK, t("Voltar (Alt+←)", "Back (Alt+←)"), !pane.back.is_empty(), move |s: &mut State| go_back(s, p)))
-        .child(nav_button(k, "forward", &icons::FORWARD, t("Avançar (Alt+→)", "Forward (Alt+→)"), !pane.forward.is_empty(), move |s: &mut State| go_forward(s, p)))
-        .child(nav_button(k, "up", &icons::UP, t("Acima (Backspace)", "Up (Backspace)"), can_go_up(s, &pane.loc), move |s: &mut State| go_up(s, p)))
+        .child(nav_button(k, "back", &icons::BACK, t("Voltar", "Back"), &["Alt", "←"], !pane.back.is_empty(), move |s: &mut State| go_back(s, p)))
+        .child(nav_button(k, "forward", &icons::FORWARD, t("Avançar", "Forward"), &["Alt", "→"], !pane.forward.is_empty(), move |s: &mut State| go_forward(s, p)))
+        .child(nav_button(k, "up", &icons::UP, t("Acima", "Up"), &["Backspace"], can_go_up(s, &pane.loc), move |s: &mut State| go_up(s, p)))
         .child(path_bar(s, k, p).mx(4.0))
         .child(search_box(s, k, p, layer))
-        .child(nav_button(k, "reload", &icons::REFRESH, t("Atualizar (Ctrl+R)", "Refresh (Ctrl+R)"), true, move |s: &mut State| refresh(s, p)))
+        .child(nav_button(k, "reload", &icons::REFRESH, t("Atualizar", "Refresh"), &["Ctrl", "R"], true, move |s: &mut State| refresh(s, p)))
 }
 
 fn scope_menu_item(
@@ -6657,11 +6720,21 @@ fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
         let paths = paths_for(s, p, &dragged_ids(&s.panes[p], &id_start), false);
         s.last_drag = Some((p, paths));
     })
-    .on_drag_end(move |s: &mut State, outcome: DragOutcome, _| {
+    .on_drag_end(move |s: &mut State, outcome: DragOutcome, tx: &mut Tx| {
+        // From here on a drag of the same files comes from another app, which may only copy.
+        let dragged = s.last_drag.take();
         s.status = match outcome {
             DragOutcome::Cancelled => t("Arrastar cancelado.", "Drag canceled.").into(),
+            DragOutcome::Copied => t("Arrastar terminou: copiado.", "Drag ended: copied.").into(),
+            DragOutcome::Moved => t("Arrastar terminou: movido.", "Drag ended: moved.").into(),
             o => tr!("Arrastar terminou: {o:?}", "Drag ended: {o:?}"),
         };
+        // Explorer moves what it takes (a folder on the same disk, the Recycle Bin) itself, often
+        // after the drag ended, and tells the drag nothing moved: whatever the outcome, the files
+        // are looked for a while, and this folder read again once one is gone.
+        if let Some((from, paths)) = dragged.filter(|(from, _)| *from == p) {
+            crate::watch_dragged(s, from, paths, tx);
+        }
     })
 }
 

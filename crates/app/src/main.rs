@@ -305,6 +305,14 @@ struct State {
     /// The pane a drag started in and the files it carried, so a drop back on the same pane
     /// is ignored (the drop can arrive after the drag's end).
     last_drag: Option<(usize, Vec<PathBuf>)>,
+    /// Files dragged out of a pane that another program may still take away (Explorer moves what
+    /// it takes itself, often after the drag ended, and says nothing moved): the pane, the files
+    /// and until when they're looked for. Nothing here watches a folder, so the pane is read
+    /// again once one is gone.
+    drag_left: Option<(usize, Vec<PathBuf>, f64)>,
+    /// The reason a pane gave the status bar for refusing a drag over it, taken back as the drag
+    /// leaves.
+    drop_note: Option<String>,
     /// A drag of files over a pane, which scrolls its list or tree near their edges, and where
     /// each pane's list and tree are and how far they've scrolled.
     autoscroll: Option<autoscroll::Drag>,
@@ -546,6 +554,8 @@ impl State {
             typeahead: Default::default(),
             page_rows: [0; MAX_PANES],
             last_drag: None,
+            drag_left: None,
+            drop_note: None,
             autoscroll: None,
             edges: Default::default(),
             status: String::new(),
@@ -885,6 +895,8 @@ fn init() -> State {
         typeahead: Default::default(),
         page_rows: [0; MAX_PANES],
         last_drag: None,
+        drag_left: None,
+        drop_note: None,
         autoscroll: None,
         edges: Default::default(),
         status: String::new(),
@@ -1796,6 +1808,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    changed |= dragged_away(s, now, tx);
     // A drag of files held near the edge of a list or tree scrolls it.
     autoscroll::tick(&mut s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), ui::HEADER_H, now, tx);
     // Dismiss a conflict dialog if its worker was cancelled externally.
@@ -2590,6 +2603,20 @@ fn side_button_in_window(s: &mut State, button: rune::PointerButton) -> bool {
     s.main_tab == MainTab::Explore && side_button(s, p, button)
 }
 
+/// The keyboard's Voltar and Avançar keys with the focus outside the panes (the toolbar, or
+/// nothing focused): like the mouse's side buttons, the active pane's. Not while a new name is
+/// typed in a list: the pane stays where the name goes.
+fn browser_key_in_window(s: &mut State, key: &Key, tx: &Tx) -> bool {
+    if s.renaming.is_some() && tx.focused().is_some_and(rename_focused) {
+        return false;
+    }
+    match key {
+        Key::BrowserBack => side_button_in_window(s, rune::PointerButton::Back),
+        Key::BrowserForward => side_button_in_window(s, rune::PointerButton::Forward),
+        _ => false,
+    }
+}
+
 fn open(s: &mut State, p: usize, id: &str) {
     actions::remember_search(s, p);
     let pane = &mut s.panes[p];
@@ -2887,6 +2914,15 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             actions::properties(s, p);
             return true;
         }
+        // The keyboard's own Voltar and Avançar keys (multimedia keyboards, some laptops) too.
+        Key::BrowserBack => {
+            go_back(s, p);
+            return true;
+        }
+        Key::BrowserForward => {
+            go_forward(s, p);
+            return true;
+        }
         Key::Left if ev.mods.alt => {
             go_back(s, p);
             return true;
@@ -3071,7 +3107,10 @@ fn drag_item(s: &State, p: usize, id: &str) -> Option<DragItem> {
     if paths.is_empty() {
         return None;
     }
-    Some(paths.into_iter().fold(DragItem::new(), DragItem::file).within_app())
+    let item = paths.into_iter().fold(DragItem::new(), DragItem::file).within_app();
+    // Real files may move: with Shift into the other pane, or as Explorer decides (into the
+    // Recycle Bin, a folder on the same disk). The simulated drive's placeholders only copy.
+    Some(if matches!(s.panes[p].loc, Location::Local(_) | Location::Found(_)) { item.allow_move() } else { item })
 }
 
 /// Files on disk for the dragged entries, written first when `materialize` is set; without it
@@ -3189,17 +3228,184 @@ fn found_scene(s: &mut State, installed: bool) {
     }
 }
 
-fn dropped(s: &mut State, p: usize, files: &[PathBuf]) {
-    if let Some((from, paths)) = &s.last_drag
-        && *from == p
-        && paths.as_slice() == files
+/// What a file drag let go over pane `p` would do there, decided while it hovers so the cursor
+/// and the words under the drag's picture say it before the drop (see [`drop_feedback`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DropPlan {
+    /// Nothing; the words say why (`None`: the files are in this folder already).
+    Refuse(Option<&'static str>),
+    Copy,
+    Move,
+    /// Up to the cloud or server folder the pane shows; `remove` deletes the originals once
+    /// they are there, as Recortar + Colar does.
+    Upload { remove: bool },
+}
+
+/// Explorer's rule: a folder on the same disk moves, another disk or a cloud copies, Shift
+/// moves and Ctrl copies. Only a drag that started in this app may move: Rune answers another
+/// app's drag that its files moved, and that app may then delete them at once, before the move
+/// here has run. Another app's files are copied, Shift or not.
+pub(crate) fn drop_plan(s: &State, p: usize, files: &[PathBuf], mods: Mods, offered: rune::DragOperations) -> DropPlan {
+    let dragged = s.last_drag.as_ref().filter(|(_, paths)| paths.as_slice() == files);
+    if dragged.is_some_and(|(from, _)| *from == p) {
+        return DropPlan::Refuse(None);
+    }
+    // Ours, and free to move: started in a pane showing a folder on disk (only those drags
+    // offer a move, see `drag_item`).
+    let ours = dragged.filter(|(from, _)| matches!(s.panes[*from].loc, Location::Local(_) | Location::Found(_)));
+    let may_move = ours.is_some() && offered.contains(rune::DragOperation::Move);
+    let may_copy = offered.contains(rune::DragOperation::Copy);
+    let one_disk = match &s.panes[p].loc {
+        Location::Local(dir) => files.first().is_some_and(|f| same_disk(f, dir)),
+        _ => false,
+    };
+    let wanted_move = match (mods.shift, mods.ctrl) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => one_disk,
+    };
+    let moving = may_move && (wanted_move || !may_copy);
+    if !moving && !may_copy {
+        return DropPlan::Refuse(None);
+    }
+    match &s.panes[p].loc {
+        Location::Found(_) | Location::DriveSearch(_) | Location::Server { find: Some(_), .. } => {
+            DropPlan::Refuse(Some(t("Os resultados da pesquisa não são uma pasta", "Search results aren't a folder")))
+        }
+        Location::Local(dir) if network::is_server(dir) => DropPlan::Refuse(Some(t("Solte numa das pastas compartilhadas", "Drop in one of the shared folders"))),
+        Location::Computer => DropPlan::Refuse(Some(t("Solte numa pasta de um dos discos", "Drop in a folder on one of the disks"))),
+        Location::Server { .. } | Location::Drive { .. } if files.iter().all(|f| f.starts_with(&s.temp)) => {
+            DropPlan::Refuse(Some(t("Itens do drive simulado não são enviados", "Items of the simulated drive aren't uploaded")))
+        }
+        // Drive's views (Recentes, Com estrela, Lixeira, the shared drives' list) aren't folders.
+        Location::Drive { .. } if actions::drive_folder(&s.panes[p].loc).is_none() => {
+            DropPlan::Refuse(Some(t("Abra uma pasta do Drive para enviar para ela", "Open a Drive folder to upload to it")))
+        }
+        Location::Server { .. } | Location::Drive { .. } => DropPlan::Upload { remove: moving },
+        Location::Local(dir) if files.iter().any(|f| dir.starts_with(f)) => {
+            DropPlan::Refuse(Some(t("Uma pasta não vai para dentro dela mesma", "A folder can't go into itself")))
+        }
+        Location::Local(dir) if files.iter().all(|f| f.parent() == Some(dir.as_path())) => DropPlan::Refuse(None),
+        Location::Local(_) if moving => DropPlan::Move,
+        Location::Local(_) | Location::Mock(_) => DropPlan::Copy,
+    }
+}
+
+/// Whether `a` and `b` are on one disk, where Explorer moves what's dragged between them:
+/// the same volume on Windows (a folder where another disk is mounted is that disk), the same
+/// device elsewhere (the folder followed through a link, the item itself not).
+fn same_disk(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(windows)]
     {
-        s.last_drag = None;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
+        let volume = |p: &std::path::Path| -> Option<String> {
+            let wide: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+            let mut out = [0u16; 1024];
+            // SAFETY: `wide` ends in a NUL and `out` holds the length passed.
+            let ok = unsafe { GetVolumePathNameW(wide.as_ptr(), out.as_mut_ptr(), out.len() as u32) };
+            let len = out.iter().position(|&c| c == 0)?;
+            (ok != 0).then(|| String::from_utf16_lossy(&out[..len]).to_lowercase())
+        };
+        volume(a).is_some_and(|v| volume(b) == Some(v))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (item, folder) = (std::fs::symlink_metadata(a).ok().map(|m| m.dev()), std::fs::metadata(b).ok().map(|m| m.dev()));
+        item.is_some_and(|d| folder == Some(d))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
+/// How long files dragged out of a pane are looked for, in seconds (see `State::drag_left`).
+const DRAG_LEFT_WATCH: f64 = 4.0;
+
+/// A drag that started in pane `p` ended: its files are looked for a while.
+pub(crate) fn watch_dragged(s: &mut State, p: usize, paths: Vec<PathBuf>, tx: &mut Tx) {
+    if paths.is_empty() {
         return;
     }
-    s.last_drag = None;
+    let now = tx.clock();
+    s.drag_left = Some((p, paths, now + DRAG_LEFT_WATCH));
+    tx.wake_at(now);
+}
+
+/// `poll`: files dragged out of a pane that are gone (moved by Explorer, into the Recycle Bin)
+/// have the pane read again.
+fn dragged_away(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let Some((p, paths, until)) = &s.drag_left else { return false };
+    let (p, until) = (*p, *until);
+    if paths.iter().any(|f| !f.exists()) {
+        s.drag_left = None;
+        load(s, p);
+        s.status = t("Arrastar terminou: movido.", "Drag ended: moved.").into();
+        return true;
+    }
+    if now >= until {
+        s.drag_left = None;
+    } else {
+        tx.wake_at(now + 0.25);
+    }
+    false
+}
+
+/// `El::drop_feedback` of pane `p`: the cursor's badge and, on Windows, the words the system
+/// writes under the drag's picture ("Copiar para Documentos"), as Explorer's own windows do.
+pub(crate) fn drop_feedback(s: &State, p: usize, info: &rune::DropInfo<'_>) -> rune::DropFeedback {
+    use rune::{DropDescription, DropDescriptionKind as Kind, DropFeedback};
+    let to = |kind, words: &str| DropDescription::new(kind, words).insert(drop_place_name(s, p));
+    match drop_plan(s, p, info.paths(), info.mods(), info.allowed()) {
+        DropPlan::Refuse(None) => DropFeedback::none(),
+        DropPlan::Refuse(Some(why)) => DropFeedback::none().description(DropDescription::none(why)),
+        DropPlan::Copy => DropFeedback::copy().description(to(Kind::Copy, t("Copiar para %1", "Copy to %1"))),
+        DropPlan::Upload { remove: false } => DropFeedback::copy().description(to(Kind::Copy, t("Enviar para %1", "Upload to %1"))),
+        DropPlan::Move | DropPlan::Upload { remove: true } => DropFeedback::move_files().description(to(Kind::Move, t("Mover para %1", "Move to %1"))),
+    }
+}
+
+/// The folder pane `p` shows, by the name the drop words give it: its last step.
+fn drop_place_name(s: &State, p: usize) -> String {
+    match &s.panes[p].loc {
+        Location::Local(dir) => match dir.file_name() {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => s.drive_names.get(dir).cloned().unwrap_or_else(|| dir.display().to_string()),
+        },
+        Location::Drive { space, path, .. } => match (path.last(), space) {
+            (Some((_, name)), _) => name.clone(),
+            (None, Space::Shared { name, .. }) => name.clone(),
+            (None, other) => other.label().to_string(),
+        },
+        Location::Server { server, path, .. } => path.last().cloned().unwrap_or_else(|| server.name.clone()),
+        Location::Mock(segs) => segs.last().cloned().unwrap_or_else(|| t("Meu Drive", "My Drive").into()),
+        _ => s.panes[p].title(),
+    }
+}
+
+/// `El::on_drop_files` of pane `p`; `op` is what [`drop_feedback`] offered (`None` copies).
+fn dropped(s: &mut State, p: usize, files: &[PathBuf], op: Option<rune::DragOperation>) {
+    let ours = s.last_drag.take().filter(|(_, paths)| paths.as_slice() == files);
+    if ours.as_ref().is_some_and(|(from, _)| *from == p) {
+        return;
+    }
+    let moving = op == Some(rune::DragOperation::Move);
+    // A move leaves the folders the files came from: they're read again with this one.
+    let mut reload_from: Vec<Location> = ours.map(|(from, _)| s.panes[from].loc.clone()).into_iter().collect();
+    if moving {
+        for parent in files.iter().filter_map(|f| f.parent()) {
+            let at = Location::Local(parent.to_path_buf());
+            if !reload_from.contains(&at) {
+                reload_from.push(at);
+            }
+        }
+    }
     s.active = p;
     let loc = s.panes[p].loc.clone();
+    let reload = std::iter::once(loc.clone()).chain(reload_from.into_iter().filter(|l| moving && *l != loc)).collect::<Vec<_>>();
     let (mut done, mut skipped) = (0, 0);
     match &loc {
         Location::Found(_) | Location::DriveSearch(_) | Location::Server { find: Some(_), .. } => {
@@ -3220,7 +3426,7 @@ fn dropped(s: &mut State, p: usize, files: &[PathBuf]) {
                 s.status = nothing_to_upload();
                 return;
             }
-            servers::upload(s, real, &loc, false, vec![loc.clone()]);
+            servers::upload(s, real, &loc, moving, reload);
             return;
         }
         Location::Drive { .. } => {
@@ -3232,18 +3438,19 @@ fn dropped(s: &mut State, p: usize, files: &[PathBuf]) {
                 return;
             }
             let left_out = files.len() - real.len();
-            actions::upload(s, real, &loc, false, vec![loc.clone()]);
+            actions::upload(s, real, &loc, moving, reload);
             if left_out > 0 {
                 s.status = tr!("Itens do drive simulado não são enviados ({left_out}).", "Items of the simulated drive aren't uploaded ({left_out}).");
             }
             return;
         }
         Location::Local(dir) => {
-            // Files and folders from Explorer (or the other pane) copy in the background with a
-            // bar; collisions prompt the user just like Copiar + Colar.
+            // Files and folders from Explorer (or the other pane) copy, or move with Shift, in
+            // the background with a bar; collisions prompt the user just like Copiar + Colar.
             let sources: Vec<PathBuf> = files.iter().filter(|f| f.parent() != Some(dir.as_path())).cloned().collect();
             if !sources.is_empty() {
-                actions::local_transfer(s, transfers::Op::Copy, sources, dir.clone(), vec![loc.clone()]);
+                let op = if moving { transfers::Op::Move } else { transfers::Op::Copy };
+                actions::local_transfer(s, op, sources, dir.clone(), reload);
             }
             return;
         }
@@ -3427,7 +3634,31 @@ fn rune_labels_on(label: rune::Label<'_>, mac: bool) -> Option<String> {
         L::SaveImageAs => pick("Salvar imagem como…", "Salvar Imagem Como…"),
         L::CopyImage => pick("Copiar imagem", "Copiar Imagem"),
         L::CopyImageAddress => pick("Copiar endereço da imagem", "Copiar Endereço da Imagem"),
-        // A dictionary's or a menu's own name, and labels Rune adds later: as Rune has them.
+        // Keycap words in shortcuts. Ctrl, Shift, Alt, Tab, Esc, Delete, Home, Page Up and the
+        // like are printed so on Brazilian keyboards too, and stay as Rune has them.
+        L::Key("Space") => "Espaço".into(),
+        L::Key("Return") => "Enter".into(),
+        L::Key("Left") => "←".into(),
+        L::Key("Right") => "→".into(),
+        L::Key("Up") => "↑".into(),
+        L::Key("Down") => "↓".into(),
+        // Names screen readers read for rune-kit's controls (a text field's clear button, a
+        // drawn menu, a spinner).
+        L::Clear => "Limpar".into(),
+        L::CloseTab => pick("Fechar aba", "Fechar Aba"),
+        L::Working => "Em andamento".into(),
+        L::NeedsAttention => "Precisa de atenção".into(),
+        L::Unread => "Não lido".into(),
+        L::Failed => "Falhou".into(),
+        L::Loading => "Carregando".into(),
+        L::Search(None) => "Pesquisar".into(),
+        L::Search(Some(what)) => format!("Pesquisar em {what}"),
+        L::ZoomIn => "Ampliar".into(),
+        L::ZoomOut => "Reduzir".into(),
+        L::ZoomToFit => pick("Ajustar à janela", "Ajustar à Janela"),
+        L::ContextMenu => pick("Menu de contexto", "Menu de Contexto"),
+        // A dictionary's or a menu's own name, other keycap words, and labels Rune adds later:
+        // as Rune has them.
         _ => return None,
     })
 }
@@ -3460,6 +3691,10 @@ fn main() {
     // the app's language.
     rune::set_labels(rune_labels);
     if !rune::is_headless() {
+        // Linux: fontconfig's font list is built on a thread of its own now, not the first
+        // time a name needs a font the app doesn't carry (Chinese, an emoji), which held the
+        // window 240 to 400 ms. Nothing on Windows and macOS.
+        rune::text::prewarm_system_fonts();
         #[cfg(target_os = "windows")]
         rune::set_app_icon_resource(1);
         // macOS: the Dock and the app switcher. Linux: each window's icon (X11, and Wayland where
@@ -4383,6 +4618,34 @@ mod tests {
         assert_eq!(rune_labels(rune::Label::Quit("Open Explorer")).as_deref(), Some("Encerrar Open Explorer"));
         assert_eq!(rune_labels(rune::Label::MoreNestedLines(3)).as_deref(), Some("mais 3 linhas aninhadas"));
         assert_eq!(rune_labels(rune::Label::Language("pt-BR")), None);
+        assert_eq!(rune_labels(rune::Label::Clear).as_deref(), Some("Limpar"));
+        assert_eq!(rune_labels(rune::Label::Search(Some("Downloads"))).as_deref(), Some("Pesquisar em Downloads"));
+        assert_eq!(rune_labels(rune::Label::Key("Space")).as_deref(), Some("Espaço"));
+        // Words printed on the keys themselves stay.
+        assert_eq!(rune_labels(rune::Label::Key("Ctrl")), None);
+        assert_eq!(rune_labels(rune::Label::Key("Page Up")), None);
+    }
+
+    /// The address field's menu keeps Rune's items and puts Colar e ir right after Colar,
+    /// greyed out with it when the clipboard holds no text.
+    #[test]
+    fn the_address_fields_menu_pastes_and_goes() {
+        use rune::{PopupEntry, PopupItem, PopupMenu};
+        let rows = |menu: &PopupMenu| -> Vec<(String, bool)> {
+            menu.entries()
+                .iter()
+                .map(|e| match e {
+                    PopupEntry::Item(i) => (i.id().to_string(), i.is_enabled()),
+                    _ => ("-".to_string(), true),
+                })
+                .collect()
+        };
+        let menu = PopupMenu::new().item(PopupItem::new("cut", "Recortar")).item(PopupItem::new("paste", "Colar").enabled(false)).separator().item(PopupItem::new("select-all", "Selecionar tudo"));
+        let want = [("cut", true), ("paste", false), ("paste-and-go", false), ("-", true), ("select-all", true)].map(|(id, on)| (id.to_string(), on));
+        assert_eq!(rows(&ui::with_paste_and_go(menu)), want);
+        // A menu without Colar gets it at its end.
+        let bare = ui::with_paste_and_go(PopupMenu::new().item(PopupItem::new("copy", "Copiar")));
+        assert_eq!(rows(&bare).last(), Some(&("paste-and-go".to_string(), true)));
     }
 
     /// What a running transfer queue costs the window: 40 downloads advancing, each tick
@@ -4426,6 +4689,169 @@ mod tests {
         drop(batch);
     }
 
+    /// A file drag over a pane: Explorer's rule for this app's own drags (the same disk moves,
+    /// another disk or a cloud copies, Shift moves, Ctrl copies), always a copy for another
+    /// app's, and no drop where it can't land.
+    #[test]
+    fn drops_copy_or_move_as_explorer_does() {
+        use rune::{DragOperation as Op, DragOperations as Ops};
+        let root = std::env::temp_dir().join(format!("openexplorer-drop-plan-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("nota.txt"), "oi").unwrap();
+        let mut s = init();
+        s.panes[0] = Pane::new(Location::Local(a.clone()));
+        s.panes[1] = Pane::new(Location::Local(b.clone()));
+        let files = vec![a.join("nota.txt")];
+        let both = Ops::COPY.with(Op::Move);
+        let (plain, shift, ctrl) = (Mods::default(), Mods { shift: true, ..Mods::default() }, Mods { ctrl: true, ..Mods::default() });
+
+        // Another app's files only copy, Shift or not: it might delete them on a "moved".
+        assert_eq!(drop_plan(&s, 1, &files, plain, both), DropPlan::Copy);
+        assert_eq!(drop_plan(&s, 1, &files, shift, both), DropPlan::Copy);
+        assert_eq!(drop_plan(&s, 1, &files, plain, Ops::NONE), DropPlan::Refuse(None));
+
+        // This app's own drag: the same disk moves, Ctrl copies.
+        s.last_drag = Some((0, files.clone()));
+        assert_eq!(drop_plan(&s, 1, &files, plain, both), DropPlan::Move);
+        assert_eq!(drop_plan(&s, 1, &files, ctrl, both), DropPlan::Copy);
+        assert_eq!(drop_plan(&s, 1, &files, shift, Ops::COPY), DropPlan::Copy, "a drag that offers no move copies");
+        // Back onto the pane it came from: nothing.
+        assert_eq!(drop_plan(&s, 0, &files, plain, both), DropPlan::Refuse(None));
+        assert_eq!(drop_place_name(&s, 1), "b");
+
+        // Another disk copies, Shift moves.
+        let elsewhere = if cfg!(windows) { PathBuf::from(r"Q:\pasta") } else { PathBuf::from("/openexplorer-no-such-disk/pasta") };
+        s.panes[1] = Pane::new(Location::Local(elsewhere));
+        assert_eq!(drop_plan(&s, 1, &files, plain, both), DropPlan::Copy);
+        assert_eq!(drop_plan(&s, 1, &files, shift, both), DropPlan::Move);
+
+        // Up to a cloud folder: Enviar, and with Shift the originals go once they're there.
+        s.panes[1] = Pane::new(Location::Drive { email: "voce@gmail.com".into(), space: Space::MyDrive, path: vec![("id".into(), "Fotos".into())] });
+        assert_eq!(drop_plan(&s, 1, &files, plain, both), DropPlan::Upload { remove: false });
+        assert_eq!(drop_plan(&s, 1, &files, shift, both), DropPlan::Upload { remove: true });
+        assert_eq!(drop_place_name(&s, 1), "Fotos");
+
+        // Where nothing can land, the words say why: This PC, a Drive view that isn't a folder,
+        // a folder dropped into itself.
+        s.panes[1] = Pane::new(Location::Computer);
+        assert!(matches!(drop_plan(&s, 1, &files, plain, both), DropPlan::Refuse(Some(_))));
+        s.panes[1] = Pane::new(Location::Drive { email: "voce@gmail.com".into(), space: Space::Trash, path: Vec::new() });
+        assert!(matches!(drop_plan(&s, 1, &files, plain, both), DropPlan::Refuse(Some(_))));
+        s.panes[1] = Pane::new(Location::Local(a.join("dentro")));
+        assert!(matches!(drop_plan(&s, 1, std::slice::from_ref(&a), plain, both), DropPlan::Refuse(Some(_))));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The same through Rune's own drop routing over the drawn window: what the pane offers
+    /// while a drag hovers it, what its drop does, and the reason shown where it can't land.
+    #[test]
+    fn a_file_drag_over_a_pane_says_what_its_drop_will_do() {
+        use rune::{DragOperation as Op, DragOperations as Ops};
+        let root = std::env::temp_dir().join(format!("openexplorer-drop-wiring-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("nota.txt"), "oi").unwrap();
+        let mut s = init();
+        s.settings.pane_layout = settings::PaneLayout::Two;
+        s.panes[0] = Pane::new(Location::Local(a.clone()));
+        s.panes[1] = Pane::new(Location::Local(b.clone()));
+        for p in &mut s.panes {
+            p.load_now(&s.mock, s.settings.show_hidden);
+        }
+        let files = vec![a.join("nota.txt")];
+        let both = Ops::COPY.with(Op::Move);
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let at = rt.find(&pane_key(1)).expect("the right pane is drawn");
+        let offer = |rt: &rune::Runtime<State>| {
+            let f = rt.drop_feedback();
+            (f.and_then(|f| f.operation()), f.and_then(|f| f.drop_description()).map(|d| (d.message().to_string(), d.insert_text().to_string())))
+        };
+
+        // Another app's drag copies, Shift or not.
+        rt.drag_files_with(files.clone(), Some(at), Mods { shift: true, ..Mods::default() }, both);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(offer(&rt), (Some(Op::Copy), Some(("Copiar para %1".into(), "b".into()))));
+        rt.drag_files_leave();
+        rt.frame(1.0 / 60.0);
+
+        // This app's own, from the left pane on the same disk: a move.
+        rt.update(|s, _| s.last_drag = Some((0, files.clone())));
+        rt.drag_files_with(files.clone(), Some(at), Mods::default(), both);
+        rt.frame(1.0 / 60.0);
+        // A new drag over the same point enters the pane once it moves there.
+        assert!(rt.drag_files_to_with(Some(at), Mods::default(), both));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(offer(&rt), (Some(Op::Move), Some(("Mover para %1".into(), "b".into()))));
+        rt.drop_files_with(files.clone(), Some(at), Mods::default(), both, Some(Op::Move));
+        rt.frame(1.0 / 60.0);
+        let mut ended = None;
+        rt.update(|s, _| ended = Some(s.inbox.recv_timeout(std::time::Duration::from_secs(10)).expect("the move answers")));
+        assert!(matches!(ended, Some(Msg::Undo(undo::Answer::Did { result: Ok(_), .. }))), "the move ends well");
+        assert!(b.join("nota.txt").exists() && !a.join("nota.txt").exists(), "moved");
+
+        // Este Computador takes no files: no drop, and the status bar says why.
+        rt.update(|s, _| s.panes[1] = Pane::new(Location::Computer));
+        rt.frame(1.0 / 60.0);
+        let files = vec![b.join("nota.txt")];
+        rt.drag_files_with(files, Some(at), Mods::default(), both);
+        rt.drag_files_to_with(Some(at), Mods::default(), both);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(offer(&rt).0, None);
+        let mut status = String::new();
+        rt.update(|s, _| status = s.status.clone());
+        assert!(status.starts_with("Solte numa pasta"), "{status}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Files dragged out of a pane are looked for a while; once one is gone (Explorer moved it,
+    /// saying nothing moved) the pane is read again, and after a while they aren't looked for.
+    #[test]
+    fn a_pane_rereads_once_its_dragged_files_are_gone() {
+        let mut s = init();
+        let mut tx = Tx::default();
+        let here = std::env::temp_dir().join(format!("openexplorer-drag-left-{}", std::process::id()));
+        std::fs::write(&here, "oi").unwrap();
+        s.drag_left = Some((1, vec![here.clone()], 10.0));
+        assert!(!dragged_away(&mut s, 1.0, &mut tx), "still there");
+        assert!(s.drag_left.is_some());
+        std::fs::remove_file(&here).unwrap();
+        assert!(dragged_away(&mut s, 2.0, &mut tx), "gone: read again");
+        assert!(s.drag_left.is_none() && s.status.contains("movido"), "{}", s.status);
+        s.drag_left = Some((1, vec![std::env::temp_dir()], 10.0));
+        assert!(!dragged_away(&mut s, 11.0, &mut tx));
+        assert!(s.drag_left.is_none(), "given up after a while");
+    }
+
+    /// A drop the feedback made a move moves the files, and both folders are read again.
+    #[test]
+    fn a_dropped_move_moves_the_files() {
+        let root = std::env::temp_dir().join(format!("openexplorer-drop-move-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("nota.txt"), "oi").unwrap();
+        let mut s = init();
+        s.panes[0] = Pane::new(Location::Local(a.clone()));
+        s.panes[1] = Pane::new(Location::Local(b.clone()));
+        let files = vec![a.join("nota.txt")];
+        s.last_drag = Some((0, files.clone()));
+        dropped(&mut s, 1, &files, Some(rune::DragOperation::Move));
+        assert!(s.last_drag.is_none(), "the drag is over");
+        let done = s.inbox.recv_timeout(std::time::Duration::from_secs(10)).expect("the move answers");
+        assert!(matches!(done, Msg::Undo(undo::Answer::Did { result: Ok(_), .. })), "the move ends well");
+        assert_eq!(std::fs::read_to_string(b.join("nota.txt")).unwrap(), "oi");
+        assert!(!a.join("nota.txt").exists(), "a move takes the original");
+        let [t] = s.transfers.as_slice() else { panic!("one transfer: {}", s.transfers.len()) };
+        assert_eq!(t.op, transfers::Op::Move);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// The mouse's side buttons step through a pane's history as Voltar and Avançar do; the
     /// wheel's press is left alone.
     #[test]
@@ -4447,6 +4873,13 @@ mod tests {
         s.main_tab = MainTab::Explore;
         assert!(side_button_in_window(&mut s, rune::PointerButton::Back));
         assert_eq!(s.panes[1].loc, start);
+        // The keyboard's own Voltar and Avançar keys do the same.
+        let mut tx = Tx::default();
+        assert!(key(&mut s, 1, &KeyEvent { key: Key::BrowserForward, mods: Mods::default() }, &mut tx));
+        assert_eq!(s.panes[1].loc, there);
+        assert!(browser_key_in_window(&mut s, &Key::BrowserBack, &tx));
+        assert_eq!(s.panes[1].loc, start);
+        assert!(!browser_key_in_window(&mut s, &Key::Escape, &tx));
     }
 
     #[test]
