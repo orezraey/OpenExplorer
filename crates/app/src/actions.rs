@@ -311,6 +311,13 @@ pub fn editable(loc: &Location) -> bool {
     }
 }
 
+/// Whether the items `loc` lists can be taken out of where they are (Recortar, or a drag that
+/// moves them): from a folder that takes changes, or from Google Drive search results, whose
+/// folders Drive tells as each item moves (see `drive_within`).
+pub fn cuttable(loc: &Location) -> bool {
+    editable(loc) || loc.is_drive_search()
+}
+
 /// Whether the items `loc` lists can be renamed, copied, starred or sent to the trash: also in
 /// Compartilhados comigo, Com estrela and Recentes, which list real files; not the shared drives
 /// themselves, nor what's already in Lixeira.
@@ -706,8 +713,8 @@ pub fn pick_up(s: &mut State, p: usize, mode: ClipMode) {
         return;
     }
     let loc = s.panes[p].loc.clone();
-    // A cut needs the folder the items leave; a copy only the items.
-    let ok = if mode == ClipMode::Cut { editable(&loc) } else { items_editable(&loc) };
+    // A cut needs the folder the items leave, or Drive to tell it; a copy only the items.
+    let ok = if mode == ClipMode::Cut { cuttable(&loc) } else { items_editable(&loc) };
     if !ok {
         return not_here(s, p);
     }
@@ -786,11 +793,11 @@ pub(crate) fn moves_in_place(s: &State, from: &Location, to: &Location) -> bool 
 
 /// A drag of pane `from`'s selection let go over pane `to` in the same place: moves it there,
 /// as Recortar here and Colar there would, without touching what was picked up. Where
-/// Recortar can't take the items (Drive's views, search results), they're copied.
+/// Recortar can't take the items (Drive's views), they're copied.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn move_across(s: &mut State, from: usize, to: usize) {
     let loc = s.panes[from].loc.clone();
-    if !editable(&loc) {
+    if !cuttable(&loc) {
         return copy_across(s, from, to);
     }
     let items = selected(s, from);
@@ -986,10 +993,35 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
     let src_place = End::drive(&from, None).text;
     let dst_place = End::drive(&to, None).text;
     let who = email.clone();
+    // As Google answers each call, the panes showing the two folders take what it did at once
+    // (see `crate::placed`), rather than when the whole job is over and both are read again.
+    let (out, wake) = (s.outbox.clone(), s.waker.clone());
+    let tell = move |msg: Msg| {
+        let _ = out.send(msg);
+        if let Some(w) = &wake {
+            w();
+        }
+    };
+    // A move leaves a folder; from a view or a search, nothing listed there changes.
+    let left_from = drive_folder(&from).is_some().then(|| from.clone());
+    let into = to.clone();
+    let place = move |left: Option<(Location, String)>, arrived: Option<DriveFile>| {
+        tell(Msg::Placed(Box::new(Placed { left, arrived: arrived.map(|f| (into.clone(), crate::entry_of(f))) })));
+    };
+    // The folders the panes keep up with as Google answers; search results the items left are
+    // searched again at the end, where they may or may not still match.
+    let folders: Vec<Location> = std::iter::once(to.clone()).chain(left_from.clone()).collect();
+    let (out, wake) = (s.outbox.clone(), s.waker.clone());
     undo::drive_job(s, &email, reload, move |n| transfer_words(op, n), move |d, rec| {
         // Held until the job is over, which lets the next one go.
         let turn = turn;
         turn.wait();
+        // Whether the panes took every change as it happened: a folder merged into another, or
+        // an item that failed partway, leaves them to be read again at the end.
+        let all_told = std::sync::atomic::AtomicBool::new(true);
+        let arrived = |f: DriveFile| place(None, Some(f));
+        let moved = |id: &str, f: DriveFile| place(left_from.clone().map(|l| (l, id.to_string())), Some(f));
+        let replaced = |id: &str| place(Some((folders[0].clone(), id.to_string())), None);
         let mut existing: std::collections::HashMap<String, DriveFile> = std::collections::HashMap::new();
         let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
         if src != dst {
@@ -1001,13 +1033,14 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
                 true
             })?;
         }
-        batch.run(|i, p| {
+        let mut each = |i: usize, p: &ops::Progress| -> Result<(), String> {
             let e = &items[i];
             // Shortcuts are copied as shortcuts, not followed into their target.
             let file = DriveFile { is_dir: e.is_dir && e.target.is_none(), target: None, ..drive_file(e) };
             let copy = |name: &str| {
                 let made = d.copy(&file, &dst, name)?;
-                rec.add([Step::DriveTrash { email: who.clone(), id: made.id, name: made.name, empty: false }]);
+                rec.add([Step::DriveTrash { email: who.clone(), id: made.id.clone(), name: made.name.clone(), empty: false }]);
+                arrived(made);
                 Ok(())
             };
             // Picked up from a view or a search (Com estrela, Recentes, the results of
@@ -1033,13 +1066,16 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
                 return match mode {
                     ClipMode::Copy => copy(&e.name),
                     ClipMode::Cut => {
-                        d.move_to(&e.id, &src, &dst)?;
+                        let there = d.move_to(&e.id, &src, &dst)?;
                         rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: e.name.clone(), from: dst.clone(), to: src.clone() }]);
+                        moved(&e.id, there);
                         Ok(())
                     }
                 };
             };
             if file.is_dir && ex.is_dir {
+                // What a merge changes is inside the folders: the panes read them at the end.
+                all_told.store(false, Ordering::Relaxed);
                 let res = resolver.as_ref().expect("resolver when src != dst");
                 let mut kept = false;
                 merge_drive_into(d, &who, &file.id, &ex.id, mode == ClipMode::Cut, &src_place, &dst_place, res, rec, &|| p.cancelled(), &mut kept)?;
@@ -1069,11 +1105,13 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
                             copy(&e.name)?;
                         }
                         ClipMode::Cut => {
-                            d.move_to(&e.id, &src, &dst)?;
+                            let there = d.move_to(&e.id, &src, &dst)?;
                             rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: e.name.clone(), from: dst.clone(), to: src.clone() }]);
+                            moved(&e.id, there);
                         }
                     }
                     d.trash(&ex.id)?;
+                    replaced(&ex.id);
                     rec.add([Step::DriveRestore { email: who.clone(), id: ex.id, name: ex.name, empty: false }]);
                     Ok(())
                 }
@@ -1084,15 +1122,38 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
                         ClipMode::Copy => copy(&free),
                         ClipMode::Cut => {
                             d.move_to(&e.id, &src, &dst)?;
-                            d.rename(&e.id, &free)?;
+                            let there = d.rename(&e.id, &free)?;
                             rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: free, from: dst.clone(), to: src.clone() }]);
+                            moved(&e.id, there);
                             Ok(())
                         }
                     }
                 }
             }
-        })
+        };
+        let done = batch.run(|i, p| {
+            let result = each(i, p);
+            if result.is_err() {
+                all_told.store(false, Ordering::Relaxed);
+            }
+            result
+        });
+        if all_told.load(Ordering::Relaxed) {
+            let _ = out.send(Msg::Settled(folders));
+            if let Some(w) = &wake {
+                w();
+            }
+        }
+        done
     });
+}
+
+/// One item a Drive job moved, copied or replaced, as Google answered (see `crate::placed`).
+pub(crate) struct Placed {
+    /// The folder it left, and its id: moved out, or replaced by one that arrived.
+    pub left: Option<(Location, String)>,
+    /// The folder it arrived in, and the item as Google now has it there.
+    pub arrived: Option<(Location, Entry)>,
 }
 
 /// Copies or moves `sources` into the folder `dst` on a background thread, a row each in the
@@ -2841,6 +2902,17 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         assert!(moves_in_place(&s, &a_filmes, &in_account("c@d", series())), "a@b may move in both shared drives");
         let novelas = Space::Shared { id: "0CC".into(), name: "Novelas".into() };
         assert!(!moves_in_place(&s, &in_account("c@d", novelas), &mine), "a@b isn't in Novelas");
+
+        // Search results move too: Drive tells each item's folder as it moves. A view doesn't.
+        let found = Location::Drive {
+            email: "a@b".into(),
+            space: Space::Search(Box::new(crate::model::Search { text: "nota".into(), within: openexplorer_gdrive::search::Within::Everything, place: all_of_drive() })),
+            path: Vec::new(),
+        };
+        assert!(moves_in_place(&s, &found, &mine) && cuttable(&found) && !editable(&found));
+        assert!(cuttable(&Location::DriveSearch(Box::new(crate::model::DriveSearch { text: "nota".into() }))));
+        assert!(!cuttable(&Location::drive("a@b", Space::Starred)), "Starred lists, it holds nothing");
+        assert!(cuttable(&mine));
 
         assert!(moves_in_place(&s, &mega_a, &server(openexplorer_remote::Server::mega("a@b"))));
         assert!(!moves_in_place(&s, &mega_a, &mega_b), "another MEGA account");
