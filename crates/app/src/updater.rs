@@ -828,9 +828,10 @@ fn handoff_windows_installed(staged: &Staged, install_dir: &Path) -> Result<(), 
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    // A small temporary batch script waits for our PID to exit, runs Inno Setup silently
-    // (which handles UAC, stops/updates the OpenExplorerIndex service and warms the GPU cache),
-    // and relaunches Open Explorer with --update-receipt on success.
+    // A small temporary batch script waits for our PID to exit, runs Inno Setup with no window
+    // at all, not even its progress bar (it still handles UAC, stops/updates the
+    // OpenExplorerIndex service and warms the GPU cache), and relaunches Open Explorer with
+    // --update-receipt on success.
     let pid = std::process::id();
     let script_path = std::env::temp_dir().join(format!("openexplorer-update-{pid}.cmd"));
     fs::write(&script_path, installed_script(pid)).map_err(|e| e.to_string())?;
@@ -863,7 +864,7 @@ fn installed_script(pid: u32) -> String {
            timeout /t 1 /nobreak >NUL\r\n\
            goto wait\r\n\
          )\r\n\
-         \"%OE_SETUP%\" /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS\r\n\
+         \"%OE_SETUP%\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS\r\n\
          if errorlevel 1 (\r\n\
            start \"\" \"%OE_EXE%\" --update-error install-failed\r\n\
          ) else (\r\n\
@@ -1162,7 +1163,8 @@ mod tests {
             assert!(script.is_ascii(), "{script}");
             assert!(!script.contains(":\\"), "no path may be written into the script: {script}");
         }
-        assert!(installed_script(1234).contains("\"%OE_SETUP%\" /SILENT"));
+        // No installer window at all: /SILENT would still show its progress bar.
+        assert!(installed_script(1234).contains("\"%OE_SETUP%\" /VERYSILENT "));
         assert!(portable_script(1234).contains("copy /Y \"%OE_SRC%\" \"%OE_DST%\""));
     }
 
@@ -1194,7 +1196,7 @@ mod tests {
         let ran = fs::read_to_string(&marker).unwrap_or_default();
         let _ = fs::remove_dir_all(dir.parent().unwrap());
         assert!(status.success(), "{status:?}");
-        assert!(ran.contains("/SILENT /SUPPRESSMSGBOXES"), "{ran}");
+        assert!(ran.contains("/VERYSILENT /SUPPRESSMSGBOXES"), "{ran}");
     }
 
     #[test]
