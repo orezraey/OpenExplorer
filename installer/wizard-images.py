@@ -33,8 +33,9 @@ def drawing(icon: Image.Image) -> Image.Image:
     """The icon cropped to a square around its drawing, so it fills the corner's small area."""
     left, top, right, bottom = icon.getbbox()
     cx, cy = (left + right) / 2, (top + bottom) / 2
-    side = max(right - left, bottom - top) * 1.04
-    return icon.crop((round(cx - side / 2), round(cy - side / 2), round(cx + side / 2), round(cy + side / 2)))
+    side = round(max(right - left, bottom - top) * 1.04)
+    x, y = round(cx - side / 2), round(cy - side / 2)
+    return icon.crop((x, y, x + side, y + side))
 
 
 def panel(w: int, h: int, art: Image.Image) -> Image.Image:
