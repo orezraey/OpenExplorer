@@ -1020,7 +1020,7 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
         // an item that failed partway, leaves them to be read again at the end.
         let all_told = std::sync::atomic::AtomicBool::new(true);
         let arrived = |f: DriveFile| place(None, Some(f));
-        let moved = |id: &str, f: DriveFile| place(left_from.clone().map(|l| (l, id.to_string())), Some(f));
+        let moved = |left: Option<Location>, id: &str, f: DriveFile| place(left.map(|l| (l, id.to_string())), Some(f));
         let replaced = |id: &str| place(Some((folders[0].clone(), id.to_string())), None);
         let mut existing: std::collections::HashMap<String, DriveFile> = std::collections::HashMap::new();
         let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1055,6 +1055,12 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
             } else {
                 src.clone()
             };
+            // The folder a move takes it out of: the one the pane shows, or else the one Drive
+            // said it's in, which a pane may show (`crate::placed` finds panes by their folder).
+            let left = left_from.clone().or_else(|| {
+                let email = item_account(&from, e).unwrap_or(&who).to_string();
+                (mode == ClipMode::Cut).then(|| Location::Drive { email, space: Space::MyDrive, path: vec![(src.clone(), String::new())] })
+            });
             if src == dst {
                 return match mode {
                     ClipMode::Copy => copy(&tr!("actions.copy_of_name", name = e.name)),
@@ -1068,7 +1074,7 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
                     ClipMode::Cut => {
                         let there = d.move_to(&e.id, &src, &dst)?;
                         rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: e.name.clone(), from: dst.clone(), to: src.clone() }]);
-                        moved(&e.id, there);
+                        moved(left.clone(), &e.id, there);
                         Ok(())
                     }
                 };
@@ -1107,7 +1113,7 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
                         ClipMode::Cut => {
                             let there = d.move_to(&e.id, &src, &dst)?;
                             rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: e.name.clone(), from: dst.clone(), to: src.clone() }]);
-                            moved(&e.id, there);
+                            moved(left.clone(), &e.id, there);
                         }
                     }
                     d.trash(&ex.id)?;
@@ -1124,7 +1130,7 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
                             d.move_to(&e.id, &src, &dst)?;
                             let there = d.rename(&e.id, &free)?;
                             rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: free, from: dst.clone(), to: src.clone() }]);
-                            moved(&e.id, there);
+                            moved(left.clone(), &e.id, there);
                             Ok(())
                         }
                     }
