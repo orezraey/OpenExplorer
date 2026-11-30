@@ -4954,6 +4954,12 @@ mod tests {
         s.search[0] = rune::TextEdit::new("");
         actions::search_computer(&mut s, 0);
         assert_eq!(s.panes[0].loc, Location::Computer);
+        // The × in the field does the same.
+        s.search[0] = rune::TextEdit::new("notas");
+        actions::search_computer(&mut s, 0);
+        actions::clear_search(&mut s, 0);
+        assert_eq!(s.panes[0].loc, Location::Computer);
+        assert!(s.search[0].text.is_empty());
         // A volume mounted in a folder (/media/ana/PEN) goes up to Este Computador too.
         let pen = disk("C").join("media").join("PEN");
         tree::drives_changed(&mut s, vec![(disk("C"), model::DriveKind::Fixed), (pen.clone(), model::DriveKind::Removable)]);
