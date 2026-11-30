@@ -1488,6 +1488,15 @@ impl SyncState {
     /// Switches the action of row `id` off, or on again. Nothing for a row with none.
     pub fn toggle(&mut self, id: usize) {
         let Some(row) = self.rows.get_mut(id).filter(|r| r.id == id && r.action != SyncAction::None) else { return };
+        // A row the last run counted (done, failed, or a folder it kept, still switched on) is
+        // no longer done once switched off or on again: the foot's progress leaves it.
+        let counted = matches!(row.status, RowStatus::Done | RowStatus::Failed(_)) || (row.status == RowStatus::Skipped && row.enabled);
+        if counted {
+            self.done_count = self.done_count.saturating_sub(1);
+        }
+        if row.status == RowStatus::Done {
+            self.bytes_done = self.bytes_done.saturating_sub(row.copied_bytes());
+        }
         row.enabled = !row.enabled;
         row.status = if row.enabled { RowStatus::Pending } else { RowStatus::Skipped };
         let (on, action, bytes) = (row.enabled, row.action, row.copied_bytes());
@@ -5209,6 +5218,12 @@ mod tests {
         sync.set_status(0, RowStatus::Done);
         sync.set_status(2, RowStatus::Done);
         assert_eq!(sync.bytes_done, 100, "each copy counts once, when it's done");
+        // A row done switched off (or on again) is work left: the progress leaves it.
+        sync.done_count = 2;
+        sync.toggle(0);
+        assert_eq!((sync.done_count, sync.bytes_done), (1, 0));
+        sync.toggle(0);
+        assert_eq!((sync.done_count, sync.bytes_done, sync.rows[0].status.clone()), (1, 0, RowStatus::Pending));
         sync.clear_rows();
         assert_eq!((sync.bytes_done, sync.counts().copy_bytes), (0, 0));
     }

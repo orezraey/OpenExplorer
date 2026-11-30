@@ -959,6 +959,12 @@ impl State {
             self.dialog = None;
         }
         self.address[p] = None;
+        // A search typed and not run yet (the keys' pause) would run on the hidden pane and
+        // make it the active one again: it goes, with what it searched.
+        self.search[p] = rune::TextEdit::new("");
+        self.typed[p] = Default::default();
+        self.searched[p].clear();
+        self.found_again[p] = 0.0;
         // A listing still on its way is of the folder left: it no longer counts.
         self.live[p].fetch_add(1, Ordering::Relaxed);
         self.panes[p].go(Location::Computer);
@@ -6247,5 +6253,20 @@ mod tests {
             assert!(s.sync.browse.as_ref().is_some_and(|b| b.side == sync::Side::Right));
             assert_eq!(s.panes[PICKER_PANE].loc, Location::Computer);
         });
+    }
+    /// Closing Procurar pasta drops a search typed in its pane and not run yet (the keys' pause):
+    /// it would else run on the hidden pane and make it the active one again.
+    #[test]
+    fn closing_the_picker_drops_its_pending_search() {
+        let mut s = init();
+        s.active = 1;
+        let pair = s.sync.pairs[0].id;
+        sync::open_browse_at(&mut s, pair, sync::Side::Left, Location::Computer);
+        s.search[PICKER_PANE] = rune::TextEdit::new("relatorio");
+        let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        rt.update_if(|s, tx| poll(s, 10.0, tx));
+        rt.update(|s, _| sync::browse_close(s));
+        rt.update_if(|s, tx| poll(s, 11.0, tx));
+        rt.update(|s, _| assert_eq!((s.panes[PICKER_PANE].loc.clone(), s.active), (Location::Computer, 1)));
     }
 }
