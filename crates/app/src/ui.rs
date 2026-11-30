@@ -5995,7 +5995,13 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
         .on_edit(move |s: &mut State| &mut s.search[p])
         .on_submit(move |s: &mut State, _: &mut Tx| actions::search(s, p))
         .on_input_key(move |s: &mut State, ev: &KeyEvent, _: &mut Tx| {
-            if ev.key == rune::Key::Escape && !s.search[p].text.is_empty() {
+            // Over Drive's results, or a folder opened from them, a step out of the search too,
+            // as the computer's and a server's results go once their search-as-you-type sees the
+            // field emptied.
+            if ev.key == rune::Key::Escape && s.panes[p].loc.in_drive_search() {
+                actions::clear_search(s, p);
+                true
+            } else if ev.key == rune::Key::Escape && !s.search[p].text.is_empty() {
                 s.search[p] = rune::TextEdit::new("");
                 s.history.search[p].reset();
                 true
@@ -6004,7 +6010,8 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
                 crate::history::search_key(s, p, ev)
             }
         });
-    let clear = (!s.search[p].text.is_empty() || actions::shows_results(loc)).then(|| {
+    // Also in a folder opened from Drive's results, which it takes back to them.
+    let clear = (!s.search[p].text.is_empty() || actions::shows_results(loc) || loc.in_drive_search()).then(|| {
         row()
             .key(format!("search-clear-{p}"))
             .role("button")

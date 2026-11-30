@@ -267,6 +267,12 @@ impl Location {
             || matches!(self, Location::Drive { space: Space::Search(_), path, .. } if path.is_empty())
     }
 
+    /// Whether this is Google Drive search results or a folder opened from them, whose path
+    /// still starts at the search: clearing the search goes a step back from either.
+    pub fn in_drive_search(&self) -> bool {
+        matches!(self, Location::DriveSearch(_) | Location::Drive { space: Space::Search(_), .. })
+    }
+
     pub fn home() -> Location {
         let (var, fallback) = if cfg!(windows) { ("USERPROFILE", "C:\\") } else { ("HOME", "/") };
         Location::Local(std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(fallback)))
