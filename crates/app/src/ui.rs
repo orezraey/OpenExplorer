@@ -4136,14 +4136,6 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(tool(k, "options", &icons::SETTINGS, t("Opções", "Options"), true, |s: &mut State, _| {
             s.dialog = Some(Dialog::Options(Box::new(crate::settings::OptionsView::open(crate::settings::OptionsTab::General))));
         }))
-        .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .mx(8.0)
-                .child(icon(&icons::APP_ICON, 16.0))
-                .child(text("Open Explorer").font(k.ty.text_small_medium).color(k.c.text_faint)),
-        )
 }
 
 fn update_toolbar_pill(s: &State, k: &Kit) -> El {

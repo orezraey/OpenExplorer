@@ -28,8 +28,8 @@ macro_rules! brand_icon32 {
     };
 }
 
-// Application brand icon, in the title bar and the toolbar. The 128 px image is placed so its
-// drawing, not the transparent margin around it, fills the square: it reads at 16 and 18 points.
+// Application brand icon, in the title bar. The 128 px image is placed so its drawing, not the
+// transparent margin around it, fills the square: it reads at 18 points.
 brand_icon32!(APP_ICON, "app-icon", include_str!("../assets/app-icon.svgfrag"));
 
 // The copy arrows between the panes, in `currentColor`.
