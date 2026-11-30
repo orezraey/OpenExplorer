@@ -1698,7 +1698,7 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
         }
         menu = menu
             .separator()
-            .item(item(t!("ui.cut"), &icons::M_CUT, "Ctrl+X", editable, |s, p, _| actions::pick_up(s, p, ClipMode::Cut)))
+            .item(item(t!("ui.cut"), &icons::M_CUT, "Ctrl+X", actions::cuttable(&s.panes[p].loc), |s, p, _| actions::pick_up(s, p, ClipMode::Cut)))
             .item(item(t!("common.copy"), &icons::M_COPY, "Ctrl+C", changeable, |s, p, _| actions::pick_up(s, p, ClipMode::Copy)));
     }
     menu = menu.item(item(t!("ui.paste"), &icons::M_PASTE, "Ctrl+V", actions::can_paste(s, p), |s, p, _| actions::paste(s, p)));
@@ -5945,7 +5945,8 @@ fn scope_menu_item(
 }
 
 /// The search field of a pane: Enter searches where the pane is (or the chosen Google Drive
-/// scope), Esc empties it; Ctrl+F reaches it from the list.
+/// scope), Esc empties it; Ctrl+F reaches it from the list. While it holds words or the pane
+/// shows results, a × empties it and leaves the results, the field keeping the keys.
 fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
     use crate::model::DriveSearchScope;
     use openexplorer_gdrive::search::Within;
@@ -5990,7 +5991,13 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
         .on_edit(move |s: &mut State| &mut s.search[p])
         .on_submit(move |s: &mut State, _: &mut Tx| actions::search(s, p))
         .on_input_key(move |s: &mut State, ev: &KeyEvent, _: &mut Tx| {
-            if ev.key == rune::Key::Escape && !s.search[p].text.is_empty() {
+            // Over Drive's results, or a folder opened from them, a step out of the search too,
+            // as the computer's and a server's results go once their search-as-you-type sees the
+            // field emptied.
+            if ev.key == rune::Key::Escape && s.panes[p].loc.in_drive_search() {
+                actions::clear_search(s, p);
+                true
+            } else if ev.key == rune::Key::Escape && !s.search[p].text.is_empty() {
                 s.search[p] = rune::TextEdit::new("");
                 s.history.search[p].reset();
                 true
@@ -5999,6 +6006,24 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
                 crate::history::search_key(s, p, ev)
             }
         });
+    // Also in a folder opened from Drive's results, which it takes back to them.
+    let clear = (!s.search[p].text.is_empty() || actions::shows_results(loc) || loc.in_drive_search()).then(|| {
+        row()
+            .key(format!("search-clear-{p}"))
+            .role("button")
+            .label(t!("ui.clear_search"))
+            .help(t!("ui.clear_search"))
+            .size(18.0, 18.0)
+            .center()
+            .radius(k.radius.sm)
+            .hover(k.c.hover)
+            .cursor(Cursor::Pointer)
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                actions::clear_search(s, p);
+                tx.focus(search_key(p), false);
+            })
+            .child(icon(k.glyph.close, 11.0).color(k.c.icon_muted))
+    });
     if !is_drive {
         return row()
             .key("search")
@@ -6011,7 +6036,8 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
             .radius(k.radius.sm)
             .border(1.0, k.c.border_weak)
             .child(icon(&icons::SEARCH, 14.0).color(k.c.icon_faint))
-            .child(field);
+            .child(field)
+            .children(clear);
     }
 
     let (scope_icon, scope_label, scope_help): (&'static Icon, &str, String) = match effective_scope {
@@ -6183,7 +6209,8 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
                 .gap(5.0)
                 .center_y()
                 .child(icon(&icons::SEARCH, 14.0).color(k.c.icon_faint))
-                .child(field),
+                .child(field)
+                .children(clear),
         )
 }
 

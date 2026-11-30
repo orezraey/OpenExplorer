@@ -106,6 +106,12 @@ enum Msg {
     DriveNames(Vec<(PathBuf, String)>),
     /// A file operation finished: reload the panes showing `reload`, and say how it went.
     Done { reload: Vec<Location>, result: Result<String, String> },
+    /// A Drive job moved, copied or replaced one item, as Google just answered: the panes
+    /// showing those folders, and the listings kept of them, take it at once (see [`placed`]).
+    Placed(Box<actions::Placed>),
+    /// A Drive job's folders, every change of which the panes took as it happened (see
+    /// [`placed`]): the [`Msg::Done`] that follows doesn't read them again.
+    Settled(Vec<Location>),
     /// Something Propriedades number `id` was waiting for.
     Prop { id: u64, update: actions::PropUpdate },
     /// Windows' icon for a file type, a folder or a drive.
@@ -226,6 +232,12 @@ struct State {
     /// Where each pane's file list viewport is and how far it's scrolled, for the rectangle
     /// selection and the menu the keyboard opens.
     views: [lasso::Viewport; MAX_PANES],
+    /// Folders whose panes already show a Drive job's every change ([`Msg::Settled`]), until
+    /// that job's [`Msg::Done`].
+    settled: Vec<Location>,
+    /// Folders a pane was still reading when a Drive job's change arrived ([`Msg::Placed`]):
+    /// that reading may predate the change, so the next [`Msg::Done`] reads them again.
+    relist: Vec<Location>,
     /// Where each pane is in the window, in points: a drag of Drive or server items, which
     /// Rune's drop routing doesn't see, is let go over the one it lands in.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -586,6 +598,8 @@ impl State {
             renamed: Vec::new(),
             lasso: None,
             views: Default::default(),
+            settled: Vec::new(),
+            relist: Vec::new(),
             pane_rects: Default::default(),
             zoom: Default::default(),
             kbd_sel: Default::default(),
@@ -1113,6 +1127,8 @@ fn init() -> State {
         renamed: Vec::new(),
         lasso: None,
         views: Default::default(),
+        settled: Vec::new(),
+        relist: Vec::new(),
         pane_rects: Default::default(),
         zoom: Default::default(),
         kbd_sel: Default::default(),
@@ -1841,6 +1857,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     s.cache.keep(k, listing);
                 }
             }
+            Msg::Placed(what) => placed(s, *what),
+            Msg::Settled(folders) => s.settled.extend(folders),
             Msg::Done { reload, result } => {
                 changed_here(s, &reload);
                 let ok = result.is_ok();
@@ -1863,10 +1881,15 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     }
                 }
                 for p in 0..MAX_PANES {
-                    if reload.contains(&s.panes[p].loc) {
+                    // A folder whose panes took every change as Google answered it isn't read
+                    // again, unless a listing of it was still coming in (it may predate them).
+                    let loc = &s.panes[p].loc;
+                    if reload.contains(loc) && (s.panes[p].loading || !s.settled.contains(loc)) || s.relist.contains(loc) {
                         load(s, p);
                     }
                 }
+                s.settled.retain(|l| !reload.contains(l));
+                s.relist.clear();
                 tabs::changed(s, &reload);
                 // A folder no pane shows (one changed from the tree's menu) is read again for
                 // the tree; a pane's listing tells the tree itself.
@@ -2572,6 +2595,75 @@ fn refresh(s: &mut State, p: usize) {
 fn changed_here(s: &mut State, reload: &[Location]) {
     for k in reload.iter().filter_map(cache::key) {
         s.cache.unverify(&k);
+    }
+}
+
+/// [`Msg::Placed`]: an item leaves the folder it was moved out of, or replaced in, and arrives
+/// where Google put it, in the panes showing those folders and in the listings kept of them, as
+/// soon as Google answered, without reading the folders again. A folder moving also changes
+/// the tree's folders there. A pane still reading that folder may get an answer from before
+/// the change: it's read again at the job's end (see [`State::relist`]).
+fn placed(s: &mut State, what: actions::Placed) {
+    let mut folders = Vec::new();
+    if let Some((loc, id)) = what.left {
+        let mut was_dir = false;
+        let at = places_showing(s, &loc);
+        for &p in &at {
+            let pane = &mut s.panes[p];
+            was_dir |= pane.entry(&id).is_some_and(|e| e.is_dir);
+            pane.entries.retain(|e| e.id != id);
+            pane.version += 1;
+            pane.prune_selection();
+        }
+        keep_placed(s, &loc, &at, |entries| entries.retain(|e| e.id != id));
+        if was_dir {
+            folders.push(loc);
+        }
+    }
+    if let Some((loc, entry)) = what.arrived {
+        let at = places_showing(s, &loc);
+        for &p in &at {
+            let pane = &mut s.panes[p];
+            pane.entries.retain(|e| e.id != entry.id);
+            pane.append_entries(vec![entry.clone()]);
+        }
+        keep_placed(s, &loc, &at, |entries| {
+            entries.retain(|e| e.id != entry.id);
+            entries.push(entry.clone());
+        });
+        if entry.is_dir {
+            folders.push(loc);
+        }
+    }
+    for loc in folders {
+        tree::reread(s, &loc);
+    }
+}
+
+/// The panes showing the folder `loc` names: that place, or for Drive, the same folder of the
+/// same account reached another way (as Drive names a moved item's folder, by its id alone).
+/// Those still reading it are noted, to be read again (see [`State::relist`]).
+fn places_showing(s: &mut State, loc: &Location) -> Vec<usize> {
+    let folder = actions::drive_folder(loc);
+    let at: Vec<usize> = (0..MAX_PANES).filter(|&p| s.panes[p].loc == *loc || (folder.is_some() && actions::drive_folder(&s.panes[p].loc) == folder)).collect();
+    for &p in &at {
+        if s.panes[p].loading && !s.relist.contains(&s.panes[p].loc) {
+            s.relist.push(s.panes[p].loc.clone());
+        }
+    }
+    at
+}
+
+/// The listings kept of `loc` and of the panes `at` showing its folder, if any, changed by
+/// `change`; known valid at no point in the change log, so they're read again on opening.
+fn keep_placed(s: &mut State, loc: &Location, at: &[usize], change: impl Fn(&mut Vec<Entry>)) {
+    let mut keys: Vec<cache::Key> = std::iter::once(loc).chain(at.iter().map(|&p| &s.panes[p].loc)).filter_map(cache::key).collect();
+    keys.dedup();
+    for k in keys {
+        let Some(listing) = s.cache.get(&k) else { continue };
+        let mut entries = (*listing.entries).clone();
+        change(&mut entries);
+        s.cache.put(k, Arc::new(entries), None);
     }
 }
 
@@ -3819,7 +3911,7 @@ pub(crate) fn drop_map(s: &State, from: usize, ids: &[String]) -> DropMap {
         if into_itself(s, from, &ids, to) {
             return Spot::Refused(Some(format!("{}.", t!("main.a_folder_cant_go_into"))));
         }
-        let moves = actions::editable(source) && actions::moves_in_place(s, source, to);
+        let moves = actions::cuttable(source) && actions::moves_in_place(s, source, to);
         Spot::Into { to: to.clone(), moves, same: same_folder(source, to) }
     };
     let panes = (0..s.settings.pane_layout.count())
@@ -5375,6 +5467,12 @@ mod tests {
         s.search[0] = rune::TextEdit::new("");
         actions::search_computer(&mut s, 0);
         assert_eq!(s.panes[0].loc, Location::Computer);
+        // The × in the field does the same.
+        s.search[0] = rune::TextEdit::new("notas");
+        actions::search_computer(&mut s, 0);
+        actions::clear_search(&mut s, 0);
+        assert_eq!(s.panes[0].loc, Location::Computer);
+        assert!(s.search[0].text.is_empty());
         // A volume mounted in a folder (/media/ana/PEN) goes up to Este Computador too.
         let pen = disk("C").join("media").join("PEN");
         tree::drives_changed(&mut s, vec![(disk("C"), model::DriveKind::Fixed), (pen.clone(), model::DriveKind::Removable)]);
@@ -6727,6 +6825,82 @@ mod tests {
         poll(&mut s, 0.0, &mut Tx::default());
         assert_eq!(s.panes[1].entries.len(), 5720);
         assert!(!s.panes[1].loading);
+    }
+
+    /// Each item a Drive job moved shows in its new folder as soon as Google answered: it leaves
+    /// the pane it came from and arrives, in order, in the one it went to, the kept listings
+    /// with them. The job's end then reads neither folder again, unless the panes missed a
+    /// change (a merge) or a listing of the folder was still coming in.
+    #[test]
+    fn a_drive_move_shows_as_google_answers_each_item() {
+        let mut s = init();
+        s.cache = cache::Cache::memory_only();
+        let file = |id: &str, name: &str| Entry { id: id.into(), name: name.into(), is_dir: false, size: Some(1), modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        let folder = |id: &str| Location::Drive { email: "t@t".into(), space: Space::MyDrive, path: vec![(id.into(), id.into())] };
+        let (left, right) = (folder("a"), folder("b"));
+        for (p, loc, items) in [(0, &left, vec![file("1", "nota.txt"), file("2", "foto.jpg")]), (1, &right, vec![file("3", "zebra.txt")])] {
+            s.panes[p].go(loc.clone());
+            s.panes[p].set_entries(Ok(items.clone()));
+            s.cache.put(cache::key(loc).unwrap(), Arc::new(items), None);
+        }
+        s.panes[1].selected.insert("3".into());
+        s.panes[0].selected = ["1".to_string(), "2".to_string()].into();
+        let names = |s: &State, p: usize| s.panes[p].entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        let kept = |s: &State, loc: &Location| {
+            let mut ids: Vec<String> = s.cache.get(&cache::key(loc).unwrap()).unwrap().entries.iter().map(|e| e.id.clone()).collect();
+            ids.sort();
+            ids
+        };
+
+        // "nota.txt" moved, as Google has it now (renamed on the way, say).
+        let there = Entry { name: "nota (2).txt".into(), ..file("1", "nota.txt") };
+        s.outbox.send(Msg::Placed(Box::new(actions::Placed { left: Some((left.clone(), "1".into())), arrived: Some((right.clone(), there)) }))).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert_eq!(names(&s, 0), ["foto.jpg"]);
+        assert_eq!(names(&s, 1), ["nota (2).txt", "zebra.txt"], "in the pane's order");
+        assert_eq!(s.panes[0].selected, ["2".to_string()].into(), "what left isn't selected");
+        assert_eq!((kept(&s, &left), kept(&s, &right)), (vec!["2".to_string()], vec!["1".to_string(), "3".to_string()]));
+        // One that replaced "zebra.txt": that one left.
+        s.outbox.send(Msg::Placed(Box::new(actions::Placed { left: Some((right.clone(), "3".into())), arrived: None }))).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert_eq!(names(&s, 1), ["nota (2).txt"]);
+
+        // The job ends with every change taken: neither folder is read again.
+        s.outbox.send(Msg::Settled(vec![right.clone(), left.clone()])).unwrap();
+        s.outbox.send(Msg::Done { reload: vec![right.clone(), left.clone()], result: Ok("Movido: 1 item.".into()) }).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(!s.panes[0].loading && !s.panes[1].loading, "not read again");
+        assert!(s.settled.is_empty(), "settled for that job only");
+        assert_eq!(names(&s, 1), ["nota (2).txt"]);
+        // A job whose changes the panes didn't all take, or a folder still listing, is read again.
+        s.panes[0].loading = true;
+        s.outbox.send(Msg::Settled(vec![right.clone(), left.clone()])).unwrap();
+        s.outbox.send(Msg::Done { reload: vec![right.clone(), left.clone()], result: Ok(String::new()) }).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(s.panes[0].loading && !s.panes[1].loading);
+        s.outbox.send(Msg::Done { reload: vec![right.clone()], result: Ok(String::new()) }).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(s.panes[1].loading, "read again");
+
+        // Moved out of search results, the item leaves the folder Drive named, by its id alone,
+        // in the pane that shows it there.
+        s.panes[0].loading = false;
+        let named = Location::Drive { email: "t@t".into(), space: Space::MyDrive, path: vec![("a".into(), String::new())] };
+        s.outbox.send(Msg::Placed(Box::new(actions::Placed { left: Some((named, "2".into())), arrived: None }))).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(names(&s, 0).is_empty() && kept(&s, &left).is_empty());
+        // A pane still reading a folder when an item arrives there: the job's end reads it
+        // again, settled or not, since that reading may predate the item.
+        s.panes[1].loading = true;
+        s.live[1].store(9, Ordering::Relaxed);
+        s.outbox.send(Msg::Placed(Box::new(actions::Placed { left: None, arrived: Some((right.clone(), file("4", "nova.txt"))) }))).unwrap();
+        s.outbox.send(Msg::Listed { pane: 1, request: 9, part: Part::WHOLE, result: Ok(vec![file("1", "nota (2).txt")]), at: None }).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(!s.panes[1].loading && names(&s, 1) == ["nota (2).txt"], "the older listing landed over it");
+        s.outbox.send(Msg::Settled(vec![right.clone()])).unwrap();
+        s.outbox.send(Msg::Done { reload: vec![right.clone()], result: Ok(String::new()) }).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(s.panes[1].loading && s.relist.is_empty(), "read again");
     }
 
     /// A fresh listing's last page keeps where in the change log it's valid; a cached listing

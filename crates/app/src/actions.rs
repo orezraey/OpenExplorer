@@ -311,6 +311,13 @@ pub fn editable(loc: &Location) -> bool {
     }
 }
 
+/// Whether the items `loc` lists can be taken out of where they are (Recortar, or a drag that
+/// moves them): from a folder that takes changes, or from Google Drive search results, whose
+/// folders Drive tells as each item moves (see `drive_within`).
+pub fn cuttable(loc: &Location) -> bool {
+    editable(loc) || loc.is_drive_search()
+}
+
 /// Whether the items `loc` lists can be renamed, copied, starred or sent to the trash: also in
 /// Compartilhados comigo, Com estrela and Recentes, which list real files; not the shared drives
 /// themselves, nor what's already in Lixeira.
@@ -706,8 +713,8 @@ pub fn pick_up(s: &mut State, p: usize, mode: ClipMode) {
         return;
     }
     let loc = s.panes[p].loc.clone();
-    // A cut needs the folder the items leave; a copy only the items.
-    let ok = if mode == ClipMode::Cut { editable(&loc) } else { items_editable(&loc) };
+    // A cut needs the folder the items leave, or Drive to tell it; a copy only the items.
+    let ok = if mode == ClipMode::Cut { cuttable(&loc) } else { items_editable(&loc) };
     if !ok {
         return not_here(s, p);
     }
@@ -792,7 +799,7 @@ pub(crate) fn moves_in_place(s: &State, from: &Location, to: &Location) -> bool 
 
 /// A drag of pane `from`'s selection let go over pane `to` in the same place: moves it there,
 /// as Recortar here and Colar there would, without touching what was picked up. Where
-/// Recortar can't take the items (Drive's views, search results), they're copied.
+/// Recortar can't take the items (Drive's views), they're copied.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn move_across(s: &mut State, from: usize, to: usize) {
     let dest = s.panes[to].loc.clone();
@@ -803,7 +810,7 @@ pub fn move_across(s: &mut State, from: usize, to: usize) {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn move_into(s: &mut State, from: usize, dest: Location) {
     let loc = s.panes[from].loc.clone();
-    if !editable(&loc) {
+    if !cuttable(&loc) {
         return copy_into(s, from, dest);
     }
     let items = selected(s, from);
@@ -994,10 +1001,35 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
     let src_place = End::drive(&from, None).text;
     let dst_place = End::drive(&to, None).text;
     let who = email.clone();
+    // As Google answers each call, the panes showing the two folders take what it did at once
+    // (see `crate::placed`), rather than when the whole job is over and both are read again.
+    let (out, wake) = (s.outbox.clone(), s.waker.clone());
+    let tell = move |msg: Msg| {
+        let _ = out.send(msg);
+        if let Some(w) = &wake {
+            w();
+        }
+    };
+    // A move leaves a folder; from a view or a search, nothing listed there changes.
+    let left_from = drive_folder(&from).is_some().then(|| from.clone());
+    let into = to.clone();
+    let place = move |left: Option<(Location, String)>, arrived: Option<DriveFile>| {
+        tell(Msg::Placed(Box::new(Placed { left, arrived: arrived.map(|f| (into.clone(), crate::entry_of(f))) })));
+    };
+    // The folders the panes keep up with as Google answers; search results the items left are
+    // searched again at the end, where they may or may not still match.
+    let folders: Vec<Location> = std::iter::once(to.clone()).chain(left_from.clone()).collect();
+    let (out, wake) = (s.outbox.clone(), s.waker.clone());
     undo::drive_job(s, &email, reload, move |n| transfer_words(op, n), move |d, rec| {
         // Held until the job is over, which lets the next one go.
         let turn = turn;
         turn.wait();
+        // Whether the panes took every change as it happened: a folder merged into another, or
+        // an item that failed partway, leaves them to be read again at the end.
+        let all_told = std::sync::atomic::AtomicBool::new(true);
+        let arrived = |f: DriveFile| place(None, Some(f));
+        let moved = |left: Option<Location>, id: &str, f: DriveFile| place(left.map(|l| (l, id.to_string())), Some(f));
+        let replaced = |id: &str| place(Some((folders[0].clone(), id.to_string())), None);
         let mut existing: std::collections::HashMap<String, DriveFile> = std::collections::HashMap::new();
         let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
         if src != dst {
@@ -1009,13 +1041,14 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
                 true
             })?;
         }
-        batch.run(|i, p| {
+        let mut each = |i: usize, p: &ops::Progress| -> Result<(), String> {
             let e = &items[i];
             // Shortcuts are copied as shortcuts, not followed into their target.
             let file = DriveFile { is_dir: e.is_dir && e.target.is_none(), target: None, ..drive_file(e) };
             let copy = |name: &str| {
                 let made = d.copy(&file, &dst, name)?;
-                rec.add([Step::DriveTrash { email: who.clone(), id: made.id, name: made.name, empty: false }]);
+                rec.add([Step::DriveTrash { email: who.clone(), id: made.id.clone(), name: made.name.clone(), empty: false }]);
+                arrived(made);
                 Ok(())
             };
             // Picked up from a view or a search (Com estrela, Recentes, the results of
@@ -1030,6 +1063,12 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
             } else {
                 src.clone()
             };
+            // The folder a move takes it out of: the one the pane shows, or else the one Drive
+            // said it's in, which a pane may show (`crate::placed` finds panes by their folder).
+            let left = left_from.clone().or_else(|| {
+                let email = item_account(&from, e).unwrap_or(&who).to_string();
+                (mode == ClipMode::Cut).then(|| Location::Drive { email, space: Space::MyDrive, path: vec![(src.clone(), String::new())] })
+            });
             if src == dst {
                 return match mode {
                     ClipMode::Copy => copy(&tr!("actions.copy_of_name", name = e.name)),
@@ -1041,13 +1080,16 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
                 return match mode {
                     ClipMode::Copy => copy(&e.name),
                     ClipMode::Cut => {
-                        d.move_to(&e.id, &src, &dst)?;
+                        let there = d.move_to(&e.id, &src, &dst)?;
                         rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: e.name.clone(), from: dst.clone(), to: src.clone() }]);
+                        moved(left.clone(), &e.id, there);
                         Ok(())
                     }
                 };
             };
             if file.is_dir && ex.is_dir {
+                // What a merge changes is inside the folders: the panes read them at the end.
+                all_told.store(false, Ordering::Relaxed);
                 let res = resolver.as_ref().expect("resolver when src != dst");
                 let mut kept = false;
                 merge_drive_into(d, &who, &file.id, &ex.id, mode == ClipMode::Cut, &src_place, &dst_place, res, rec, &|| p.cancelled(), &mut kept)?;
@@ -1077,11 +1119,13 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
                             copy(&e.name)?;
                         }
                         ClipMode::Cut => {
-                            d.move_to(&e.id, &src, &dst)?;
+                            let there = d.move_to(&e.id, &src, &dst)?;
                             rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: e.name.clone(), from: dst.clone(), to: src.clone() }]);
+                            moved(left.clone(), &e.id, there);
                         }
                     }
                     d.trash(&ex.id)?;
+                    replaced(&ex.id);
                     rec.add([Step::DriveRestore { email: who.clone(), id: ex.id, name: ex.name, empty: false }]);
                     Ok(())
                 }
@@ -1092,15 +1136,38 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
                         ClipMode::Copy => copy(&free),
                         ClipMode::Cut => {
                             d.move_to(&e.id, &src, &dst)?;
-                            d.rename(&e.id, &free)?;
+                            let there = d.rename(&e.id, &free)?;
                             rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: free, from: dst.clone(), to: src.clone() }]);
+                            moved(left.clone(), &e.id, there);
                             Ok(())
                         }
                     }
                 }
             }
-        })
+        };
+        let done = batch.run(|i, p| {
+            let result = each(i, p);
+            if result.is_err() {
+                all_told.store(false, Ordering::Relaxed);
+            }
+            result
+        });
+        if all_told.load(Ordering::Relaxed) {
+            let _ = out.send(Msg::Settled(folders));
+            if let Some(w) = &wake {
+                w();
+            }
+        }
+        done
     });
+}
+
+/// One item a Drive job moved, copied or replaced, as Google answered (see `crate::placed`).
+pub(crate) struct Placed {
+    /// The folder it left, and its id: moved out, or replaced by one that arrived.
+    pub left: Option<(Location, String)>,
+    /// The folder it arrived in, and the item as Google now has it there.
+    pub arrived: Option<(Location, Entry)>,
 }
 
 /// Copies or moves `sources` into the folder `dst` on a background thread, a row each in the
@@ -1434,7 +1501,9 @@ pub fn download(s: &mut State, from: &Location, items: Vec<Entry>, dst: PathBuf,
 
 /// Pesquisar: the words in pane `p`'s search field, where the pane is: a folder with what's
 /// under it, a whole shared drive, My Drive; from Drive's views, everything; or the explicit
-/// scope chosen in `s.search_scope[p]`.
+/// scope chosen in `s.search_scope[p]`. Emptied over Drive's results, the field takes the pane
+/// out of them (see [`leave_drive_results`]); in a folder opened from them, back to them (see
+/// [`back_to_drive_results`]).
 pub fn search(s: &mut State, p: usize) {
     let words = s.search[p].text.clone();
     s.history.add_search(&words);
@@ -1446,6 +1515,11 @@ pub fn search(s: &mut State, p: usize) {
     }
     let text = words.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
+        if s.panes[p].loc.is_drive_search() {
+            leave_drive_results(s, p);
+        } else if s.panes[p].loc.in_drive_search() {
+            back_to_drive_results(s, p);
+        }
         return;
     }
     let to = match (&s.panes[p].loc, s.search_scope[p]) {
@@ -1466,6 +1540,73 @@ pub fn search(s: &mut State, p: usize) {
     };
     if let Some(to) = to {
         crate::navigate(s, p, to);
+    }
+}
+
+/// The × in pane `p`'s search field: empties it and leaves the results it led to, as Enter on
+/// an emptied field does.
+pub fn clear_search(s: &mut State, p: usize) {
+    s.search[p] = TextEdit::new("");
+    s.history.search[p].reset();
+    search(s, p);
+}
+
+/// Out of Drive's results in pane `p`, back to where the searching started: the last place in
+/// Voltar that isn't results, past every search and scope change made from there, which go to
+/// Avançar as Voltar would put them. With no such place (a tab that opened on the results), the
+/// shared drive searched or the account's My Drive; from a search of every account, the first
+/// account's (Este Computador with none left). The results left stay in Avançar.
+fn leave_drive_results(s: &mut State, p: usize) {
+    use openexplorer_gdrive::search::Within;
+    let pane = &mut s.panes[p];
+    // The results passed on the way; with no other place behind them, all of Voltar.
+    let passed = match pane.back.iter().rposition(|l| !l.is_drive_search()) {
+        Some(i) => pane.back.split_off(i + 1),
+        None => std::mem::take(&mut pane.back),
+    };
+    pane.forward.push(pane.loc.clone());
+    pane.forward.extend(passed.into_iter().rev());
+    let to = pane.back.pop().unwrap_or_else(|| match &pane.loc {
+        Location::Drive { email, space: Space::Search(q), .. } => match &q.within {
+            Within::SharedDrive(id) => Location::drive(email.clone(), Space::Shared { id: id.clone(), name: crate::model::typed(&q.place) }),
+            _ => Location::drive(email.clone(), Space::MyDrive),
+        },
+        _ => s.accounts.first().map_or(Location::Computer, |a| Location::drive(a.email.clone(), Space::MyDrive)),
+    });
+    crate::switch(s, p, to);
+}
+
+/// From a folder opened among Drive's results in pane `p` (however deep), a step out of the
+/// search, as Explorer goes: back to the results, their words in the field again. The folders
+/// passed on the way go to Avançar, as Voltar would put them. With the results not behind it (a
+/// tab that opened on the folder), the results of the search the folder came from.
+fn back_to_drive_results(s: &mut State, p: usize) {
+    let pane = &mut s.panes[p];
+    let behind = match pane.back.iter().rposition(Location::is_drive_search) {
+        Some(i) => {
+            let passed = pane.back.split_off(i + 1);
+            pane.forward.push(pane.loc.clone());
+            pane.forward.extend(passed.into_iter().rev());
+            pane.back.pop()
+        }
+        None => None,
+    };
+    let to = match (behind, &pane.loc) {
+        (Some(results), _) => results,
+        (None, Location::Drive { email, space, .. }) => {
+            pane.forward.push(pane.loc.clone());
+            Location::drive(email.clone(), space.clone())
+        }
+        (None, _) => return,
+    };
+    let words = match &to {
+        Location::Drive { space: Space::Search(q), .. } => Some(q.text.clone()),
+        Location::DriveSearch(q) => Some(q.text.clone()),
+        _ => None,
+    };
+    crate::switch(s, p, to);
+    if let Some(words) = words {
+        s.search[p] = TextEdit::new(words);
     }
 }
 
@@ -2850,6 +2991,17 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         let novelas = Space::Shared { id: "0CC".into(), name: "Novelas".into() };
         assert!(!moves_in_place(&s, &in_account("c@d", novelas), &mine), "a@b isn't in Novelas");
 
+        // Search results move too: Drive tells each item's folder as it moves. A view doesn't.
+        let found = Location::Drive {
+            email: "a@b".into(),
+            space: Space::Search(Box::new(crate::model::Search { text: "nota".into(), within: openexplorer_gdrive::search::Within::Everything, place: all_of_drive() })),
+            path: Vec::new(),
+        };
+        assert!(moves_in_place(&s, &found, &mine) && cuttable(&found) && !editable(&found));
+        assert!(cuttable(&Location::DriveSearch(Box::new(crate::model::DriveSearch { text: "nota".into() }))));
+        assert!(!cuttable(&Location::drive("a@b", Space::Starred)), "Starred lists, it holds nothing");
+        assert!(cuttable(&mine));
+
         assert!(moves_in_place(&s, &mega_a, &server(openexplorer_remote::Server::mega("a@b"))));
         assert!(!moves_in_place(&s, &mega_a, &mega_b), "another MEGA account");
         assert!(!moves_in_place(&s, &mega_a, &dropbox_a), "another service");
@@ -3010,5 +3162,116 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         // sees both, else the app carries the files across.
         assert!(clip_fits(&clip_a, &Location::drive("c@d", Space::MyDrive)));
         assert!(!clip_fits(&clip_a, &Location::drive("c@d", Space::Trash)));
+    }
+
+    /// Enter on an emptied field over Drive's results goes back to where the searching started,
+    /// past every search and scope change made from there, which Avançar brings back. A folder
+    /// stays put; a folder opened from the results goes back to them first. With nothing behind
+    /// the results, the account's My Drive or the shared drive searched, or Este Computador with
+    /// no account left.
+    #[test]
+    fn an_emptied_field_leaves_drive_results() {
+        use crate::model::{DriveSearch, DriveSearchScope};
+        use openexplorer_gdrive::search::Within;
+        use openexplorer_gdrive::store::StoredAccount;
+
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        s.accounts = vec![
+            StoredAccount { email: "a@b".into(), name: "A".into(), client_id: String::new() },
+            StoredAccount { email: "c@d".into(), name: "C".into(), client_id: String::new() },
+        ];
+        let run = |s: &mut State, words: &str| {
+            s.search[0] = TextEdit::new(words);
+            search(s, 0);
+        };
+        let folder = drive(Space::MyDrive, &["f1"]);
+        s.panes[0].go(folder.clone());
+        run(&mut s, "  ");
+        assert_eq!(s.panes[0].loc, folder);
+        assert!(s.panes[0].back.is_empty());
+        // One search, then the field emptied.
+        run(&mut s, "a");
+        assert!(s.panes[0].loc.is_drive_search());
+        run(&mut s, "");
+        assert_eq!(s.panes[0].loc, folder);
+        // Two searches and a scope change: back to the folder, not to the earlier results.
+        run(&mut s, "a");
+        let first = s.panes[0].loc.clone();
+        run(&mut s, "b");
+        let second = s.panes[0].loc.clone();
+        set_search_scope(&mut s, 0, DriveSearchScope::AllAccounts, &mut Tx::default());
+        let all = s.panes[0].loc.clone();
+        assert_eq!(all, Location::DriveSearch(Box::new(DriveSearch { text: "b".into() })));
+        run(&mut s, " ");
+        assert_eq!(s.panes[0].loc, folder);
+        assert!(s.panes[0].back.is_empty());
+        for next in [&first, &second, &all] {
+            crate::go_forward(&mut s, 0);
+            assert_eq!(&s.panes[0].loc, next);
+        }
+        // From a folder opened among the results, two deep, a step out as Explorer goes: back to
+        // the results, their words in the field again, the folders in Avançar; then the folder.
+        let Location::Drive { email, space, .. } = first else { unreachable!() };
+        let inside = Location::Drive { email: email.clone(), space: space.clone(), path: vec![("f9".into(), "Nove".into())] };
+        let deeper = Location::Drive { email, space, path: vec![("f9".into(), "Nove".into()), ("f10".into(), "Dez".into())] };
+        crate::navigate(&mut s, 0, inside.clone());
+        crate::navigate(&mut s, 0, deeper.clone());
+        assert!(deeper.in_drive_search() && !deeper.is_drive_search());
+        run(&mut s, "");
+        assert_eq!((s.panes[0].loc.clone(), s.search[0].text.as_str()), (all.clone(), "b"));
+        assert_eq!(s.panes[0].forward, vec![deeper.clone(), inside.clone()]);
+        run(&mut s, "");
+        assert_eq!(s.panes[0].loc, folder);
+        // A tab that opened on such a folder: the results of the search it came from.
+        s.panes[0].back.clear();
+        s.panes[0].forward.clear();
+        s.panes[0].go(inside.clone());
+        clear_search(&mut s, 0);
+        let Location::Drive { space: Space::Search(q), path, .. } = s.panes[0].loc.clone() else { panic!("results") };
+        assert!(path.is_empty() && q.text == "a" && s.search[0].text == "a");
+        assert_eq!(s.panes[0].forward, vec![inside]);
+        // A tab that opened on the results has nothing behind them.
+        let results = |within: Within, place: &str| Location::Drive {
+            email: "a@b".into(),
+            space: Space::Search(Box::new(crate::model::Search { text: "x".into(), within, place: place.into() })),
+            path: Vec::new(),
+        };
+        for (from, to) in [
+            (results(Within::Folder { id: "f1".into(), shared_drive: None }, "f1"), Location::drive("a@b", Space::MyDrive)),
+            (results(Within::SharedDrive("0AA".into()), "Equipe"), Location::drive("a@b", Space::Shared { id: "0AA".into(), name: "Equipe".into() })),
+            (Location::DriveSearch(Box::new(DriveSearch { text: "x".into() })), Location::drive("a@b", Space::MyDrive)),
+        ] {
+            s.panes[0].back.clear();
+            s.panes[0].forward.clear();
+            s.panes[0].go(from.clone());
+            run(&mut s, "");
+            assert_eq!(s.panes[0].loc, to);
+            assert_eq!(s.panes[0].forward, vec![from]);
+        }
+        // Only results behind: past all of them to My Drive, not to the earlier ones.
+        let earlier = results(Within::MyDrive, "Meu Drive");
+        let later = results(Within::Everything, "todo o Drive");
+        s.panes[0].back = vec![earlier.clone()];
+        s.panes[0].forward.clear();
+        s.panes[0].go(later.clone());
+        run(&mut s, "");
+        assert_eq!(s.panes[0].loc, Location::drive("a@b", Space::MyDrive));
+        assert!(s.panes[0].back.is_empty());
+        assert_eq!(s.panes[0].forward, vec![later, earlier]);
+        // Every account's results with no account left: Este Computador.
+        let accounts = std::mem::take(&mut s.accounts);
+        s.panes[0].back.clear();
+        s.panes[0].go(Location::DriveSearch(Box::new(DriveSearch { text: "x".into() })));
+        run(&mut s, "");
+        assert_eq!(s.panes[0].loc, Location::Computer);
+        s.accounts = accounts;
+        // The × in the field: emptied, and out of the results as with Enter.
+        s.panes[0].back.clear();
+        s.panes[0].go(folder.clone());
+        run(&mut s, "a");
+        clear_search(&mut s, 0);
+        assert_eq!(s.panes[0].loc, folder);
+        assert!(s.search[0].text.is_empty());
     }
 }
