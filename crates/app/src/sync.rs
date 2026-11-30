@@ -1105,10 +1105,10 @@ impl FilterDialog {
             newer_val: TextEdit::new(&newer_str),
             newer_unit: f.exclude_newer.unit,
             smaller_enabled: f.exclude_smaller.enabled,
-            smaller_val: TextEdit::new(&f.exclude_smaller.amount.to_string()),
+            smaller_val: TextEdit::new(f.exclude_smaller.amount.to_string()),
             smaller_unit: f.exclude_smaller.unit,
             larger_enabled: f.exclude_larger.enabled,
-            larger_val: TextEdit::new(&f.exclude_larger.amount.to_string()),
+            larger_val: TextEdit::new(f.exclude_larger.amount.to_string()),
             larger_unit: f.exclude_larger.unit,
             root_only: f.root_only,
             skip_filtered_dirs: f.skip_filtered_dirs,
@@ -2278,6 +2278,7 @@ pub fn start_compare(s: &mut State) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_location(
     root: &SyncLocation,
     filter: &SyncFilter,
@@ -2324,6 +2325,7 @@ fn scan_location(
 /// Reads the two sides of a pair at the same time, each on its own thread, unless both are the
 /// same server: that one is asked for one folder at a time. `tell` hears how many items were
 /// seen so far, a few times a second.
+#[allow(clippy::too_many_arguments)]
 fn scan_both(
     left: &SyncLocation,
     right: &SyncLocation,
@@ -2534,6 +2536,7 @@ fn scan_drive(drive: &Drive, root_id: &str, shared_drive: Option<&str>, filter: 
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_server_dir(
     conn: &mut dyn openexplorer_remote::Conn,
     remote_dir: &str,
@@ -2728,6 +2731,7 @@ fn local_join_rel(root: &Path, rel_path: &str) -> PathBuf {
     p
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compare_maps(
     pair_index: usize,
     left_loc: &SyncLocation,
@@ -3263,6 +3267,7 @@ fn run_plan(run: &Run, planned: Vec<CompareRow>, told: &mut dyn FnMut(Vec<(usize
     (ok, failed, run.cancel.load(Ordering::Relaxed))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_row(
     row: &CompareRow,
     left: &SyncLocation,
@@ -3312,6 +3317,7 @@ fn execute_row(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn copy_item(
     src_root: &SyncLocation,
     dst_root: &SyncLocation,
@@ -3499,6 +3505,7 @@ fn copy_item(
 /// read, a hidden item not shown, a file that came after the comparison, one whose own deletion
 /// failed), and deleting the folder would take that too. So it is asked of the folder itself,
 /// when its turn comes, not of the rows.
+#[allow(clippy::too_many_arguments)]
 fn delete_item(
     root: &SyncLocation,
     rel_path: &str,
@@ -3797,8 +3804,10 @@ mod tests {
 
     #[test]
     fn glob_and_pattern_matching() {
-        let mut f = SyncFilter::default();
-        f.exclude_patterns = "*.ini\n*/thumbs.db\n/subfolder/*.txt\nnode_modules".into();
+        let f = SyncFilter {
+            exclude_patterns: "*.ini\n*/thumbs.db\n/subfolder/*.txt\nnode_modules".into(),
+            ..Default::default()
+        };
         let now = SystemTime::now();
 
         assert!(!f.allows_file("desktop.ini", Some(10), Some(now), now));
@@ -3835,8 +3844,7 @@ mod tests {
 
     #[test]
     fn include_only_filter() {
-        let mut f = SyncFilter::default();
-        f.include_patterns = "*.rs\n*.toml".into();
+        let f = SyncFilter { include_patterns: "*.rs\n*.toml".into(), ..Default::default() };
         let now = SystemTime::now();
 
         assert!(f.allows_file("src/main.rs", Some(10), Some(now), now));
@@ -3847,11 +3855,13 @@ mod tests {
     #[test]
     fn size_and_date_filters() {
         let now = SystemTime::now();
-        let mut f = SyncFilter::default();
-        f.exclude_smaller = SizeRule { enabled: true, amount: 10, unit: SizeUnit::KB };
-        f.exclude_larger = SizeRule { enabled: true, amount: 1, unit: SizeUnit::MB };
-        f.exclude_older = DateRule { enabled: true, mode: DateFilterMode::Period, amount: 7, unit: DateUnit::Days, date: String::new() };
-        f.exclude_newer = DateRule { enabled: true, mode: DateFilterMode::Period, amount: 1, unit: DateUnit::Hours, date: String::new() };
+        let f = SyncFilter {
+            exclude_smaller: SizeRule { enabled: true, amount: 10, unit: SizeUnit::KB },
+            exclude_larger: SizeRule { enabled: true, amount: 1, unit: SizeUnit::MB },
+            exclude_older: DateRule { enabled: true, mode: DateFilterMode::Period, amount: 7, unit: DateUnit::Days, date: String::new() },
+            exclude_newer: DateRule { enabled: true, mode: DateFilterMode::Period, amount: 1, unit: DateUnit::Hours, date: String::new() },
+            ..Default::default()
+        };
 
         let two_days_ago = now - Duration::from_secs(2 * 86_400);
         let ten_days_ago = now - Duration::from_secs(10 * 86_400);
@@ -3880,10 +3890,15 @@ mod tests {
         std::fs::write(left.join("ignored_dir/x.txt"), b"secret").unwrap();
         std::fs::write(right.join("extra.txt"), b"delete-me").unwrap();
 
-        let mut opts = SyncOptions::default();
-        opts.mode = SyncMode::Mirror;
-        opts.filter.exclude_patterns = "*.ini\nignored_dir".into();
-        opts.filter.skip_filtered_dirs = true;
+        let opts = SyncOptions {
+            mode: SyncMode::Mirror,
+            filter: SyncFilter {
+                exclude_patterns: "*.ini\nignored_dir".into(),
+                skip_filtered_dirs: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
 
         let cancel = AtomicBool::new(false);
         let pool = Pool::default();
@@ -3948,8 +3963,7 @@ mod tests {
         std::fs::write(left.join("top.txt"), b"top").unwrap();
         std::fs::write(left.join("sub/deep.txt"), b"deep").unwrap();
 
-        let mut filter = SyncFilter::default();
-        filter.root_only = true;
+        let filter = SyncFilter { root_only: true, ..Default::default() };
         let cancel = AtomicBool::new(false);
         let pool = Pool::default();
         let drives = HashMap::new();
@@ -5142,8 +5156,7 @@ mod tests {
 
     #[test]
     fn custom_and_bidirectional_rules() {
-        let mut opts = SyncOptions::default();
-        opts.mode = SyncMode::Bidirectional;
+        let mut opts = SyncOptions { mode: SyncMode::Bidirectional, ..Default::default() };
         let rules = opts.effective_rules();
         assert_eq!(rules.left_only, LeftOnlyAction::CopyToRight);
         assert_eq!(rules.right_only, RightOnlyAction::CopyToLeft);
