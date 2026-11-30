@@ -668,24 +668,44 @@ pub fn go_to_address(s: &mut State, p: usize, typed: &str) -> bool {
     true
 }
 
+/// Copies `text` and says `said` in the status bar. The copy runs off the UI thread; should
+/// the system refuse it (another program holding the clipboard), the status says so instead.
+pub fn copy_and_say(s: &mut State, tx: &mut Tx, text: impl Into<String>, said: impl Into<String>) {
+    s.status = said.into();
+    tx.copy_then(text, |s: &mut State, result: Result<(), rune::CopyError>, _: &mut Tx| match result {
+        // Done, or a newer copy took its place and says its own words.
+        Ok(()) | Err(rune::CopyError::Superseded) => {}
+        Err(e) => {
+            openexplorer_gdrive::log(&format!("copiar para a área de transferência: {e:?}"));
+            s.status = t(
+                "Não foi possível copiar: outro programa está usando a área de transferência. Tente de novo.",
+                "Couldn't copy: another program is using the clipboard. Try again.",
+            )
+            .into();
+        }
+    });
+}
+
 /// Copiar endereço: what the bar shows, as text.
 pub fn copy_address(s: &mut State, p: usize, tx: &mut Tx) {
-    tx.copy(address::text(&s.panes[p].loc));
-    s.status = t("Endereço copiado.", "Address copied.").into();
+    let text = address::text(&s.panes[p].loc);
+    copy_and_say(s, tx, text, t("Endereço copiado.", "Address copied."));
 }
 
 /// Copiar link do Drive: the drive.google.com link of the place pane `p` shows.
 pub fn copy_drive_link(s: &mut State, p: usize, tx: &mut Tx) {
     if let Some(link) = address::drive_link(&s.panes[p].loc) {
-        tx.copy(link);
-        s.status = t("Link do Drive copiado.", "Drive link copied.").into();
+        copy_and_say(s, tx, link, t("Link do Drive copiado.", "Drive link copied."));
     }
 }
 
 /// Colar e ir: goes where the clipboard's text leads.
 pub fn paste_and_go(_: &mut State, p: usize, tx: &mut Tx) {
-    tx.read_clipboard(move |s: &mut State, content: &rune::ClipboardContent, _: &mut Tx| {
-        go_to_address(s, p, content.text());
+    tx.read_clipboard(move |s: &mut State, content: &rune::ClipboardContent, tx: &mut Tx| {
+        // As Enter in the address field: the files take the keys once it's read.
+        if go_to_address(s, p, content.text()) {
+            tx.focus(crate::pane_key(p), false);
+        }
     });
 }
 
