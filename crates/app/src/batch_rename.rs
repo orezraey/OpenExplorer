@@ -2006,9 +2006,9 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 // Right: large poster artwork & full scrollable synopsis preview.
                 let detail_pane: El = if let Some(cand) = m.active_candidate() {
                     let big_poster: El = match cand.poster_url.as_deref().and_then(|u| s.posters.get(u)) {
-                        Some(img) => el().size(116.0, 172.0).radius(6.0).pixels(img.pixels()),
+                        Some(img) => el().size(116.0, media_rename::POSTER_PT).radius(6.0).pixels(img.pixels()),
                         None => row()
-                            .size(116.0, 172.0)
+                            .size(116.0, media_rename::POSTER_PT)
                             .radius(6.0)
                             .center()
                             .fill(k.c.surface_raised)
