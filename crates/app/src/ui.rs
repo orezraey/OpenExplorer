@@ -101,31 +101,24 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .build(&k);
     // Menus and dialogs draw in a layer above everything.
     let mut layer = Vec::new();
-    let menu = context(s, &k, &mut layer);
-    let tree_menu = tree_context(s, &k, &mut layer);
+    // Those of Procurar pasta's pane, and a dialog opened there, draw in its own window.
+    let menu = context(s, &k, false, &mut layer);
+    let tree_menu = tree_context(s, &k, false, &mut layer);
     let queue_menu = transfer_context(s, &k, &mut layer);
-    let address_menu = address_context(s, &k, &mut layer);
-    // The window's height, so Opções and Registrar conta always fit inside short windows from
-    // the very first frame they open.
-    let window_h = s.dialog.is_some().then(|| cx.layout_with("window", |r| r[3])).flatten();
-    dialog(s, &k, window_h, backdrop, &mut layer);
+    let address_menu = address_context(s, &k, false, &mut layer);
+    if !s.dialog_in_picker {
+        // The window's height, so Opções and Registrar conta always fit inside short windows
+        // from the very first frame they open.
+        let window_h = s.dialog.is_some().then(|| cx.layout_with("window", |r| r[3])).flatten();
+        dialog(s, &k, window_h, backdrop, &mut layer);
+    }
     quit_question(s, &k, &mut layer);
     // Linux: a menu Rune asks for (a text field's Recortar, Copiar, Colar), as the system draws
     // none there.
     if let Some(request) = &s.popup {
         fallback_menu(request, |s| s.popup = None, &k, &mut layer);
     }
-    // What the last action said, for a few seconds at the bottom right.
-    if !s.status.is_empty() && s.now < s.status_until {
-        let close = |s: &mut State| s.status_until = 0.0;
-        let mut toast = Toast::new("notice", s.status.clone()).on_close(close);
-        // The latest action's notice offers to take it back (or to redo what was just undone).
-        if let Some(redo) = s.undo.offers(&s.status) {
-            toast = toast.action(&k, if redo { t("Refazer", "Redo") } else { t("Desfazer", "Undo") }, false, move |s: &mut State, _| crate::undo::undo(s, redo));
-        }
-        // Not a live region of its own: `notice` has each message said once, at once for errors.
-        layer.push(ToastRegion::new().toast(toast.build(&k).live_region(LiveRegion::Off)).build(&k));
-    }
+    notice_toast(s, &k, &mut layer);
     let main_content = match s.main_tab {
         MainTab::Explore => panes(s, &k, see_through, &mut layer),
         MainTab::Accounts => accounts_hub(s, &k),
@@ -176,6 +169,22 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // the system draws none, Rune paints a near-opaque neutral one.
     let body = if s.acrylic { body.system_material(rune::SystemMaterial::Sidebar) } else { body };
     rune_kit::root(body, layer)
+}
+
+/// What the last action said, for a few seconds at the bottom right of the window it's drawn
+/// in: the main window, and Procurar pasta's while it's open (its actions say there).
+pub(crate) fn notice_toast(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    if s.status.is_empty() || s.now >= s.status_until {
+        return;
+    }
+    let close = |s: &mut State| s.status_until = 0.0;
+    let mut toast = Toast::new("notice", s.status.clone()).on_close(close);
+    // The latest action's notice offers to take it back (or to redo what was just undone).
+    if let Some(redo) = s.undo.offers(&s.status) {
+        toast = toast.action(k, if redo { t("Refazer", "Redo") } else { t("Desfazer", "Undo") }, false, move |s: &mut State, _| crate::undo::undo(s, redo));
+    }
+    // Not a live region of its own: `notice` has each message said once, at once for errors.
+    layer.push(ToastRegion::new().toast(toast.build(k).live_region(LiveRegion::Off)).build(k));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1573,9 +1582,9 @@ fn transfer_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 
 /// The path bar's right-click menu: copy the address (or the Drive link), paste one and go
 /// there, or edit it.
-fn address_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+pub(crate) fn address_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> El {
     let anchor = el().key("address-menu-anchor").size(0.0, 0.0);
-    let Some((p, at)) = s.address_menu else { return anchor };
+    let Some((p, at)) = s.address_menu.filter(|m| (m.0 == layout::PICKER_PANE) == picker) else { return anchor };
     let item = |label: &str, glyph: &'static Icon, keys: &str, f: fn(&mut State, usize, &mut Tx)| {
         MenuItem::new(label).icon(glyph).shortcut(keys).on_select_tx(move |s: &mut State, tx: &mut Tx| {
             s.address_menu = None;
@@ -1594,10 +1603,11 @@ fn address_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 }
 
 /// The right-click menu of a node in the navigation tree: Expandir/Recolher, Recortar,
-/// Copiar, Colar, Excluir, Renomear, Nova pasta, and Propriedades.
-fn tree_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+/// Copiar, Colar, Excluir, Renomear, Nova pasta, and Propriedades. Drawn by the window of its
+/// pane: Procurar pasta's (`picker`) for its own, the main window's for the others.
+pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> El {
     let anchor = el().key("tree-menu-anchor").size(0.0, 0.0);
-    let Some((p, node, open, empty, at)) = s.tree_menu.clone() else { return anchor };
+    let Some((p, node, open, empty, at)) = s.tree_menu.clone().filter(|m| (m.0 == layout::PICKER_PANE) == picker) else { return anchor };
 
     let loc = node.to.clone();
     let parent_entry = loc.as_ref().and_then(actions::parent_and_entry);
@@ -1662,7 +1672,7 @@ fn tree_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     });
 
     let nf_loc = loc.clone();
-    let new_folder_item = MenuItem::new(t("Nova pasta", "New folder")).icon(&icons::M_NEW_FOLDER).disabled(!can_new_folder).on_select_tx(move |s: &mut State, tx: &mut Tx| {
+    let new_folder_item = MenuItem::new(t("Nova pasta", "New folder")).key("tree-menu-new-folder").icon(&icons::M_NEW_FOLDER).disabled(!can_new_folder).on_select_tx(move |s: &mut State, tx: &mut Tx| {
         s.tree_menu = None;
         if let Some(to) = nf_loc.clone() {
             actions::ask_new_folder_in(s, p, to, tx);
@@ -1670,7 +1680,7 @@ fn tree_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     });
 
     let props_pe = parent_entry;
-    let props_item = MenuItem::new(t("Propriedades", "Properties")).icon(&icons::M_PROPERTIES).disabled(!can_props).on_select(move |s: &mut State| {
+    let props_item = MenuItem::new(t("Propriedades", "Properties")).key("tree-menu-properties").icon(&icons::M_PROPERTIES).disabled(!can_props).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = props_pe.clone() {
             actions::properties_of(s, p, par, vec![item]);
@@ -1700,9 +1710,9 @@ fn tree_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 
 /// The right-click menu of the pane it was opened in: on the selection, or on the folder
 /// when opened over empty space.
-fn context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> El {
     let anchor = el().key("menu-anchor").size(0.0, 0.0);
-    let Some((p, at)) = s.menu else { return anchor };
+    let Some((p, at)) = s.menu.filter(|m| (m.0 == layout::PICKER_PANE) == picker) else { return anchor };
     let n = s.panes[p].selected.len();
     let editable = actions::editable(&s.panes[p].loc);
     let item = |label: &str, glyph: &'static Icon, keys: &str, enabled: bool, f: fn(&mut State, usize, &mut Tx)| {
@@ -1861,7 +1871,7 @@ fn quit_question(s: &State, k: &Kit, layer: &mut Vec<El>) {
 }
 
 /// `backdrop`: Windows shows Mica behind the main window now.
-fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut Vec<El>) {
+pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut Vec<El>) {
     let Some(d) = &s.dialog else { return };
     let pad = |e: El| col().key("content").w_full().px(16.0).pb(16.0).child(e);
     match d {
@@ -2028,7 +2038,6 @@ fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut
         Dialog::B2Unfinished(d) => crate::b2::unfinished_dialog(k, d, layer),
         Dialog::SyncOptions(o) => crate::sync_ui::options_dialog(s, k, o, layer),
         Dialog::SyncFilter(f) => crate::sync_ui::filter_dialog(s, k, f, layer),
-        Dialog::SyncBrowse(b) => crate::sync_ui::browse_dialog(s, k, b, layer),
         Dialog::SyncSave(d) => crate::sync_ui::save_dialog(s, k, d, layer),
         Dialog::Update => update_dialog(s, k, layer),
     }
@@ -3863,7 +3872,7 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
 }
 
 /// Windows' icon for `key` once it has loaded, else the app's own `fallback`.
-fn shell_icon(s: &State, key: Option<&IconKey>, fallback: &'static Icon, size: f32) -> El {
+pub(crate) fn shell_icon(s: &State, key: Option<&IconKey>, fallback: &'static Icon, size: f32) -> El {
     match key.and_then(|k| s.icons.get_sized(k, size, text_zoom())).filter(|i| i.is_ready() && i.error().is_none()) {
         Some(image) => el().size(size, size).pixels(image.pixels()),
         None => icon(fallback, size),
@@ -5564,7 +5573,7 @@ fn new_tab_picker(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
     content
 }
 
-fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec<El>) -> El {
+pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec<El>) -> El {
     let pane = &s.panes[p];
     let is_picker = s.tabs[p].is_picker();
     let drop_over = !is_picker && pane.drop_over;
@@ -5670,14 +5679,12 @@ fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec<El>) -> El
             .child(statusbar(s, k, p));
     }
 
-    col()
-        .key(format!("pane-wrap-{p}"))
-        .w(0.0)
-        .grow(1.0)
-        .h_full()
-        .min_w(0.0)
-        .child(tab_strip(s, k, p, border))
-        .child(card)
+    let wrap = col().key(format!("pane-wrap-{p}")).w(0.0).grow(1.0).h_full().min_w(0.0);
+    // Procurar pasta's pane has one folder, no tabs: its card closes over its top.
+    if p == layout::PICKER_PANE {
+        return wrap.child(card.border_sides([1.0, 1.0, 1.0, 1.0], border).corners([k.radius.sm; 4]));
+    }
+    wrap.child(tab_strip(s, k, p, border)).child(card)
 }
 
 /// Action strip directly beneath the navigation bar: split view-mode button (click icon to cycle,
@@ -6587,12 +6594,29 @@ fn tree_content_width(lines: &[crate::tree::Line]) -> f32 {
     widest
 }
 
-/// The tree beside pane `p` (see [`crate::tree`]): only the rows in view are built, so a node
-/// with thousands of folders opens at once. It's one Tab stop that keeps the keyboard itself
-/// (its rows come and go as it scrolls), naming the row the keyboard is on for screen readers.
+/// The tree beside pane `p` (see [`crate::tree`]), at the width dragged for it.
 fn tree(s: &State, k: &Kit, p: usize) -> El {
+    let tree_bg = k.alpha(k.c.text_base, if k.dark { 0.02 } else { 0.015 });
+    col()
+        .key(format!("tree-wrap-{p}"))
+        .w(s.layout.tree[p])
+        .h_full()
+        .fill(tree_bg)
+        .clip_rounded(0.0)
+        .child(tree_view(s, k, p, |viewport| s.edges[p].tree.on(viewport)))
+}
+
+/// Pane `p`'s tree with its scroll bars, filling what holds it:
+/// only the rows in view are built, so a node with thousands of folders opens at once. It's one
+/// Tab stop that keeps the keyboard itself (its rows come and go as it scrolls), naming the row
+/// the keyboard is on for screen readers. `wrap` adds to its scroll view (a pane's drop edges).
+pub(crate) fn tree_view(s: &State, k: &Kit, p: usize, wrap: impl FnOnce(El) -> El) -> El {
     let lines = std::rc::Rc::new(crate::tree::lines(s, p));
-    let min_w = tree_content_width(&lines);
+    // At least as wide as the tree shows (its width less the scroll bar's gutter), so a row's
+    // highlight reaches across it whatever the rows' names, and grows only with a name that
+    // reaches past it.
+    // A point short of it, so no rounding at a fractional scale makes a sideways bar.
+    let min_w = tree_content_width(&lines).max(s.layout.tree[p] - crate::scrollbars::GUTTER - 1.0);
     let (keys, kit, n) = (lines.clone(), k.clone(), lines.len());
     let rows = col()
         .key("tree")
@@ -6603,7 +6627,6 @@ fn tree(s: &State, k: &Kit, p: usize) -> El {
         .virtual_rows(n, ROW_H, move |_: &State, i| Cow::Owned(format!("t:{}", keys[i].key())), move |s: &State, i| tree_line(s, &kit, p, &lines[i]))
         .virtual_rows_version((s.tree.version, s.panes[p].moves, s.accounts.len(), s.servers.list.len()));
     let at = crate::tree::cursor(s, p).map(|c| format!("t:{c}")).unwrap_or_default();
-    let tree_bg = k.alpha(k.c.text_base, if k.dark { 0.02 } else { 0.015 });
     // Opening or closing a node lands at once, as in Explorer, rather than sliding its rows.
     let key = tree_key(p);
     let viewport = col()
@@ -6622,15 +6645,8 @@ fn tree(s: &State, k: &Kit, p: usize) -> El {
         .h_full()
         .scroll_xy()
         .child(rows);
-    let viewport = s.edges[p].tree.on(viewport);
     // The bars sit in gutters of their own, so scrolled folder names clip cleanly before them.
-    col()
-        .key(format!("tree-wrap-{p}"))
-        .w(s.layout.tree[p])
-        .h_full()
-        .fill(tree_bg)
-        .clip_rounded(0.0)
-        .child(crate::scrollbars::xy_bars(k, &key, viewport, 0.0, s.waker.clone()).w_full().h_full())
+    crate::scrollbars::xy_bars(k, &key, wrap(viewport), 0.0, s.waker.clone()).w_full().h_full()
 }
 // ---------------------------------------------------------------------------------------------
 // File list

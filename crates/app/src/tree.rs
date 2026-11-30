@@ -354,6 +354,26 @@ fn load(s: &mut State, node: &Node) {
             background(s, move |emit| emit(done(crate::catch_panic(t("ler as pastas", "read the folders"), || local_kids(&places, &path, show_hidden)))));
         }
         (NodeId::Drive(email, _), Some(Location::Drive { space, path, .. })) => {
+            // The folder's last listing, kept for the panes (this session's or on disk), shows
+            // at once; Drive is asked behind it, and a failure leaves it showing.
+            let kept = node.to.as_ref().and_then(crate::cache::key).and_then(|k| s.cache.get(&k)).map(|l| {
+                let dirs = l.entries.iter().filter(|e| e.is_dir);
+                let nodes: Vec<Node> = match &space {
+                    Space::SharedDrives => dirs.map(|e| shared_drive_node(email, e.id.clone(), e.name.clone())).collect(),
+                    _ => dirs.map(|e| drive_folder_node(email, space.clone(), extend(&path, opened(e), &e.name))).collect(),
+                };
+                sorted(nodes)
+            });
+            let done = match kept {
+                Some(nodes) => {
+                    s.tree.kids.insert(id.clone(), Kids::Ready(nodes.clone()));
+                    s.tree.version += 1;
+                    let id = id.clone();
+                    Box::new(move |result: Result<Vec<Node>, String>| Msg::TreeKids { id, hidden, result: result.or(Ok(nodes)) }) as Box<dyn FnOnce(Result<Vec<Node>, String>) -> Msg + Send>
+                }
+                None => Box::new(done),
+            };
+            let shown = matches!(s.tree.kids.get(&id), Some(Kids::Ready(_)));
             let (email2, space2) = (email.clone(), space.clone());
             let work = move |d: &openexplorer_gdrive::Drive| -> Result<Vec<Node>, String> {
                 if space2 == Space::SharedDrives {
@@ -368,6 +388,9 @@ fn load(s: &mut State, node: &Node) {
                 Ok(sorted(folders.into_iter().map(|f| drive_folder_node(&email2, space2.clone(), extend(&path, &f.target.unwrap_or(f.id), &f.name))).collect()))
             };
             drive_task(s, &email.clone(), t("ler as pastas do Drive", "read the Drive folders"), work, done);
+            if shown {
+                return;
+            }
         }
         (NodeId::Server(_, path), Some(Location::Server { server, .. })) => {
             let (pool, server, path, show_hidden) = (s.servers.pool.clone(), server.clone(), path.clone(), s.settings.show_hidden);
@@ -528,7 +551,7 @@ pub fn drive_changed(s: &mut State, email: &str, changes: &[openexplorer_gdrive:
         return;
     }
     // The nodes to read again, found before their lists are dropped.
-    let opened: HashSet<&NodeId> = s.tree.open[0].iter().chain(s.tree.open[1].iter()).collect();
+    let opened: HashSet<&NodeId> = s.tree.open.iter().flatten().collect();
     let again: Vec<Node> = stale
         .iter()
         .filter(|id| opened.contains(id))
@@ -560,7 +583,7 @@ pub fn server_folders_changed(s: &mut State, id: &str, stale: &dyn Fn(&[String])
     if gone.is_empty() {
         return;
     }
-    let opened: HashSet<NodeId> = s.tree.open[0].iter().chain(s.tree.open[1].iter()).cloned().collect();
+    let opened: HashSet<NodeId> = s.tree.open.iter().flatten().cloned().collect();
     for segs in &gone {
         s.tree.kids.remove(&NodeId::Server(id.to_string(), segs.clone()));
     }
@@ -638,7 +661,7 @@ pub fn drive_names(s: &mut State, names: Vec<(PathBuf, String)>) {
 pub fn refresh_hidden(s: &mut State) {
     s.tree.kids.retain(|id, _| !matches!(id, NodeId::Desktop | NodeId::Local(_) | NodeId::Server(..)));
     s.tree.version += 1;
-    let opened: HashSet<NodeId> = s.tree.open[0].iter().chain(s.tree.open[1].iter()).cloned().collect();
+    let opened: HashSet<NodeId> = s.tree.open.iter().flatten().cloned().collect();
     if opened.contains(&NodeId::Desktop)
         && let Some(d) = desktop_node(&s.places)
     {
@@ -880,8 +903,11 @@ pub fn lines(s: &State, p: usize) -> Vec<Line> {
     for server in &s.servers.list {
         w.node(remote_node(server, Vec::new()), 0);
     }
-    w.out.push(Line::Heading(t("Testes", "Tests")));
-    w.node(mock_node(Vec::new()), 0);
+    // Sincronizar's Procurar pasta leaves out the simulated drive, which can't be synchronized.
+    if p != crate::layout::PICKER_PANE {
+        w.out.push(Line::Heading(t("Testes", "Tests")));
+        w.node(mock_node(Vec::new()), 0);
+    }
     w.out
 }
 
@@ -1563,5 +1589,24 @@ mod tests {
         focus(&mut s, 0, false);
         focus(&mut s, 0, true);
         assert_eq!(on_row(&s), "Área de Trabalho");
+    }
+
+    /// A Drive folder the panes listed before (this session or one before) shows its folders in
+    /// the tree at once, from that listing, while Drive is asked behind it.
+    #[test]
+    fn a_drive_folder_listed_before_shows_its_folders_at_once() {
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        let email = "ana@exemplo.com";
+        let entry = |id: &str, name: &str, is_dir| Entry { id: id.into(), name: name.into(), is_dir, size: None, modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        let root = Location::drive(email, Space::MyDrive);
+        let entries = vec![entry("f2", "Viagens", true), entry("t1", "notas.txt", false), entry("f1", "Fotos", true)];
+        s.cache.put(crate::cache::key(&root).unwrap(), std::sync::Arc::new(entries), None);
+        let node = space_node(email, Space::MyDrive);
+        load(&mut s, &node);
+        let Some(Kids::Ready(kids)) = s.tree.kids.get(&node.id) else { panic!("not shown at once") };
+        assert_eq!(kids.iter().map(|k| k.label.as_str()).collect::<Vec<_>>(), ["Fotos", "Viagens"]);
+        assert_eq!(kids[0].id, NodeId::Drive(email.into(), "f1".into()));
+        assert_eq!(kids[0].to, Some(Location::Drive { email: email.into(), space: Space::MyDrive, path: vec![("f1".into(), "Fotos".into())] }));
     }
 }
