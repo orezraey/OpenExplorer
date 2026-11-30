@@ -17,7 +17,7 @@ use crate::icons;
 use crate::layout;
 use crate::model::{format_size, format_time};
 use crate::sync::{
-    self, ActionFilter, BrowseDialog, DateFilterMode, DateUnit, FilterDialog, FilterDropdown, LeftOnlyAction,
+    self, ActionFilter, DateFilterMode, DateUnit, FilterDialog, FilterDropdown, LeftOnlyAction,
     NewerAction, OptionsDialog, OptionsDropdown, RightOnlyAction, RowStatus, SaveDialog, Side, SizeUnit, StatusFilter,
     SyncAction, SyncLocation, SyncMode, SyncPhase, ToolbarMenu,
 };
@@ -261,15 +261,15 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
         .role("button")
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.border_focus)
-        .h(30.0)
+        .h(32.0)
         .px(10.0)
-        .gap(6.0)
+        .gap(7.0)
         .center_y()
         .radius(k.radius.md)
         .hover(k.c.hover)
         .cursor(Cursor::Pointer)
-        .child(icon(&icons::SETTINGS, 14.0).color(k.c.icon_muted))
-        .child(text(config_label).font(k.ty.text_small_medium).color(k.c.text_base));
+        .child(icon(&icons::SETTINGS, 16.0).color(k.c.icon_muted))
+        .child(text(config_label).font(k.ty.text_small).color(k.c.text_base));
     if filter_count > 0 {
         config_btn_inner = config_btn_inner.child(
             Badge::new(tn!("sync_ui.filter_count", filter_count))
@@ -386,35 +386,31 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
         .build(k, layer);
 
     let search_input = TextInput::new(&s.sync.search)
-        .width(Some(170.0))
+        .width(Some(150.0))
         .leading_icon(&icons::SEARCH)
         .placeholder(t!("common.search_placeholder"))
         .on_edit(|s: &mut State| &mut s.sync.search)
         .build(k);
 
-    let sep = || el().w(1.0).h(18.0).mx(2.0).fill(k.c.border_weak);
-
+    // Each button with room inside it (its own padding, as Air Explorer's), the groups apart:
+    // what sets the pairs up, what runs them, then on the right what the table shows. A window
+    // too narrow for one line takes the right group to a second.
+    let group = |key: &str| row().key(key.to_string()).gap(2.0).center_y();
     let actions_bar = row()
         .key("sync-toolbar")
         .w_full()
+        .min_h(48.0)
         .px(14.0)
-        .py(6.0)
-        .gap(6.0)
+        .py(8.0)
+        .gap(16.0)
+        .flex_wrap()
         .center_y()
         .fill(surface_bg)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(add_folders_btn)
-        .child(config_btn)
-        .child(save_btn)
-        .child(sep())
-        .child(compare_btn)
-        .child(start_or_cancel)
-        .child(sep())
-        .child(auto_scroll_btn)
-        .child(action_select)
-        .child(status_select)
+        .child(group("sync-tools-setup").child(add_folders_btn).child(config_btn).child(save_btn))
+        .child(group("sync-tools-run").child(compare_btn).child(start_or_cancel))
         .child(el().grow(1.0))
-        .child(search_input);
+        .child(group("sync-tools-view").child(auto_scroll_btn).child(action_select).child(status_select).child(search_input));
 
     // 4. Comparison table
     let table = comparison_table(s, k);
@@ -457,22 +453,16 @@ fn toolbar_chip(
     } else {
         k.c.icon_muted
     };
-    let bg = if active {
-        k.alpha(k.c.text_accent, if k.dark { 0.16 } else { 0.10 })
-    } else {
-        Color::TRANSPARENT
-    };
     let base = row()
         .key(key)
         .role("button")
         .label(label.to_string())
-        .h(30.0)
-        .px(9.0)
-        .gap(6.0)
+        .h(32.0)
+        .px(10.0)
+        .gap(7.0)
         .center_y()
         .radius(k.radius.md)
-        .fill(bg)
-        .child(icon(glyph, 14.0).color(icon_ink))
+        .child(icon(glyph, 16.0).color(icon_ink))
         .child(text(label.to_string()).font(k.ty.text_small).color(ink));
     if enabled {
         k.interactive(base)
@@ -641,6 +631,23 @@ impl Pick {
     }
 }
 
+/// The icon the explorer gives a side of a pair: Windows' for a disk or one of the user's
+/// folders, the service's for an account or a server.
+fn side_icon(s: &State, k: &Kit, loc: Option<&SyncLocation>) -> El {
+    match loc {
+        Some(SyncLocation::Local(path)) => {
+            let node = crate::tree::node_of(s, &crate::model::Location::Local(path.clone()));
+            crate::ui::shell_icon(s, node.as_ref().and_then(|n| n.icon.as_ref()), node.as_ref().map_or(&icons::FOLDER, |n| n.fallback), 15.0)
+        }
+        Some(SyncLocation::Drive { .. }) => icon(&icons::PROVIDER_GDRIVE, 15.0),
+        Some(SyncLocation::Server { server_id, .. }) => {
+            let server = s.servers.list.iter().find(|sv| sv.id == *server_id);
+            icon(server.map_or(&icons::GLOBE, |sv| crate::servers::Provider::of_server(sv).icon()), 15.0)
+        }
+        None => icon(&icons::CLOUD, 15.0).color(k.c.icon_muted),
+    }
+}
+
 fn folder_picker_box(
     s: &State,
     k: &Kit,
@@ -654,45 +661,52 @@ fn folder_picker_box(
         Side::Left => "l",
         Side::Right => "r",
     };
-    let label_text = loc
-        .map(SyncLocation::display_label)
-        .unwrap_or_else(|| t!("sync_ui.select_folder").into());
-    let has_loc = loc.is_some();
-    let glyph = match loc {
-        Some(SyncLocation::Local(_)) => &icons::FOLDER,
-        Some(SyncLocation::Drive { .. }) => &icons::CLOUD,
-        Some(SyncLocation::Server { .. }) => &icons::GLOBE,
-        None => &icons::CLOUD,
+    // A path is typed or pasted here (Enter or leaving the field takes it), as in Air
+    // Explorer; Procurar beside it browses.
+    let glyph = side_icon(s, k, loc);
+    let editing = s.sync.editing == Some((pair_id, side));
+    let invalid = sync::side_invalid(s, pair_id, side);
+    let shown;
+    let edit = match s.sync.side_edits.get(&(pair_id, side)) {
+        Some(edit) => edit,
+        None => {
+            shown = rune::TextEdit::new(sync::side_text(loc));
+            &shown
+        }
     };
-
-    let field = k
-        .interactive(
-            row()
-                .key(format!("sync-loc-{pair_id}-{side_tag}"))
-                .role("button")
-                .grow(1.0)
-                .min_w(0.0)
-                .h(32.0)
-                .px(10.0)
-                .gap(8.0)
-                .center_y()
-                .radius(k.radius.md)
-                .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
-                .border(1.0, k.c.border_weak)
-                .hover(k.c.hover)
-                .cursor(Cursor::Pointer)
-                .child(icon(glyph, 15.0).color(if has_loc { k.c.text_accent } else { k.c.icon_muted }))
-                .child(
-                    text(label_text)
-                        .font(k.ty.text_small)
-                        .color(if has_loc { k.c.text_base } else { k.c.text_faint })
-                        .truncate()
-                        .min_w(0.0)
-                        .grow(1.0),
-                ),
-        )
-        .disabled(busy)
-        .on_press(move |s: &mut State| sync::open_browse(s, pair_id, side));
+    let input = TextInput::new(edit)
+        .plain()
+        .width(None)
+        .invalid(invalid)
+        .read_only(busy)
+        .placeholder(t!("sync_ui.paste_or_type_a_folders_path"))
+        .on_edit(move |s: &mut State| sync::side_edit(s, pair_id, side))
+        .on_submit(move |s: &mut State, _: &mut Tx| sync::side_typed(s, pair_id, side))
+        .on_focus_change(move |s: &mut State, on, _: &mut Tx| sync::side_focus(s, pair_id, side, on))
+        .build(k)
+        .key(format!("sync-path-{pair_id}-{side_tag}"))
+        .grow(1.0)
+        .min_w(0.0);
+    let ring = if invalid {
+        k.c.danger.fg
+    } else if editing {
+        k.c.border_focus
+    } else {
+        k.c.border_weak
+    };
+    let field = row()
+        .key(format!("sync-loc-{pair_id}-{side_tag}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .h(34.0)
+        .pl(10.0)
+        .gap(2.0)
+        .center_y()
+        .radius(k.radius.md)
+        .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
+        .border(1.0, ring)
+        .child(glyph)
+        .child(input);
 
     let anchor = format!("sync-browse-btn-{pair_id}-{side_tag}");
     let menu_open = s.sync.open_menu == Some(ToolbarMenu::BrowseQuick(pair_id, side));
@@ -726,7 +740,7 @@ fn folder_picker_box(
             s.sync.open_menu = None;
         }));
         let dropdown_bg = if k.dark { rune::oklch(0.22, 0.008, 255.0) } else { k.c.bg_base };
-        let menu_item = |key: String, label: &str, glyph: &'static rune::Icon, on_click: Box<dyn Fn(&mut State) + 'static>| {
+        let menu_item = |key: String, label: &str, glyph: El, on_click: Box<dyn Fn(&mut State) + 'static>| {
             row()
                 .key(key)
                 .role("menuitem")
@@ -739,22 +753,29 @@ fn folder_picker_box(
                 .hover(k.c.hover)
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State| on_click(s))
-                .child(icon(glyph, 14.0).color(k.c.icon_muted))
-                .child(text(label.to_string()).font(k.ty.text_small).color(k.c.text_base))
+                .child(glyph)
+                .child(text(label.to_string()).font(k.ty.text_small).color(k.c.text_base).truncate().help_when_truncated(label.to_string()).min_w(0.0).shrink())
         };
 
-        let mut menu = col().key(format!("sync-browse-menu-{pair_id}-{side_tag}")).w(230.0).padding(4.0).gap(2.0);
-        menu = menu.child(menu_item(
-            format!("sb-open-{pair_id}-{side_tag}"),
-            t!("sync_ui.browse_folder"),
-            &icons::FOLDER,
-            Box::new(move |s: &mut State| sync::open_browse(s, pair_id, side)),
-        ));
+        // Where to browse from, as Air Explorer offers: this computer, then each account and
+        // server connected, by its name and service.
+        let mut menu = col().key(format!("sync-browse-menu-{pair_id}-{side_tag}")).min_w(260.0).max_w(420.0).padding(4.0).gap(2.0);
+        for (i, (label, key, fallback, at)) in sync::browse_starts(s).into_iter().enumerate() {
+            menu = menu.child(menu_item(
+                format!("sb-start-{pair_id}-{side_tag}-{i}"),
+                &label,
+                crate::ui::shell_icon(s, key.as_ref(), fallback, 16.0),
+                Box::new(move |s: &mut State| sync::open_browse_at(s, pair_id, side, at.clone())),
+            ));
+        }
+        if !s.tabs[0].is_picker() || !s.tabs[1].is_picker() {
+            menu = menu.child(el().w_full().h(1.0).my(3.0).fill(k.c.border_weak));
+        }
         if !s.tabs[0].is_picker() {
             menu = menu.child(menu_item(
                 format!("sb-left-{pair_id}-{side_tag}"),
                 t!("sync_ui.use_left_pane"),
-                &icons::OPEN_LEFT_PANE,
+                icon(&icons::OPEN_LEFT_PANE, 16.0).color(k.c.icon_muted),
                 Box::new(move |s: &mut State| sync::use_pane_folder(s, pair_id, side, 0)),
             ));
         }
@@ -762,7 +783,7 @@ fn folder_picker_box(
             menu = menu.child(menu_item(
                 format!("sb-right-{pair_id}-{side_tag}"),
                 t!("sync_ui.use_right_pane"),
-                &icons::OPEN_RIGHT_PANE,
+                icon(&icons::OPEN_RIGHT_PANE, 16.0).color(k.c.icon_muted),
                 Box::new(move |s: &mut State| sync::use_pane_folder(s, pair_id, side, 1)),
             ));
         }
@@ -1073,32 +1094,87 @@ fn table_row(s: &State, k: &Kit, cols: TableCols, r: &sync::CompareRow, i: usize
     line
 }
 
+/// The foot of the screen, as Air Explorer's: what it's doing (or ready to do), then the items
+/// and the bytes to copy, each with how far a run has gone. The count of each action shows on
+/// hovering the items.
 fn sync_footer(s: &State, k: &Kit, surface_bg: Color) -> El {
-    let shown = s.sync.counts();
-    let (copy_r, copy_l, same) = (shown.copy_right, shown.copy_left, shown.same);
+    let counts = s.sync.counts();
+    let running = s.sync.phase == SyncPhase::Running;
+    let total = if running { s.sync.total_count } else { counts.planned() };
+    let done = s.sync.done_count.min(total);
+    let (bytes_done, bytes) = (s.sync.bytes_done.min(counts.copy_bytes), counts.copy_bytes);
 
-    let summary = tr!("sync_ui.copy_copy_right_copy_copy", copy_right = copy_r, copy_left = copy_l, delete = shown.delete, same, filtered_out_count = s.sync.filtered_out_count);
+    let (glyph, said, tone) = match s.sync.phase {
+        SyncPhase::Comparing => (&icons::SYNC_COMPARE, s.sync.progress_text.clone(), k.c.text_base),
+        SyncPhase::Running => (&icons::TAB_SYNC, t!("sync_ui.synchronizing").to_string(), k.c.text_base),
+        // A run ended (done, cancelled or failed): what it said.
+        SyncPhase::Idle if total > 0 && done > 0 && !s.sync.progress_text.is_empty() => (&icons::TAB_SYNC, s.sync.progress_text.clone(), k.c.text_base),
+        SyncPhase::Idle if total > 0 => (k.glyph.check_small, t!("sync_ui.ready_to_synchronize").to_string(), k.c.text_base),
+        SyncPhase::Idle if !s.sync.rows.is_empty() => (k.glyph.check_small, t!("sync_ui.the_folders_are_already_in_sync").to_string(), k.c.text_base),
+        SyncPhase::Idle if !s.sync.progress_text.is_empty() => (&icons::SYNC_COMPARE, s.sync.progress_text.clone(), k.c.text_muted),
+        SyncPhase::Idle => (&icons::SYNC_COMPARE, t!("sync_ui.choose_the_folders_and_click_compare").to_string(), k.c.text_muted),
+    };
+    let state = row()
+        .key("sync-footer-state")
+        .w(280.0)
+        .gap(8.0)
+        .center_y()
+        .child(icon(glyph, 15.0).color(k.c.icon_muted))
+        .child(text(said.clone()).font(k.ty.text_small).color(tone).truncate().help_when_truncated(said).min_w(0.0).shrink());
+
+    // A part done of a whole: its name and percentage, the figures, and a bar.
+    let gauge = |key: &str, name: &str, figures: String, part: f64| {
+        let part = if part.is_finite() { part.clamp(0.0, 1.0) } else { 0.0 };
+        col()
+            .key(key.to_string())
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(3.0)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(text(name.to_string()).font(k.ty.caption()).color(k.c.text_muted))
+                    .child(el().grow(1.0))
+                    .child(text(format!("{:.0} %", part * 100.0)).font(k.ty.caption()).color(k.c.text_muted)),
+            )
+            .child(text(figures).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0))
+            .child(
+                row()
+                    .key("bar")
+                    .w_full()
+                    .h(4.0)
+                    .radius(2.0)
+                    .fill(k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }))
+                    .clip_rounded(2.0)
+                    .child(el().w_frac(part as f32).h_full().radius(2.0).fill(k.c.text_accent)),
+            )
+    };
+    let ratio = |a: f64, b: f64| if b > 0.0 { a / b } else { 0.0 };
+    let breakdown = tr!("sync_ui.copy_copy_right_copy_copy", copy_right = crate::ui::thousands(counts.copy_right), copy_left = crate::ui::thousands(counts.copy_left), delete = crate::ui::thousands(counts.delete), same = crate::ui::thousands(counts.same), filtered_out_count = crate::ui::thousands(s.sync.filtered_out_count));
+    let items = gauge("sync-footer-items", t!("ui.items"), format!("{} / {}", crate::ui::thousands(done), crate::ui::thousands(total)), ratio(done as f64, total as f64)).help(breakdown);
+    let size = gauge(
+        "sync-footer-size",
+        t!("ui.size"),
+        format!("{} / {}", format_size(bytes_done), format_size(bytes)),
+        ratio(bytes_done as f64, bytes as f64),
+    );
+    let divider = || el().w(1.0).h(32.0).fill(k.c.border_weak);
 
     row()
         .key("sync-footer")
         .w_full()
-        .h(30.0)
-        .px(14.0)
-        .gap(12.0)
+        .h(58.0)
+        .px(16.0)
+        .gap(20.0)
         .center_y()
         .fill(surface_bg)
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
-        .child(
-            text(if s.sync.progress_text.is_empty() {
-                t!("sync_ui.ready").into()
-            } else {
-                s.sync.progress_text.clone()
-            })
-            .font(k.ty.caption())
-            .color(k.c.text_muted),
-        )
-        .child(el().grow(1.0))
-        .child(text(summary).font(k.ty.caption()).color(k.c.text_faint))
+        .child(state)
+        .child(divider())
+        .child(items)
+        .child(divider())
+        .child(size)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1819,228 +1895,96 @@ fn close_flt_dd(s: &mut State, dd: FilterDropdown) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Folder browser dialog (supports Local disks, Google Drive, and all connected Servers)
+// Procurar pasta: a window with a pane of the explorer
 
-pub fn browse_dialog(s: &State, k: &Kit, b: &BrowseDialog, layer: &mut Vec<El>) {
-    let sidebar_bg = if k.dark { k.alpha(k.c.white, 0.018) } else { k.alpha(k.c.black, 0.022) };
-    let mut places = col()
-        .key("sb-places")
-        .w(210.0)
-        .h_full()
-        .padding(8.0)
-        .gap(3.0)
-        .fill(sidebar_bg)
-        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak)
-        .scroll(ScrollSpec { stick_bottom: false });
+/// The title of Procurar pasta's window: the side of the pair it chooses the folder of.
+pub fn picker_title(s: &State) -> &'static str {
+    match s.sync.browse.as_ref().map(|b| b.side) {
+        Some(Side::Right) => t!("sync_ui.select_the_right_folder"),
+        _ => t!("sync_ui.select_the_left_folder"),
+    }
+}
 
-    let place_btn = |key: String, label: String, glyph: &'static rune::Icon, loc: SyncLocation| {
+/// Procurar pasta's window: a pane of the explorer ([`layout::PICKER_PANE`]), with its address
+/// bar, Voltar and Acima, its tree and its list, their menus, Nova pasta and Propriedades, the
+/// folders already read; under it the folder Selecionar esta pasta chooses (the one folder
+/// selected, else the one shown), and the buttons. The menus of its pane and the dialogs opened
+/// from it draw here, over it.
+pub fn picker_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
+    let Some(b) = s.sync.browse.as_deref().filter(|_| !s.is_placeholder) else { return el() };
+    let hover = crate::ui::hover_motion(s);
+    let k = crate::ui::window_kit(s, cx, hover);
+    cx.caption_color(k.c.text_base);
+    let title = row()
+        .gap(8.0)
+        .center_y()
+        .child(icon(&icons::TAB_SYNC, 15.0).color(k.c.text_accent))
+        .child(text(picker_title(s)).font(k.ty.text_small).color(k.c.text_base));
+    let titlebar = rune_kit::WindowTitlebar::from_insets(cx.chrome_insets()).key("picker-titlebar").leading_padding(12.0).fill(k.c.page).leading(title).build(&k);
+
+    let mut layer = Vec::new();
+    let menu = crate::ui::context(s, &k, true, &mut layer);
+    let tree_menu = crate::ui::tree_context(s, &k, true, &mut layer);
+    let address_menu = crate::ui::address_context(s, &k, true, &mut layer);
+    if s.dialog_in_picker {
+        let window_h = cx.layout_with("picker-window", |r| r[3]);
+        crate::ui::dialog(s, &k, window_h, false, &mut layer);
+    }
+    let pane = crate::ui::pane(s, &k, layout::PICKER_PANE, false, &mut layer);
+    crate::ui::notice_toast(s, &k, &mut layer);
+
+    // The folder chosen, and why it can't be when it can't.
+    let chosen = sync::browse_chosen(s);
+    let side = SyncLocation::from_location(&chosen).filter(|l| l.reachable(s));
+    let label = side.as_ref().map_or_else(|| crate::address::text(&chosen), SyncLocation::display_label);
+    let error = b.error.as_ref().filter(|(at, _)| *at == chosen).map(|(_, why)| why.clone());
+    let failed = error.is_some();
+    let note = error.or_else(|| side.is_none().then(|| t!("common.this_place_cant_be_synchronized").to_string()));
+    let mut what = col().key("picker-chosen").grow(1.0).min_w(0.0).gap(2.0).child(
         row()
-            .key(key)
-            .role("button")
-            .w_full()
-            .h(30.0)
-            .px(8.0)
             .gap(8.0)
             .center_y()
-            .radius(k.radius.sm)
-            .hover(k.c.hover)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State| sync::browse_navigate(s, loc.clone()))
-            .child(icon(glyph, 15.0))
-            .child(text(label).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0).grow(1.0))
-    };
-
-    // Local drives
-    places = places.child(
-        text(t!("common.this_pc"))
-            .font(k.ty.caption())
-            .color(k.c.text_faint)
-            .px(8.0)
-            .py(4.0),
+            .min_w(0.0)
+            .child(text(t!("sync_ui.folder")).font(k.ty.text_small).color(k.c.text_muted))
+            .child(side_icon(s, &k, side.as_ref()))
+            .child(text(label.clone()).font(k.ty.text_small_medium).color(k.c.text_base).truncate().help_when_truncated(label).min_w(0.0).shrink()),
     );
-    for (idx, (drive_path, _)) in s.local_drives.iter().enumerate() {
-        places = places.child(place_btn(
-            format!("sb-disk-{idx}"),
-            drive_path.display().to_string(),
-            &icons::DISK,
-            SyncLocation::Local(drive_path.clone()),
-        ));
+    if let Some(note) = note {
+        let color = if failed { k.c.danger.fg } else { k.c.text_muted };
+        what = what.child(text(note.clone()).font(k.ty.caption()).color(color).truncate().help_when_truncated(note).min_w(0.0));
     }
-
-    // Connected Google Drive accounts
-    if !s.accounts.is_empty() {
-        places = places.child(
-            text("Google Drive")
-                .font(k.ty.caption())
-                .color(k.c.text_faint)
-                .px(8.0)
-                .pt(8.0)
-                .pb(4.0),
-        );
-        for (idx, acc) in s.accounts.iter().enumerate() {
-            places = places.child(place_btn(
-                format!("sb-gd-{idx}"),
-                acc.email.clone(),
-                &icons::CLOUD,
-                SyncLocation::Drive {
-                    email: acc.email.clone(),
-                    shared_drive_id: None,
-                    shared_drive_name: None,
-                    path: Vec::new(),
-                },
-            ));
-        }
-    }
-
-    // Connected Servers / Cloud accounts
-    if !s.servers.list.is_empty() {
-        places = places.child(
-            text(t!("sync_ui.accounts_servers"))
-                .font(k.ty.caption())
-                .color(k.c.text_faint)
-                .px(8.0)
-                .pt(8.0)
-                .pb(4.0),
-        );
-        for (idx, sv) in s.servers.list.iter().enumerate() {
-            places = places.child(place_btn(
-                format!("sb-sv-{idx}"),
-                sv.name.clone(),
-                &icons::GLOBE,
-                SyncLocation::Server {
-                    server_id: sv.id.clone(),
-                    server_name: sv.name.clone(),
-                    path: Vec::new(),
-                },
-            ));
-        }
-    }
-
-    let path_bar = row()
+    let footer = row()
+        .key("picker-footer")
         .w_full()
-        .gap(6.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(8.0)
         .center_y()
+        .child(what)
         .child(
-            k.interactive(
-                row()
-                    .key("sb-up")
-                    .role("button")
-                    .size(30.0, 30.0)
-                    .center()
-                    .radius(k.radius.md)
-                    .hover(k.c.hover)
-                    .cursor(Cursor::Pointer)
-                    .child(icon(&icons::UP, 15.0).color(k.c.icon_muted)),
-            )
-            .on_press(sync::browse_up),
+            Button::new(t!("sync_ui.select_this_folder"))
+                .variant(ButtonVariant::Submit)
+                .disabled(side.is_none() || s.sync.is_busy())
+                .on_press(sync::browse_confirm)
+                .build(&k)
+                .key("picker-select"),
         )
-        .child(
-            TextInput::new(&b.path_input)
-                .width(None)
-                .placeholder(t!("sync_ui.enter_a_local_path"))
-                .on_edit(|s: &mut State| match &mut s.dialog {
-                    Some(Dialog::SyncBrowse(bd)) => &mut bd.path_input,
-                    _ => &mut s.name_edit,
-                })
-                .on_submit(|s: &mut State, _: &mut Tx| sync::browse_go_typed(s))
-                .build(k)
-                .grow(1.0)
-                .min_w(0.0),
-        );
+        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(sync::browse_close).build(&k).key("picker-cancel"));
 
-    let list_body = if b.loading {
-        col()
-            .w_full()
-            .grow(1.0)
-            .center()
-            .child(text(t!("sync_ui.loading_folders")).font(k.ty.text_small).color(k.c.text_muted))
-    } else if let Some(err) = &b.error {
-        col()
-            .w_full()
-            .grow(1.0)
-            .center()
-            .padding(12.0)
-            .child(text(err.clone()).font(k.ty.text_small).color(k.c.danger.fg).wrap())
-    } else if b.entries.is_empty() {
-        col()
-            .w_full()
-            .grow(1.0)
-            .center()
-            .child(text(t!("sync_ui.no_subfolders_here")).font(k.ty.text_small).color(k.c.text_faint))
-    } else {
-        let mut list = col().key("sb-list").w_full().gap(2.0);
-        for (i, entry) in b.entries.iter().enumerate() {
-            let e_clone = entry.clone();
-            list = list.child(
-                row()
-                    .key(format!("sb-ent-{i}"))
-                    .role("button")
-                    .w_full()
-                    .h(28.0)
-                    .px(8.0)
-                    .gap(8.0)
-                    .center_y()
-                    .radius(k.radius.sm)
-                    .hover(k.c.hover)
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut State| sync::browse_enter(s, &e_clone))
-                    .child(icon(&icons::FOLDER, 15.0))
-                    .child(text(entry.name.clone()).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0).grow(1.0)),
-            );
-        }
-        list.scroll(ScrollSpec { stick_bottom: false }).w_full().grow(1.0).min_h(0.0)
-    };
-
-    let right = col()
-        .grow(1.0)
-        .min_w(0.0)
+    let root = col()
+        .key("picker-window")
+        .w_full()
         .h_full()
-        .padding(12.0)
-        .gap(10.0)
-        .child(path_bar)
-        .child(
-            el()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .padding(6.0)
-                .radius(k.radius.md)
-                .border(1.0, k.c.border_weak)
-                .child(list_body),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .justify_end()
-                .child(
-                    Button::new(t!("sync_ui.select_this_folder"))
-                        .variant(ButtonVariant::Submit)
-                        .disabled(b.current.is_none() && b.path_input.text.trim().is_empty())
-                        .on_press(sync::browse_confirm)
-                        .build(k),
-                )
-                .child(
-                    Button::new(t!("common.cancel"))
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(|s: &mut State| s.dialog = None)
-                        .build(k),
-                ),
-        );
-
-    let title = match b.side {
-        Side::Left => t!("sync_ui.select_folder_left"),
-        Side::Right => t!("sync_ui.select_folder_right"),
-    };
-
-    let body = row().w_full().h(420.0).child(places).child(right);
-    Modal::new("sync-browse", title)
-        .open(true)
-        .child(body)
-        .width(680.0)
-        .fit()
-        .on_close(|s: &mut State| s.dialog = None)
-        .build(k, layer);
+        .fill(k.c.page)
+        .child(titlebar)
+        // A row, as the main window's panes sit in: the pane grows across it.
+        .child(row().key("picker-body").w_full().grow(1.0).min_h(0.0).px(8.0).pt(2.0).child(pane))
+        .child(footer)
+        .child(menu)
+        .child(tree_menu)
+        .child(address_menu)
+        .hover_motion_within(hover, hover);
+    rune_kit::root(root, layer)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2576,7 +2520,8 @@ mod tests {
             assert_eq!(s.sync.counts().planned(), 3_750);
             sync::toggle_row(s, 5);
             sync::toggle_row(s, 0);
-            assert_eq!(s.sync.counts(), sync::Counts { copy_right: 1_249, copy_left: 1_250, delete: 1_250, same: 1_250 });
+            let c = s.sync.counts();
+            assert_eq!((c.copy_right, c.copy_left, c.delete, c.same), (1_249, 1_250, 1_250, 1_250));
             s.sync.action_filter = ActionFilter::All;
             s.sync.status_filter = StatusFilter::Skipped;
         });

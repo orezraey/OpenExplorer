@@ -77,7 +77,7 @@ use openexplorer_gdrive::{ClientConfig, Drive, DriveFile, Quota, oauth};
 use openexplorer_i18n::{t, tr};
 use rune::{AppSpec, DragItem, Key, KeyEvent, LiveRegion, Mods, Tx, Waker};
 
-use layout::MAX_PANES;
+use layout::{MAX_PANES, PICKER_PANE};
 use model::{Entry, Location, MockDrive, Pane, SortCol, Space};
 
 const ROW_H: f32 = 22.0;
@@ -397,6 +397,20 @@ struct State {
     rule_editor_closes: u32,
     rule_editor_synced_font: Option<settings::TextFont>,
     rule_editor_synced_render: Option<settings::TextRender>,
+    /// Sincronizar's Procurar pasta window, which shows pane [`layout::PICKER_PANE`].
+    picker_win: Option<rune::AppHandle<State>>,
+    picker_dirty: bool,
+    picker_shown: bool,
+    picker_place_on_open: bool,
+    picker_closes: u32,
+    picker_synced_font: Option<settings::TextFont>,
+    picker_synced_render: Option<settings::TextRender>,
+    /// The title Procurar pasta's window was given, which names the side it chooses for.
+    picker_title: Option<&'static str>,
+    /// The main window's active pane, given back when Procurar pasta's stops being the active one.
+    main_active: usize,
+    /// `dialog` was opened from Procurar pasta's window, which draws it.
+    dialog_in_picker: bool,
     is_placeholder: bool,
     /// Built-in updater state (latest release, download progress, staged file).
     updater: updater::UpdateState,
@@ -467,6 +481,35 @@ thread_local! {
     static PENDING_MAIN_FOCUS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static RULE_EDITOR_NATIVE: std::cell::RefCell<Option<rune::WindowHandle>> = const { std::cell::RefCell::new(None) };
     static RULE_EDITOR_LAST_SIZE: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+    static PICKER_NATIVE: std::cell::RefCell<Option<rune::WindowHandle>> = const { std::cell::RefCell::new(None) };
+    /// Procurar pasta's window size as last laid out, in points, kept as it closes.
+    static PICKER_LAST_SIZE: std::cell::Cell<Option<[f32; 2]>> = const { std::cell::Cell::new(None) };
+    /// Whether `State::dialog` was open as the turn started: one opened during a turn belongs to
+    /// that turn's window (see [`note_dialog_host`]).
+    static DIALOG_BEFORE_TURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn picker_window_created(window: &rune::WindowHandle) {
+    PICKER_NATIVE.with(|cell| *cell.borrow_mut() = Some(window.clone()));
+}
+
+fn picker_geometry_changed() {
+    let Some(p) = PICKER_NATIVE.with(|cell| cell.borrow().as_ref().and_then(rune::WindowHandle::placement)) else { return };
+    let size = if p.maximized || p.minimized {
+        p.restore.map(|(_, s)| s)
+    } else if p.full_screen {
+        None
+    } else {
+        Some(p.content_size)
+    };
+    if let Some((pw, ph)) = size
+        && pw > 0
+        && ph > 0
+        && p.scale > 0.0
+    {
+        let scale = p.scale as f32;
+        PICKER_LAST_SIZE.with(|c| c.set(Some([(pw as f32 / scale).round(), (ph as f32 / scale).round()])));
+    }
 }
 
 fn rule_editor_window_created(window: &rune::WindowHandle) {
@@ -641,6 +684,16 @@ impl State {
             rule_editor_closes: 0,
             rule_editor_synced_font: None,
             rule_editor_synced_render: None,
+            picker_win: None,
+            picker_dirty: false,
+            picker_shown: false,
+            picker_place_on_open: false,
+            picker_closes: 0,
+            picker_synced_font: None,
+            picker_synced_render: None,
+            picker_title: None,
+            main_active: 0,
+            dialog_in_picker: false,
             is_placeholder: true,
             updater: updater::UpdateState::idle(),
         }
@@ -815,6 +868,117 @@ impl State {
             br.rules.tag_cat_open = false;
         }
     }
+
+    /// Shows Sincronizar's Procurar pasta window, its pane (a pane like the main window's) at
+    /// `loc` with no history behind it.
+    pub fn open_picker(&mut self, loc: Location) {
+        let p = PICKER_PANE;
+        if self.active != p {
+            self.main_active = self.active;
+        }
+        let pane = &mut self.panes[p];
+        pane.back.clear();
+        pane.forward.clear();
+        self.search[p] = rune::TextEdit::new("");
+        self.typed[p] = Default::default();
+        self.searched[p].clear();
+        switch(self, p, loc);
+        // The main window's pane stays the active one until the picker's window is in front
+        // (its `on_focus`): its toolbar and keys still act there.
+        self.active = self.main_active;
+        self.picker_dirty = true;
+        if let Some(w) = &self.picker_win {
+            if !self.picker_shown {
+                self.picker_place_on_open = true;
+            }
+            self.picker_shown = true;
+            w.open();
+            w.wake();
+        }
+    }
+
+    pub fn notify_picker(&mut self) {
+        self.picker_dirty = true;
+        if self.picker_shown
+            && let Some(w) = &self.picker_win
+        {
+            w.wake();
+        }
+    }
+
+    /// Closes Procurar pasta's window from the app (Selecionar, Cancelar).
+    pub fn close_picker(&mut self) {
+        self.picker_left();
+        if let Some(w) = &self.picker_win
+            && std::mem::take(&mut self.picker_shown)
+        {
+            self.picker_closes += 1;
+            w.close();
+        }
+    }
+
+    /// The picker window's `on_close`: its own close button, or a close [`State::close_picker`]
+    /// already handled.
+    fn picker_window_closed(&mut self) {
+        if self.picker_closes > 0 {
+            self.picker_closes -= 1;
+            return;
+        }
+        self.picker_shown = false;
+        self.picker_left();
+    }
+
+    /// What Procurar pasta leaves as it closes: nothing of its own that no window would draw
+    /// (its menus, a dialog opened there, a rename), its pane parked on Este Computador so no
+    /// account is watched for it, the main window's pane active again, and its size kept.
+    fn picker_left(&mut self) {
+        let p = PICKER_PANE;
+        self.sync.browse = None;
+        if self.menu.as_ref().is_some_and(|(mp, _)| *mp == p) {
+            self.menu = None;
+        }
+        if self.tree_menu.as_ref().is_some_and(|m| m.0 == p) {
+            self.tree_menu = None;
+        }
+        if self.address_menu.as_ref().is_some_and(|(ap, _)| *ap == p) {
+            self.address_menu = None;
+        }
+        if self.view_mode_menu == Some(p) {
+            self.view_mode_menu = None;
+        }
+        if self.search_scope_menu == Some(p) {
+            self.search_scope_menu = None;
+        }
+        if self.renaming.as_ref().is_some_and(|(rp, _)| *rp == p) {
+            self.renaming = None;
+        }
+        if std::mem::take(&mut self.dialog_in_picker) {
+            if matches!(self.dialog, Some(actions::Dialog::Properties(_))) {
+                actions::close_properties(self);
+            }
+            self.dialog = None;
+        }
+        self.address[p] = None;
+        // A search typed and not run yet (the keys' pause) would run on the hidden pane and
+        // make it the active one again: it goes, with what it searched.
+        self.search[p] = rune::TextEdit::new("");
+        self.typed[p] = Default::default();
+        self.searched[p].clear();
+        self.found_again[p] = 0.0;
+        // A listing still on its way is of the folder left: it no longer counts.
+        self.live[p].fetch_add(1, Ordering::Relaxed);
+        self.panes[p].go(Location::Computer);
+        if self.active == p {
+            self.active = self.main_active;
+        }
+        if let Some(size) = PICKER_LAST_SIZE.with(std::cell::Cell::take)
+            && self.layout.picker != size
+        {
+            self.layout.picker = size;
+            self.layout.save();
+        }
+        self.notify_main();
+    }
 }
 
 thread_local! {
@@ -831,6 +995,41 @@ fn enter_turn(s: &mut State) {
             SPARE_PLACEHOLDER.with(|spare| *spare.borrow_mut() = Some(stand_in));
         }
     });
+}
+
+/// The main window's turns: [`enter_turn`], noting whether a dialog was open.
+fn enter_main_turn(s: &mut State) {
+    enter_turn(s);
+    DIALOG_BEFORE_TURN.with(|c| c.set(s.dialog.is_some()));
+}
+
+fn leave_main_turn(s: &mut State) {
+    note_dialog_host(s, false);
+    leave_turn(s);
+}
+
+/// Procurar pasta's turns, as the main window's.
+fn enter_picker_turn(s: &mut State) {
+    enter_turn(s);
+    DIALOG_BEFORE_TURN.with(|c| c.set(s.dialog.is_some()));
+}
+
+fn leave_picker_turn(s: &mut State) {
+    note_dialog_host(s, true);
+    leave_turn(s);
+}
+
+/// A dialog opened during a turn is drawn by that turn's window: Procurar pasta's for one its
+/// pane opened (Nova pasta, Propriedades…), the main window's for any other.
+fn note_dialog_host(s: &mut State, picker: bool) {
+    if s.is_placeholder {
+        return;
+    }
+    if s.dialog.is_none() {
+        s.dialog_in_picker = false;
+    } else if !DIALOG_BEFORE_TURN.with(std::cell::Cell::get) {
+        s.dialog_in_picker = picker;
+    }
 }
 
 fn leave_turn(s: &mut State) {
@@ -983,6 +1182,16 @@ fn init() -> State {
         rule_editor_closes: 0,
         rule_editor_synced_font: None,
         rule_editor_synced_render: None,
+        picker_win: None,
+        picker_dirty: false,
+        picker_shown: false,
+        picker_place_on_open: false,
+        picker_closes: 0,
+        picker_synced_font: None,
+        picker_synced_render: None,
+        picker_title: None,
+        main_active: 0,
+        dialog_in_picker: false,
         is_placeholder: false,
         updater: updater::UpdateState::new(),
     };
@@ -1361,6 +1570,10 @@ const FOUND_AGAIN: f64 = 1.5;
 /// The main window got or lost the focus.
 fn main_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     accounts::window_focus(s, focused, tx);
+    // Back from Procurar pasta: the toolbar and F5 act on the main window's pane again.
+    if focused && s.active == PICKER_PANE {
+        s.active = s.main_active;
+    }
     // A mount the system doesn't tell about (`subst`) shows once the user is back.
     if focused {
         s.main_dirty |= tree::read_drives(s);
@@ -1416,9 +1629,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // The 256 px icons only while a pane in view draws its icons past 64 pt: Large or Extra
     // large icons, or Medium ones zoomed by the system's text size.
-    let big = s.panes[..s.settings.pane_layout.count()].iter().any(|p| p.view_mode.tile_metrics().2 * ui::text_zoom() > 64.0);
+    let picker = s.picker_shown.then(|| &s.panes[PICKER_PANE]);
+    let big = s.panes[..s.settings.pane_layout.count()].iter().chain(picker).any(|p| p.view_mode.tile_metrics().2 * ui::text_zoom() > 64.0);
     s.icons.set_big(big);
-    let mut changed = std::mem::take(&mut s.main_dirty) | s.icons.settle();
+    let icons_came = s.icons.settle();
+    let mut changed = std::mem::take(&mut s.main_dirty) | icons_came;
+    // What came for Procurar pasta's window (its pane's listing, its tree's folders, icons) is
+    // taken in here: it's woken to draw it.
+    let mut for_picker = icons_came;
     // List scrolled sideways to columns its view didn't build.
     for view in &s.views {
         changed |= view.columns_stale.replace(false);
@@ -1476,7 +1694,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at(now + 1.0 / 60.0);
     }
     // A rectangle selection held past the list's edge scrolls it.
-    changed |= lasso::step(s, now, tx);
+    if s.lasso.as_ref().is_some_and(|l| l.pane != PICKER_PANE) {
+        changed |= lasso::step(s, now, tx);
+    }
     // A local pane searches the computer as its field is typed in, once the keys pause.
     for p in 0..MAX_PANES {
         if s.search[p].text != s.typed[p].0 {
@@ -1528,6 +1748,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= actions::quit_question_done(s);
     while let Ok(msg) = s.inbox.try_recv() {
         changed = true;
+        for_picker = true;
         match msg {
             Msg::Opened { email, drive } => keep_drive(s, email, drive),
             Msg::TreeKids { id, hidden, result } => tree::arrived(s, id, hidden, result),
@@ -1816,15 +2037,43 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(at) = accounts::next_ask(s) {
         tx.wake_at(at);
     }
-    for p in 0..MAX_PANES {
-        // The address field closes when the keyboard leaves it (a click elsewhere).
-        if s.address[p].as_ref().is_some_and(|a| !a.focused) {
-            s.address[p] = None;
-            changed = true;
-        }
-        // Mostrar na pasta: the item is selected and brought into view once its folder lists it.
-        let pane = &mut s.panes[p];
-        let Some((id, name)) = pane.reveal.clone() else { continue };
+    // Procurar pasta's pane scrolls in its own window (see `poll_picker_window`).
+    for p in (0..MAX_PANES).filter(|&p| p != PICKER_PANE) {
+        changed |= bring_into_view(s, p, tx);
+    }
+    changed |= dragged_away(s, now, tx);
+    // A drag of files held near the edge of a list or tree scrolls it.
+    autoscroll::tick(&mut s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), ui::HEADER_H, now, tx);
+    // Dismiss a conflict dialog if its worker was cancelled externally.
+    if matches!(&s.dialog, Some(actions::Dialog::Conflict(p)) if p.is_stale()) {
+        s.dialog = None;
+        changed = true;
+    }
+    // A transfer conflict prompt waiting for another dialog to close.
+    if s.dialog.is_none() && !s.conflict_waiting.is_empty() {
+        actions::next_conflict(s);
+        changed = true;
+    }
+    if for_picker && s.picker_shown {
+        s.notify_picker();
+    }
+    changed
+}
+
+/// What pane `p` brings into view once it shows it, in the window `tx` draws (the main
+/// window's, or Procurar pasta's for its pane): the item of Mostrar na pasta once its folder
+/// lists it, and the tree's node of the folder shown. Also closes the address field the
+/// keyboard left. Whether anything changed.
+fn bring_into_view(s: &mut State, p: usize, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    // The address field closes when the keyboard leaves it (a click elsewhere).
+    if s.address[p].as_ref().is_some_and(|a| !a.focused) {
+        s.address[p] = None;
+        changed = true;
+    }
+    // Mostrar na pasta: the item is selected and brought into view once its folder lists it.
+    let pane = &mut s.panes[p];
+    if let Some((id, name)) = pane.reveal.clone() {
         if let Some(i) = pane.index_of(&id) {
             pane.reveal = None;
             pane.selected = [id.clone()].into();
@@ -1840,30 +2089,77 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    // Each tree brings the folder its pane shows into view, once that's in the tree.
-    for p in 0..MAX_PANES {
-        if tree::following(s, p) {
-            let lines = tree::lines(s, p);
-            if let Some(key) = tree::to_reveal(s, p, &lines) {
-                tx.scroll_into_view_in(ui::tree_key(p), format!("t:{key}"));
-                changed = true;
-            }
+    // The tree brings the folder its pane shows into view, once that's in the tree.
+    if tree::following(s, p) {
+        let lines = tree::lines(s, p);
+        if let Some(key) = tree::to_reveal(s, p, &lines) {
+            tx.scroll_into_view_in(ui::tree_key(p), format!("t:{key}"));
+            changed = true;
         }
     }
-    changed |= dragged_away(s, now, tx);
-    // A drag of files held near the edge of a list or tree scrolls it.
-    autoscroll::tick(&mut s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), ui::HEADER_H, now, tx);
-    // Dismiss a conflict dialog if its worker was cancelled externally.
-    if matches!(&s.dialog, Some(actions::Dialog::Conflict(p)) if p.is_stale()) {
-        s.dialog = None;
-        changed = true;
+    changed
+}
+
+/// Sincronizar's Procurar pasta window: placed and sized as it opens, its pane's views kept in
+/// view as the main window's are, and drawn again when something came for it.
+fn poll_picker_window(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.is_placeholder {
+        return false;
     }
-    // A transfer conflict prompt waiting for another dialog to close.
-    if s.dialog.is_none() && !s.conflict_waiting.is_empty() {
-        actions::next_conflict(s);
-        changed = true;
+    if std::mem::take(&mut s.picker_place_on_open) {
+        let [w, h] = s.layout.picker;
+        tx.resize_window_instant((w.max(layout::BROWSE_MIN[0]), h.max(layout::BROWSE_MIN[1])));
+        tx.center_window();
+    }
+    let title = sync_ui::picker_title(s);
+    if s.picker_title != Some(title) {
+        s.picker_title = Some(title);
+        tx.set_title(title);
+    }
+    if s.picker_synced_font != Some(s.settings.font) {
+        s.picker_synced_font = Some(s.settings.font);
+        let (sans, mono) = s.settings.font.families();
+        tx.set_font_families(sans, mono);
+    }
+    if s.picker_synced_render != Some(s.settings.text_render) {
+        s.picker_synced_render = Some(s.settings.text_render);
+        tx.set_font_smoothing(s.settings.text_render.smoothing());
+    }
+    let mut changed = std::mem::take(&mut s.picker_dirty);
+    // What its actions say shows here too, and goes when its time is up.
+    changed |= notice(s, now, &mut |text, how| tx.announce(text, how));
+    if !s.status.is_empty() && now < s.status_until {
+        tx.wake_at(s.status_until);
+    }
+    changed |= bring_into_view(s, PICKER_PANE, tx);
+    if s.lasso.as_ref().is_some_and(|l| l.pane == PICKER_PANE) {
+        changed |= lasso::step(s, now, tx);
     }
     changed
+}
+
+/// Procurar pasta's keys the pane leaves: F5 lists its folder again, Esc closes the window.
+fn picker_window_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+    if s.is_placeholder || ev.mods != Mods::default() {
+        return false;
+    }
+    match ev.key {
+        Key::Function(5) => {
+            refresh(s, PICKER_PANE);
+            true
+        }
+        // A menu of the view mode or of the search's scope closes first.
+        Key::Escape if s.view_mode_menu.is_some() || s.search_scope_menu.is_some() => {
+            s.view_mode_menu = None;
+            s.search_scope_menu = None;
+            true
+        }
+        Key::Escape if s.dialog.is_none() && s.menu.is_none() && s.tree_menu.is_none() && s.address_menu.is_none() && s.renaming.is_none() => {
+            crate::sync::browse_close(s);
+            true
+        }
+        _ => false,
+    }
 }
 
 fn entry_of(f: DriveFile) -> Entry {
@@ -2794,6 +3090,10 @@ fn click(s: &mut State, p: usize, id: &str, mods: Mods) {
 }
 
 fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Procurar pasta's pane has no tabs to open or close.
+    if p == PICKER_PANE && (ev.is_command('t') || ev.is_command('w')) {
+        return true;
+    }
     if ev.is_command('t') {
         tabs::open_picker(s, p);
         return true;
@@ -2997,6 +3297,8 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.focus(ui::tree_key(p), true);
             return true;
         }
+        // Procurar pasta has no other pane: Tab goes on to its buttons.
+        Key::Tab if p == PICKER_PANE => return false,
         Key::Tab => {
             let count = s.settings.pane_layout.count();
             if count > 1 {
@@ -4284,7 +4586,7 @@ fn main() {
         .titlebar(rune::Titlebar::new(34.0))
         .font_smoothing(initial.text_render.smoothing())
         .args(rune_args(cli.args.into_iter()))
-        .turn_scope(enter_turn, leave_turn)
+        .turn_scope(enter_main_turn, leave_main_turn)
         // B2 folders and Telegram accounts on screen look for changes only while the window is in
         // front.
         .on_focus(|s, focused, tx| {
@@ -4391,6 +4693,36 @@ fn main() {
         }
     });
     let (rule_editor_handle, _) = main_app.window(rune::windows::WindowSpec::from_app("rule-editor", rule_editor_app));
+    // Sincronizar's Procurar pasta: a pane of the explorer in a window of its own.
+    let picker_app = rune::App::new(AppSpec::<State> {
+        min_size: Some((layout::BROWSE_MIN[0], layout::BROWSE_MIN[1])),
+        families: initial.font.families(),
+        poll: Some(poll_picker_window),
+        on_key: Some(picker_window_key),
+        ..AppSpec::new(t!("sync_ui.select_folder"), (layout::BROWSE[0], layout::BROWSE[1]), State::placeholder, sync_ui::picker_window_view)
+    })
+    .windowless()
+    .titlebar(rune::Titlebar::new(36.0))
+    .font_smoothing(initial.text_render.smoothing())
+    .turn_scope(enter_picker_turn, leave_picker_turn)
+    .on_window(picker_window_created)
+    .on_window_geometry(|_, _, _| {
+        picker_geometry_changed();
+        false
+    })
+    .on_focus(|s, focused, _| {
+        // Its pane is the active one while the window is in front.
+        if focused && !s.is_placeholder && s.picker_shown && s.active != PICKER_PANE {
+            s.main_active = s.active;
+            s.active = PICKER_PANE;
+        }
+    })
+    .on_close(|s, _| {
+        if !s.is_placeholder {
+            s.picker_window_closed();
+        }
+    });
+    let (picker_handle, _) = main_app.window(rune::windows::WindowSpec::from_app("sync-picker", picker_app));
     let main_handle = main_app.handle();
     main_app
         .init(move || {
@@ -4398,6 +4730,7 @@ fn main() {
             s.account_win = Some(account_handle);
             s.batch_rename_win = Some(batch_rename_handle);
             s.rule_editor_win = Some(rule_editor_handle);
+            s.picker_win = Some(picker_handle);
             s.main_win = Some(main_handle.clone());
             s.tray = tray::start(main_handle);
             s
@@ -5668,5 +6001,300 @@ mod tests {
             address::folder_location("a@b".into(), "f1", place(Top::SharedWithMe, &[("s2", "Streaming")])),
             Location::Drive { email: "a@b".into(), space: Space::SharedWithMe, path: vec![("s2".into(), "Streaming".into()), ("f1".into(), "Temp 3".into())] }
         );
+    }
+    /// Sincronizar's Procurar pasta is a pane of the explorer in a window of its own: it opens
+    /// where it's asked, the one folder selected in its list is the one chosen, its tree's menu
+    /// and a dialog opened from it draw in its window, Selecionar sets the pair, and closing
+    /// parks the pane on Este Computador and gives the main window its active pane back.
+    #[test]
+    fn procurar_pasta_is_a_pane_in_its_own_window() {
+        let root = std::env::temp_dir().join("openexplorer-picker-ui");
+        let _ = std::fs::remove_dir_all(&root);
+        let disco = root.join("Disco");
+        let dados = disco.join("Dados");
+        std::fs::create_dir_all(dados.join("2024")).unwrap();
+        for i in 0..10 {
+            std::fs::create_dir_all(dados.join(format!("Pasta {i}"))).unwrap();
+        }
+        let mut s = init();
+        s.cache = cache::Cache::memory_only();
+        s.places = places::Places { desktop: None, desktop_also: Vec::new(), documents: None, pictures: None, user: Vec::new(), wsl: Vec::new() };
+        s.local_drives = vec![(disco.clone(), model::DriveKind::Fixed)];
+        s.main_tab = MainTab::Sync;
+        s.active = 1;
+        s.sync.pairs[0].left = Some(sync::SyncLocation::Local(dados.clone()));
+        let pair = s.sync.pairs[0].id;
+        sync::open_browse_at(&mut s, pair, sync::Side::Left, Location::Local(dados.clone()));
+        // The main window's pane stays active until the picker's window comes to the front.
+        assert_eq!((s.panes[PICKER_PANE].loc.clone(), s.active, s.main_active), (Location::Local(dados.clone()), 1, 1));
+        let mut rt = rune::Runtime::new(s, sync_ui::picker_window_view, (900.0, 640.0), rune::Env::new(false, 1.0));
+        let mut now = 0.0;
+        let mut frames = |rt: &mut rune::Runtime<State>| {
+            for _ in 0..3 {
+                now += 1.0 / 60.0;
+                let at = now;
+                rt.update_if(|s, tx| poll(s, at, tx) | poll_picker_window(s, at, tx));
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        // The folder and the tree's way down to it are read on threads.
+        let row = format!("t:{}", tree::NodeId::Local(dados.clone()).key());
+        for _ in 0..300 {
+            frames(&mut rt);
+            if rt.find(&row_key("2024")).is_some() && rt.find(&row).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let at = |rt: &rune::Runtime<State>, key: &str| rt.find(key).unwrap_or_else(|| panic!("{key} not shown"));
+        // A frame between each step, as a hand gives: a menu takes a press only once hovered.
+        let click = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = at(rt, key);
+            rt.pointer_move(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_down(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        let read = |rt: &mut rune::Runtime<State>, f: &mut dyn FnMut(&mut State)| rt.update(|s, _| f(s));
+        assert!(rt.find("picker-select").is_some() && rt.find("pane-tabs-4").is_none());
+        // The pane fills the window across, between the title and the buttons.
+        let rect = |rt: &rune::Runtime<State>, key: &str| rt.presented(key).unwrap_or_else(|| panic!("{key} not drawn")).0;
+        let (pane, footer) = (rect(&rt, "pane-4"), rect(&rt, "picker-footer"));
+        assert!(pane[2] > 850.0 && pane[1] + pane[3] <= footer[1] + 0.5 && footer[1] + footer[3] <= 640.5, "{pane:?} {footer:?}");
+        assert!(rt.elements_at(pane[0] + pane[2] / 2.0, pane[1] + pane[3] / 2.0).iter().any(|e| e.key() == Some("pane-4")), "the pane takes clicks");
+        // A tree row's highlight reaches across the tree.
+        let (tree, computer) = (rect(&rt, "tree-scroll-4"), rect(&rt, "t:computer"));
+        assert!(computer[2] >= tree[2] - crate::scrollbars::GUTTER - 0.5, "{computer:?} in {tree:?}");
+
+        // With nothing selected the folder shown is chosen; a folder selected in the list (as
+        // the explorer selects) is.
+        read(&mut rt, &mut |s| assert_eq!(sync::browse_chosen(s), Location::Local(dados.clone())));
+        read(&mut rt, &mut |s| s.panes[PICKER_PANE].selected = ["2024".to_string()].into());
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert_eq!(sync::browse_chosen(s), Location::Local(dados.join("2024"))));
+
+        // The tree's menu draws in this window; Propriedades from it too (the window whose turn
+        // opened a dialog draws it).
+        // On its name, at the tree's left: a long row reaches past the tree's right edge.
+        let [x, y, _, h] = rt.presented(&row).unwrap().0;
+        let (x, y) = (x + 40.0, y + h / 2.0);
+        rt.pointer_move(x, y);
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert!(s.tree_menu.as_ref().is_some_and(|m| m.0 == PICKER_PANE)));
+        click(&mut rt, "tree-menu-properties");
+        read(&mut rt, &mut |s| note_dialog_host(s, true));
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert!(matches!(&s.dialog, Some(actions::Dialog::Properties(_))) && s.dialog_in_picker));
+        assert!(rt.find("props-dialog").is_some(), "Propriedades draws in Procurar pasta's window");
+        read(&mut rt, &mut |s| {
+            actions::close_properties(s);
+            note_dialog_host(s, false);
+            assert!(!s.dialog_in_picker);
+        });
+
+        // Selecionar sets the pair's side and closes; the pane parks, the main pane is active again.
+        read(&mut rt, &mut |s| s.panes[PICKER_PANE].selected = ["2024".to_string()].into());
+        frames(&mut rt);
+        click(&mut rt, "picker-select");
+        frames(&mut rt);
+        read(&mut rt, &mut |s| {
+            assert_eq!(s.sync.pairs[0].left, Some(sync::SyncLocation::Local(dados.join("2024"))));
+            assert!(s.sync.browse.is_none());
+            assert_eq!((s.panes[PICKER_PANE].loc.clone(), s.active), (Location::Computer, 1));
+        });
+
+        // Open again: every control of its pane works there as in the main window's.
+        read(&mut rt, &mut |s| sync::open_browse_at(s, pair, sync::Side::Left, Location::Local(dados.join("2024"))));
+        for _ in 0..300 {
+            frames(&mut rt);
+            if rt.find("picker-select").is_some() && rt.find("pane-new-folder-4").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        read(&mut rt, &mut |s| assert_eq!(s.panes[PICKER_PANE].loc, Location::Local(dados.join("2024"))));
+        let mode = |rt: &mut rune::Runtime<State>| {
+            let mut m = model::ViewMode::Details;
+            rt.update(|s, _| m = s.panes[PICKER_PANE].view_mode);
+            m
+        };
+        let before = mode(&mut rt);
+        click(&mut rt, "view-mode-cycle-4");
+        frames(&mut rt);
+        assert_ne!(mode(&mut rt), before, "the view mode changes");
+        click(&mut rt, "view-mode-cycle-4");
+        click(&mut rt, "toggle-tree-4");
+        frames(&mut rt);
+        click(&mut rt, "toggle-tree-4");
+        frames(&mut rt);
+        click(&mut rt, "up");
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert_eq!(s.panes[PICKER_PANE].loc, Location::Local(dados.clone())));
+        click(&mut rt, "back");
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert_eq!(s.panes[PICKER_PANE].loc, Location::Local(dados.join("2024"))));
+        click(&mut rt, "reload");
+        frames(&mut rt);
+        // Nova pasta opens its dialog for the pane's folder, drawn in this window.
+        click(&mut rt, "pane-new-folder-4");
+        read(&mut rt, &mut |s| note_dialog_host(s, true));
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert!(matches!(&s.dialog, Some(actions::Dialog::NewFolder { pane, loc, .. }) if *pane == PICKER_PANE && *loc == Location::Local(dados.join("2024")))));
+        assert!(rt.find("name-dialog").is_some());
+        read(&mut rt, &mut |s| {
+            s.dialog = None;
+            note_dialog_host(s, false);
+        });
+        // The address to type in, and a search of the folder.
+        read(&mut rt, &mut |s| actions::edit_address(s, PICKER_PANE));
+        frames(&mut rt);
+        read(&mut rt, &mut |s| {
+            assert!(s.address[PICKER_PANE].is_some());
+            s.address[PICKER_PANE] = None;
+            s.search[PICKER_PANE] = rune::TextEdit::new("Pasta");
+        });
+        for _ in 0..20 {
+            frames(&mut rt);
+        }
+        read(&mut rt, &mut |s| assert!(matches!(s.panes[PICKER_PANE].loc, Location::Found(_)), "{:?}", s.panes[PICKER_PANE].loc));
+        // Cancelar leaves the pair as it was.
+        click(&mut rt, "picker-cancel");
+        frames(&mut rt);
+        read(&mut rt, &mut |s| {
+            assert!(s.sync.browse.is_none() && s.active == 1);
+            assert_eq!(s.sync.pairs[0].left, Some(sync::SyncLocation::Local(dados.join("2024"))));
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A tree's rows are as wide as the tree shows, so a highlight reaches across it, at any
+    /// scale and tree width, without making a sideways scroll bar where every name fits.
+    #[test]
+    fn tree_rows_fill_the_tree_without_a_sideways_bar() {
+        // The last: a name too long for the tree makes the bar, so the check can fail.
+        for (scale, width, name) in [(1.0, 400.0, "C:"), (1.25, 233.3, "C:"), (1.5, 301.7, "C:"), (1.0, 140.0, "Um disco de nome bem comprido demais (C:)")] {
+            let mut s = init();
+            s.places = places::Places { desktop: None, desktop_also: Vec::new(), documents: None, pictures: None, user: Vec::new(), wsl: Vec::new() };
+            s.accounts.clear();
+            s.servers.list.clear();
+            s.local_drives = vec![(PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" }), model::DriveKind::Fixed)];
+            s.drive_names = [(s.local_drives[0].0.clone(), name.to_string())].into();
+            s.layout.tree[0] = width;
+            let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, scale));
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+            let view = rt.presented("tree-scroll-0").unwrap().0;
+            let row = rt.presented("t:computer").unwrap().0;
+            assert!(row[2] >= view[2] - crate::scrollbars::GUTTER - 1.5, "scale {scale}: row {row:?} in {view:?}");
+            let bar = rt.presented("bars-tree-scroll-0/h-gutter").is_some();
+            assert_eq!(bar, name.len() > 2, "scale {scale}, {width} wide: a sideways bar only for a name that doesn't fit");
+        }
+    }
+
+    /// Procurar pasta's tree leaves out the simulated drive, which can't be synchronized; the
+    /// panes' trees keep it.
+    #[test]
+    fn procurar_pasta_tree_leaves_out_the_simulated_drive() {
+        let s = init();
+        let tests = |p: usize| tree::lines(&s, p).iter().any(|l| matches!(l, tree::Line::Heading(h) if *h == t!("tree.tests")));
+        assert!(tests(0) && !tests(PICKER_PANE));
+    }
+    /// Sincronizar's folder field takes a path pasted in it and Enter, as Air Explorer's; the
+    /// toolbar and the foot fit a window 1280 wide, the foot telling the items and the size.
+    #[test]
+    fn a_path_pasted_in_sincronizar_sets_the_side() {
+        let root = std::env::temp_dir().join("openexplorer-sync-paste");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Fotos")).unwrap();
+        let mut s = init();
+        s.main_tab = MainTab::Sync;
+        let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        let frames = |rt: &mut rune::Runtime<State>| {
+            for _ in 0..4 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        frames(&mut rt);
+        let (x, y) = rt.find("sync-path-1-l").expect("the left folder field");
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x, y);
+        frames(&mut rt);
+        rt.paste(format!("\"{}\"", root.join("Fotos").display()));
+        frames(&mut rt);
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        frames(&mut rt);
+        rt.update(|s, _| assert_eq!(s.sync.pairs[0].left, Some(sync::SyncLocation::Local(root.join("Fotos")))));
+        // Everything on the toolbar shows, the search last, inside the window.
+        let rect = |rt: &rune::Runtime<State>, key: &str| rt.presented(key).unwrap_or_else(|| panic!("{key} not drawn")).0;
+        let (bar, view) = (rect(&rt, "sync-toolbar"), rect(&rt, "sync-tools-view"));
+        assert!(view[0] + view[2] <= bar[0] + bar[2] + 0.5, "{view:?} in {bar:?}");
+        assert_eq!(view[1], rect(&rt, "sync-tools-setup")[1], "one line at 1280");
+        assert!(rect(&rt, "sync-tools-run")[0] + rect(&rt, "sync-tools-run")[2] < view[0], "the groups don't overlap");
+        assert!(rt.presented("sync-footer-items").is_some() && rt.presented("sync-footer-size").is_some());
+        // At the window's narrowest the right group takes a line of its own, inside the window.
+        rt.set_viewport((900.0, 700.0), 1.0);
+        frames(&mut rt);
+        let (bar, view) = (rect(&rt, "sync-toolbar"), rect(&rt, "sync-tools-view"));
+        assert!(view[0] + view[2] <= bar[0] + bar[2] + 0.5 && view[1] > rect(&rt, "sync-tools-setup")[1], "{view:?} in {bar:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    /// Procurar's menu starts from Este Computador or an account connected, named as Air
+    /// Explorer names them ("name - service"); picking one opens Procurar pasta's window there.
+    #[test]
+    fn procurar_menu_starts_from_the_computer_or_an_account() {
+        let mut s = init();
+        s.accounts = vec![StoredAccount { email: "ana@gmail.com".into(), name: "Ana Souza".into(), client_id: String::new() }];
+        let od = onedrive::server_of(&openexplorer_onedrive::StoredAccount { id: "b!x".into(), email: "ana@outlook.com".into(), name: "Ana".into(), business: false });
+        s.servers.list = vec![od.clone()];
+        let starts = sync::browse_starts(&s);
+        let labels: Vec<&str> = starts.iter().map(|(label, ..)| label.as_str()).collect();
+        assert_eq!(labels, ["Este Computador", "Ana Souza - Google Drive", &format!("{} - OneDrive", od.name)]);
+        assert_eq!((starts[0].1.clone(), starts[0].3.clone()), (Some(sysicons::IconKey::Computer), Location::Computer), "Windows' own icon for it");
+        assert_eq!(starts[1].3, Location::drive("ana@gmail.com", Space::MyDrive));
+        assert_eq!(starts[2].3, servers::folder(&od, Vec::new()));
+        // From the menu, as clicked.
+        s.main_tab = MainTab::Sync;
+        let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        let click = |rt: &mut rune::Runtime<State>, key: &str| {
+            for _ in 0..3 {
+                rt.frame(1.0 / 60.0);
+            }
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} not shown"));
+            rt.pointer_move(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_down(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        click(&mut rt, "sync-browse-btn-1-r");
+        click(&mut rt, "sb-start-1-r-0");
+        rt.update(|s, _| {
+            assert!(s.sync.browse.as_ref().is_some_and(|b| b.side == sync::Side::Right));
+            assert_eq!(s.panes[PICKER_PANE].loc, Location::Computer);
+        });
+    }
+    /// Closing Procurar pasta drops a search typed in its pane and not run yet (the keys' pause):
+    /// it would else run on the hidden pane and make it the active one again.
+    #[test]
+    fn closing_the_picker_drops_its_pending_search() {
+        let mut s = init();
+        s.active = 1;
+        let pair = s.sync.pairs[0].id;
+        sync::open_browse_at(&mut s, pair, sync::Side::Left, Location::Computer);
+        s.search[PICKER_PANE] = rune::TextEdit::new("relatorio");
+        let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        rt.update_if(|s, tx| poll(s, 10.0, tx));
+        rt.update(|s, _| sync::browse_close(s));
+        rt.update_if(|s, tx| poll(s, 11.0, tx));
+        rt.update(|s, _| assert_eq!((s.panes[PICKER_PANE].loc.clone(), s.active), (Location::Computer, 1)));
     }
 }

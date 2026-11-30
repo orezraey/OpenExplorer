@@ -70,5 +70,5 @@ Design listing, downloads and uploads for speed from the start. `reference/perfo
 - Never run `cargo fmt`: it rewrites dozens of unrelated files.
 - Close the app before `cargo build`, or the link fails with "Acesso negado". An example running in the background (a bench waiter) blocks rebuilding that example too.
 - Kill test servers (rclone) by PID only.
-- `cargo clean` the checkout when the task that built is done.
+- In a worktree, build through mbx (`mbx build`, `mbx test`, `mbx clippy`) when the `MBX_CACHE_DIR` variable is set. mbx moves an existing `target` folder into its cache on the first build. Leave the `target` link alone at the end: mbx removes it after the worktree is gone. Never run mbx in the main checkout. Without `MBX_CACHE_DIR`, use plain cargo and `cargo clean` the worktree when the task that built is done.
 - Air Explorer's free version moves 2 files at a time, so the harness sets Open Explorer to the same (`-AtOnce 2`) and restores the user's settings. If a run is interrupted, put the settings back yourself.

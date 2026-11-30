@@ -10,6 +10,10 @@
 #ifndef OutputName
   #define OutputName "OpenExplorer-setup"
 #endif
+; The wizard's images are PNGs, and their sizes are those of Inno Setup 6.6's wizard.
+#if VER < EncodeVer(6, 6, 0)
+  #error Inno Setup 6.6 or newer is needed (the wizard's images are PNGs sized for its wizard).
+#endif
 
 [Setup]
 ; Never change AppId: it's how an update finds the installed copy.
@@ -33,6 +37,10 @@ WizardStyle=modern
 UninstallDisplayIcon={app}\openexplorer.exe
 UninstallDisplayName=Open Explorer
 SetupIconFile=..\crates\app\assets\icon.ico
+; The app icon in the wizard too, not Inno Setup's own pictures: at the top right of each page,
+; and on the left of the last one. Made by wizard-images.py, one file per display scale.
+WizardSmallImageFile=wizard-small-*.png
+WizardImageFile=wizard-image-*.png
 ; An update closes a running copy first.
 CloseApplications=yes
 RestartApplications=no

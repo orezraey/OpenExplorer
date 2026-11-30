@@ -76,8 +76,6 @@ pub enum Dialog {
     SyncOptions(Box<crate::sync::OptionsDialog>),
     /// Sincronizar - Filtro: name/date/size/subfolder filters.
     SyncFilter(Box<crate::sync::FilterDialog>),
-    /// Sincronizar - Procurar pasta (local or cloud/server).
-    SyncBrowse(Box<crate::sync::BrowseDialog>),
     /// Sincronizar - Salvar perfil de sincronização.
     SyncSave(Box<crate::sync::SaveDialog>),
     /// Built-in update dialog (release info, download progress, restart to update).

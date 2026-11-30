@@ -4,8 +4,12 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// Maximum number of panes supported (1, 2, or 4 in a 2×2 grid).
-pub const MAX_PANES: usize = 4;
+/// The panes: the four the layouts draw (1, 2, or 4 in a 2×2 grid), then [`PICKER_PANE`].
+pub const MAX_PANES: usize = 5;
+
+/// The pane of Sincronizar's Procurar pasta, a window of its own: a pane like the others, which
+/// no layout draws in the main window.
+pub const PICKER_PANE: usize = 4;
 
 pub const TREE_W: f32 = 190.0;
 pub const TREE_MIN: f32 = 120.0;
@@ -72,6 +76,8 @@ pub struct Layout {
     pub sync_cols: [f32; 8],
     /// The comparison's columns from left to right, as dragged about by their headers.
     pub sync_order: [u8; 8],
+    /// The size Procurar pasta's window was last left at.
+    pub picker: [f32; 2],
 }
 
 impl Default for Layout {
@@ -84,9 +90,14 @@ impl Default for Layout {
             queue_cols: QUEUE_COLS,
             sync_cols: SYNC_COLS,
             sync_order: SYNC_ORDER,
+            picker: BROWSE,
         }
     }
 }
+
+/// Procurar pasta's window to start with, and the smallest it's dragged to.
+pub const BROWSE: [f32; 2] = [820.0, 560.0];
+pub const BROWSE_MIN: [f32; 2] = [560.0, 380.0];
 
 /// Comparison column `i`'s width kept between [`SYNC_COL_MIN`] and [`COL_MAX`].
 pub fn clamp_sync_col(i: usize, w: f32) -> f32 {
@@ -156,6 +167,7 @@ impl Layout {
             queue_cols: std::array::from_fn(|i| clamp_queue_col(i, l.queue_cols[i])),
             sync_cols: std::array::from_fn(|i| clamp_sync_col(i, l.sync_cols[i])),
             sync_order: sync_order(l.sync_order),
+            picker: std::array::from_fn(|i| if l.picker[i].is_finite() { l.picker[i].max(BROWSE_MIN[i]) } else { BROWSE[i] }),
         }
     }
 
@@ -205,11 +217,11 @@ mod tests {
     fn a_saved_layout_from_an_older_version_still_loads() {
         // The pane split it held is gone; the 2 saved tree widths stay and the new panes get defaults.
         let l: Layout = serde_json::from_str(r#"{"split":0.62,"tree":[150.0,300.0],"cols":[[61.0,138.0,124.0],[86.0,132.0,124.0]]}"#).unwrap();
-        assert_eq!(l, Layout { tree: [150.0, 300.0, TREE_W, TREE_W], ..Layout::default() });
+        assert_eq!(l, Layout { tree: [150.0, 300.0, TREE_W, TREE_W, TREE_W], ..Layout::default() });
         let l: Layout = serde_json::from_str("{}").unwrap();
         assert_eq!(l, Layout::default());
         // A column order saved with two panes: the other two take the default one.
         let l: Layout = serde_json::from_str(r#"{"col_order":[[1,0,2,3],[3,2,1,0]]}"#).unwrap();
-        assert_eq!(l.col_order, [[1, 0, 2, 3], [3, 2, 1, 0], COL_ORDER, COL_ORDER]);
+        assert_eq!(l.col_order, [[1, 0, 2, 3], [3, 2, 1, 0], COL_ORDER, COL_ORDER, COL_ORDER]);
     }
 }
