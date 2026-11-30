@@ -1427,7 +1427,8 @@ pub fn download(s: &mut State, from: &Location, items: Vec<Entry>, dst: PathBuf,
 /// Pesquisar: the words in pane `p`'s search field, where the pane is: a folder with what's
 /// under it, a whole shared drive, My Drive; from Drive's views, everything; or the explicit
 /// scope chosen in `s.search_scope[p]`. Emptied over Drive's results, the field takes the pane
-/// out of them (see [`leave_drive_results`]).
+/// out of them (see [`leave_drive_results`]); in a folder opened from them, back to them (see
+/// [`back_to_drive_results`]).
 pub fn search(s: &mut State, p: usize) {
     let words = s.search[p].text.clone();
     s.history.add_search(&words);
@@ -1441,6 +1442,8 @@ pub fn search(s: &mut State, p: usize) {
     if text.is_empty() {
         if s.panes[p].loc.is_drive_search() {
             leave_drive_results(s, p);
+        } else if s.panes[p].loc.in_drive_search() {
+            back_to_drive_results(s, p);
         }
         return;
     }
@@ -1496,6 +1499,40 @@ fn leave_drive_results(s: &mut State, p: usize) {
         _ => s.accounts.first().map_or(Location::Computer, |a| Location::drive(a.email.clone(), Space::MyDrive)),
     });
     crate::switch(s, p, to);
+}
+
+/// From a folder opened among Drive's results in pane `p` (however deep), a step out of the
+/// search, as Explorer goes: back to the results, their words in the field again. The folders
+/// passed on the way go to Avançar, as Voltar would put them. With the results not behind it (a
+/// tab that opened on the folder), the results of the search the folder came from.
+fn back_to_drive_results(s: &mut State, p: usize) {
+    let pane = &mut s.panes[p];
+    let behind = match pane.back.iter().rposition(Location::is_drive_search) {
+        Some(i) => {
+            let passed = pane.back.split_off(i + 1);
+            pane.forward.push(pane.loc.clone());
+            pane.forward.extend(passed.into_iter().rev());
+            pane.back.pop()
+        }
+        None => None,
+    };
+    let to = match (behind, &pane.loc) {
+        (Some(results), _) => results,
+        (None, Location::Drive { email, space, .. }) => {
+            pane.forward.push(pane.loc.clone());
+            Location::drive(email.clone(), space.clone())
+        }
+        (None, _) => return,
+    };
+    let words = match &to {
+        Location::Drive { space: Space::Search(q), .. } => Some(q.text.clone()),
+        Location::DriveSearch(q) => Some(q.text.clone()),
+        _ => None,
+    };
+    crate::switch(s, p, to);
+    if let Some(words) = words {
+        s.search[p] = TextEdit::new(words);
+    }
 }
 
 /// Searches the computer for the words in pane `p`'s field, under the folder the pane shows (or
@@ -3042,9 +3079,10 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
     }
 
     /// Enter on an emptied field over Drive's results goes back to where the searching started,
-    /// past every search and scope change made from there, which Avançar brings back. A folder,
-    /// or a folder opened from the results, stays put. With nothing behind the results, the
-    /// account's My Drive or the shared drive searched, or Este Computador with no account left.
+    /// past every search and scope change made from there, which Avançar brings back. A folder
+    /// stays put; a folder opened from the results goes back to them first. With nothing behind
+    /// the results, the account's My Drive or the shared drive searched, or Este Computador with
+    /// no account left.
     #[test]
     fn an_emptied_field_leaves_drive_results() {
         use crate::model::{DriveSearch, DriveSearchScope};
@@ -3086,14 +3124,27 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
             crate::go_forward(&mut s, 0);
             assert_eq!(&s.panes[0].loc, next);
         }
-        // A folder opened from the results isn't results: the field emptied there leaves it.
+        // From a folder opened among the results, two deep, a step out as Explorer goes: back to
+        // the results, their words in the field again, the folders in Avançar; then the folder.
         let Location::Drive { email, space, .. } = first else { unreachable!() };
-        let inside = Location::Drive { email, space, path: vec![("f9".into(), "Nove".into())] };
+        let inside = Location::Drive { email: email.clone(), space: space.clone(), path: vec![("f9".into(), "Nove".into())] };
+        let deeper = Location::Drive { email, space, path: vec![("f9".into(), "Nove".into()), ("f10".into(), "Dez".into())] };
         crate::navigate(&mut s, 0, inside.clone());
-        let back = s.panes[0].back.clone();
+        crate::navigate(&mut s, 0, deeper.clone());
+        assert!(deeper.in_drive_search() && !deeper.is_drive_search());
         run(&mut s, "");
-        assert_eq!(s.panes[0].loc, inside);
-        assert_eq!(s.panes[0].back, back);
+        assert_eq!((s.panes[0].loc.clone(), s.search[0].text.as_str()), (all.clone(), "b"));
+        assert_eq!(s.panes[0].forward, vec![deeper.clone(), inside.clone()]);
+        run(&mut s, "");
+        assert_eq!(s.panes[0].loc, folder);
+        // A tab that opened on such a folder: the results of the search it came from.
+        s.panes[0].back.clear();
+        s.panes[0].forward.clear();
+        s.panes[0].go(inside.clone());
+        clear_search(&mut s, 0);
+        let Location::Drive { space: Space::Search(q), path, .. } = s.panes[0].loc.clone() else { panic!("results") };
+        assert!(path.is_empty() && q.text == "a" && s.search[0].text == "a");
+        assert_eq!(s.panes[0].forward, vec![inside]);
         // A tab that opened on the results has nothing behind them.
         let results = |within: Within, place: &str| Location::Drive {
             email: "a@b".into(),
