@@ -260,7 +260,7 @@ fn account_node(email: &str) -> Node {
 fn space_node(email: &str, space: Space) -> Node {
     let (id, fallback, icon, opens): (&str, &'static Icon, Option<IconKey>, bool) = match space {
         Space::MyDrive => ("root", &icons::FOLDER, Some(IconKey::Folder), true),
-        Space::SharedDrives => ("shared-drives", &icons::SHARED, None, true),
+        Space::SharedDrives => ("shared-drives", &icons::FOLDER, Some(IconKey::Folder), true),
         Space::SharedWithMe => ("view:shared-with-me", &icons::SHARED_WITH_ME, None, false),
         Space::Starred => ("view:starred", &icons::STAR, None, false),
         Space::Recent => ("view:recent", &icons::RECENT, None, false),
@@ -272,7 +272,7 @@ fn space_node(email: &str, space: Space) -> Node {
 
 fn shared_drive_node(email: &str, id: String, name: String) -> Node {
     let label = shown(&name);
-    Node { id: NodeId::Drive(email.into(), id.clone()), label, icon: None, fallback: &icons::SHARED, to: Some(Location::drive(email, Space::Shared { id, name })), opens: true }
+    Node { id: NodeId::Drive(email.into(), id.clone()), label, icon: Some(IconKey::Folder), fallback: &icons::FOLDER, to: Some(Location::drive(email, Space::Shared { id, name })), opens: true }
 }
 
 /// The last folder of a Drive location (`path` not empty).
