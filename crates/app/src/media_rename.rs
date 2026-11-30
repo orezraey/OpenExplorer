@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{Key, key, t, tr};
 use regex::Regex;
 use rune::{Image, ImageCache, TextEdit};
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ pub struct MediaKeys {
 const KEY_SLOTS: [(&str, &str); 2] = [("tmdb", "TMDB_API_KEY"), ("tvdb", "TVDB_API_KEY")];
 
 fn key_entry(name: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEY_SERVICE, name).map_err(|e| tr!("Cofre de credenciais indisponível: {e}", "Credential store unavailable: {e}"))
+    keyring::Entry::new(KEY_SERVICE, name).map_err(|e| tr!("common.credential_store_unavailable_error", error = e))
 }
 
 fn env_key(var: &str) -> String {
@@ -78,7 +78,7 @@ impl MediaKeys {
             match key_to_store(typed, &env_key(var)) {
                 Some(key) => entry
                     .set_password(key)
-                    .map_err(|e| tr!("Não consegui guardar a chave no cofre do sistema: {e}", "Couldn't keep the key in the system's credential store: {e}"))?,
+                    .map_err(|e| tr!("common.couldnt_keep_the_key_in", error = e))?,
                 None => {
                     let _ = entry.delete_credential();
                 }
@@ -124,8 +124,8 @@ pub enum MediaKind {
 impl MediaKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Series => t("Série / Anime", "Series / Anime"),
-            Self::Movie => t("Filme", "Movie"),
+            Self::Series => t!("media_rename.series_anime"),
+            Self::Movie => t!("media_rename.movie"),
         }
     }
 }
@@ -143,9 +143,9 @@ impl EpisodeOrder {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Airdate => t("Exibição", "Airdate"),
+            Self::Airdate => t!("media_rename.airdate"),
             Self::Dvd => "DVD",
-            Self::Absolute => t("Absoluto", "Absolute"),
+            Self::Absolute => t!("common.absolute"),
         }
     }
 }
@@ -298,41 +298,40 @@ impl MatchMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Opportunistic => t("Oportunista", "Opportunistic"),
-            Self::Strict => t("Estrito", "Strict"),
+            Self::Opportunistic => t!("media_rename.opportunistic"),
+            Self::Strict => t!("media_rename.strict"),
         }
     }
 }
 
 pub struct FormatPreset {
-    pub label_pt: &'static str,
-    pub label_en: &'static str,
+    pub label: Key,
     pub template: &'static str,
 }
 
 impl FormatPreset {
     pub fn label(&self) -> &'static str {
-        t(self.label_pt, self.label_en)
+        openexplorer_i18n::text(self.label)
     }
 }
 
 pub const SERIES_PRESETS: &[FormatPreset] = &[
-    FormatPreset { label_pt: "Organizar Séries (Plex)", label_en: "Organize Episodes for Plex", template: "{n} - {s00e00} - {t}" },
-    FormatPreset { label_pt: "Organizar Séries (1x01)", label_en: "Organize Episodes (1x01)", template: "{n} - {sxe} - {t}" },
-    FormatPreset { label_pt: "Organizar Séries (Compacto)", label_en: "Organize Episodes (Compact)", template: "{n} {s00e00}" },
-    FormatPreset { label_pt: "Organizar Séries (Com Ano)", label_en: "Organize Episodes (With Year)", template: "{n} ({y}) - {s00e00} - {t}" },
+    FormatPreset { label: key!("media_rename.organize_episodes_for_plex"), template: "{n} - {s00e00} - {t}" },
+    FormatPreset { label: key!("media_rename.organize_episodes_1x01"), template: "{n} - {sxe} - {t}" },
+    FormatPreset { label: key!("media_rename.organize_episodes_compact"), template: "{n} {s00e00}" },
+    FormatPreset { label: key!("media_rename.organize_episodes_with_year"), template: "{n} ({y}) - {s00e00} - {t}" },
 ];
 
 pub const ANIME_PRESETS: &[FormatPreset] = &[
-    FormatPreset { label_pt: "Anime · Número Absoluto", label_en: "Anime · Absolute Number", template: "{n} - {e00} - {t}" },
-    FormatPreset { label_pt: "Anime · Absoluto Compacto", label_en: "Anime · Absolute Compact", template: "{n} - {abs}" },
-    FormatPreset { label_pt: "Anime · Temporada (S01E01)", label_en: "Anime · Season (S01E01)", template: "{n} - {s00e00} - {t}" },
+    FormatPreset { label: key!("media_rename.anime_absolute_number"), template: "{n} - {e00} - {t}" },
+    FormatPreset { label: key!("media_rename.anime_absolute_compact"), template: "{n} - {abs}" },
+    FormatPreset { label: key!("media_rename.anime_season_s01e01"), template: "{n} - {s00e00} - {t}" },
 ];
 
 pub const MOVIE_PRESETS: &[FormatPreset] = &[
-    FormatPreset { label_pt: "Organizar Filmes (Plex / Jellyfin)", label_en: "Organize Movies for Plex / Jellyfin", template: "{n} ({y})" },
-    FormatPreset { label_pt: "Apenas Nome", label_en: "Title Only", template: "{n}" },
-    FormatPreset { label_pt: "Ano Primeiro", label_en: "Year First", template: "[{y}] {n}" },
+    FormatPreset { label: key!("media_rename.organize_movies_for_plex_jellyfin"), template: "{n} ({y})" },
+    FormatPreset { label: key!("media_rename.title_only"), template: "{n}" },
+    FormatPreset { label: key!("media_rename.year_first"), template: "[{y}] {n}" },
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -851,7 +850,7 @@ impl MediaState {
         }
 
         let mut steps = vec![(
-            t("Detecção local", "Local parsing").into(),
+            t!("media_rename.local_parsing").into(),
             parsed_parts.join(" · "),
             None,
         )];
@@ -859,12 +858,12 @@ impl MediaState {
         match self.active_candidate() {
             None => {
                 steps.push((
-                    t("Correspondência", "Active match").into(),
+                    t!("media_rename.active_match").into(),
                     String::new(),
-                    Some(t("Nenhuma correspondência ativa (clique em Match)", "No active match (click Match)").into()),
+                    Some(t!("media_rename.no_active_match_click_match").into()),
                 ));
-                steps.push((t("Formato", "Format").into(), self.format.text.clone(), None));
-                steps.push((t("Resultado", "Result").into(), sample.to_string(), None));
+                steps.push((t!("common.format").into(), self.format.text.clone(), None));
+                steps.push((t!("common.result").into(), sample.to_string(), None));
             }
             Some(cand) => {
                 let cand_desc = match cand.year {
@@ -877,19 +876,19 @@ impl MediaState {
                             && parsed.year.zip(cand.year).is_some_and(|(fy, cy)| fy != cy);
                         if strict_mismatch {
                             steps.push((
-                                t("Correspondência", "Active match").into(),
+                                t!("media_rename.active_match").into(),
                                 cand_desc,
-                                Some(t("Ano diverge no modo Estrito", "Year mismatch in Strict mode").into()),
+                                Some(t!("media_rename.year_mismatch_in_strict_mode").into()),
                             ));
-                            steps.push((t("Formato", "Format").into(), self.format.text.clone(), None));
-                            steps.push((t("Resultado", "Result").into(), sample.to_string(), None));
+                            steps.push((t!("common.format").into(), self.format.text.clone(), None));
+                            steps.push((t!("common.result").into(), sample.to_string(), None));
                         } else {
                             let formatted = render_template(&self.format.text, cand, None, &parsed);
                             let clean = sanitize_filename(&formatted, loc);
                             let out = if clean.is_empty() { sample.to_string() } else { format!("{clean}{}", parsed.ext) };
-                            steps.push((t("Correspondência", "Active match").into(), cand_desc, None));
-                            steps.push((t("Formato", "Format").into(), self.format.text.clone(), None));
-                            steps.push((t("Resultado", "Result").into(), out, None));
+                            steps.push((t!("media_rename.active_match").into(), cand_desc, None));
+                            steps.push((t!("common.format").into(), self.format.text.clone(), None));
+                            steps.push((t!("common.result").into(), out, None));
                         }
                     }
                     MediaKind::Series => match self.resolve_episode(0, &parsed) {
@@ -902,18 +901,18 @@ impl MediaState {
                             let formatted = render_template(&self.format.text, cand, Some(&ep), &parsed);
                             let clean = sanitize_filename(&formatted, loc);
                             let out = if clean.is_empty() { sample.to_string() } else { format!("{clean}{}", parsed.ext) };
-                            steps.push((t("Correspondência", "Active match").into(), ep_label, None));
-                            steps.push((t("Formato", "Format").into(), self.format.text.clone(), None));
-                            steps.push((t("Resultado", "Result").into(), out, None));
+                            steps.push((t!("media_rename.active_match").into(), ep_label, None));
+                            steps.push((t!("common.format").into(), self.format.text.clone(), None));
+                            steps.push((t!("common.result").into(), out, None));
                         }
                         None => {
                             steps.push((
-                                t("Correspondência", "Active match").into(),
+                                t!("media_rename.active_match").into(),
                                 cand_desc,
-                                Some(t("Episódio não encontrado para este arquivo", "Episode not found for this file").into()),
+                                Some(t!("media_rename.episode_not_found_for_this").into()),
                             ));
-                            steps.push((t("Formato", "Format").into(), self.format.text.clone(), None));
-                            steps.push((t("Resultado", "Result").into(), sample.to_string(), None));
+                            steps.push((t!("common.format").into(), self.format.text.clone(), None));
+                            steps.push((t!("common.result").into(), sample.to_string(), None));
                         }
                     },
                 }
@@ -1047,7 +1046,7 @@ impl MediaState {
     /// Why the match leaves item `idx` as it is, for its row to say: only when that isn't plain.
     pub fn skipped_note(&self, idx: usize) -> Option<String> {
         let parsed = self.parsed.get(idx)?;
-        (self.active_candidate().is_some() && self.names_another_title(parsed)).then(|| t("Outro título: renomeie à parte", "Another title: rename it apart").into())
+        (self.active_candidate().is_some() && self.names_another_title(parsed)).then(|| t!("media_rename.another_title_rename_it_apart").into())
     }
 
     fn resolve_episode(&self, idx: usize, parsed: &ParsedFile) -> Option<EpisodeInfo> {
@@ -1331,15 +1330,15 @@ pub fn start_search(s: &mut State) {
     let query = m.query.text.trim().to_string();
     if query.is_empty() {
         m.open_picker();
-        m.error = Some(t("Digite o nome da série, anime ou filme para buscar.", "Type the series, anime or movie title to search.").into());
+        m.error = Some(t!("media_rename.type_the_series_anime_or").into());
         return;
     }
     let api_key = m.keys.for_source(m.source).to_string();
     if api_key.is_empty() {
         m.popup = Some(MediaPopup::Preferences);
         m.error = Some(match m.source {
-            DataSource::Tmdb => t("Configure sua API Key do TMDB nas Preferências para buscar.", "Configure your TMDB API Key in Preferences to search.").into(),
-            DataSource::Tvdb => t("Configure sua API Key do TVDB nas Preferências para buscar.", "Configure your TVDB API Key in Preferences to search.").into(),
+            DataSource::Tmdb => t!("media_rename.configure_your_tmdb_api_key").into(),
+            DataSource::Tvdb => t!("media_rename.configure_your_tvdb_api_key").into(),
         });
         return;
     }
@@ -1357,7 +1356,7 @@ pub fn start_search(s: &mut State) {
     m.error = None;
 
     background(s, move |emit| {
-        let result = catch_panic(t("buscar mídia", "search media"), || match source {
+        let result = catch_panic(t!("media_rename.search_media"), || match source {
             DataSource::Tmdb => tmdb_search(&api_key, &query, kind, lang, year),
             DataSource::Tvdb => tvdb_search(&api_key, &query, kind, lang),
         });
@@ -1417,7 +1416,7 @@ pub fn fetch_selected_episodes(s: &mut State) {
     m.loading_episodes = true;
 
     background(s, move |emit| {
-        let result = catch_panic(t("buscar episódios", "fetch episodes"), || match cand.source {
+        let result = catch_panic(t!("media_rename.fetch_episodes"), || match cand.source {
             DataSource::Tmdb => tmdb_episodes(&api_key, &cand.id, &seasons, order, lang),
             DataSource::Tvdb => tvdb_episodes(&api_key, &cand.id, order, lang),
         });
@@ -1452,7 +1451,7 @@ pub fn arrived(s: &mut State, ans: Answer) {
                         if br.media.candidates.is_empty() {
                             br.media.selected = None;
                             br.media.popup = Some(MediaPopup::SelectMatch);
-                            br.media.error = Some(t("Nenhum resultado encontrado para esta busca.", "No results found for this search.").into());
+                            br.media.error = Some(t!("media_rename.no_results_found_for_this").into());
                         } else if br.media.popup != Some(MediaPopup::SelectMatch)
                             && is_confident_match(&br.media.query.text, br.media.detected_year, &br.media.candidates)
                         {
@@ -1539,7 +1538,7 @@ fn tmdb_get(api_key: &str, path: &str, params: &[(&str, &str)]) -> Result<serde_
         req = req.query(k, v);
     }
     let mut resp = req.call().map_err(|e| format_http_err("TMDB", e))?;
-    resp.body_mut().read_json::<serde_json::Value>().map_err(|e| tr!("Resposta inválida do TMDB: {e}", "Invalid TMDB response: {e}"))
+    resp.body_mut().read_json::<serde_json::Value>().map_err(|e| tr!("media_rename.invalid_tmdb_response_error", error = e))
 }
 
 fn tmdb_search(api_key: &str, query: &str, kind: MediaKind, lang: MediaLang, year: Option<u32>) -> Result<Vec<Candidate>, String> {
@@ -1710,11 +1709,11 @@ fn tvdb_token(api_key: &str) -> Result<String, String> {
         .header("Accept", "application/json")
         .send_json(body)
         .map_err(|e| format_http_err("TVDB", e))?;
-    let json: serde_json::Value = resp.body_mut().read_json().map_err(|e| tr!("Resposta inválida do TVDB: {e}", "Invalid TVDB response: {e}"))?;
+    let json: serde_json::Value = resp.body_mut().read_json().map_err(|e| tr!("media_rename.invalid_tvdb_response_error", error = e))?;
     let token = json
         .pointer("/data/token")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| t("TVDB não retornou um token de acesso. Verifique sua API Key.", "TVDB did not return an access token. Check your API Key.").to_string())?
+        .ok_or_else(|| t!("media_rename.tvdb_did_not_return_an").to_string())?
         .to_string();
     let mut guard = TVDB_TOKEN.lock().unwrap_or_else(|e| e.into_inner());
     *guard = Some(TvdbToken { apikey: api_key.to_string(), token: token.clone(), obtained: Instant::now() });
@@ -1730,7 +1729,7 @@ fn tvdb_get(api_key: &str, path: &str, params: &[(&str, &str)]) -> Result<serde_
         req = req.query(k, v);
     }
     let mut resp = req.call().map_err(|e| format_http_err("TVDB", e))?;
-    resp.body_mut().read_json::<serde_json::Value>().map_err(|e| tr!("Resposta inválida do TVDB: {e}", "Invalid TVDB response: {e}"))
+    resp.body_mut().read_json::<serde_json::Value>().map_err(|e| tr!("media_rename.invalid_tvdb_response_error", error = e))
 }
 
 /// A search result's poster: the thumbnail (340 x 500, ~65 KB) is enough for the picker, the full
@@ -1840,13 +1839,10 @@ fn tvdb_episodes(api_key: &str, id: &str, order: EpisodeOrder, lang: MediaLang) 
 
 fn format_http_err(provider: &str, err: ureq::Error) -> String {
     match err {
-        ureq::Error::StatusCode(401) => tr!(
-            "{provider}: API Key inválida ou não autorizada (401).",
-            "{provider}: Invalid or unauthorized API Key (401)."
-        ),
-        ureq::Error::StatusCode(404) => tr!("{provider}: Recurso não encontrado (404).", "{provider}: Resource not found (404)."),
-        ureq::Error::StatusCode(429) => tr!("{provider}: Limite de requisições atingido (429). Tente novamente em alguns segundos.", "{provider}: Rate limit exceeded (429). Try again in a few seconds."),
-        other => tr!("Erro ao consultar {provider}: {other}", "Error querying {provider}: {other}"),
+        ureq::Error::StatusCode(401) => tr!("media_rename.provider_invalid_or_unauthorized_api", provider),
+        ureq::Error::StatusCode(404) => tr!("media_rename.provider_resource_not_found_404", provider),
+        ureq::Error::StatusCode(429) => tr!("media_rename.provider_rate_limit_exceeded_429", provider),
+        other => tr!("media_rename.error_querying_provider_reason", provider, reason = other),
     }
 }
 

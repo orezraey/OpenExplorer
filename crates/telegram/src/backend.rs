@@ -42,7 +42,7 @@ pub enum Paged {
 
 /// What a backend with no chats answers (`chats`).
 fn no_chats() -> String {
-    openexplorer_i18n::t("Esta conta não lê conversas.", "This account doesn't read chats.").into()
+    openexplorer_i18n::t!("telegram.this_account_doesnt_read_chats").into()
 }
 
 pub trait Backend: Send + Sync {

@@ -42,7 +42,7 @@ impl Refused {
     pub fn text(&self) -> String {
         match self {
             Refused::NeedsCode => crate::api::error_text(EMFAREQUIRED),
-            Refused::WrongCode => t("O código de verificação está errado ou expirou. Digite o código atual do app autenticador.", "The verification code is wrong or expired. Enter the current code from the authenticator app.").into(),
+            Refused::WrongCode => t!("mega.the_verification_code_is_wrong").into(),
             Refused::Failed(e) => e.clone(),
         }
     }
@@ -68,7 +68,7 @@ pub fn login(api: &Api, email: &str, password: &str, code: Option<&str>) -> std:
             let key = prepare_key_v1(password.as_bytes());
             (key, user_hash_v1(&email, &key))
         }
-        _ => return Err(Refused::Failed(t("O MEGA respondeu ao login de um jeito desconhecido.", "MEGA answered the login in an unknown way.").into())),
+        _ => return Err(Refused::Failed(t!("mega.mega_answered_the_login_in").into())),
     };
     let sek = random::<16>();
     let mut cmd = json!({"a": "us", "user": email, "uh": uh, "sek": b64(&sek)});
@@ -80,7 +80,7 @@ pub fn login(api: &Api, email: &str, password: &str, code: Option<&str>) -> std:
         Ok(r) => r,
         Err(Fail::Code(EMFAREQUIRED)) if code.is_none() => return Err(Refused::NeedsCode),
         Err(Fail::Code(EMFAREQUIRED | EFAILED)) if code.is_some() => return Err(Refused::WrongCode),
-        Err(Fail::Code(ENOENT)) => return Err(Refused::Failed(t("E-mail ou senha incorretos.", "Wrong e-mail or password.").into())),
+        Err(Fail::Code(ENOENT)) => return Err(Refused::Failed(t!("mega.wrong_e_mail_or_password").into())),
         Err(f) => return Err(failed(f)),
     };
     let session = open_login(&resp, &pkey, sek).map_err(Refused::Failed)?;
@@ -91,19 +91,19 @@ pub fn login(api: &Api, email: &str, password: &str, code: Option<&str>) -> std:
 /// The session in a login's answer: the master key under the password key, the RSA key under
 /// the master key, and the session id under the RSA key.
 pub fn open_login(resp: &Value, pkey: &[u8; 16], sek: [u8; 16]) -> Result<Session> {
-    let field = |k: &str| resp.get(k).and_then(Value::as_str).ok_or_else(|| t("O MEGA não mandou a sessão completa.", "MEGA didn't send the whole session.").to_string());
+    let field = |k: &str| resp.get(k).and_then(Value::as_str).ok_or_else(|| t!("mega.mega_didnt_send_the_whole").to_string());
     let mut master = unb64(field("k")?)?;
     if master.len() != 16 {
-        return Err(t("A chave da conta veio num formato desconhecido.", "The account key came in an unknown format.").into());
+        return Err(t!("mega.the_account_key_came_in").into());
     }
     ecb_decrypt(pkey, &mut master);
     let master: [u8; 16] = master.try_into().expect("16 bytes");
     let rsa = rsa_key(&master, field("privk")?)?;
     let Ok(csid) = field("csid") else {
-        return Err(t("Esta conta do MEGA ainda não terminou de ser criada. Entre uma vez pelo site do MEGA e tente de novo.", "This MEGA account isn't fully set up yet. Sign in once on the MEGA website and try again.").into());
+        return Err(t!("mega.this_mega_account_isnt_fully").into());
     };
     let plain = rsa.decrypt_padded(&unb64(csid)?)?;
-    let sid = plain.get(..43).ok_or(t("O MEGA mandou uma sessão inválida (senha errada?).", "MEGA sent an invalid session (wrong password?)."))?;
+    let sid = plain.get(..43).ok_or(t!("mega.mega_sent_an_invalid_session"))?;
     let sek = resp.get("sek").and_then(Value::as_str).and_then(|s| unb64(s).ok()).and_then(|s| s.try_into().ok()).unwrap_or(sek);
     Ok(Session { user: field("u")?.to_string(), master, sek, sid: b64(sid), rsa: Some(rsa) })
 }
@@ -137,7 +137,7 @@ pub fn sid_of(saved: &str) -> Option<String> {
 /// master key. Fails with MEGA's `ESID` once the session was closed (on the website, say).
 pub fn resume(api: &Api, saved: &str) -> std::result::Result<Session, Fail> {
     let raw = unb64(saved).map_err(Fail::Other)?;
-    let bad = || Fail::Other(t("A sessão guardada do MEGA está corrompida. Conecte a conta de novo.", "The saved MEGA session is corrupted. Connect the account again.").into());
+    let bad = || Fail::Other(t!("mega.the_saved_mega_session_is").into());
     if raw.len() < 1 + 16 + 32 || raw[0] != 1 {
         return Err(bad());
     }
@@ -237,6 +237,6 @@ mod online {
         crate::api::set_log(|l| eprintln!("{l}"));
         let api = Api::default();
         let r = login(&api, "nobody-openexplorer-check@example.invalid", "not the password", None);
-        assert_eq!(r.unwrap_err(), Refused::Failed(t("E-mail ou senha incorretos.", "Wrong e-mail or password.").into()));
+        assert_eq!(r.unwrap_err(), Refused::Failed(t!("mega.wrong_e_mail_or_password").into()));
     }
 }

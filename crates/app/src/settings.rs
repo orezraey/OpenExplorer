@@ -23,8 +23,8 @@ impl Theme {
     pub fn label(self) -> &'static str {
         match self {
             Theme::Auto => "Auto",
-            Theme::Light => t("Claro", "Light"),
-            Theme::Dark => t("Escuro", "Dark"),
+            Theme::Light => t!("settings.light"),
+            Theme::Dark => t!("settings.dark"),
         }
     }
 
@@ -66,7 +66,7 @@ impl TextFont {
 
     pub fn label(self) -> &'static str {
         match self {
-            TextFont::System => t("Sistema", "System"),
+            TextFont::System => t!("common.system"),
             TextFont::Inter => "Inter",
         }
     }
@@ -139,7 +139,7 @@ impl TextRender {
 
     pub fn label(self) -> &'static str {
         match self {
-            TextRender::Smooth => t("Suave (GPU)", "Smooth (GPU)"),
+            TextRender::Smooth => t!("settings.smooth_gpu"),
             TextRender::DirectWrite => "DirectWrite",
             TextRender::ClearType => "ClearType",
         }
@@ -159,41 +159,76 @@ impl TextRender {
 /// Transfers at once: at least one, at most this many.
 pub const MAX_AT_ONCE: u8 = 10;
 
-/// The interface's language: the system's (Portuguese for a Portuguese Windows, English for any
-/// other) or one picked in Options.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The interface's language: the system's (the first of its preferred languages the app has,
+/// else English) or one picked in Options. Kept as `"Auto"` or the language's id (`"pt-BR"`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Language {
-    Portuguese,
-    English,
     #[default]
-    #[serde(other)]
     Auto,
+    /// A language the app has, by its id in `openexplorer_i18n::locales` ("en", "pt-BR").
+    Locale(&'static str),
 }
 
 impl Language {
-    pub const ALL: [Language; 3] = [Language::Auto, Language::Portuguese, Language::English];
+    /// Automatic, then every language the app has.
+    pub fn all() -> impl Iterator<Item = Language> {
+        std::iter::once(Language::Auto).chain(openexplorer_i18n::locales().iter().map(|l| Language::Locale(l.id())))
+    }
+
+    /// The language called `name` in settings.json: `"Auto"`, a language's id, or the names
+    /// before there were more languages ("Portuguese", "English"). Automatic for one the app
+    /// doesn't have (a newer version's).
+    fn named(name: &str) -> Language {
+        let id = match name {
+            "Portuguese" => openexplorer_i18n::PORTUGUESE,
+            "English" => openexplorer_i18n::ENGLISH,
+            other => other,
+        };
+        openexplorer_i18n::locales().iter().find(|l| l.id() == id).map_or(Language::Auto, |l| Language::Locale(l.id()))
+    }
+
+    /// Its name in settings.json, and in the options' keys.
+    pub fn name(self) -> &'static str {
+        match self {
+            Language::Auto => "Auto",
+            Language::Locale(id) => id,
+        }
+    }
 
     /// Its name in the options, each language in its own words.
     pub fn label(self) -> &'static str {
         match self {
-            Language::Auto => openexplorer_i18n::t("Automático", "Automatic"),
-            Language::Portuguese => "Português",
-            Language::English => "English",
+            Language::Auto => openexplorer_i18n::t!("common.automatic"),
+            Language::Locale(id) => openexplorer_i18n::locales().iter().find(|l| l.id() == id).map_or(id, |l| l.label()),
         }
     }
 
-    /// Whether it shows the interface in English.
-    pub fn english(self) -> bool {
+    /// The id of the language it shows the interface in.
+    pub fn id(self) -> &'static str {
         match self {
-            Language::Auto => openexplorer_i18n::system_english(),
-            Language::Portuguese => false,
-            Language::English => true,
+            Language::Auto => openexplorer_i18n::system_locale(),
+            Language::Locale(id) => id,
         }
     }
 
-    /// Makes it the interface's language from now on.
+    /// Makes it the interface's language from now on, Rune's own words and menus too.
     pub fn apply(self) {
-        openexplorer_i18n::set_english(self.english());
+        openexplorer_i18n::set_locale(self.id());
+        let now = openexplorer_i18n::locale();
+        rune::labels::set_locale(now.tag());
+        rune::labels::set_direction(if now.rtl() { rune::Direction::Rtl } else { rune::Direction::Ltr });
+    }
+}
+
+impl Serialize for Language {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for Language {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Option::<String>::deserialize(d)?.map_or(Language::Auto, |name| Language::named(&name)))
     }
 }
 
@@ -221,9 +256,9 @@ impl PaneLayout {
 
     pub fn label(self) -> &'static str {
         match self {
-            PaneLayout::One => t("Um painel", "One pane"),
-            PaneLayout::Two => t("Dois painéis", "Two panes"),
-            PaneLayout::Four => t("Quatro painéis", "Four panes"),
+            PaneLayout::One => t!("settings.one_pane"),
+            PaneLayout::Two => t!("settings.two_panes"),
+            PaneLayout::Four => t!("settings.four_panes"),
         }
     }
 
@@ -426,9 +461,9 @@ impl OptionsTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            OptionsTab::General => t("Geral", "General"),
-            OptionsTab::Animations => t("Animações", "Animations"),
-            OptionsTab::Transfers => t("Transferências", "Transfers"),
+            OptionsTab::General => t!("common.general"),
+            OptionsTab::Animations => t!("common.animations"),
+            OptionsTab::Transfers => t!("common.transfers"),
             OptionsTab::Cache => "Cache",
             OptionsTab::Logs => "Logs",
             OptionsTab::Experimental => "Experimental",
@@ -455,6 +490,8 @@ pub struct OptionsView {
     pub log_bytes: u64,
     /// The Cache page: what the caches take, and clearing them.
     pub cache: crate::caches::Page,
+    /// The language list is open.
+    pub language_open: bool,
 }
 
 pub const MAX_LOG_LINES: usize = 300;
@@ -462,7 +499,7 @@ pub const MAX_LOG_LINES: usize = 300;
 impl OptionsView {
     pub fn open(tab: OptionsTab) -> OptionsView {
         let (log_lines, log_bytes) = openexplorer_gdrive::read_log(MAX_LOG_LINES);
-        OptionsView { tab, log_filter: TextEdit::new(""), log_lines, log_bytes, cache: Default::default() }
+        OptionsView { tab, log_filter: TextEdit::new(""), log_lines, log_bytes, cache: Default::default(), language_open: false }
     }
 
     pub fn refresh_logs(&mut self) {
@@ -491,6 +528,21 @@ impl OptionsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The language is kept by its id; the names from before more languages read as theirs,
+    /// and one this build lacks (a newer version's) as Automatic.
+    #[test]
+    fn the_language_reads_back() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().language;
+        assert_eq!(read(r#"{"language": "Portuguese"}"#), Language::Locale("pt-BR"));
+        assert_eq!(read(r#"{"language": "English"}"#), Language::Locale("en"));
+        assert_eq!(read(r#"{"language": "pt-BR"}"#), Language::Locale("pt-BR"));
+        assert_eq!((read(r#"{"language": "xx"}"#), read(r#"{"language": null}"#), read("{}")), (Language::Auto, Language::Auto, Language::Auto));
+        let saved = serde_json::to_string(&Settings { language: Language::Locale("pt-BR"), ..Settings::default() }).unwrap();
+        assert!(saved.contains(r#""language":"pt-BR""#), "{saved}");
+        assert_eq!(Language::all().map(Language::name).collect::<Vec<_>>(), ["Auto", "en", "pt-BR"]);
+        assert_eq!((Language::Locale("en").label(), Language::Locale("pt-BR").label()), ("English", "Português"));
+    }
 
     /// Settings saved before the choice of material read as Mica, and a material this build
     /// doesn't know reads as Mica too, without losing the rest of the file.
@@ -552,6 +604,7 @@ mod tests {
             ],
             log_bytes: 120,
             cache: Default::default(),
+            language_open: false,
         };
         assert_eq!(view.filtered_logs(), ["10:01:02.500 Erro ao conectar SFTP nas.local"]);
         view.log_filter = TextEdit::new("");

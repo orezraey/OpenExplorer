@@ -27,10 +27,39 @@ pub struct Request {
     /// `within`. Absent (an older app): everything, as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_hidden: bool,
-    /// Answers in English rather than Portuguese: the app's language, which the service, a
-    /// process of its own, doesn't otherwise know. Absent (an older app): Portuguese.
+    /// The app's language ("pt-BR", "en"), which the service, a process of its own, doesn't
+    /// otherwise know. Absent (an older app): [`Request::english`] says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// English rather than Portuguese, for a service older than [`Request::language`], which
+    /// knows only those two. Absent: Portuguese.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub english: bool,
+}
+
+impl Request {
+    /// The request in the app's current language.
+    pub fn in_app_language(mut self) -> Request {
+        let id = openexplorer_i18n::locale().id();
+        self.language = Some(id.to_string());
+        self.english = !id.starts_with("pt");
+        self
+    }
+
+    /// The language to answer in: the request's, else (an older app, or a language this service
+    /// lacks) English or Portuguese as [`Request::english`] says.
+    pub fn answer_language(&self) -> &str {
+        match self.language.as_deref() {
+            Some(id) if openexplorer_i18n::locales().iter().any(|l| l.id() == id) => id,
+            _ if self.english => openexplorer_i18n::ENGLISH,
+            _ => openexplorer_i18n::PORTUGUESE,
+        }
+    }
+
+    /// Speaks the request's language from now on.
+    pub fn speak(&self) {
+        openexplorer_i18n::set_locale(self.answer_language());
+    }
 }
 
 /// One volume's state.
@@ -77,9 +106,9 @@ pub fn read_request(r: &mut impl BufRead) -> Result<Request, String> {
     let mut line = Vec::new();
     std::io::Read::take(&mut *r, MAX_REQUEST as u64 + 1).read_until(b'\n', &mut line).map_err(|e| e.to_string())?;
     if line.len() > MAX_REQUEST {
-        return Err(t("Pedido grande demais.", "Request too large.").into());
+        return Err(t!("index.request_too_large").into());
     }
-    serde_json::from_slice(&line).map_err(|e| tr!("Pedido inválido: {e}", "Invalid request: {e}"))
+    serde_json::from_slice(&line).map_err(|e| tr!("index.invalid_request_error", error = e))
 }
 
 pub fn write_answer(w: &mut impl Write, a: &Answer) -> std::io::Result<()> {
@@ -92,7 +121,7 @@ pub fn write_answer(w: &mut impl Write, a: &Answer) -> std::io::Result<()> {
 }
 
 pub fn read_answer(r: &mut impl BufRead) -> Result<Answer, String> {
-    let bad = |e: &dyn std::fmt::Display| tr!("Resposta inválida do serviço: {e}", "Invalid answer from the service: {e}");
+    let bad = |e: &dyn std::fmt::Display| tr!("index.invalid_answer_from_the_service", error = e);
     let mut line = String::new();
     r.read_line(&mut line).map_err(|e| bad(&e))?;
     let header: Header = serde_json::from_str(&line).map_err(|e| bad(&e))?;
@@ -100,7 +129,7 @@ pub fn read_answer(r: &mut impl BufRead) -> Result<Answer, String> {
     for _ in 0..header.rows {
         line.clear();
         if r.read_line(&mut line).map_err(|e| bad(&e))? == 0 {
-            return Err(bad(&t("terminou antes da hora", "it ended too soon")));
+            return Err(bad(&t!("index.it_ended_too_soon")));
         }
         let mut f = line.trim_end_matches(['\r', '\n']).splitn(4, '\t');
         let (Some(kind), Some(size), Some(modified), Some(path)) = (f.next(), f.next(), f.next(), f.next()) else { return Err(bad(&line)) };
@@ -115,7 +144,7 @@ mod tests {
 
     #[test]
     fn requests_and_answers_round_trip() {
-        let req = Request { text: "relatório 2025".into(), within: Some("C:\\Users\\Ana Maria".into()), limit: 100, skip_hidden: true, english: true };
+        let req = Request { text: "relatório 2025".into(), within: Some("C:\\Users\\Ana Maria".into()), limit: 100, skip_hidden: true, language: Some("de".into()), english: true };
         let mut buf = Vec::new();
         write_request(&mut buf, &req).unwrap();
         assert_eq!(read_request(&mut buf.as_slice()).unwrap(), req);
@@ -130,5 +159,15 @@ mod tests {
         assert!(read_answer(&mut &buf[..buf.len() - 10]).is_err());
         let huge = vec![b'x'; MAX_REQUEST + 10];
         assert!(read_request(&mut huge.as_slice()).is_err());
+    }
+
+    /// An older app sends only `english`; a language the service lacks falls back to it too.
+    #[test]
+    fn requests_speak_their_language() {
+        let older: Request = serde_json::from_str(r#"{"text":"a","within":null,"limit":1,"english":true}"#).unwrap();
+        assert_eq!((older.language.as_deref(), older.english, older.answer_language()), (None, true, "en"));
+        let unknown = Request { language: Some("xx".into()), ..Request::default() };
+        let english = Request { language: Some("en".into()), ..Request::default() };
+        assert_eq!((unknown.answer_language(), english.answer_language()), ("pt-BR", "en"));
     }
 }

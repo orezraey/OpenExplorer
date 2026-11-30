@@ -30,7 +30,7 @@ pub fn unb64(text: &str) -> Result<Vec<u8>> {
         '/' => '_',
         c => c,
     }).collect();
-    URL_SAFE_NO_PAD.decode(clean.as_bytes()).map_err(|_| t("O MEGA mandou dados em base64 inválidos.", "MEGA sent invalid base64 data.").into())
+    URL_SAFE_NO_PAD.decode(clean.as_bytes()).map_err(|_| t!("mega.mega_sent_invalid_base64_data").into())
 }
 
 /// `n` random bytes from the operating system.
@@ -366,7 +366,7 @@ pub fn prepare_key_v2(password: &[u8], salt: &[u8]) -> ([u8; 16], String) {
 /// The number at the start of `data` in MEGA's MPI form (a 16-bit bit count, then the bytes),
 /// and what follows it.
 pub fn mpi(data: &[u8]) -> Result<(&[u8], &[u8])> {
-    let bad = || t("O MEGA mandou uma chave RSA malformada.", "MEGA sent a malformed RSA key.").to_string();
+    let bad = || t!("mega.mega_sent_a_malformed_rsa").to_string();
     let [hi, lo, rest @ ..] = data else { return Err(bad()) };
     let len = ((usize::from(*hi) << 8) + usize::from(*lo)).div_ceil(8);
     if len > rest.len() {
@@ -421,7 +421,7 @@ impl RsaKey {
 /// key; its plaintext is records of a tag byte, a 3-byte length and a payload.
 pub fn share_keys(master: &[u8; 16], value: &[u8]) -> Result<Vec<(String, [u8; 16])>> {
     use aes_gcm::aead::AeadInOut;
-    let bad = || t("O MEGA mandou as chaves da conta num formato desconhecido.", "MEGA sent the account's keys in an unknown format.").to_string();
+    let bad = || t!("mega.mega_sent_the_accounts_keys").to_string();
     let mut derived = [0u8; 16];
     hkdf::Hkdf::<sha2::Sha256>::new(None, master).expand(&[1], &mut derived).map_err(|_| bad())?;
     if value.len() < 14 + 16 || value[0] != 20 {

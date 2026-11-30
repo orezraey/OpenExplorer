@@ -236,7 +236,7 @@ impl Tree {
             let count = parts[0].count;
             let complete = parts.len() as u32 == count && parts.iter().enumerate().all(|(i, p)| p.index == i as u32 + 1 && p.count == count);
             let first = &parts[0];
-            let name = if complete { first.name.clone() } else { tr!("{} (incompleto)", "{} (incomplete)", first.name) };
+            let name = if complete { first.name.clone() } else { tr!("telegram.name_incomplete", name = first.name) };
             files.push(Item {
                 parts: parts.iter().map(|p| p.msg).collect(),
                 group: Some(group),

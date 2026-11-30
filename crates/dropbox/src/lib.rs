@@ -99,7 +99,7 @@ impl AppConfig {
         let env = |k| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         if let Some(app_key) = env("OPENEXPLORER_DROPBOX_APP_KEY") {
             let port = match env("OPENEXPLORER_DROPBOX_PORT") {
-                Some(p) => p.parse().map_err(|_| tr!("OPENEXPLORER_DROPBOX_PORT não é uma porta: {p}", "OPENEXPLORER_DROPBOX_PORT isn't a port: {p}"))?,
+                Some(p) => p.parse().map_err(|_| tr!("dropbox.openexplorer_dropbox_port_isnt_a", port = p))?,
                 None => DEFAULT_PORT,
             };
             return Ok(AppConfig { app_key, port });
@@ -115,13 +115,13 @@ impl AppConfig {
     /// `{"app_key": "…", "port": 53719}`, the port optional.
     pub fn parse(text: &str) -> Result<AppConfig> {
         let text = text.trim_start_matches('\u{feff}');
-        let mut c: AppConfig = serde_json::from_str(text).map_err(|e| tr!("não é um JSON válido com app_key: {e}", "is not valid JSON with an app_key: {e}"))?;
+        let mut c: AppConfig = serde_json::from_str(text).map_err(|e| tr!("dropbox.is_not_valid_json_with", error = e))?;
         c.app_key = c.app_key.trim().to_string();
         if c.app_key.is_empty() || !c.app_key.chars().all(|ch| ch.is_ascii_alphanumeric()) {
-            return Err(t("a App key deve ter só letras e números (está na aba Settings do app no Dropbox App Console).", "the App key must be letters and digits only (it's on the app's Settings tab in the Dropbox App Console).").into());
+            return Err(t!("dropbox.the_app_key_must_be").into());
         }
         if c.port == 0 {
-            return Err(t("a porta não pode ser 0.", "the port can't be 0.").into());
+            return Err(t!("dropbox.the_port_cant_be_0").into());
         }
         Ok(c)
     }
@@ -129,9 +129,9 @@ impl AppConfig {
     /// Saves to [`app_file`].
     pub fn save(&self) -> Result<()> {
         let dir = config_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| tr!("Não consegui criar {}: {e}", "Couldn't create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir).map_err(|e| tr!("common.couldnt_create_dir_error", dir = dir.display(), error = e))?;
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(app_file(), text).map_err(|e| tr!("Não consegui salvar {}: {e}", "Couldn't save {}: {e}", app_file().display()))
+        std::fs::write(app_file(), text).map_err(|e| tr!("dropbox.couldnt_save_app_file_error", app_file = app_file().display(), error = e))
     }
 
     /// The redirect URI to register: `http://localhost:<port>`.

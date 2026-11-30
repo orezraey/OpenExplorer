@@ -105,10 +105,10 @@ pub fn tab_header(s: &State, loc: &Location) -> (Option<IconKey>, &'static Icon,
         // "Disco Local (C:)"); a search by the folder it looks in.
         Location::Local(_) | Location::Found(_) => match crate::tree::node_of(s, loc) {
             Some(node) => (node.icon, node.fallback, node.label),
-            None => (Some(IconKey::Computer), &icons::COMPUTER, t("Este Computador", "This PC").into()),
+            None => (Some(IconKey::Computer), &icons::COMPUTER, t!("common.this_pc").into()),
         },
-        Location::Computer => (Some(IconKey::Computer), &icons::COMPUTER, t("Este Computador", "This PC").into()),
-        Location::Mock(_) => (None, &icons::LAB, t("Drive simulado", "Simulated drive").into()),
+        Location::Computer => (Some(IconKey::Computer), &icons::COMPUTER, t!("common.this_pc").into()),
+        Location::Mock(_) => (None, &icons::LAB, t!("common.simulated_drive").into()),
         Location::Drive { email, .. } => {
             let label = s
                 .accounts
@@ -120,7 +120,7 @@ pub fn tab_header(s: &State, loc: &Location) -> (Option<IconKey>, &'static Icon,
                 .to_string();
             (None, &icons::PROVIDER_GDRIVE, label)
         }
-        Location::DriveSearch(_) => (None, &icons::PROVIDER_GDRIVE, t("Todas as contas", "All accounts").into()),
+        Location::DriveSearch(_) => (None, &icons::PROVIDER_GDRIVE, t!("tabs.all_accounts").into()),
         Location::Server { server, .. } => {
             let provider = Provider::of_server(server);
             let label = match provider {

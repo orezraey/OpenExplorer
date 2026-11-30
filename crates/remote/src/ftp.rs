@@ -83,7 +83,7 @@ impl Ftp {
         // Anonymous FTP asks for some password, by custom an e-mail; many refuse an empty one.
         let secret = if server.user.is_empty() && secret.is_empty() { "anonymous@" } else { secret };
         s.login(user, secret).map_err(|e| match e {
-            FtpError::UnexpectedResponse(r) if r.status == Status::NotLoggedIn => tr!("{host} recusou o usuário ou a senha.", "{host} refused the user name or password."),
+            FtpError::UnexpectedResponse(r) if r.status == Status::NotLoggedIn => tr!("remote.host_refused_the_user_name", host),
             e => said(host, e),
         })?;
         // Implicit FTPS asks for the data connections to be encrypted too (suppaftp does it only
@@ -92,10 +92,7 @@ impl Ftp {
             for command in ["PBSZ 0", "PROT P"] {
                 s.custom_command(command, &[Status::CommandOk])
                     .map_err(|_| {
-                        tr!(
-                            "{host} usa FTPS, mas não aceita criptografar as transferências (recusou {command}). Tente o servidor como FTP, se ele aceitar.",
-                            "{host} uses FTPS, but won't encrypt the transfers (it refused {command}). Try the server as FTP, if it takes that."
-                        )
+                        tr!("remote.host_uses_ftps_but_wont", host, command)
                     })?;
             }
         }
@@ -132,14 +129,14 @@ fn mfmt(path: &str, at: SystemTime) -> String {
 
 fn secure(host: &str, e: FtpError) -> String {
     match e {
-        FtpError::UnexpectedResponse(_) => tr!("{host} não aceita FTPS: tente FTP.", "{host} doesn't take FTPS: try FTP."),
+        FtpError::UnexpectedResponse(_) => tr!("remote.host_doesnt_take_ftps_try", host),
         e => said(host, e),
     }
 }
 
 /// What a message calls the server where the host isn't at hand.
 fn server() -> &'static str {
-    t("o servidor", "the server")
+    t!("remote.the_server")
 }
 
 /// The message for an FTP error, from the server's own words when it gave some.
@@ -149,15 +146,15 @@ fn said(host: &str, e: FtpError) -> String {
         FtpError::UnexpectedResponse(r) => {
             let text = String::from_utf8_lossy(&r.body).trim().to_string();
             match r.status {
-                Status::NotLoggedIn => tr!("{host} recusou o usuário ou a senha.", "{host} refused the user name or password."),
-                Status::FileUnavailable => tr!("O servidor recusou: {text}", "The server refused: {text}"),
-                Status::ExceededStorage => t("O servidor está sem espaço.", "The server is out of space.").into(),
-                Status::BadFilename => tr!("O servidor não aceita esse nome: {text}", "The server doesn't take that name: {text}"),
-                _ => tr!("O servidor respondeu: {text}", "The server answered: {text}"),
+                Status::NotLoggedIn => tr!("remote.host_refused_the_user_name", host),
+                Status::FileUnavailable => tr!("remote.the_server_refused_text", text),
+                Status::ExceededStorage => t!("remote.the_server_is_out_of").into(),
+                Status::BadFilename => tr!("remote.the_server_doesnt_take_that", text),
+                _ => tr!("remote.the_server_answered_text", text),
             }
         }
-        FtpError::SecureError(m) => tr!("Erro de TLS com {host}: {m}", "TLS error with {host}: {m}"),
-        e => tr!("Erro de FTP com {host}: {e}", "FTP error with {host}: {e}"),
+        FtpError::SecureError(m) => tr!("remote.tls_error_with_host_message", host, message = m),
+        e => tr!("remote.ftp_error_with_host_error", host, error = e),
     }
 }
 
@@ -245,7 +242,7 @@ impl Conn for Ftp {
 
     fn rename(&mut self, from: &str, to: &str) -> Result<()> {
         if self.stat(to)?.is_some() {
-            return Err(tr!("Já existe um item chamado {}.", "There's already an item named {}.", to.rsplit('/').next().unwrap_or(to)));
+            return Err(tr!("remote.theres_already_an_item_named", name = to.rsplit('/').next().unwrap_or(to)));
         }
         self.s.rename(from, to).map_err(|e| said(server(), e))
     }

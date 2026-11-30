@@ -51,7 +51,7 @@ pub struct PendingLogin {
 
 fn random_token() -> Result<String> {
     let mut bytes = [0u8; 48];
-    getrandom::fill(&mut bytes).map_err(|e| tr!("Sem gerador aleatório do sistema: {e}", "No random generator from the system: {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| tr!("common.no_random_generator_from_the", error = e))?;
     // 64 characters of [A-Za-z0-9-_]: within PKCE's 43 to 128.
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
@@ -60,13 +60,9 @@ fn random_token() -> Result<String> {
 pub fn begin(cfg: &AppConfig) -> Result<PendingLogin> {
     let v4 = TcpListener::bind(("127.0.0.1", cfg.port)).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AddrInUse {
-            tr!(
-                "A porta {} do login já está em uso (outro login aberto?). Feche o outro programa ou escolha outra porta em dropbox-client.json, registrando-a no app do Dropbox.",
-                "The login's port {} is already in use (another login open?). Close the other program or pick another port in dropbox-client.json, registering it in the Dropbox app.",
-                cfg.port
-            )
+            tr!("dropbox.the_logins_port_port_is", port = cfg.port)
         } else {
-            tr!("Não consegui abrir a porta local do login: {e}", "Couldn't open the login's local port: {e}")
+            tr!("common.couldnt_open_the_logins_local", error = e)
         }
     })?;
     let mut listeners = vec![v4];
@@ -122,7 +118,7 @@ impl PendingLogin {
             .map_err(|e| crate::api::net_text(&e))?;
         let tokens: Tokens = token_answer(resp).map_err(String::from)?;
         if tokens.refresh_token.is_none() {
-            return Err(t("O Dropbox não mandou um token de renovação (acesso offline).", "Dropbox didn't send a refresh token (offline access).").into());
+            return Err(t!("dropbox.dropbox_didnt_send_a_refresh_token_offline").into());
         }
         Ok(tokens)
     }
@@ -144,15 +140,15 @@ impl PendingLogin {
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(e) => return Err(tr!("Erro na porta local do login: {e}", "Error on the login's local port: {e}")),
+                    Err(e) => return Err(tr!("common.error_on_the_logins_local", error = e)),
                 }
             }
             if idle {
                 if stop() {
-                    return Err(t("Login substituído por um novo.", "Login replaced by a new one.").into());
+                    return Err(t!("dropbox.login_replaced_by_a_new").into());
                 }
                 if Instant::now() > deadline {
-                    return Err(t("O login expirou: o navegador não voltou em 5 minutos.", "The login expired: the browser didn't come back within 5 minutes.").into());
+                    return Err(t!("common.the_login_expired_the_browser").into());
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -177,19 +173,19 @@ impl PendingLogin {
             return Ok(None);
         }
         let result = if state.as_deref() != Some(self.state.as_str()) {
-            Err(t("O login voltou com um estado diferente do pedido; tente de novo.", "The login came back with a different state than asked; try again.").to_string())
+            Err(t!("common.the_login_came_back_with").to_string())
         } else if let Some(e) = error {
             Err(if e == "access_denied" {
-                t("Login cancelado no navegador.", "Login cancelled in the browser.").to_string()
+                t!("common.login_cancelled_in_the_browser").to_string()
             } else {
-                tr!("O Dropbox recusou o login: {}", "Dropbox refused the login: {}", q("error_description").unwrap_or(e))
+                tr!("dropbox.dropbox_refused_the_login_reason", reason = q("error_description").unwrap_or(e))
             })
         } else {
             Ok(code.unwrap_or_default())
         };
         let (title, text) = match &result {
-            Ok(_) => (t("Conectado", "Connected"), t("Pronto! Pode fechar esta aba e voltar ao Open Explorer.", "Done! You can close this tab and go back to Open Explorer.")),
-            Err(_) => (t("Login não concluído", "Login not finished"), t("O login não foi concluído. Volte ao Open Explorer para ver o motivo.", "The login wasn't finished. Go back to Open Explorer to see why.")),
+            Ok(_) => (t!("common.connected"), t!("common.done_you_can_close_this")),
+            Err(_) => (t!("common.login_not_finished"), t!("common.the_login_wasnt_finished_go")),
         };
         let html = format!(
             "<!doctype html><meta charset=utf-8><title>Open Explorer</title>\
@@ -210,11 +206,11 @@ fn token_answer(mut resp: ureq::http::Response<ureq::Body>) -> std::result::Resu
         let error = v.get("error").and_then(|e| e.as_str()).unwrap_or("");
         let said = v.get("error_description").and_then(|e| e.as_str()).unwrap_or(error);
         if error == "invalid_grant" {
-            return Err(Fail::Auth(t("O acesso a esta conta do Dropbox expirou ou foi revogado. Remova a conta e conecte de novo.", "Access to this Dropbox account expired or was revoked. Remove the account and connect it again.").into()));
+            return Err(Fail::Auth(t!("dropbox.access_to_this_dropbox_account").into()));
         }
-        return Err(Fail::Other(tr!("O Dropbox recusou o login (HTTP {status}): {said}", "Dropbox refused the login (HTTP {status}): {said}")));
+        return Err(Fail::Other(tr!("dropbox.dropbox_refused_the_login_http", status, said)));
     }
-    serde_json::from_str(&body).map_err(|e| Fail::Other(tr!("Resposta inesperada do Dropbox: {e}", "Unexpected answer from Dropbox: {e}")))
+    serde_json::from_str(&body).map_err(|e| Fail::Other(tr!("dropbox.unexpected_answer_from_dropbox_error", error = e)))
 }
 
 /// A new access token from a refresh token, at `api`.

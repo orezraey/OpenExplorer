@@ -118,7 +118,7 @@ impl Fail {
     pub fn text(&self) -> String {
         match self {
             Fail::Status { status, code, message, .. } => error_text(*status, code, message),
-            Fail::Network(e) => tr!("Sem conexão com o Backblaze B2: {e}", "No connection to Backblaze B2: {e}"),
+            Fail::Network(e) => tr!("b2.no_connection_to_backblaze_b2", error = e),
             Fail::Other(e) => e.clone(),
         }
     }
@@ -133,22 +133,16 @@ impl From<Fail> for String {
 /// An error B2 answered, in the user's words.
 pub fn error_text(status: u16, code: &str, message: &str) -> String {
     match code {
-        "unauthorized" | "access_denied" => tr!(
-            "A chave de aplicação não permite isso no B2 ({message}). Veja as permissões da chave no site da Backblaze.",
-            "The application key doesn't allow that on B2 ({message}). Check the key's capabilities on the Backblaze website."
-        ),
-        "unsupported" => t("Esta chave só funciona com uma versão mais nova da API do B2.", "This key only works with a newer version of the B2 API.").into(),
-        "transaction_cap_exceeded" | "cap_exceeded" | "storage_cap_exceeded" | "download_cap_exceeded" => tr!(
-            "A conta B2 chegou a um limite que ela mesma definiu ({code}). Ajuste em Caps & Alerts, no site da Backblaze.",
-            "The B2 account reached a cap it set itself ({code}). Change it under Caps & Alerts on the Backblaze website."
-        ),
-        "not_found" | "file_not_present" => t("Não está mais no B2 (foi apagado ou renomeado).", "It's no longer on B2 (deleted or renamed).").into(),
-        "too_many_requests" => t("Pedidos demais ao B2. Espere um pouco e tente de novo.", "Too many requests to B2. Wait a little and try again.").into(),
-        "service_unavailable" => t("O B2 está indisponível agora. Tente de novo em instantes.", "B2 is unavailable right now. Try again in a moment.").into(),
-        "bad_bucket_id" | "invalid_bucket_id" => t("Esse bucket não existe mais no B2.", "That bucket no longer exists on B2.").into(),
-        "bad_request" => tr!("O B2 recusou o pedido: {message}", "B2 turned the request down: {message}"),
-        "expired_auth_token" | "bad_auth_token" => t("A autorização do B2 expirou e não pôde ser renovada.", "The B2 authorization expired and couldn't be renewed.").into(),
-        _ => tr!("O B2 respondeu {status} {code}: {message}", "B2 answered {status} {code}: {message}"),
+        "unauthorized" | "access_denied" => tr!("b2.the_application_key_doesnt_allow", message),
+        "unsupported" => t!("b2.this_key_only_works_with").into(),
+        "transaction_cap_exceeded" | "cap_exceeded" | "storage_cap_exceeded" | "download_cap_exceeded" => tr!("b2.the_b2_account_reached_a", code),
+        "not_found" | "file_not_present" => t!("b2.its_no_longer_on_b2").into(),
+        "too_many_requests" => t!("b2.too_many_requests_to_b2").into(),
+        "service_unavailable" => t!("b2.b2_is_unavailable_right_now").into(),
+        "bad_bucket_id" | "invalid_bucket_id" => t!("b2.that_bucket_no_longer_exists").into(),
+        "bad_request" => tr!("b2.b2_turned_the_request_down", message),
+        "expired_auth_token" | "bad_auth_token" => t!("b2.the_b2_authorization_expired_and").into(),
+        _ => tr!("b2.b2_answered_status_code_message", status, code, message),
     }
 }
 
@@ -293,10 +287,10 @@ impl Api {
         });
         let v = v.map_err(|f| match f.code() {
             // At authorization, "unauthorized" is the key itself.
-            "unauthorized" | "bad_auth_token" => Fail::Other(t("O ID da chave ou a chave de aplicação estão errados (ou a chave foi apagada).", "The key ID or the application key is wrong (or the key was deleted).").into()),
+            "unauthorized" | "bad_auth_token" => Fail::Other(t!("common.the_key_id_or_the").into()),
             _ => f,
         })?;
-        parse_auth(&v, generation).ok_or_else(|| Fail::Other(t("Resposta inesperada do B2 ao autorizar a chave.", "Unexpected answer from B2 authorizing the key.").into()))
+        parse_auth(&v, generation).ok_or_else(|| Fail::Other(t!("b2.unexpected_answer_from_b2_authorizing").into()))
     }
 
     /// Runs `send` until it succeeds, its error isn't worth another try, or `attempts` are up.
@@ -372,7 +366,7 @@ pub(crate) fn answer(r: std::result::Result<ureq::http::Response<ureq::Body>, ur
     let status = resp.status().as_u16();
     if status == 200 {
         let text = resp.body_mut().with_config().limit(256 * 1024 * 1024).read_to_string().map_err(|e| Fail::Network(e.to_string()))?;
-        return serde_json::from_str(&text).map_err(|e| Fail::Other(tr!("Resposta inesperada do B2: {e}", "Unexpected answer from B2: {e}")));
+        return serde_json::from_str(&text).map_err(|e| Fail::Other(tr!("b2.unexpected_answer_from_b2_error", error = e)));
     }
     Err(failure(&mut resp))
 }

@@ -69,7 +69,7 @@ impl Account {
             let url = format!("{}/sc?sn={sn}&sid={}", self.api.base(), self.api.sid().unwrap_or_default());
             let answer = match self.api.get_json(&url) {
                 Ok(v) => v,
-                Err(Fail::Code(ESID)) => return Err(t("A sessão do MEGA terminou (saiu pelo site ou mudou a senha?). Remova a conta e conecte de novo.", "The MEGA session ended (signed out on the website or changed the password?). Remove the account and connect it again.").into()),
+                Err(Fail::Code(ESID)) => return Err(t!("mega.the_mega_session_ended_signed").into()),
                 Err(Fail::Code(code)) => {
                     crate::api::log(&format!("MEGA sc: erro {code}, lendo a conta de novo"));
                     return Ok(Caught::Rejected);

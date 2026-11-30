@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{Key, key, t, tr};
 
 use crate::model::{Entry, Location, shown};
 use crate::rules_meta;
@@ -121,7 +121,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
                 }
             }
             if !closed {
-                return Err(t("String não fechada.", "Unterminated string literal.").into());
+                return Err(t!("rules_script.unterminated_string_literal").into());
             }
             out.push(Tok::Str(s));
             continue;
@@ -131,7 +131,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
             while i < bytes.len() && bytes[i].is_ascii_digit() {
                 i += 1;
             }
-            let n: i64 = src[start..i].parse().map_err(|_| t("Número inválido.", "Invalid integer."))?;
+            let n: i64 = src[start..i].parse().map_err(|_| t!("rules_script.invalid_integer"))?;
             out.push(Tok::Int(n));
             continue;
         }
@@ -170,7 +170,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
                 ';' => Tok::Semi,
                 ':' => Tok::Colon,
                 '.' => Tok::Dot,
-                _ => return Err(tr!("Caractere inesperado '{c}'", "Unexpected character '{c}'")),
+                _ => return Err(tr!("rules_script.unexpected_character_character", character = c)),
             };
             out.push(t_tok);
             i += 1;
@@ -279,7 +279,7 @@ impl<'a> Parser<'a> {
 
     fn parse_block(&mut self) -> Result<Stmt, String> {
         if !self.eat_kw("begin") {
-            return Err(t("Esperado 'begin'.", "Expected 'begin'.").into());
+            return Err(t!("rules_script.expected_begin").into());
         }
         let mut stmts = Vec::new();
         while !self.eof() && !self.is_kw("end") {
@@ -287,7 +287,7 @@ impl<'a> Parser<'a> {
             self.eat_semi();
         }
         if !self.eat_kw("end") {
-            return Err(t("Esperado 'end'.", "Expected 'end'.").into());
+            return Err(t!("rules_script.expected_end").into());
         }
         Ok(Stmt::Block(stmts))
     }
@@ -299,7 +299,7 @@ impl<'a> Parser<'a> {
         if self.eat_kw("if") {
             let cond = self.parse_expr()?;
             if !self.eat_kw("then") {
-                return Err(t("Esperado 'then' após 'if'.", "Expected 'then' after 'if'.").into());
+                return Err(t!("rules_script.expected_then_after_if").into());
             }
             let then_s = Box::new(self.parse_stmt()?);
             let else_s = if self.eat_kw("else") { Some(Box::new(self.parse_stmt()?)) } else { None };
@@ -308,18 +308,18 @@ impl<'a> Parser<'a> {
         if self.eat_kw("while") {
             let cond = self.parse_expr()?;
             if !self.eat_kw("do") {
-                return Err(t("Esperado 'do' após 'while'.", "Expected 'do' after 'while'.").into());
+                return Err(t!("rules_script.expected_do_after_while").into());
             }
             let body = Box::new(self.parse_stmt()?);
             return Ok(Stmt::While(cond, body));
         }
         if self.eat_kw("for") {
             let Some(Tok::Ident(var)) = self.peek().cloned() else {
-                return Err(t("Esperada variável após 'for'.", "Expected variable after 'for'.").into());
+                return Err(t!("rules_script.expected_variable_after_for").into());
             };
             self.pos += 1;
             if !self.eat(&Tok::Assign) {
-                return Err(t("Esperado ':=' no laço 'for'.", "Expected ':=' in 'for' loop.").into());
+                return Err(t!("rules_script.expected_in_for_loop").into());
             }
             let from = self.parse_expr()?;
             let down = if self.eat_kw("downto") {
@@ -327,17 +327,17 @@ impl<'a> Parser<'a> {
             } else if self.eat_kw("to") {
                 false
             } else {
-                return Err(t("Esperado 'to' ou 'downto'.", "Expected 'to' or 'downto'.").into());
+                return Err(t!("rules_script.expected_to_or_downto").into());
             };
             let to = self.parse_expr()?;
             if !self.eat_kw("do") {
-                return Err(t("Esperado 'do' no laço 'for'.", "Expected 'do' in 'for' loop.").into());
+                return Err(t!("rules_script.expected_do_in_for_loop").into());
             }
             let body = Box::new(self.parse_stmt()?);
             return Ok(Stmt::For { var, from, to, down, body });
         }
         let Some(Tok::Ident(name)) = self.peek().cloned() else {
-            return Err(t("Comando inválido no script.", "Invalid statement in script.").into());
+            return Err(t!("rules_script.invalid_statement_in_script").into());
         };
         self.pos += 1;
         if self.eat(&Tok::Assign) {
@@ -360,7 +360,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 if !self.eat(&Tok::Comma) {
-                    return Err(t("Esperada ',' ou ')' nos argumentos.", "Expected ',' or ')' in arguments.").into());
+                    return Err(t!("rules_script.expected_or_in_arguments").into());
                 }
             }
         }
@@ -473,11 +473,11 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 let e = self.parse_expr()?;
                 if !self.eat(&Tok::RParen) {
-                    return Err(t("Esperado ')'.", "Expected ')'.").into());
+                    return Err(t!("rules_script.expected").into());
                 }
                 Ok(e)
             }
-            _ => Err(t("Expressão inválida no script.", "Invalid expression in script.").into()),
+            _ => Err(t!("rules_script.invalid_expression_in_script").into()),
         }
     }
 }
@@ -522,7 +522,7 @@ impl<'a> Env<'a> {
     fn tick(&mut self) -> Result<(), String> {
         self.steps += 1;
         if self.steps > STEP_LIMIT {
-            Err(t("Script excedeu o limite de iterações.", "Script exceeded iteration limit.").into())
+            Err(t!("rules_script.script_exceeded_iteration_limit").into())
         } else {
             Ok(())
         }
@@ -712,7 +712,7 @@ impl<'a> Env<'a> {
             "strtoint" => Val::Int(s(0).trim().parse().unwrap_or(0)),
             "strtointdef" => Val::Int(s(0).trim().parse().unwrap_or_else(|_| n(1))),
             "calculatemetatagformat" | "metatag" => Val::Str(rules_meta::expand_tags(&s(0), self.entry, self.loc)),
-            _ => return Err(tr!("Função desconhecida: {name}", "Unknown function: {name}")),
+            _ => return Err(tr!("rules_script.unknown_function_name", name)),
         })
     }
 }
@@ -738,25 +738,21 @@ fn capitalize_words(s: &str) -> String {
     out
 }
 
-pub const SCRIPT_PRESETS: &[(&str, &str, &str)] = &[
+pub const SCRIPT_PRESETS: &[(Key, &str)] = &[
     (
-        "Numerar arquivos (01, 02...)",
-        "Number files (01, 02...)",
+        key!("rules_script.number_files_01_02"),
         "begin\n  FileName := IntToStr(FileIndex) + ' - ' + FileName;\nend.",
     ),
     (
-        "Substituir texto e converter para minúsculas",
-        "Replace text and lowercase",
+        key!("rules_script.replace_text_and_lowercase"),
         "begin\n  FileName := WideLowerCase(WideReplaceStr(FileName, ' ', '_'));\nend.",
     ),
     (
-        "Inserir data de modificação (Meta Tag)",
-        "Insert modified date (Meta Tag)",
+        key!("rules_script.insert_modified_date_meta_tag"),
         "begin\n  FileName := MetaTag(':File_DateModified:') + ' - ' + FileName;\nend.",
     ),
     (
-        "Remover texto entre parênteses",
-        "Strip text in parentheses",
+        key!("rules_script.strip_text_in_parentheses"),
         "var\n  a, b: Integer;\nbegin\n  a := WidePos('(', FileName);\n  b := WidePos(')', FileName);\n  if (a > 0) and (b > a) then\n    WideDelete(FileName, a, b - a + 1);\nend.",
     ),
 ];

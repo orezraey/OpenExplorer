@@ -70,11 +70,8 @@ pub fn sample() -> Vec<Entry> {
 }
 
 /// Why a search can't run without the service.
-pub const MISSING: &str = "Falta instalar o serviço de pesquisa (link acima).";
-
-/// [`MISSING`] in the interface's language.
 pub fn missing() -> &'static str {
-    t(MISSING, "The search service isn't installed (link above).")
+    t!("finder.service_missing")
 }
 
 /// The folder `e`, a result, sits in.
@@ -97,7 +94,7 @@ fn service() -> Service {
 #[cfg(windows)]
 pub fn search(f: &Found, show_hidden: bool) -> (Result<Vec<Entry>, String>, Info) {
     use openexplorer_index::proto::Request;
-    let req = Request { text: f.text.clone(), within: f.within.as_ref().map(|w| w.display().to_string()), limit: LIMIT, skip_hidden: !show_hidden, english: openexplorer_i18n::english() };
+    let req = Request { text: f.text.clone(), within: f.within.as_ref().map(|w| w.display().to_string()), limit: LIMIT, skip_hidden: !show_hidden, ..Request::default() }.in_app_language();
     match openexplorer_index::pipe::ask(&req) {
         Ok(a) => {
             let raw_len = a.rows.len();
@@ -132,8 +129,8 @@ pub fn search(f: &Found, show_hidden: bool) -> (Result<Vec<Entry>, String>, Info
             let service = service();
             let why = match service {
                 Service::Missing => missing().to_string(),
-                Service::Stopped => t("O serviço de pesquisa está parado. Reinstale-o para que volte a iniciar com o Windows.", "The search service is stopped. Reinstall it so it starts with Windows again.").to_string(),
-                Service::Starting => t("O serviço de pesquisa está iniciando; tente de novo em instantes.", "The search service is starting; try again in a moment.").to_string(),
+                Service::Stopped => t!("finder.the_search_service_is_stopped").to_string(),
+                Service::Starting => t!("finder.the_search_service_is_starting").to_string(),
                 Service::Running => e,
             };
             (Err(why), Info { total: 0, shown: 0, indexing: Vec::new(), service })
@@ -145,7 +142,7 @@ pub fn search(f: &Found, show_hidden: bool) -> (Result<Vec<Entry>, String>, Info
 #[cfg(target_os = "linux")]
 pub fn search(f: &Found, show_hidden: bool) -> (Result<Vec<Entry>, String>, Info) {
     use openexplorer_index::proto::Request;
-    let req = Request { text: f.text.clone(), within: f.within.as_ref().map(|w| w.display().to_string()), limit: LIMIT, skip_hidden: !show_hidden, english: openexplorer_i18n::english() };
+    let req = Request { text: f.text.clone(), within: f.within.as_ref().map(|w| w.display().to_string()), limit: LIMIT, skip_hidden: !show_hidden, ..Request::default() }.in_app_language();
     match openexplorer_index::unix::ask(&req) {
         Ok(a) => {
             let info = Info { total: a.header.total, shown: a.rows.len(), indexing: a.header.volumes.iter().filter(|v| v.indexing).map(|v| v.root.clone()).collect(), service: Service::Running };
@@ -158,7 +155,7 @@ pub fn search(f: &Found, show_hidden: bool) -> (Result<Vec<Entry>, String>, Info
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn search(_: &Found, _: bool) -> (Result<Vec<Entry>, String>, Info) {
-    (Err(t("A pesquisa no computador só existe no Windows e no Linux.", "Searching the computer works only on Windows and Linux.").into()), Info { total: 0, shown: 0, indexing: Vec::new(), service: Service::Missing })
+    (Err(t!("finder.searching_the_computer_works_only").into()), Info { total: 0, shown: 0, indexing: Vec::new(), service: Service::Missing })
 }
 
 /// Installs the service, Windows asking for an administrator's permission; blocks until done.
@@ -172,19 +169,19 @@ pub fn install() -> Result<String, String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(t("Serviço de pesquisa instalado. Os discos estão sendo lidos; os resultados aparecem em segundos.", "Search service installed. The disks are being read; results show up in seconds.").into())
+    Ok(t!("finder.search_service_installed_the_disks").into())
 }
 
 /// Has systemd start the service at login (no root); it runs from now on too.
 #[cfg(target_os = "linux")]
 pub fn install() -> Result<String, String> {
     openexplorer_index::unix::install()?;
-    Ok(t("Serviço de pesquisa instalado: inicia com a sessão.", "Search service installed: it starts when you sign in.").into())
+    Ok(t!("finder.search_service_installed_it_starts").into())
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn install() -> Result<String, String> {
-    Err(t("A pesquisa no computador só existe no Windows e no Linux.", "Searching the computer works only on Windows and Linux.").into())
+    Err(t!("finder.searching_the_computer_works_only").into())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -292,7 +289,7 @@ impl<'a> Pager<'a> {
 /// page with `more` false; it stops early once `alive` says the search was left.
 pub fn search_elsewhere(f: &Found, show_hidden: bool, alive: &dyn Fn() -> bool, page: &mut dyn FnMut(Vec<Entry>, bool)) -> Result<(), String> {
     use crate::network::{is_wsl, share_path, shares, unc};
-    let within = f.within.as_deref().ok_or(t("Pesquisa sem pasta.", "Search without a folder."))?;
+    let within = f.within.as_deref().ok_or(t!("finder.search_without_a_folder"))?;
     let words = words(&f.text);
     let mut pager = Pager::new(page);
     match unc(within) {
@@ -318,7 +315,7 @@ pub fn search_elsewhere(f: &Found, show_hidden: bool, alive: &dyn Fn() -> bool, 
             if let (false, Some(e)) = (any, failed) {
                 return Err(match e {
                     Find::Failed(why) => why,
-                    Find::NoPrintf => t("O find desta distribuição não lista os arquivos como a pesquisa precisa.", "This distribution's find doesn't list files the way search needs.").into(),
+                    Find::NoPrintf => t!("finder.this_distributions_find_doesnt_list").into(),
                 });
             }
         }
@@ -335,7 +332,7 @@ pub fn search_elsewhere(f: &Found, show_hidden: bool, alive: &dyn Fn() -> bool, 
         Some((server, distro)) if is_wsl(&server) => {
             // As `within` spells it, so results read as it does.
             let top = share_path(&server, &distro);
-            let rest = within.strip_prefix(&top).map_err(|_| tr!("Não entendi o caminho “{}”.", "Couldn't understand the path “{}”.", within.display()))?;
+            let rest = within.strip_prefix(&top).map_err(|_| tr!("finder.couldnt_understand_the_path_within", within = within.display()))?;
             let linux = format!("/{}", rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"));
             match wsl_find(&distro, &linux, &top, &words, show_hidden, alive, &mut pager, true) {
                 Err(Find::NoPrintf) => wsl_find(&distro, &linux, &top, &words, show_hidden, alive, &mut pager, false),
@@ -343,7 +340,7 @@ pub fn search_elsewhere(f: &Found, show_hidden: bool, alive: &dyn Fn() -> bool, 
             }
             .map_err(|e| match e {
                 Find::Failed(why) => why,
-                Find::NoPrintf => t("O find desta distribuição não lista os arquivos como a pesquisa precisa.", "This distribution's find doesn't list files the way search needs.").into(),
+                Find::NoPrintf => t!("finder.this_distributions_find_doesnt_list").into(),
             })?;
         }
         _ => walk(&[within.to_path_buf()], &words, show_hidden, alive, &mut pager)?,
@@ -383,7 +380,7 @@ fn wsl_find(distro: &str, linux: &str, top: &Path, words: &[Vec<u8>], show_hidde
         // No console window flashing up.
         cmd.creation_flags(0x0800_0000);
     }
-    let mut child = cmd.spawn().map_err(|e| Find::Failed(tr!("Não consegui rodar o WSL: {e}", "Couldn't run WSL: {e}")))?;
+    let mut child = cmd.spawn().map_err(|e| Find::Failed(tr!("finder.couldnt_run_wsl_error", error = e)))?;
     // Folders it may not read fill stderr: drained apart, so `find` never waits on it.
     let mut stderr = child.stderr.take().expect("piped");
     let said = std::thread::spawn(move || {
@@ -466,8 +463,8 @@ fn wsl_find(distro: &str, linux: &str, top: &Path, words: &[Vec<u8>], show_hidde
         if printf && said.contains("printf") {
             return Err(Find::NoPrintf);
         }
-        let why = told.lines().chain(said.lines()).map(str::trim).find(|l| !l.is_empty()).unwrap_or(t("o WSL não respondeu", "WSL didn't answer"));
-        return Err(Find::Failed(tr!("Não consegui pesquisar em {distro}: {why}", "Couldn't search {distro}: {why}")));
+        let why = told.lines().chain(said.lines()).map(str::trim).find(|l| !l.is_empty()).unwrap_or(t!("finder.wsl_didnt_answer"));
+        return Err(Find::Failed(tr!("finder.couldnt_search_distro_why", distro, why)));
     }
     Ok(())
 }
@@ -596,7 +593,7 @@ fn walk(roots: &[PathBuf], words: &[Vec<u8>], show_hidden: bool, alive: &dyn Fn(
 
 /// Where searching `text` from the local location `within` (a folder, or everywhere) goes.
 pub fn found(text: &str, within: Option<PathBuf>) -> Found {
-    let place = within.as_deref().map_or_else(|| t("todo o computador", "This PC").to_string(), place_of);
+    let place = within.as_deref().map_or_else(|| t!("common.whole_computer").to_string(), place_of);
     Found { text: text.split_whitespace().collect::<Vec<_>>().join(" "), within, place }
 }
 

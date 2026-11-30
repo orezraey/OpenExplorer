@@ -48,22 +48,22 @@ fn login_error(e: grammers_client::InvocationError) -> String {
     use grammers_client::InvocationError::Rpc;
     match &e {
         Rpc(r) if r.name == "API_ID_INVALID" || r.name == "API_ID_PUBLISHED_FLOOD" => {
-            t("O api_id ou o api_hash não confere. Copie os dois de my.telegram.org › API development tools.", "The api_id or api_hash doesn't match. Copy both from my.telegram.org › API development tools.").into()
+            t!("telegram.the_api_id_or_api").into()
         }
-        Rpc(r) if r.name == "PHONE_NUMBER_INVALID" => t("O Telegram não reconhece esse número. Escreva com o código do país, como +55 11 99999-8888.", "Telegram doesn't know that number. Write it with the country code, like +1 555 123 4567.").into(),
-        Rpc(r) if r.name == "PHONE_NUMBER_BANNED" => t("Esse número está bloqueado no Telegram.", "That number is banned on Telegram.").into(),
-        Rpc(r) if r.name == "PHONE_CODE_EXPIRED" => t("O código expirou. Comece de novo para receber outro.", "The code expired. Start again to get another.").into(),
-        Rpc(r) if r.code == 420 => tr!("O Telegram pediu para esperar {} s antes de tentar de novo.", "Telegram asked to wait {} s before trying again.", r.value.unwrap_or(0)),
+        Rpc(r) if r.name == "PHONE_NUMBER_INVALID" => t!("telegram.telegram_doesnt_know_that_number").into(),
+        Rpc(r) if r.name == "PHONE_NUMBER_BANNED" => t!("telegram.that_number_is_banned_on").into(),
+        Rpc(r) if r.name == "PHONE_CODE_EXPIRED" => t!("telegram.the_code_expired_start_again").into(),
+        Rpc(r) if r.code == 420 => tr!("telegram.telegram_asked_to_wait_seconds", seconds = r.value.unwrap_or(0)),
         _ => said(e),
     }
 }
 
 fn sign_in_error(e: SignInError) -> String {
     match e {
-        SignInError::SignUpRequired => t("Esse número não tem conta no Telegram. Crie a conta no app do Telegram primeiro.", "That number has no Telegram account. Create it in the Telegram app first.").into(),
-        SignInError::InvalidCode => t("O código não confere.", "The code doesn't match.").into(),
-        SignInError::InvalidPassword(_) => t("A senha não confere.", "The password doesn't match.").into(),
-        SignInError::PasswordRequired(_) => t("A conta pede a senha da verificação em duas etapas.", "The account asks for its two-step verification password.").into(),
+        SignInError::SignUpRequired => t!("telegram.that_number_has_no_telegram").into(),
+        SignInError::InvalidCode => t!("common.the_code_doesnt_match").into(),
+        SignInError::InvalidPassword(_) => t!("telegram.the_password_doesnt_match").into(),
+        SignInError::PasswordRequired(_) => t!("telegram.the_account_asks_for_its").into(),
         SignInError::Other(e) => login_error(e),
     }
 }
@@ -73,7 +73,7 @@ impl Login {
     /// SMS).
     pub fn begin(api_id: i32, api_hash: &str, phone: &str) -> Result<Login> {
         if api_id <= 0 || api_hash.trim().len() != 32 || !api_hash.trim().bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(t("O api_id é um número e o api_hash tem 32 letras e números (de my.telegram.org › API development tools).", "The api_id is a number and the api_hash is 32 letters and digits (from my.telegram.org › API development tools).").into());
+            return Err(t!("telegram.the_api_id_is_a_number_and").into());
         }
         let phone: String = phone.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
         let conn = Conn::start(api_id, Arc::new(KeyringSession::blank()))?;
@@ -82,13 +82,13 @@ impl Login {
     }
 
     fn conn(&self) -> Result<&Conn> {
-        self.conn.as_ref().ok_or_else(|| t("Esse login já terminou.", "That login has already ended.").into())
+        self.conn.as_ref().ok_or_else(|| t!("telegram.that_login_has_already_ended").into())
     }
 
     /// The code Telegram sent.
     pub fn code(&mut self, code: &str) -> Result<Step> {
         let code: String = code.chars().filter(char::is_ascii_digit).collect();
-        let token = self.token.as_ref().ok_or_else(|| t("Esse login não espera um código agora.", "That login isn't waiting for a code now.").to_string())?;
+        let token = self.token.as_ref().ok_or_else(|| t!("telegram.that_login_isnt_waiting_for").to_string())?;
         let conn = self.conn()?;
         match conn.rt.block_on(conn.client.sign_in(token, &code)) {
             Ok(_) => self.finish(),
@@ -103,13 +103,13 @@ impl Login {
 
     /// The two-step verification password.
     pub fn password(&mut self, password: &str) -> Result<Step> {
-        let p = self.password.take().ok_or_else(|| t("Esse login não espera uma senha agora.", "That login isn't waiting for a password now.").to_string())?;
+        let p = self.password.take().ok_or_else(|| t!("telegram.that_login_isnt_waiting_for_a_password").to_string())?;
         let conn = self.conn()?;
         match conn.rt.block_on(conn.client.check_password(p, password.as_bytes())) {
             Ok(_) => self.finish(),
             Err(SignInError::InvalidPassword(p)) => {
                 self.password = Some(p);
-                Err(t("A senha não confere.", "The password doesn't match.").into())
+                Err(t!("telegram.the_password_doesnt_match").into())
             }
             Err(e) => Err(sign_in_error(e)),
         }
@@ -118,7 +118,7 @@ impl Login {
     /// Signed in: the session goes to the credential store, the channel is found or made, and the
     /// account opens.
     fn finish(&mut self) -> Result<Step> {
-        let conn = self.conn.take().ok_or_else(|| t("Esse login já terminou.", "That login has already ended.").to_string())?;
+        let conn = self.conn.take().ok_or_else(|| t!("telegram.that_login_has_already_ended").to_string())?;
         let mut saved = None;
         match self.settle(&conn, &mut saved) {
             Ok(stored) => {
@@ -274,7 +274,7 @@ async fn create_channel(conn: &Conn) -> Result<PeerRef> {
             tl::enums::Chat::Channel(c) => Some(PeerRef::from(c)),
             _ => None,
         })
-        .ok_or_else(|| tr!("O Telegram não devolveu o canal criado.", "Telegram didn't return the channel it created."))?;
+        .ok_or_else(|| tr!("telegram.telegram_didnt_return_the_channel"))?;
     // Its first post, for a later login's search to find it by (see `find_channel`).
     let post = format!("Open Explorer: este canal guarda os seus arquivos. Não apague esta mensagem. / Open Explorer keeps your files here. Don't delete this message.
 {CHANNEL_POST_TAG}");

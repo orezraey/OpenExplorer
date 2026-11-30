@@ -42,12 +42,12 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 fn entry(name: &str) -> Result<keyring::Entry> {
-    keyring::Entry::new(SERVICE, name).map_err(|e| tr!("Cofre de credenciais indisponível: {e}", "Credential store unavailable: {e}"))
+    keyring::Entry::new(SERVICE, name).map_err(|e| tr!("common.credential_store_unavailable_error", error = e))
 }
 
 /// The api_id and api_hash kept for `user_id`.
 pub fn api(user_id: i64) -> Result<(i32, String)> {
-    let gone = || t("O acesso desta conta do Telegram não está no cofre do sistema. Remova a conta e conecte de novo.", "This Telegram account's access isn't in the system's credential store. Remove the account and connect it again.").to_string();
+    let gone = || t!("telegram.this_telegram_accounts_access_isnt").to_string();
     let s = entry(&format!("{user_id}#api"))?.get_password().map_err(|_| gone())?;
     let (id, hash) = s.split_once(':').ok_or_else(gone)?;
     Ok((id.parse().map_err(|_| gone())?, hash.to_string()))
@@ -56,7 +56,7 @@ pub fn api(user_id: i64) -> Result<(i32, String)> {
 pub fn set_api(user_id: i64, api_id: i32, api_hash: &str) -> Result<()> {
     entry(&format!("{user_id}#api"))?
         .set_password(&format!("{api_id}:{api_hash}"))
-        .map_err(|e| tr!("Não consegui guardar o acesso no cofre do sistema: {e}", "Couldn't keep the access in the system's credential store: {e}"))
+        .map_err(|e| tr!("common.couldnt_keep_the_access_in", error = e))
 }
 
 /// Forgets `user_id`'s session and api keys.
@@ -84,9 +84,9 @@ impl KeyringSession {
     pub fn load(user_id: i64) -> Result<KeyringSession> {
         let name = user_id.to_string();
         let bytes = entry(&name)?.get_secret().map_err(|_| {
-            t("A sessão desta conta do Telegram não está no cofre do sistema. Remova a conta e conecte de novo.", "This Telegram account's session isn't in the system's credential store. Remove the account and connect it again.").to_string()
+            t!("telegram.this_telegram_accounts_session_isnt").to_string()
         })?;
-        let (home, dcs) = decode(&bytes).ok_or_else(|| t("A sessão guardada desta conta do Telegram não se lê. Remova a conta e conecte de novo.", "This Telegram account's kept session doesn't read. Remove the account and connect it again.").to_string())?;
+        let (home, dcs) = decode(&bytes).ok_or_else(|| t!("telegram.this_telegram_accounts_kept_session").to_string())?;
         let mut data = SessionData { home_dc: home, ..SessionData::default() };
         for dc in dcs {
             data.dc_options.insert(dc.id, dc);
@@ -153,7 +153,7 @@ impl KeyringSession {
     fn save(&self, data: &SessionData) -> std::result::Result<(), Error> {
         let Some(name) = self.name.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return Ok(()) };
         let bytes = encode(data);
-        entry(&name).map_err(Error)?.set_secret(&bytes).map_err(|e| Error(tr!("Não consegui guardar a sessão do Telegram: {e}", "Couldn't keep the Telegram session: {e}")))
+        entry(&name).map_err(Error)?.set_secret(&bytes).map_err(|e| Error(tr!("telegram.couldnt_keep_the_telegram_session", error = e)))
     }
 }
 

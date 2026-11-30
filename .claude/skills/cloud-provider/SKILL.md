@@ -62,7 +62,11 @@ Design listing, downloads and uploads for speed from the start. `reference/perfo
 ## House rules that apply here
 
 - Commits and PR text are in English, with no Claude attribution. Never push or merge unless asked. A merge commit ends with `(#N)`.
-- UI strings go through `tr!("pt", "en")` / `t(…)`. User-facing docs go in both `README.md` and `README.pt-BR.md`.
+- UI strings go through `t!("key")` / `tr!("key", name)` / `tn!("key", count)`, with the
+  messages in `crates/i18n/locales/app/en.json` and `pt-BR.json` (see `crates/i18n/src/lib.rs`).
+  A count of things is a plural (`base.one` / `base.other`, `tn!`), never "item(s)"; the build
+  fails when a call's names don't match the message's `{{placeholders}}`.
+  User-facing docs go in both `README.md` and `README.pt-BR.md`.
 - Never run `cargo fmt`: it rewrites dozens of unrelated files.
 - Close the app before `cargo build`, or the link fails with "Acesso negado". An example running in the background (a bench waiter) blocks rebuilding that example too.
 - Kill test servers (rclone) by PID only.

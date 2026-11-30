@@ -13,7 +13,7 @@ use crate::actions::{self, ClipMode, Dialog};
 use crate::{MainTab, State, click, drag_item, dragged_ids, dropped, go_back, go_forward, go_up, key, load, navigate, open, pane_key, paths_for, refresh, row_key, set_sort};
 use crate::icons;
 use crate::ops::Stage;
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{Key, key, t, tn, tr};
 use crate::sysicons::{self, IconKey};
 use crate::transfers;
 use crate::layout::{self, clamp_col, clamp_tree};
@@ -121,7 +121,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let mut toast = Toast::new("notice", s.status.clone()).on_close(close);
         // The latest action's notice offers to take it back (or to redo what was just undone).
         if let Some(redo) = s.undo.offers(&s.status) {
-            toast = toast.action(&k, if redo { t("Refazer", "Redo") } else { t("Desfazer", "Undo") }, false, move |s: &mut State, _| crate::undo::undo(s, redo));
+            toast = toast.action(&k, if redo { t!("ui.redo") } else { t!("common.undo") }, false, move |s: &mut State, _| crate::undo::undo(s, redo));
         }
         // Not a live region of its own: `notice` has each message said once, at once for errors.
         layer.push(ToastRegion::new().toast(toast.build(&k).live_region(LiveRegion::Off)).build(&k));
@@ -188,7 +188,7 @@ fn stepper(k: &Kit, key: &str, value: u8, set: fn(&mut State, i32)) -> El {
         let b = row()
             .key(format!("{key}-{delta}"))
             .role("button")
-            .label(if delta < 0 { t("Diminuir", "Decrease") } else { t("Aumentar", "Increase") })
+            .label(if delta < 0 { t!("ui.decrease") } else { t!("ui.increase") })
             .size(26.0, 26.0)
             .center()
             .radius(k.radius.sm)
@@ -264,7 +264,7 @@ fn reset_settings(s: &mut State, tx: &mut Tx) {
     if s.settings.clear_completed {
         s.transfers.retain(|t| !matches!(t.progress.stage(), Stage::Done | Stage::Skipped));
     }
-    s.status = t("Opções restauradas para os valores padrão.", "Options restored to their defaults.").into();
+    s.status = t!("ui.options_restored_to_their_defaults").into();
 }
 
 fn set_options_tab(s: &mut State, tab: crate::settings::OptionsTab) {
@@ -284,6 +284,37 @@ fn set_options_tab(s: &mut State, tab: crate::settings::OptionsTab) {
 /// window's height once known; the layer around the dialog pads 16 points, its header takes 48.
 fn options_height(window_h: Option<f32>) -> f32 {
     window_h.map_or(530.0, |h| (h - 2.0 * 16.0 - 48.0).clamp(240.0, 530.0))
+}
+
+/// The interface's language as a list, which holds any number of them: Automatic, then each
+/// language the app has, in its own words.
+fn language_pick(current: crate::settings::Language, open: bool, window_h: Option<f32>, k: &Kit, layer: &mut Vec<El>) -> El {
+    use crate::settings::Language;
+    fn set_open(s: &mut State, open: impl FnOnce(bool) -> bool) {
+        if let Some(Dialog::Options(opt)) = &mut s.dialog {
+            opt.language_open = open(opt.language_open);
+        }
+    }
+    let labels: Vec<&str> = Language::all().map(Language::label).collect();
+    crate::sync_ui::Pick::new("language", &labels)
+        .label(t!("ui.language"))
+        .width(220.0)
+        // Room above or below the field in a short window too.
+        .max_height(window_h.map_or(330.0, |h| (h * 0.4).clamp(150.0, 330.0)))
+        .appearance(rune_kit::SelectAppearance::Field)
+        .current(Some(current.label()))
+        .open(open)
+        .on_toggle(|s: &mut State| set_open(s, |open| !open))
+        .on_close(|s: &mut State| set_open(s, |_| false))
+        .on_choose(|s: &mut State, label, _| {
+            set_open(s, |_| false);
+            if let Some(l) = Language::all().find(|l| l.label() == label) {
+                change_settings(s, |c| c.language = l);
+                l.apply();
+                crate::tray::refresh_menu(s);
+            }
+        })
+        .build(k, layer)
 }
 
 fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window_h: Option<f32>, backdrop: bool, layer: &mut Vec<El>) {
@@ -346,7 +377,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
 
     let modified = st != Settings::default();
     nav = nav.child(el().grow(1.0)).child(
-        Button::new(t("Restaurar padrões", "Restore defaults"))
+        Button::new(t!("ui.restore_defaults"))
             .variant(ButtonVariant::Neutral)
             .disabled(!modified)
             .on_press_tx(reset_settings)
@@ -462,18 +493,9 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
         }
         pills
     };
-    let make_language_pills = |track_key: &'static str| {
-        let mut pills = seg_track(track_key);
-        for l in crate::settings::Language::ALL {
-            let on = st.language == l;
-            pills = pills.child(seg_btn(format!("lang-{l:?}"), l.label(), on).on_press(move |s: &mut State| {
-                change_settings(s, |c| c.language = l);
-                l.apply();
-                crate::tray::refresh_menu(s);
-            }));
-        }
-        pills
-    };
+    // The language list goes over the dialog, so after it.
+    let mut menus = Vec::new();
+    let language = language_pick(st.language, opt.language_open, window_h, k, &mut menus);
     let make_render_pills = |track_key: &'static str, prefix: &'static str| {
         let mut pills = seg_track(track_key);
         for &r in TextRender::available() {
@@ -546,11 +568,11 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
             }
 
             let font_desc = if cfg!(windows) {
-                t("Usa a fonte nativa do Windows (Segoe UI) ou a fonte integrada Inter.", "Uses Windows' own font (Segoe UI) or the built-in Inter font.")
+                t!("ui.uses_windows_own_font_segoe")
             } else if cfg!(target_os = "macos") {
-                t("Usa a fonte nativa do macOS (San Francisco) ou a fonte integrada Inter.", "Uses macOS's own font (San Francisco) or the built-in Inter font.")
+                t!("ui.uses_macoss_own_font_san")
             } else {
-                t("Usa a fonte nativa do sistema ou a fonte integrada Inter.", "Uses the system's own font or the built-in Inter font.")
+                t!("ui.uses_the_systems_own_font")
             };
 
             let appearance = card_box("card-theme")
@@ -564,27 +586,27 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                             col()
                                 .w_full()
                                 .gap(2.0)
-                                .child(text(t("Tema do aplicativo", "App theme")).font(k.ty.text_small_medium).color(k.c.text_base))
-                                .child(text(t("Escolha a aparência das janelas ou acompanhe automaticamente o tema do sistema.", "Choose how the windows look, or follow the system theme automatically.")).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full()),
+                                .child(text(t!("ui.app_theme")).font(k.ty.text_small_medium).color(k.c.text_base))
+                                .child(text(t!("ui.choose_how_the_windows_look")).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full()),
                         )
                         .child(theme_pills),
                 )
                 .child(divider())
-                .child(control_row("row-font", t("Fonte da interface", "Interface font"), font_desc, make_font_pills("font-pills", "font")))
+                .child(control_row("row-font", t!("ui.interface_font"), font_desc, make_font_pills("font-pills", "font")))
                 .child(divider())
                 .child(control_row(
                     "row-language",
-                    t("Idioma", "Language"),
-                    t("Automático segue o idioma do Windows.", "Automatic follows Windows' language."),
-                    make_language_pills("language-pills"),
+                    t!("ui.language"),
+                    t!("ui.automatic_follows_windows_language"),
+                    language,
                 ));
 
-            let purge_badge = st.skip_recycle_bin.then_some((t("Permanente", "Permanent"), rune_kit::BadgeVariant::Accent));
+            let purge_badge = st.skip_recycle_bin.then_some((t!("ui.permanent"), rune_kit::BadgeVariant::Accent));
             let files_card = card_box("card-files")
                 .child(switch_row(
                     "opt-hidden",
-                    t("Exibir arquivos ocultos", "Show hidden files"),
-                    t("Mostra pastas e arquivos ocultos do sistema ou iniciados por ponto (ex.: .git, .cargo).", "Shows hidden system files and folders, and those starting with a dot (e.g. .git, .cargo)."),
+                    t!("ui.show_hidden_files"),
+                    t!("ui.shows_hidden_system_files_and"),
                     None,
                     st.show_hidden,
                     toggle_show_hidden,
@@ -592,33 +614,33 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .child(divider())
                 .child(switch_row(
                     "opt-skip-trash",
-                    t("Não mover arquivos locais para a Lixeira", "Don't move local files to the Recycle Bin"),
-                    t("Exclui itens do computador permanentemente após confirmação, sem passar pela Lixeira.", "Deletes items on this PC permanently after confirmation, skipping the Recycle Bin."),
+                    t!("ui.dont_move_local_files_to"),
+                    t!("ui.deletes_items_on_this_pc"),
                     purge_badge,
                     st.skip_recycle_bin,
                     |s| change_settings(s, |c| c.skip_recycle_bin = !c.skip_recycle_bin),
                 ));
 
             let update_desc = if s.updater.checking {
-                t("Verificando novas versões no GitHub…", "Checking GitHub for new versions…").to_string()
+                t!("ui.checking_github_for_new_versions").to_string()
             } else if let Some(rel) = &s.updater.release {
                 if s.updater.is_ready() {
-                    tr!("Versão {} baixada e pronta para instalar.", "Version {} downloaded and ready to install.", rel.version)
+                    tr!("ui.version_version_downloaded_and_ready", version = rel.version)
                 } else {
-                    tr!("Nova versão {} disponível.", "New version {} available.", rel.version)
+                    tr!("ui.new_version_version_available", version = rel.version)
                 }
             } else if let Some(err) = &s.updater.check_error {
                 err.clone()
             } else if s.updater.checked_once {
-                t("Você já está na versão mais recente.", "You're already on the latest version.").to_string()
+                t!("ui.youre_already_on_the_latest").to_string()
             } else {
-                t("Verifica lançamentos oficiais no GitHub.", "Checks official releases on GitHub.").to_string()
+                t!("ui.checks_official_releases_on_github").to_string()
             };
             let update_btn = if s.updater.release.is_some() {
                 Button::new(if s.updater.is_ready() {
-                    t("Reiniciar para atualizar", "Restart to update")
+                    t!("ui.restart_to_update")
                 } else {
-                    t("Ver atualização", "View update")
+                    t!("ui.view_update")
                 })
                 .variant(ButtonVariant::Submit)
                 .on_press(actions::open_update_dialog)
@@ -627,9 +649,9 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .key("opt-open-update")
             } else {
                 Button::new(if s.updater.checking {
-                    t("Verificando…", "Checking…")
+                    t!("ui.checking")
                 } else {
-                    t("Verificar atualizações", "Check for updates")
+                    t!("ui.check_for_updates")
                 })
                 .variant(ButtonVariant::Neutral)
                 .disabled(s.updater.checking)
@@ -638,15 +660,12 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .cursor(Cursor::Pointer)
                 .key("opt-check-updates")
             };
-            let version_title = tr!("Open Explorer v{}", "Open Explorer v{}", crate::updater::VERSION);
+            let version_title = tr!("ui.open_explorer_v_version", version = crate::updater::VERSION);
             let updates_card = card_box("card-updates")
                 .child(switch_row(
                     "opt-auto-update",
-                    t("Atualizar automaticamente", "Update automatically"),
-                    t(
-                        "Baixa novas versões em segundo plano e instala na próxima vez que o Open Explorer abrir.",
-                        "Downloads new versions in the background and installs them the next time Open Explorer starts.",
-                    ),
+                    t!("ui.update_automatically"),
+                    t!("ui.downloads_new_versions_in_the"),
                     None,
                     st.auto_update,
                     |s| change_settings(s, |c| c.auto_update = !c.auto_update),
@@ -658,24 +677,21 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .key("page-general")
                 .w_full()
                 .gap(12.0)
-                .child(section_head(t("Geral", "General"), t("Aparência, fonte da interface e comportamento de arquivos.", "Appearance, interface font, and how files behave.")))
+                .child(section_head(t!("common.general"), t!("ui.appearance_interface_font_and_how")))
                 .child(appearance)
                 .child(files_card)
                 .child(updates_card)
         }
         OptionsTab::Animations => {
             let master_badge = Some(if st.animations {
-                (t("Ativado", "On"), rune_kit::BadgeVariant::Accent)
+                (t!("ui.on"), rune_kit::BadgeVariant::Accent)
             } else {
-                (t("Desativado", "Off"), rune_kit::BadgeVariant::Neutral)
+                (t!("ui.off"), rune_kit::BadgeVariant::Neutral)
             });
             let master_card = card_box("card-anim-master").child(switch_row(
                 "opt-animations",
-                t("Ativar animações", "Enable animations"),
-                t(
-                    "Ativa ou desativa todas as animações fluidas da interface de uma só vez.",
-                    "Turns all fluid interface animations on or off at once.",
-                ),
+                t!("ui.enable_animations"),
+                t!("ui.turns_all_fluid_interface_animations"),
                 master_badge,
                 st.animations,
                 |s| change_settings(s, |c| c.animations = !c.animations),
@@ -685,11 +701,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .opacity(if st.animations { 1.0 } else { 0.55 })
                 .child(switch_row(
                     "opt-anim-hover",
-                    t("Realce fluido ao passar o mouse", "Fluid hover highlight"),
-                    t(
-                        "Desliza suavemente o destaque entre pastas, arquivos e controles conforme o ponteiro se move.",
-                        "Smoothly glides the highlight across folders, files, and controls as the pointer moves.",
-                    ),
+                    t!("ui.fluid_hover_highlight"),
+                    t!("ui.smoothly_glides_the_highlight_across"),
                     None,
                     st.animate_hover,
                     |s| change_settings(s, |c| c.animate_hover = !c.animate_hover),
@@ -697,11 +710,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .child(divider())
                 .child(switch_row(
                     "opt-anim-clipboard",
-                    t("Animação ao copiar e recortar (Ctrl+C / Ctrl+X)", "Copy & cut icon animation (Ctrl+C / Ctrl+X)"),
-                    t(
-                        "Anima os ícones das pastas e arquivos copiados ou recortados até você colar ou pressionar Esc.",
-                        "Gently wiggles icons of copied or cut folders and files until you paste or press Esc.",
-                    ),
+                    t!("ui.copy_cut_icon_animation_ctrl"),
+                    t!("ui.gently_wiggles_icons_of_copied"),
                     None,
                     st.animate_clipboard,
                     |s| change_settings(s, |c| c.animate_clipboard = !c.animate_clipboard),
@@ -709,11 +719,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .child(divider())
                 .child(switch_row(
                     "opt-anim-zoom",
-                    t("Zoom suave na lista (Ctrl + Scroll)", "Smooth list zoom (Ctrl + Scroll)"),
-                    t(
-                        "Redimensiona ícones, linhas e texto suavemente ao usar Ctrl + roda do mouse, pinça ou Ctrl + / − / 0.",
-                        "Fluidly resizes icons, rows, and text when using Ctrl + mouse wheel, pinch, or Ctrl + / − / 0.",
-                    ),
+                    t!("ui.smooth_list_zoom_ctrl_scroll"),
+                    t!("ui.fluidly_resizes_icons_rows_and"),
                     None,
                     st.animate_zoom,
                     |s| change_settings(s, |c| c.animate_zoom = !c.animate_zoom),
@@ -721,11 +728,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .child(divider())
                 .child(switch_row(
                     "opt-anim-selection",
-                    t("Transições suaves de seleção, ordenação e árvore", "Smooth selection, sort & tree transitions"),
-                    t(
-                        "Suaviza o destaque de seleção (incluindo setas do teclado e retângulo de seleção), a reordenação ao ordenar colunas e a rotação das setas.",
-                        "Smooths selection highlights (including keyboard arrows and marquee fade), row reordering on sort, and chevron rotation.",
-                    ),
+                    t!("ui.smooth_selection_sort_tree_transitions"),
+                    t!("ui.smooths_selection_highlights_including_keyboard"),
                     None,
                     st.animate_selection,
                     |s| change_settings(s, |c| c.animate_selection = !c.animate_selection),
@@ -733,11 +737,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
 
             let visual_card = card_box("card-anim-visual").child(switch_row(
                 "opt-zebra-stripes",
-                t("Listras alternadas nas linhas (zebra)", "Alternating row stripes (zebra)"),
-                t(
-                    "Aplica um fundo sutil em linhas alternadas da lista de arquivos para facilitar a leitura entre colunas.",
-                    "Applies a subtle alternating background tint across file list rows to make scanning columns easier.",
-                ),
+                t!("ui.alternating_row_stripes_zebra"),
+                t!("ui.applies_a_subtle_alternating_background"),
                 None,
                 st.zebra_stripes,
                 |s| change_settings(s, |c| c.zebra_stripes = !c.zebra_stripes),
@@ -748,11 +749,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .w_full()
                 .gap(12.0)
                 .child(section_head(
-                    t("Animações", "Animations"),
-                    t(
-                        "Efeitos visuais fluidos para navegação, cópia de arquivos, ordenação e zoom. Todos vêm ativados por padrão.",
-                        "Fluid visual effects for browsing, copying files, sorting, and zooming. All are enabled by default.",
-                    ),
+                    t!("common.animations"),
+                    t!("ui.fluid_visual_effects_for_browsing"),
                 ))
                 .child(master_card)
                 .child(effects_card)
@@ -771,10 +769,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .border(1.0, k.alpha(k.c.warning.fg, 0.28))
                 .child(rune_kit::Badge::new("Experimental").variant(rune_kit::BadgeVariant::Accent).build(k))
                 .child(
-                    text(t(
-                        "Recursos em teste e opções avançadas do motor gráfico. O padrão Suave (GPU) já entrega a melhor qualidade e eficiência.",
-                        "Features being tried out, and advanced options for the graphics engine. The default, Smooth (GPU), already gives the best quality and efficiency.",
-                    ))
+                    text(t!("ui.features_being_tried_out_and_advanced_options"))
                         .font(k.ty.caption())
                         .color(k.c.text_muted)
                         .wrap()
@@ -784,15 +779,9 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 );
 
             let render_desc = if cfg!(windows) {
-                t(
-                    "Alterna entre o suavizador vetorial na GPU (padrão recomendado), DirectWrite em tons de cinza e subpixels ClearType.",
-                    "Switches between vector smoothing on the GPU (recommended default), grayscale DirectWrite and ClearType subpixels.",
-                )
+                t!("ui.switches_between_vector_smoothing_on")
             } else {
-                t(
-                    "Este sistema usa o suavizador vetorial nativo na GPU (DirectWrite e ClearType estão disponíveis apenas no Windows).",
-                    "This system uses native vector smoothing on the GPU (DirectWrite and ClearType are only available on Windows).",
-                )
+                t!("ui.this_system_uses_native_vector")
             };
             // Whether Mica shows now: Windows takes it only on some systems (Windows 11 22H2 or
             // later, a GPU drawing through DirectComposition), and Rune turns it off quietly when
@@ -802,39 +791,24 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
             // shown it in this window.
             let seen = crate::MICA_SEEN.load(std::sync::atomic::Ordering::Relaxed);
             let (mica_badge, mica_note) = match (st.mica, started_with_mica, backdrop) {
-                (true, _, true) => (Some((t("Ativo", "On"), rune_kit::BadgeVariant::Accent)), None),
-                (true, false, _) if cfg!(windows) => (Some((t("Reinicie para aplicar", "Restart to apply"), rune_kit::BadgeVariant::Neutral)), None),
+                (true, _, true) => (Some((t!("ui.on_badge"), rune_kit::BadgeVariant::Accent)), None),
+                (true, false, _) if cfg!(windows) => (Some((t!("ui.restart_to_apply"), rune_kit::BadgeVariant::Neutral)), None),
                 (true, true, false) if !seen => (
-                    Some((t("Não aceito pelo Windows", "Not accepted by Windows"), rune_kit::BadgeVariant::Subtle)),
-                    Some(t(
-                        " Nesta janela o Windows não ativou o efeito: ele pede o Windows 11 22H2 ou mais novo e a placa de vídeo desenhando pelo DirectComposition, e o Open Explorer mostra o fundo de sempre.",
-                        " Windows didn't turn the effect on for this window: it needs Windows 11 22H2 or later and the GPU drawing through DirectComposition, so Open Explorer shows its usual background.",
-                    )),
+                    Some((t!("ui.not_accepted_by_windows"), rune_kit::BadgeVariant::Subtle)),
+                    Some(t!("ui.windows_didnt_turn_the_effect")),
                 ),
                 _ => (None, None),
             };
             let mica_desc = format!(
                 "{}{}",
-                t(
-                    "Um material do Windows 11 aparece em volta dos painéis, na árvore e na barra de status enquanto a janela está em primeiro plano. Desligar ou trocar o efeito vale na hora; ligar, ao reiniciar o Open Explorer.",
-                    "A Windows 11 material shows around the panes, in the tree and in the status bar while the window is in front. Turning it off or changing the effect takes effect at once; turning it on, once Open Explorer restarts.",
-                ),
+                t!("ui.a_windows_11_material_shows"),
                 mica_note.unwrap_or_default()
             );
             // Which material, while the background is on: each one says what it shows.
             let material_desc = match st.material {
-                crate::settings::Material::Mica => t(
-                    "Tinge a janela de leve com as cores do papel de parede, como o Explorador de Arquivos do Windows 11.",
-                    "Tints the window lightly with the wallpaper's colours, as Windows 11's File Explorer does.",
-                ),
-                crate::settings::Material::MicaAlt => t(
-                    "Como o Mica, com o tom do papel de parede mais forte, como no Terminal do Windows.",
-                    "Like Mica, with the wallpaper's tint stronger, as in Windows Terminal.",
-                ),
-                crate::settings::Material::Acrylic => t(
-                    "Desfoca o que está atrás da janela, outros aplicativos e o papel de parede. Usa mais a placa de vídeo.",
-                    "Blurs what lies behind the window, other apps and the wallpaper. Uses the GPU more.",
-                ),
+                crate::settings::Material::Mica => t!("ui.tints_the_window_lightly_with"),
+                crate::settings::Material::MicaAlt => t!("ui.like_mica_with_the_wallpapers"),
+                crate::settings::Material::Acrylic => t!("ui.blurs_what_lies_behind_the"),
             };
             let mut material_pills = seg_track("material-pills");
             for m in crate::settings::Material::ALL {
@@ -842,18 +816,18 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                     change_settings(s, |c| c.material = m);
                 }));
             }
-            let material_row = control_row("row-material", t("Efeito", "Effect"), material_desc, material_pills);
+            let material_row = control_row("row-material", t!("ui.effect"), material_desc, material_pills);
             let exp_card = card_box("card-experimental")
                 .child(control_row(
                     "row-render",
-                    t("Nitidez e rasterização de texto", "Text sharpness and rendering"),
+                    t!("ui.text_sharpness_and_rendering"),
                     render_desc,
                     make_render_pills("render-pills", "render"),
                 ))
                 .child(divider())
                 .child(switch_row(
                     "opt-mica",
-                    t("Fundo translúcido do Windows 11", "Windows 11 translucent background"),
+                    t!("ui.windows_11_translucent_background"),
                     &mica_desc,
                     mica_badge,
                     st.mica,
@@ -864,11 +838,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .child(divider())
                 .child(switch_row(
                     "opt-search-marker",
-                    t("Marca-texto nos resultados da busca", "Highlighter on search results"),
-                    t(
-                        "Marca as letras encontradas nos nomes com um fundo, como um marca-texto, em vez de só mudar a cor delas.",
-                        "Marks the matched letters in names with a background, like a highlighter, instead of only changing their colour.",
-                    ),
+                    t!("ui.highlighter_on_search_results"),
+                    t!("ui.marks_the_matched_letters_in"),
                     None,
                     st.search_marker,
                     |s| change_settings(s, |c| c.search_marker = !c.search_marker),
@@ -880,11 +851,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
             } else {
                 exp_card.child(divider()).child(switch_row(
                     "opt-acrylic",
-                    t("Fundo em acrílico", "Acrylic background"),
-                    t(
-                        "O fundo da janela e a árvore de pastas ficam translúcidos e desfocam o que está atrás da janela: no macOS, o material da barra lateral; no Linux, o desfoque do KDE ou do Hyprland. Vale ao abrir o Open Explorer de novo.",
-                        "The window's background and the folder tree turn translucent and blur what is behind the window: on macOS, the sidebar material; on Linux, KDE's or Hyprland's blur. Takes effect the next time Open Explorer opens.",
-                    ),
+                    t!("ui.acrylic_background"),
+                    t!("ui.the_windows_background_and_the"),
                     None,
                     st.acrylic,
                     |s| change_settings(s, |c| c.acrylic = !c.acrylic),
@@ -894,11 +862,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
             let exp_card = if cfg!(windows) {
                 exp_card.child(divider()).child(switch_row(
                     "opt-resize-sync",
-                    t("Redimensionar sem atraso", "Resize without lag"),
-                    t(
-                        "Ao arrastar a borda esquerda ou de cima da janela, o conteúdo acompanha a borda em vez de tremer. Não vale com o fundo Mica ou em acrílico. Vale ao abrir o Open Explorer de novo.",
-                        "Dragging the window's left or top edge, the content keeps up with the edge instead of shaking. Not with the Mica or Acrylic background. Takes effect the next time Open Explorer opens.",
-                    ),
+                    t!("ui.resize_without_lag"),
+                    t!("ui.dragging_the_windows_left_or"),
                     None,
                     st.resize_sync,
                     |s| change_settings(s, |c| c.resize_sync = !c.resize_sync),
@@ -911,7 +876,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .key("page-experimental")
                 .w_full()
                 .gap(12.0)
-                .child(section_head("Experimental", t("Recursos em teste e parâmetros internos de renderização.", "Features being tried out, and internal rendering settings.")))
+                .child(section_head("Experimental", t!("ui.features_being_tried_out_and")))
                 .child(banner)
                 .child(exp_card)
         }
@@ -922,22 +887,22 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
             let concurrency = card_box("card-concurrency")
                 .child(count_row(
                     "row-uploads",
-                    t("Uploads simultâneos", "Simultaneous uploads"),
-                    t("Arquivos enviados ao mesmo tempo para o Google Drive ou servidor remoto (1 a 10).", "Files uploaded at the same time to Google Drive or a remote server (1 to 10)."),
+                    t!("ui.simultaneous_uploads"),
+                    t!("ui.files_uploaded_at_the_same"),
                     stepper(k, "uploads", st.uploads, |s, d| change_settings(s, |c| c.uploads = at_once(i32::from(c.uploads) + d))),
                 ))
                 .child(divider())
                 .child(count_row(
                     "row-downloads",
-                    t("Downloads simultâneos", "Simultaneous downloads"),
-                    t("Arquivos baixados ao mesmo tempo para o computador (1 a 10).", "Files downloaded at the same time to this PC (1 to 10)."),
+                    t!("ui.simultaneous_downloads"),
+                    t!("ui.files_downloaded_at_the_same"),
                     stepper(k, "downloads", st.downloads, |s, d| change_settings(s, |c| c.downloads = at_once(i32::from(c.downloads) + d))),
                 ));
 
             let speed_card = card_box("card-segmented").child(switch_row(
                 "opt-segmented",
-                t("Baixar arquivos grandes em segmentos paralelos", "Download large files in parallel segments"),
-                t("Divide arquivos grandes em múltiplas conexões simultâneas para acelerar o download.", "Splits large files across several simultaneous connections to speed up the download."),
+                t!("ui.download_large_files_in_parallel"),
+                t!("ui.splits_large_files_across_several"),
                 Some(("≥ 64 MB", rune_kit::BadgeVariant::Subtle)),
                 st.segmented_downloads,
                 |s| change_settings(s, |c| c.segmented_downloads = !c.segmented_downloads),
@@ -945,11 +910,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
 
             let queue_card = card_box("card-queue").child(switch_row(
                 "opt-clear-done",
-                t("Limpar concluídos automaticamente", "Clear finished automatically"),
-                t(
-                    "Remove da fila inferior as transferências assim que terminam sem erro. Quando desativado, elas permanecem visíveis até você limpá-las manualmente.",
-                    "Removes transfers from the queue below as soon as they finish without errors. When off, they stay visible until you clear them manually.",
-                ),
+                t!("ui.clear_finished_automatically"),
+                t!("ui.removes_transfers_from_the_queue"),
                 None,
                 st.clear_completed,
                 toggle_clear_completed,
@@ -964,10 +926,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .fill(k.alpha(k.c.text_accent, if k.dark { 0.08 } else { 0.05 }))
                 .border(1.0, k.alpha(k.c.text_accent, 0.22))
                 .child(
-                    text(t(
-                        "As alterações de simultaneidade e segmentos paralelos passam a valer na próxima transferência iniciada. Cada servidor também respeita o próprio limite de conexões configurado na conta.",
-                        "Changes to simultaneous transfers and parallel segments take effect on the next transfer started. Each server also keeps to the connection limit set in its account.",
-                    ))
+                    text(t!("ui.changes_to_simultaneous_transfers_and"))
                         .font(k.ty.caption())
                         .color(k.c.text_muted)
                         .wrap()
@@ -980,11 +939,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .w_full()
                 .gap(12.0)
                 .child(section_head(
-                    t("Transferências", "Transfers"),
-                    t(
-                        "Ajuste quantas transferências rodam em paralelo, a aceleração de downloads grandes e a limpeza da fila.",
-                        "Set how many transfers run in parallel, how large downloads are sped up, and how the queue is cleared.",
-                    ),
+                    t!("common.transfers"),
+                    t!("ui.set_how_many_transfers_run"),
                 ))
                 .child(concurrency)
                 .child(speed_card)
@@ -997,15 +953,12 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
             card_box("card-cache"),
             section_head(
                 "Cache",
-                t(
-                    "Cópias locais das pastas do Google Drive e das contas MEGA, Dropbox, OneDrive e Backblaze B2, para que abram sem esperar pela rede.",
-                    "Local copies of Google Drive folders and MEGA, Dropbox, OneDrive and Backblaze B2 accounts, so they open without waiting for the network.",
-                ),
+                t!("ui.local_copies_of_google_drive"),
             ),
         ),
         OptionsTab::Logs => {
             let visible = opt.filtered_logs();
-            let size_badge = if opt.log_bytes > 0 { format_size(opt.log_bytes) } else { t("Vazio", "Empty").into() };
+            let size_badge = if opt.log_bytes > 0 { format_size(opt.log_bytes) } else { t!("ui.empty").into() };
 
             let tools = row()
                 .key("log-tools")
@@ -1016,7 +969,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .child(rune_kit::Badge::new(size_badge).variant(rune_kit::BadgeVariant::Subtle).standard().build(k))
                 .child(el().grow(1.0))
                 .child(
-                    Button::new(t("Atualizar", "Refresh"))
+                    Button::new(t!("common.refresh"))
                         .icon(&icons::REFRESH)
                         .variant(ButtonVariant::Neutral)
                         .on_press(|s: &mut State| {
@@ -1027,19 +980,19 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                         .build(k).cursor(Cursor::Pointer),
                 )
                 .child(
-                    Button::new(t("Copiar", "Copy"))
+                    Button::new(t!("common.copy"))
                         .variant(ButtonVariant::Neutral)
                         .disabled(visible.is_empty())
                         .on_press_tx(|s: &mut State, tx: &mut Tx| {
                             // Joined on the press, not on every frame the tab is drawn.
                             let Some(Dialog::Options(opt)) = &s.dialog else { return };
                             let log = opt.filtered_logs().join("\n");
-                            actions::copy_and_say(s, tx, log, t("Log copiado para a área de transferência.", "Log copied to the clipboard."));
+                            actions::copy_and_say(s, tx, log, t!("ui.log_copied_to_the_clipboard"));
                         })
                         .build(k).cursor(Cursor::Pointer),
                 )
                 .child(
-                    Button::new(t("Abrir pasta", "Open folder"))
+                    Button::new(t!("ui.open_folder"))
                         .variant(ButtonVariant::Neutral)
                         .on_press(|s: &mut State| {
                             let dir = openexplorer_gdrive::local_dir();
@@ -1051,7 +1004,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                         .build(k).cursor(Cursor::Pointer),
                 )
                 .child(
-                    Button::new(t("Limpar", "Clear"))
+                    Button::new(t!("common.clear"))
                         .variant(ButtonVariant::Danger)
                         .disabled(opt.log_lines.is_empty())
                         .on_press(|s: &mut State| match openexplorer_gdrive::clear_log() {
@@ -1059,7 +1012,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                                 if let Some(Dialog::Options(opt)) = &mut s.dialog {
                                     opt.refresh_logs();
                                 }
-                                s.status = t("Arquivo de log limpo.", "Log file cleared.").into();
+                                s.status = t!("ui.log_file_cleared").into();
                             }
                             Err(e) => crate::fail(s, e),
                         })
@@ -1068,9 +1021,9 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
 
             let mut filter_input = rune_kit::TextInput::new(&opt.log_filter)
                 .width(None)
-                .label(t("Filtrar log", "Filter log"))
+                .label(t!("ui.filter_log"))
                 .leading_icon(&icons::SEARCH)
-                .placeholder(t("Filtrar registros do log (ex.: erro, sftp, cota, operação)…", "Filter log entries (e.g. error, sftp, quota, operation)…"))
+                .placeholder(t!("ui.filter_log_entries_e_g"))
                 .on_edit(|s: &mut State| match &mut s.dialog {
                     Some(Dialog::Options(opt)) => &mut opt.log_filter,
                     _ => &mut s.name_edit,
@@ -1086,9 +1039,9 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
 
             let viewer: El = if visible.is_empty() {
                 let empty_msg = if opt.log_lines.is_empty() {
-                    t("Nenhum evento registrado ainda em openexplorer.log.", "Nothing logged in openexplorer.log yet.")
+                    t!("ui.nothing_logged_in_openexplorer_log")
                 } else {
-                    t("Nenhuma linha do log corresponde ao filtro digitado.", "No log line matches the filter.")
+                    t!("ui.no_log_line_matches_the")
                 };
                 col()
                     .key("log-empty")
@@ -1166,15 +1119,15 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
         .center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
         .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
-        .child(text(t("Alterações salvas automaticamente", "Changes are saved automatically")).font(k.ty.caption()).color(k.c.text_faint).grow(1.0))
+        .child(text(t!("ui.changes_are_saved_automatically")).font(k.ty.caption()).color(k.c.text_faint).grow(1.0))
         // Reiniciar, while a setting waits for a new window: Mica turned on in a window made
         // without it.
         .child(if s.settings.mica && cfg!(windows) && !crate::STARTED_WITH_MICA.load(std::sync::atomic::Ordering::Relaxed) {
-            Button::new(t("Reiniciar", "Restart")).variant(ButtonVariant::Neutral).on_press_tx(actions::restart).build(k).cursor(Cursor::Pointer)
+            Button::new(t!("ui.restart")).variant(ButtonVariant::Neutral).on_press_tx(actions::restart).build(k).cursor(Cursor::Pointer)
         } else {
             el()
         })
-        .child(Button::new(t("Concluído", "Done")).variant(ButtonVariant::Submit).on_press(close).build(k).cursor(Cursor::Pointer).default_button());
+        .child(Button::new(t!("common.done")).variant(ButtonVariant::Submit).on_press(close).build(k).cursor(Cursor::Pointer).default_button());
 
     let right_col = col().key("opt-right").grow(1.0).w(0.0).h_full().min_w(0.0).child(main_scroll).child(footer);
 
@@ -1186,7 +1139,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
         .child(nav)
         .child(right_col);
 
-    Modal::new("options", t("Opções", "Options")).open(true).child(body).width(750.0).fit().on_close(close).build(k, layer);
+    Modal::new("options", t!("common.options")).open(true).child(body).width(750.0).fit().on_close(close).build(k, layer);
+    layer.append(&mut menus);
 }
 
 /// Opções › Cache: what each cache takes, and Limpar cache with its confirmation and what it
@@ -1195,7 +1149,7 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
     let usage = page.usage;
     let size = |n: Option<u64>| match n {
         Some(n) => format_size(n),
-        None => t("Calculando…", "Measuring…").into(),
+        None => t!("ui.measuring").into(),
     };
     let ink = |known: bool| if known { k.c.text_base } else { k.c.text_faint };
     let words = |title: &str, desc: String| {
@@ -1213,11 +1167,11 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
     let divider = || el().w_full().h(1.0).fill(k.c.border_weak);
 
     let total_note = if page.clearing {
-        t("Limpando…", "Clearing…")
+        t!("ui.clearing")
     } else if page.waiting != 0 && usage.is_some() {
-        t("Atualizando…", "Updating…")
+        t!("ui.updating")
     } else {
-        t("As pastas abaixo somadas.", "The folders below added up.")
+        t!("ui.the_folders_below_added_up")
     };
     let total = row()
         .key("cache-total")
@@ -1226,10 +1180,10 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
         .py(12.0)
         .gap(12.0)
         .center_y()
-        .child(words(t("Espaço usado pelo cache", "Space used by the cache"), total_note.into()))
+        .child(words(t!("ui.space_used_by_the_cache"), total_note.into()))
         .child(text(size(usage.map(crate::caches::Usage::total))).font(k.ty.body_medium).color(ink(usage.is_some())));
 
-    let mut clear = Button::new(if page.clearing { t("Limpando…", "Clearing…") } else { t("Limpar cache", "Clear cache") })
+    let mut clear = Button::new(if page.clearing { t!("ui.clearing") } else { t!("ui.clear_cache") })
         .variant(ButtonVariant::Danger)
         .disabled(page.clearing || usage.is_some_and(|u| u.total() == 0));
     if !page.clearing {
@@ -1243,7 +1197,7 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
         .gap(12.0)
         .center_y()
         .child(
-            text(t("Contas, sessões e configurações não são apagadas.", "Accounts, sessions and settings aren't deleted."))
+            text(t!("ui.accounts_sessions_and_settings_arent"))
                 .font(k.ty.caption())
                 .color(k.c.text_muted)
                 .wrap()
@@ -1256,14 +1210,14 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
     let card = card
         .child(total)
         .child(divider())
-        .child(line("cache-drive", t("Listagens do Google Drive", "Google Drive listings"), crate::cache::root().display().to_string(), usage.map(|u| u.drive)))
+        .child(line("cache-drive", t!("ui.google_drive_listings"), crate::cache::root().display().to_string(), usage.map(|u| u.drive)))
         .child(divider())
-        .child(line("cache-mega", t("Contas MEGA", "MEGA accounts"), openexplorer_mega::cache::dir().map_or_else(String::new, |d| d.display().to_string()), usage.map(|u| u.mega)))
+        .child(line("cache-mega", t!("ui.mega_accounts"), openexplorer_mega::cache::dir().map_or_else(String::new, |d| d.display().to_string()), usage.map(|u| u.mega)))
         .child(divider())
-        .child(line("cache-dropbox", t("Contas Dropbox", "Dropbox accounts"), openexplorer_dropbox::cache::dir().map_or_else(String::new, |d| d.display().to_string()), usage.map(|u| u.dropbox)))
-        .child(line("cache-b2", t("Listagens do Backblaze B2", "Backblaze B2 listings"), openexplorer_b2::cache::dir().map_or_else(String::new, |d| d.display().to_string()), usage.map(|u| u.b2)))
-        .child(line("cache-onedrive", t("Contas OneDrive", "OneDrive accounts"), openexplorer_onedrive::cache::dir().map_or_else(String::new, |d| d.display().to_string()), usage.map(|u| u.onedrive)))
-        .child(line("cache-telegram", t("Contas do Telegram", "Telegram accounts"), openexplorer_telegram::cache::dir().map_or_else(String::new, |d| d.display().to_string()), usage.map(|u| u.telegram)))
+        .child(line("cache-dropbox", t!("ui.dropbox_accounts"), openexplorer_dropbox::cache::dir().map_or_else(String::new, |d| d.display().to_string()), usage.map(|u| u.dropbox)))
+        .child(line("cache-b2", t!("ui.backblaze_b2_listings"), openexplorer_b2::cache::dir().map_or_else(String::new, |d| d.display().to_string()), usage.map(|u| u.b2)))
+        .child(line("cache-onedrive", t!("ui.onedrive_accounts"), openexplorer_onedrive::cache::dir().map_or_else(String::new, |d| d.display().to_string()), usage.map(|u| u.onedrive)))
+        .child(line("cache-telegram", t!("ui.telegram_accounts"), openexplorer_telegram::cache::dir().map_or_else(String::new, |d| d.display().to_string()), usage.map(|u| u.telegram)))
         .child(divider())
         .child(actions);
 
@@ -1273,7 +1227,7 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
         let ask = col()
             .key("cache-confirm")
             .role("alertdialog")
-            .label(t("Limpar o cache?", "Clear the cache?"))
+            .label(t!("ui.clear_the_cache"))
             .w_full()
             .px(14.0)
             .py(12.0)
@@ -1281,12 +1235,9 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
             .radius(k.radius.md)
             .fill(k.alpha(k.c.warning.fg, if k.dark { 0.10 } else { 0.07 }))
             .border(1.0, k.alpha(k.c.warning.fg, 0.30))
-            .child(text(t("Limpar o cache?", "Clear the cache?")).font(k.ty.text_small_medium).color(k.c.text_base))
+            .child(text(t!("ui.clear_the_cache")).font(k.ty.text_small_medium).color(k.c.text_base))
             .child(
-                text(t(
-                    "As pastas do Google Drive e as contas MEGA apenas voltarão a ser lidas pela rede na próxima vez que forem abertas, o que pode demorar um pouco mais. Contas, sessões e configurações continuam como estão.",
-                    "Google Drive folders and MEGA accounts will just be read from the network again the next time they're opened, which may take a little longer. Accounts, sessions and settings stay as they are.",
-                ))
+                text(t!("ui.google_drive_folders_and_mega"))
                 .font(k.ty.caption())
                 .color(k.c.text_muted)
                 .wrap()
@@ -1298,8 +1249,8 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
                     .w_full()
                     .gap(8.0)
                     .child(el().grow(1.0))
-                    .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(|s: &mut State| crate::caches::confirm(s, false)).build(k).cursor(Cursor::Pointer).key("cache-cancel"))
-                    .child(Button::new(t("Limpar cache", "Clear cache")).variant(ButtonVariant::Danger).on_press(crate::caches::clear).build(k).cursor(Cursor::Pointer).key("cache-clear-yes")),
+                    .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(|s: &mut State| crate::caches::confirm(s, false)).build(k).cursor(Cursor::Pointer).key("cache-cancel"))
+                    .child(Button::new(t!("ui.clear_cache")).variant(ButtonVariant::Danger).on_press(crate::caches::clear).build(k).cursor(Cursor::Pointer).key("cache-clear-yes")),
             );
         out = out.child(ask);
     }
@@ -1324,16 +1275,16 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
 // ---------------------------------------------------------------------------------------------
 // Transfer queue
 
-/// The queue's columns, as in Air Explorer: each in Portuguese and in English.
-const QUEUE_LABELS: [(&str, &str); 8] = [
-    ("Operação", "Operation"),
-    ("Origem", "Source"),
-    ("Destino", "Destination"),
-    ("Estado", "Status"),
-    ("Tamanho", "Size"),
-    ("Progresso", "Progress"),
-    ("Velocidade", "Speed"),
-    ("Estimado", "Time left"),
+/// The queue's columns, as in Air Explorer.
+const QUEUE_LABELS: [Key; 8] = [
+    key!("ui.operation"),
+    key!("ui.source"),
+    key!("ui.destination"),
+    key!("ui.status"),
+    key!("ui.size"),
+    key!("ui.progress"),
+    key!("ui.speed"),
+    key!("ui.time_left"),
 ];
 
 fn queue_cell(w: f32) -> El {
@@ -1356,7 +1307,7 @@ fn queue_bar(k: &Kit, shown: &transfers::Shown) -> El {
     row()
         .key("bar")
         .role("progressbar")
-        .label(t("Progresso", "Progress"))
+        .label(t!("ui.progress"))
         .range_value(0.0, 0.0, 1.0)
         .live_range_value(&shown.fraction)
         .w(0.0)
@@ -1444,8 +1395,8 @@ fn transfers(s: &State, k: &Kit) -> El {
         .fill(k.c.bg_base)
         .sticky_top(0.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .children(QUEUE_LABELS.iter().enumerate().map(|(i, &(pt, en))| {
-            queue_cell(w[i]).border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak).child(text(t(pt, en)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0))
+        .children(QUEUE_LABELS.iter().enumerate().map(|(i, &label)| {
+            queue_cell(w[i]).border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak).child(text(openexplorer_i18n::text(label)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0))
         }))
         .children(grips);
     // Only the rows in view are built: copying a 5,000-file folder makes 5,000 rows.
@@ -1465,7 +1416,7 @@ fn transfers(s: &State, k: &Kit) -> El {
             row()
                 .key("queue-clear")
                 .role("button")
-                .label(t("Limpar finalizadas", "Clear finished"))
+                .label(t!("ui.clear_finished"))
                 .focusable(true)
                 .focus_ring(2.0, 1.0, k.c.border_focus)
                 .h(18.0)
@@ -1477,7 +1428,7 @@ fn transfers(s: &State, k: &Kit) -> El {
                 .cursor(Cursor::Pointer),
         )
         .on_press(actions::clear_transfers)
-        .child(text(t("Limpar finalizadas", "Clear finished")).font(k.ty.text_xsmall).color(k.c.text_muted))
+        .child(text(t!("ui.clear_finished")).font(k.ty.text_xsmall).color(k.c.text_muted))
     } else {
         el().key("queue-clear")
     };
@@ -1542,7 +1493,7 @@ fn fallback_menu(request: &rune::PopupMenuRequest, clear: fn(&mut State), k: &Ki
         clear(s);
         tx.resolve_popup_menu(picked);
     }))
-    .label(t("Menu de contexto", "Context menu"))
+    .label(t!("ui.context_menu"))
     .build(k, layer);
 }
 
@@ -1560,13 +1511,13 @@ fn transfer_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(row) = row {
         let (over, other) = (row.over(), row.clone());
         menu = menu
-            .item(item(t("Cancelar", "Cancel"), !over, Box::new(move |_| actions::cancel_transfer(&row))))
-            .item(item(t("Remover da lista", "Remove from list"), over, Box::new(move |s| actions::remove_transfer(s, &other))))
+            .item(item(t!("common.cancel"), !over, Box::new(move |_| actions::cancel_transfer(&row))))
+            .item(item(t!("ui.remove_from_list"), over, Box::new(move |s| actions::remove_transfer(s, &other))))
             .separator();
     }
     let (any_live, any_over) = (s.transfers.iter().any(|t| !t.progress.over()), s.transfers.iter().any(|t| t.progress.over()));
-    menu.item(item(t("Cancelar todas", "Cancel all"), any_live, Box::new(actions::cancel_all_transfers)))
-        .item(item(t("Limpar finalizadas", "Clear finished"), any_over, Box::new(actions::clear_transfers)))
+    menu.item(item(t!("ui.cancel_all"), any_live, Box::new(actions::cancel_all_transfers)))
+        .item(item(t!("ui.clear_finished"), any_over, Box::new(actions::clear_transfers)))
         .on_close(|s: &mut State| s.transfer_menu = None)
         .build(k, layer)
 }
@@ -1582,13 +1533,13 @@ fn address_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             f(s, p, tx);
         })
     };
-    let mut menu = spaced(context_menu("address-menu", anchor, Some(at))).min_width(220.0).item(item(t("Copiar endereço", "Copy address"), &icons::M_COPY, "", actions::copy_address));
+    let mut menu = spaced(context_menu("address-menu", anchor, Some(at))).min_width(220.0).item(item(t!("ui.copy_address"), &icons::M_COPY, "", actions::copy_address));
     if crate::address::drive_link(&s.panes[p].loc).is_some() {
-        menu = menu.item(item(t("Copiar link do Drive", "Copy Drive link"), &icons::M_LINK, "", actions::copy_drive_link));
+        menu = menu.item(item(t!("ui.copy_drive_link"), &icons::M_LINK, "", actions::copy_drive_link));
     }
-    menu.item(item(t("Colar e ir", "Paste and go"), &icons::M_PASTE, "", actions::paste_and_go))
+    menu.item(item(t!("ui.paste_and_go"), &icons::M_PASTE, "", actions::paste_and_go))
         .separator()
-        .item(item(t("Editar endereço", "Edit address"), &icons::M_RENAME, "Ctrl+L", |s, p, _| actions::edit_address(s, p)))
+        .item(item(t!("ui.edit_address"), &icons::M_RENAME, "Ctrl+L", |s, p, _| actions::edit_address(s, p)))
         .on_close(|s: &mut State| s.address_menu = None)
         .build(k, layer)
 }
@@ -1614,7 +1565,7 @@ fn tree_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let can_new_folder = loc.as_ref().is_some_and(actions::editable);
     let can_props = parent_entry.is_some();
 
-    let toggle_label = if open { t("Recolher", "Collapse") } else { t("Expandir", "Expand") };
+    let toggle_label = if open { t!("ui.collapse") } else { t!("ui.expand") };
     let n_toggle = node.clone();
     let expand_item = MenuItem::new(toggle_label).disabled(!can_expand).on_select(move |s: &mut State| {
         s.tree_menu = None;
@@ -1622,7 +1573,7 @@ fn tree_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     });
 
     let cut_pe = parent_entry.clone();
-    let cut_item = MenuItem::new(t("Recortar", "Cut")).icon(&icons::M_CUT).disabled(!can_cut).on_select(move |s: &mut State| {
+    let cut_item = MenuItem::new(t!("ui.cut")).icon(&icons::M_CUT).disabled(!can_cut).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = cut_pe.clone() {
             actions::pick_up_item(s, par, item, ClipMode::Cut);
@@ -1630,7 +1581,7 @@ fn tree_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     });
 
     let copy_pe = parent_entry.clone();
-    let copy_item = MenuItem::new(t("Copiar", "Copy")).icon(&icons::M_COPY).disabled(!can_copy).on_select(move |s: &mut State| {
+    let copy_item = MenuItem::new(t!("common.copy")).icon(&icons::M_COPY).disabled(!can_copy).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = copy_pe.clone() {
             actions::pick_up_item(s, par, item, ClipMode::Copy);
@@ -1638,7 +1589,7 @@ fn tree_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     });
 
     let paste_loc = loc.clone();
-    let paste_item = MenuItem::new(t("Colar", "Paste")).icon(&icons::M_PASTE).disabled(!can_paste).on_select(move |s: &mut State| {
+    let paste_item = MenuItem::new(t!("ui.paste")).icon(&icons::M_PASTE).disabled(!can_paste).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some(to) = paste_loc.clone() {
             actions::paste_into(s, p, to);
@@ -1646,7 +1597,7 @@ fn tree_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     });
 
     let del_pe = parent_entry.clone();
-    let del_item = MenuItem::new(t("Excluir", "Delete")).icon(&icons::M_DELETE).disabled(!can_delete).danger(true).on_select(move |s: &mut State| {
+    let del_item = MenuItem::new(t!("common.delete")).icon(&icons::M_DELETE).disabled(!can_delete).danger(true).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = del_pe.clone() {
             actions::ask_delete_item(s, p, par, item);
@@ -1654,7 +1605,7 @@ fn tree_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     });
 
     let ren_pe = parent_entry.clone();
-    let ren_item = MenuItem::new(t("Renomear", "Rename")).icon(&icons::M_RENAME).disabled(!can_rename).on_select(move |s: &mut State| {
+    let ren_item = MenuItem::new(t!("common.rename")).icon(&icons::M_RENAME).disabled(!can_rename).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = ren_pe.clone() {
             actions::ask_rename_item(s, p, par, item);
@@ -1662,7 +1613,7 @@ fn tree_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     });
 
     let nf_loc = loc.clone();
-    let new_folder_item = MenuItem::new(t("Nova pasta", "New folder")).icon(&icons::M_NEW_FOLDER).disabled(!can_new_folder).on_select_tx(move |s: &mut State, tx: &mut Tx| {
+    let new_folder_item = MenuItem::new(t!("common.new_folder")).icon(&icons::M_NEW_FOLDER).disabled(!can_new_folder).on_select_tx(move |s: &mut State, tx: &mut Tx| {
         s.tree_menu = None;
         if let Some(to) = nf_loc.clone() {
             actions::ask_new_folder_in(s, p, to, tx);
@@ -1670,7 +1621,7 @@ fn tree_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     });
 
     let props_pe = parent_entry;
-    let props_item = MenuItem::new(t("Propriedades", "Properties")).icon(&icons::M_PROPERTIES).disabled(!can_props).on_select(move |s: &mut State| {
+    let props_item = MenuItem::new(t!("common.properties")).icon(&icons::M_PROPERTIES).disabled(!can_props).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = props_pe.clone() {
             actions::properties_of(s, p, par, vec![item]);
@@ -1718,37 +1669,37 @@ fn context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         menu = menu.min_width(270.0);
         if n > 0 {
             menu = menu
-                .item(item(t("Abrir", "Open"), &icons::M_OPEN, "Enter", n == 1, actions::open))
+                .item(item(t!("common.open"), &icons::M_OPEN, "Enter", n == 1, actions::open))
                 .separator()
-                .item(item(t("Restaurar", "Restore"), &icons::M_RESTORE, "", true, |s, p, _| actions::restore(s, p)))
-                .item(item(t("Excluir permanentemente", "Delete permanently"), &icons::M_DELETE, "Del", true, |s, p, _| actions::ask_purge(s, p)).danger(true))
+                .item(item(t!("common.restore"), &icons::M_RESTORE, "", true, |s, p, _| actions::restore(s, p)))
+                .item(item(t!("ui.delete_permanently"), &icons::M_DELETE, "Del", true, |s, p, _| actions::ask_purge(s, p)).danger(true))
                 .separator()
-                .item(item(t("Propriedades", "Properties"), &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)))
+                .item(item(t!("common.properties"), &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)))
                 .separator();
         }
-        menu = menu.item(item(t("Esvaziar lixeira", "Empty trash"), &icons::M_EMPTY_TRASH, "", true, |s, p, _| actions::ask_empty_trash(s, p)).danger(true));
+        menu = menu.item(item(t!("common.empty_trash"), &icons::M_EMPTY_TRASH, "", true, |s, p, _| actions::ask_empty_trash(s, p)).danger(true));
         return menu.on_close(|s: &mut State| s.menu = None).build(k, layer);
     }
     let changeable = actions::items_editable(&s.panes[p].loc);
     if n > 0 {
-        menu = menu.item(item(t("Abrir", "Open"), &icons::M_OPEN, "Enter", n == 1, actions::open));
+        menu = menu.item(item(t!("common.open"), &icons::M_OPEN, "Enter", n == 1, actions::open));
         if actions::shows_results(&s.panes[p].loc) {
-            menu = menu.item(item(t("Mostrar na pasta", "Show in folder"), &icons::M_SHOW_IN_FOLDER, "", n == 1, actions::show_in_folder));
+            menu = menu.item(item(t!("ui.show_in_folder"), &icons::M_SHOW_IN_FOLDER, "", n == 1, actions::show_in_folder));
         }
         menu = menu
             .separator()
-            .item(item(t("Recortar", "Cut"), &icons::M_CUT, "Ctrl+X", editable, |s, p, _| actions::pick_up(s, p, ClipMode::Cut)))
-            .item(item(t("Copiar", "Copy"), &icons::M_COPY, "Ctrl+C", changeable, |s, p, _| actions::pick_up(s, p, ClipMode::Copy)));
+            .item(item(t!("ui.cut"), &icons::M_CUT, "Ctrl+X", editable, |s, p, _| actions::pick_up(s, p, ClipMode::Cut)))
+            .item(item(t!("common.copy"), &icons::M_COPY, "Ctrl+C", changeable, |s, p, _| actions::pick_up(s, p, ClipMode::Copy)));
     }
-    menu = menu.item(item(t("Colar", "Paste"), &icons::M_PASTE, "Ctrl+V", actions::can_paste(s, p), |s, p, _| actions::paste(s, p)));
+    menu = menu.item(item(t!("ui.paste"), &icons::M_PASTE, "Ctrl+V", actions::can_paste(s, p), |s, p, _| actions::paste(s, p)));
     if n > 0 {
-        let rename_label = if n > 1 { t("Renomear em massa…", "Batch rename…") } else { t("Renomear", "Rename") };
+        let rename_label = if n > 1 { t!("ui.batch_rename") } else { t!("common.rename") };
         menu = menu
             .separator()
-            .item(item(t("Excluir", "Delete"), &icons::M_DELETE, "Del", changeable, |s, p, _| actions::ask_delete(s, p)).danger(true))
+            .item(item(t!("common.delete"), &icons::M_DELETE, "Del", changeable, |s, p, _| actions::ask_delete(s, p)).danger(true))
             .item(item(rename_label, &icons::M_RENAME, "F2", changeable, actions::ask_rename));
         if changeable && matches!(s.panes[p].loc, Location::Drive { .. } | Location::DriveSearch(_)) {
-            let label = if actions::stars_to_add(s, p) { t("Adicionar estrela", "Add star") } else { t("Remover estrela", "Remove star") };
+            let label = if actions::stars_to_add(s, p) { t!("common.add_star") } else { t!("common.remove_star") };
             menu = menu.item(item(label, &icons::M_STAR, "", true, |s, p, _| actions::star(s, p)));
         }
     }
@@ -1756,8 +1707,8 @@ fn context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     if n == 1 && editable && matches!(s.panes[p].loc, Location::Drive { .. }) {
         menu = menu
             .separator()
-            .item(item(t("Copiar link", "Copy link"), &icons::M_LINK, "", true, crate::sharing::copy_link))
-            .item(item(t("Compartilhar…", "Share…"), &icons::M_SHARE, "", true, crate::sharing::ask_share));
+            .item(item(t!("common.copy_link"), &icons::M_LINK, "", true, crate::sharing::copy_link))
+            .item(item(t!("ui.share"), &icons::M_SHARE, "", true, crate::sharing::ask_share));
     }
     // Public or sharing links, for one item of a cloud account that makes them.
     if n == 1
@@ -1766,24 +1717,24 @@ fn context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     {
         menu = menu
             .separator()
-            .item(item(t("Copiar link", "Copy link"), &icons::M_LINK, "", true, copy))
-            .item(item(t("Remover link", "Remove link"), &icons::M_LINK, "", true, remove));
+            .item(item(t!("common.copy_link"), &icons::M_LINK, "", true, copy))
+            .item(item(t!("ui.remove_link"), &icons::M_LINK, "", true, remove));
     }
     // Every version of a B2 item, for good.
     if n > 0 && changeable && crate::b2::at(&s.panes[p].loc).is_some() {
-        menu = menu.min_width(250.0).item(item(t("Excluir todas as versões", "Delete every version"), &icons::M_DELETE, "", true, crate::b2::ask_purge).danger(true));
+        menu = menu.min_width(250.0).item(item(t!("ui.delete_every_version"), &icons::M_DELETE, "", true, crate::b2::ask_purge).danger(true));
     }
     // A B2 bucket's large uploads that stopped midway.
     if crate::b2::menu_bucket(s, p).is_some() {
-        menu = menu.separator().item(item(t("Envios inacabados…", "Unfinished uploads…"), &icons::M_PROPERTIES, "", true, crate::b2::ask_unfinished));
+        menu = menu.separator().item(item(t!("ui.unfinished_uploads"), &icons::M_PROPERTIES, "", true, crate::b2::ask_unfinished));
     }
-    menu = menu.separator().item(item(t("Nova pasta", "New folder"), &icons::M_NEW_FOLDER, "Ctrl+Shift+N", editable, actions::ask_new_folder));
+    menu = menu.separator().item(item(t!("common.new_folder"), &icons::M_NEW_FOLDER, "Ctrl+Shift+N", editable, actions::ask_new_folder));
     // What was deleted from a Dropbox folder, to bring back.
     if crate::dropbox::shows_folder(s, p) {
-        menu = menu.item(item(t("Itens excluídos…", "Deleted items…"), &icons::M_RESTORE, "", true, crate::dropbox::show_deleted));
+        menu = menu.item(item(t!("ui.deleted_items"), &icons::M_RESTORE, "", true, crate::dropbox::show_deleted));
     }
     if n > 0 {
-        menu = menu.separator().item(item(t("Propriedades", "Properties"), &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)));
+        menu = menu.separator().item(item(t!("common.properties"), &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)));
     }
     menu.on_close(|s: &mut State| s.menu = None).build(k, layer)
 }
@@ -1817,31 +1768,17 @@ fn quit_question(s: &State, k: &Kit, layer: &mut Vec<El>) {
     // Reiniciar asks the same question in its own words.
     let restart = actions::restarting();
     let note = match (s.transfers.iter().filter(|t| !t.progress.over()).count(), restart) {
-        (1, false) => t(
-            "Uma transferência ainda está em andamento. Se fechar agora, ela será cancelada.",
-            "A transfer is still in progress. If you close now, it will be cancelled.",
-        )
+        (1, false) => t!("ui.a_transfer_is_still_in")
         .to_string(),
-        (1, true) => t(
-            "Uma transferência ainda está em andamento. Se reiniciar agora, ela será cancelada.",
-            "A transfer is still in progress. If you restart now, it will be cancelled.",
-        )
+        (1, true) => t!("ui.a_transfer_is_still_in_progress_if")
         .to_string(),
-        (n, false) => tr!(
-            "{} transferências ainda estão em andamento. Se fechar agora, elas serão canceladas.",
-            "{} transfers are still in progress. If you close now, they will be cancelled.",
-            ui_count(n)
-        ),
-        (n, true) => tr!(
-            "{} transferências ainda estão em andamento. Se reiniciar agora, elas serão canceladas.",
-            "{} transfers are still in progress. If you restart now, they will be cancelled.",
-            ui_count(n)
-        ),
+        (n, false) => tn!("ui.transfers_running_close", n, number = ui_count(n)),
+        (n, true) => tn!("ui.transfers_running_restart", n, number = ui_count(n)),
     };
     let (title, go) = if restart {
-        (t("Reiniciar o Open Explorer?", "Restart Open Explorer?"), t("Reiniciar mesmo assim", "Restart anyway"))
+        (t!("ui.restart_open_explorer"), t!("ui.restart_anyway"))
     } else {
-        (t("Fechar o Open Explorer?", "Close Open Explorer?"), t("Fechar mesmo assim", "Close anyway"))
+        (t!("ui.close_open_explorer"), t!("ui.close_anyway"))
     };
     let body = col()
         .w_full()
@@ -1854,7 +1791,7 @@ fn quit_question(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 .pt(16.0)
                 .gap(8.0)
                 .justify_end()
-                .child(Button::new(t("Continuar transferindo", "Keep transferring")).variant(ButtonVariant::Neutral).on_press(actions::keep_running).build(k).default_button().cursor(Cursor::Pointer))
+                .child(Button::new(t!("ui.keep_transferring")).variant(ButtonVariant::Neutral).on_press(actions::keep_running).build(k).default_button().cursor(Cursor::Pointer))
                 .child(Button::new(go).variant(ButtonVariant::Danger).on_press_tx(actions::quit_anyway).build(k).cursor(Cursor::Pointer)),
         );
     Modal::new("quit", title).open(true).child(pad(body)).width(460.0).fit().on_close(actions::keep_running).build(k, layer);
@@ -1868,116 +1805,90 @@ fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut
         Dialog::Delete { loc, items, .. } => {
             let local = loc.is_local();
             let title = match items.as_slice() {
-                [one] => tr!("Excluir \"{}\"?", "Delete \"{}\"?", shown(&one.name)),
-                many => tr!("Excluir {} itens?", "Delete {} items?", ui_count(many.len())),
+                [one] => tr!("ui.delete_shown", shown = shown(&one.name)),
+                many => tn!("ui.delete_items", many.len(), number = ui_count(many.len())),
             };
             let where_to: Cow<str> = if local {
-                t("Os itens vão para a Lixeira do Windows, de onde podem ser restaurados.", "The items go to the Windows Recycle Bin, where they can be restored.").into()
+                t!("ui.the_items_go_to_the").into()
             } else if let Some(note) = crate::accounts::delete_note(s, loc) {
                 note
             } else {
-                t(
-                    "Os itens vão para a lixeira do Google Drive, onde ficam 30 dias antes de serem apagados de vez.",
-                    "The items go to the Google Drive trash, where they stay for 30 days before being deleted for good.",
-                )
+                t!("ui.the_items_go_to_the_google_drive")
                 .into()
             };
             // The explanation goes in the body, where it wraps; the dialog's own description
             // line doesn't, and would run under the close button.
             let note = text(where_to.into_owned()).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
-            let body = col().w_full().gap(12.0).child(note).child(item_list(s, k, loc, items)).child(actions_row(k, t("Cancelar", "Cancel"), Button::new(t("Excluir", "Delete")).variant(ButtonVariant::Danger).on_press(actions::delete)));
+            let body = col().w_full().gap(12.0).child(note).child(item_list(s, k, loc, items)).child(actions_row(k, t!("common.cancel"), Button::new(t!("common.delete")).variant(ButtonVariant::Danger).on_press(actions::delete)));
             Modal::new("delete", title).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
         }
         Dialog::Purge { loc, items, .. } => {
             let title = match items.as_slice() {
-                [one] => tr!("Excluir \"{}\" permanentemente?", "Permanently delete \"{}\"?", shown(&one.name)),
-                many => tr!("Excluir {} itens permanentemente?", "Permanently delete {} items?", ui_count(many.len())),
+                [one] => tr!("ui.permanently_delete_shown", shown = shown(&one.name)),
+                many => tn!("ui.delete_items_for_good", many.len(), number = ui_count(many.len())),
             };
             let remote = items.iter().filter_map(|e| loc.local_path(e)).any(|path| crate::network::is_remote(&path));
             let note: Cow<str> = if loc.is_local() && !remote && s.settings.skip_recycle_bin {
-                t(
-                    "A exclusão direta está ativada nas Opções: os itens serão apagados para sempre, sem passar pela Lixeira. Isso não pode ser desfeito.",
-                    "Permanent deletion is on in Options: the items will be deleted for good, skipping the Recycle Bin. This can't be undone.",
-                )
+                t!("ui.permanent_deletion_is_on_in")
                 .into()
             } else if loc.is_local() {
-                t("Aqui não há Lixeira: os itens serão apagados para sempre. Isso não pode ser desfeito.", "There's no Recycle Bin here: the items will be deleted for good. This can't be undone.").into()
+                t!("ui.theres_no_recycle_bin_here").into()
             } else if let Some(note) = crate::accounts::purge_note(loc) {
                 note.into()
             } else if let Location::Server { server, .. } = loc {
-                tr!(
-                    "Servidores não têm lixeira: os itens serão apagados para sempre de {}. Isso não pode ser desfeito.",
-                    "Servers have no trash: the items will be deleted from {} for good. This can't be undone.",
-                    server.name
-                )
+                tr!("ui.servers_have_no_trash_the", name = server.name)
                 .into()
             } else {
-                t("Os itens serão apagados para sempre do Google Drive. Isso não pode ser desfeito.", "The items will be deleted from Google Drive for good. This can't be undone.").into()
+                t!("ui.the_items_will_be_deleted").into()
             };
             let body = col()
                 .w_full()
                 .gap(12.0)
                 .child(text(note.into_owned()).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
                 .child(item_list(s, k, loc, items))
-                .child(actions_row(k, t("Cancelar", "Cancel"), Button::new(t("Excluir permanentemente", "Delete permanently")).variant(ButtonVariant::Danger).on_press(actions::purge)));
+                .child(actions_row(k, t!("common.cancel"), Button::new(t!("ui.delete_permanently")).variant(ButtonVariant::Danger).on_press(actions::purge)));
             Modal::new("purge", title).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
         }
         Dialog::EmptyTrash { email } if email.starts_with("mega:") => {
-            let note = tr!(
-                "Todos os itens da Lixeira do MEGA de {} serão apagados para sempre. Isso não pode ser desfeito.",
-                "Everything in the MEGA Rubbish Bin of {} will be deleted for good. This can't be undone.",
-                email.trim_start_matches("mega:")
-            );
+            let note = tr!("ui.everything_in_the_mega_rubbish", email = email.trim_start_matches("mega:"));
             let body = col()
                 .w_full()
                 .gap(12.0)
                 .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(actions_row(k, t("Cancelar", "Cancel"), Button::new(t("Esvaziar lixeira", "Empty trash")).variant(ButtonVariant::Danger).on_press(actions::empty_trash)));
-            Modal::new("empty-trash", t("Esvaziar a Lixeira do MEGA?", "Empty the MEGA Rubbish Bin?")).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+                .child(actions_row(k, t!("common.cancel"), Button::new(t!("common.empty_trash")).variant(ButtonVariant::Danger).on_press(actions::empty_trash)));
+            Modal::new("empty-trash", t!("ui.empty_the_mega_rubbish_bin")).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
         }
         Dialog::EmptyTrash { email } if email.starts_with("onedrive:") => {
             let who = s.servers.list.iter().find(|sv| sv.id == *email).map_or(email.as_str(), |sv| sv.name.as_str());
-            let note = tr!(
-                "Todos os itens que a lixeira do OneDrive de {who} mostra serão apagados para sempre. Isso não pode ser desfeito.",
-                "Everything the OneDrive recycle bin of {who} shows will be deleted for good. This can't be undone."
-            );
+            let note = tr!("ui.everything_the_onedrive_recycle_bin", who);
             let body = col()
                 .w_full()
                 .gap(12.0)
                 .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(actions_row(k, t("Cancelar", "Cancel"), Button::new(t("Esvaziar lixeira", "Empty trash")).variant(ButtonVariant::Danger).on_press(actions::empty_trash)));
-            Modal::new("empty-trash", t("Esvaziar a lixeira do OneDrive?", "Empty the OneDrive recycle bin?")).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+                .child(actions_row(k, t!("common.cancel"), Button::new(t!("common.empty_trash")).variant(ButtonVariant::Danger).on_press(actions::empty_trash)));
+            Modal::new("empty-trash", t!("ui.empty_the_onedrive_recycle_bin")).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
         }
         Dialog::EmptyTrash { email } => {
-            let note = tr!(
-                "Todos os itens da lixeira do Meu Drive de {email} serão apagados para sempre. Isso não pode ser desfeito. Itens na lixeira de drives compartilhados continuam lá.",
-                "Everything in the My Drive trash of {email} will be deleted for good. This can't be undone. Items in the trash of shared drives stay there."
-            );
+            let note = tr!("ui.everything_in_the_my_drive", email);
             let body = col()
                 .w_full()
                 .gap(12.0)
                 .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(actions_row(k, t("Cancelar", "Cancel"), Button::new(t("Esvaziar lixeira", "Empty trash")).variant(ButtonVariant::Danger).on_press(actions::empty_trash)));
-            Modal::new("empty-trash", t("Esvaziar lixeira?", "Empty trash?")).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+                .child(actions_row(k, t!("common.cancel"), Button::new(t!("common.empty_trash")).variant(ButtonVariant::Danger).on_press(actions::empty_trash)));
+            Modal::new("empty-trash", t!("ui.empty_trash")).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
         }
         Dialog::RemoveAccount { provider, who, .. } => {
-            let title = tr!("Remover conta {provider}?", "Remove {provider} account?");
+            let title = tr!("ui.remove_provider_account", provider);
             let note = if who.is_empty() {
-                tr!(
-                    "Esta conta ({provider}) será desconectada do Open Explorer neste computador. Seus arquivos na nuvem ou no servidor continuam intactos.",
-                    "This account ({provider}) will be disconnected from Open Explorer on this computer. Your files in the cloud or on the server stay untouched."
-                )
+                tr!("ui.this_account_provider_will_be", provider)
             } else {
-                tr!(
-                    "A conta {who} ({provider}) será desconectada do Open Explorer neste computador. Seus arquivos na nuvem ou no servidor continuam intactos.",
-                    "The account {who} ({provider}) will be disconnected from Open Explorer on this computer. Your files in the cloud or on the server stay untouched."
-                )
+                tr!("ui.the_account_who_provider_will", who, provider)
             };
             let body = col()
                 .w_full()
                 .gap(12.0)
                 .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(actions_row(k, t("Cancelar", "Cancel"), Button::new(t("Remover conta", "Remove account")).variant(ButtonVariant::Danger).on_press(actions::confirm_remove_account)));
+                .child(actions_row(k, t!("common.cancel"), Button::new(t!("ui.remove_account")).variant(ButtonVariant::Danger).on_press(actions::confirm_remove_account)));
             Modal::new("remove-account", title).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
         }
         Dialog::NewFolder { error, .. } | Dialog::Rename { error, .. } => {
@@ -1987,7 +1898,7 @@ fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut
             let field = rune::text_input(&s.name_edit, k.ty.ui_compact)
                 .single_line()
                 .key("name-input")
-                .label(t("Nome", "Name"))
+                .label(t!("common.name"))
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
@@ -2010,10 +1921,10 @@ fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut
             if let Some(e) = error {
                 body = body.child(text(e.clone()).font(k.ty.text_small).color(k.c.danger.fg));
             }
-            let act_label = if is_rename { t("Renomear", "Rename") } else { t("Criar", "Create") };
-            let modal_title = if is_rename { t("Renomear", "Rename") } else { t("Nova pasta", "New folder") };
+            let act_label = if is_rename { t!("common.rename") } else { t!("ui.create") };
+            let modal_title = if is_rename { t!("common.rename") } else { t!("common.new_folder") };
             let act = Button::new(act_label).variant(ButtonVariant::Submit).on_press(actions::submit_name);
-            let body = body.child(actions_row(k, t("Cancelar", "Cancel"), act));
+            let body = body.child(actions_row(k, t!("common.cancel"), act));
             Modal::new("name", modal_title).open(true).child(pad(body)).width(420.0).fit().on_close(close).build(k, layer);
         }
         Dialog::Properties(p) => props_dialog(s, k, p, layer),
@@ -2076,9 +1987,9 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
         DownloadState::Downloading { received, total } => {
             let checking = *total > 0 && received >= total;
             let status_label = if checking {
-                t("Verificando download…", "Checking download…")
+                t!("ui.checking_download")
             } else {
-                t("Baixando atualização…", "Downloading update…")
+                t!("ui.downloading_update")
             };
             let frac = if *total > 0 { (*received as f32 / *total as f32).clamp(0.0, 1.0) } else { 0.0 };
             let track = row()
@@ -2096,7 +2007,7 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 let rec_mb = format!("{:.1}", *received as f64 / 1_000_000.0);
                 let tot_mb = format!("{:.1}", *total as f64 / 1_000_000.0);
                 progress_col = progress_col.child(
-                    text(tr!("{rec_mb} de {tot_mb} MB", "{rec_mb} of {tot_mb} MB"))
+                    text(tr!("ui.received_of_total_mb", received = rec_mb, total = tot_mb))
                         .font(k.ty.caption())
                         .color(k.c.text_muted),
                 );
@@ -2107,13 +2018,10 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
             let mut ready_col = col()
                 .w_full()
                 .gap(4.0)
-                .child(text(t("Pronto para instalar", "Ready to install")).font(k.ty.text_small_medium).color(k.c.text_base));
+                .child(text(t!("ui.ready_to_install")).font(k.ty.text_small_medium).color(k.c.text_base));
             if s.updater.offer(s.settings.auto_update) == Some(Offer::Automatic) {
                 ready_col = ready_col.child(
-                    text(t(
-                        "Se você não reiniciar agora, a atualização será instalada na próxima vez que o Open Explorer abrir.",
-                        "If you don't restart now, the update will install the next time Open Explorer starts.",
-                    ))
+                    text(t!("ui.if_you_dont_restart_now"))
                     .font(k.ty.caption())
                     .color(k.c.text_muted)
                     .wrap()
@@ -2123,7 +2031,7 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
             }
             body = body.child(ready_col);
             primary = Some(
-                Button::new(t("Reiniciar para atualizar", "Restart to update"))
+                Button::new(t!("ui.restart_to_update"))
                     .variant(ButtonVariant::Submit)
                     .on_press_tx(actions::install_update)
                     .build(k)
@@ -2133,7 +2041,7 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
         }
         DownloadState::Installing => {
             body = body.child(
-                text(t("Preparando para reiniciar…", "Preparing to restart…"))
+                text(t!("ui.preparing_to_restart"))
                     .font(k.ty.text_small)
                     .color(k.c.text_muted),
             );
@@ -2152,9 +2060,9 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
             match &s.updater.support {
                 Ok(_) => {
                     let label = if matches!(s.updater.download, DownloadState::Failed(_)) {
-                        t("Tentar novamente", "Retry download")
+                        t!("ui.retry_download")
                     } else {
-                        t("Baixar atualização", "Download update")
+                        t!("ui.download_update")
                     };
                     primary = Some(
                         Button::new(label)
@@ -2176,7 +2084,7 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     );
                     let gh_url = rel.url.clone();
                     primary = Some(
-                        Button::new(t("Baixar no GitHub", "Download from GitHub"))
+                        Button::new(t!("ui.download_from_github"))
                             .variant(ButtonVariant::Submit)
                             .on_press_tx(move |_: &mut State, tx: &mut Tx| {
                                 let _ = tx.open_url(&gh_url);
@@ -2196,7 +2104,7 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
             row()
                 .key("update-release-notes")
                 .role("button")
-                .label(t("Notas da versão", "Release notes"))
+                .label(t!("ui.release_notes"))
                 .focusable(true)
                 .focus_ring(2.0, 1.0, k.c.border_focus)
                 .h(28.0)
@@ -2211,11 +2119,11 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
             let _ = tx.open_url(&notes_url);
         })
         .child(icon(&icons::EXTERNAL_LINK, 13.0).color(k.c.text_muted))
-        .child(text(t("Notas da versão", "Release notes")).font(k.ty.text_small).color(k.c.text_muted));
+        .child(text(t!("ui.release_notes")).font(k.ty.text_small).color(k.c.text_muted));
 
     let mut footer = row().w_full().center_y().gap(8.0).child(notes_link).child(el().grow(1.0));
     footer = footer.child(
-        Button::new(t("Fechar", "Close"))
+        Button::new(t!("common.close"))
             .variant(ButtonVariant::Neutral)
             .on_press(close)
             .build(k)
@@ -2227,7 +2135,7 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     }
     body = body.child(footer);
 
-    Modal::new("update", t("Atualizar o Open Explorer", "Update Open Explorer"))
+    Modal::new("update", t!("ui.update_open_explorer"))
         .open(true)
         .child(pad(body))
         .width(444.0)
@@ -2332,7 +2240,7 @@ pub fn account_window_view(s: &State, cx: &mut Cx<State>) -> El {
 
 /// The account window's title: Editar conta for an account or server being edited.
 pub fn account_window_title(editing: bool) -> &'static str {
-    if editing { t("Editar conta", "Edit account") } else { t("Registrar conta", "Add account") }
+    if editing { t!("ui.edit_account") } else { t!("ui.add_account_title") }
 }
 
 fn close_account_win(s: &mut State, _: &mut Tx) {
@@ -2413,7 +2321,7 @@ fn account_pick_body(
                 row()
                     .key("clear-search")
                     .role("button")
-                    .label(t("Limpar pesquisa", "Clear search"))
+                    .label(t!("ui.clear_search"))
                     .size(20.0, 20.0)
                     .center()
                     .radius(4.0)
@@ -2428,8 +2336,8 @@ fn account_pick_body(
     let search_w = if win_w < 760.0 { 200.0 } else { 256.0 };
     let search_box = rune_kit::TextInput::new(&f.filter)
         .width(Some(search_w))
-        .label(t("Pesquisar nuvens", "Search clouds"))
-        .placeholder(t("Pesquisar nuvens", "Search clouds"))
+        .label(t!("ui.search_clouds"))
+        .placeholder(t!("ui.search_clouds"))
         .trailing(search_trailing)
         .on_edit(|s: &mut State| account_part(s, |f| &mut f.filter))
         .on_change(|s: &mut State, _: &mut Tx| crate::servers::close_group(s))
@@ -2484,14 +2392,14 @@ fn account_pick_body(
         let trimmed = f.filter.text.trim().trim_matches('"');
         let is_url = crate::servers::parse_address(trimmed).is_some();
         let msg = if is_url {
-            tr!("Endereço “{trimmed}” reconhecido. Clique abaixo ou pressione Enter para configurar.", "Address “{trimmed}” recognized. Click below or press Enter to set it up.")
+            tr!("ui.address_trimmed_recognized_click_below", trimmed)
         } else {
-            tr!("Nenhuma nuvem encontrada para “{}”.", "No cloud found for “{}”.", f.filter.text.trim())
+            tr!("ui.no_cloud_found_for_trim", trim = f.filter.text.trim())
         };
         let act = if is_url {
-            Button::new(t("Configurar endereço", "Set up address")).variant(ButtonVariant::Submit).on_press(crate::servers::submit_filter).build(k).cursor(Cursor::Pointer).default_button()
+            Button::new(t!("ui.set_up_address")).variant(ButtonVariant::Submit).on_press(crate::servers::submit_filter).build(k).cursor(Cursor::Pointer).default_button()
         } else {
-            Button::new(t("Limpar pesquisa", "Clear search")).variant(ButtonVariant::Neutral).on_press(crate::servers::clear_filter).build(k).cursor(Cursor::Pointer)
+            Button::new(t!("ui.clear_search")).variant(ButtonVariant::Neutral).on_press(crate::servers::clear_filter).build(k).cursor(Cursor::Pointer)
         };
         scroll_inner = scroll_inner.child(
             col()
@@ -2518,7 +2426,7 @@ fn account_pick_body(
                     let connected = connected_count(s, provider);
 
                     let labels_col = if multi {
-                        let ver_txt = tr!("{} versões", "{} versions", versions.len());
+                        let ver_txt = tn!("ui.version_count", versions.len());
                         col()
                             .grow(1.0)
                             .min_w(0.0)
@@ -2633,7 +2541,7 @@ fn account_pick_body(
                     .key("sec-popular")
                     .w_full()
                     .gap(11.0)
-                    .child(text(t("Nuvens populares", "Popular clouds")).font(k.ty.text_small_medium).color(k.c.text_base))
+                    .child(text(t!("ui.popular_clouds")).font(k.ty.text_small_medium).color(k.c.text_base))
                     .child(pop_grid),
             );
         }
@@ -2673,7 +2581,7 @@ fn account_pick_body(
         let az_head = row()
             .gap(6.0)
             .center_y()
-            .child(text(t("Todas as nuvens", "All clouds")).font(k.ty.text_small_medium).color(k.c.text_base))
+            .child(text(t!("ui.all_clouds")).font(k.ty.text_small_medium).color(k.c.text_base))
             .child(text(format!("A-Z · {}", variants.len())).font(k.ty.text_small).color(k.c.text_muted));
 
         scroll_inner = scroll_inner.child(
@@ -2723,7 +2631,7 @@ fn account_pick_body(
             .gap(7.0)
             .center_y()
             .child(el().size(7.0, 7.0).radius(3.5).fill(k.c.text_accent))
-            .child(text(t("Aguardando autorização no navegador…", "Waiting for authorization in the browser…")).font(k.ty.caption()).color(k.c.text_accent).truncate().min_w(0.0))
+            .child(text(t!("ui.waiting_for_authorization_in_the")).font(k.ty.caption()).color(k.c.text_accent).truncate().min_w(0.0))
     } else {
         row()
             .key("picker-footer")
@@ -2732,10 +2640,7 @@ fn account_pick_body(
             .px(18.0)
             .center_y()
             .child(
-                text(t(
-                    "Não está na lista? Muitas nuvens funcionam via WebDAV, SFTP ou FTP.",
-                    "Not on the list? Many clouds work via WebDAV, SFTP or FTP.",
-                ))
+                text(t!("ui.not_on_the_list_many"))
                 .font(k.ty.caption())
                 .color(k.c.text_muted)
                 .truncate()
@@ -2765,21 +2670,21 @@ fn account_configure_body(
 
     let proto = f.effective_protocol();
     let (summary, badge_text) = match (f.provider, proto) {
-        (Provider::GoogleDrive, _) => (t("Autorização segura OAuth 2.0 pelo navegador padrão", "Secure OAuth 2.0 sign-in through the default browser"), "OAuth 2.0"),
-        (Provider::OneDrive, _) => (t("Contas pessoais, corporativas ou de estudante pelo navegador", "Personal, work or school accounts through the browser"), "OAuth 2.0"),
-        (Provider::Mega, _) => (t("Criptografia de ponta a ponta · os arquivos são decifrados neste computador", "End-to-end encryption · files are decrypted on this computer"), "E2EE"),
-        (Provider::Dropbox, _) => (t("Autorização segura OAuth 2.0 (PKCE) pelo navegador padrão", "Secure OAuth 2.0 (PKCE) sign-in through the default browser"), "OAuth 2.0"),
+        (Provider::GoogleDrive, _) => (t!("ui.secure_oauth_2_0_sign"), "OAuth 2.0"),
+        (Provider::OneDrive, _) => (t!("ui.personal_work_or_school_accounts"), "OAuth 2.0"),
+        (Provider::Mega, _) => (t!("ui.end_to_end_encryption_files"), "E2EE"),
+        (Provider::Dropbox, _) => (t!("ui.secure_oauth_2_0_pkce"), "OAuth 2.0"),
         (Provider::B2, _) => crate::b2::summary(),
         (Provider::Telegram, _) => crate::telegram::summary(),
-        (Provider::Nextcloud, Protocol::Davs) => (t("Servidor Nextcloud · conexão criptografada", "Nextcloud server · encrypted connection"), "HTTPS"),
-        (Provider::Nextcloud, _) => (t("Servidor Nextcloud · conexão sem criptografia", "Nextcloud server · unencrypted connection"), "HTTP"),
-        (Provider::OwnCloud, Protocol::Davs) => (t("Servidor ownCloud · conexão criptografada", "ownCloud server · encrypted connection"), "HTTPS"),
-        (Provider::OwnCloud, _) => (t("Servidor ownCloud · conexão sem criptografia", "ownCloud server · unencrypted connection"), "HTTP"),
-        (Provider::Sftp, _) => (t("Transferência segura sobre SSH · porta padrão 22", "Secure transfer over SSH · default port 22"), "SSH"),
-        (Provider::Ftp, Protocol::Ftps) => (t("FTP explícito ou implícito com criptografia TLS", "Explicit or implicit FTP with TLS encryption"), "FTPS"),
-        (Provider::Ftp, _) => (t("FTP padrão · ative SSL/TLS abaixo se o servidor aceitar", "Standard FTP · turn on SSL/TLS below if the server supports it"), "FTP"),
-        (Provider::WebDav, Protocol::Davs) => (t("Servidor WebDAV seguro · porta padrão 443", "Secure WebDAV server · default port 443"), "HTTPS"),
-        (Provider::WebDav, _) => (t("Servidor WebDAV sem criptografia · porta padrão 80", "Unencrypted WebDAV server · default port 80"), "HTTP"),
+        (Provider::Nextcloud, Protocol::Davs) => (t!("ui.nextcloud_server_encrypted_connection"), "HTTPS"),
+        (Provider::Nextcloud, _) => (t!("ui.nextcloud_server_unencrypted_connection"), "HTTP"),
+        (Provider::OwnCloud, Protocol::Davs) => (t!("ui.owncloud_server_encrypted_connection"), "HTTPS"),
+        (Provider::OwnCloud, _) => (t!("ui.owncloud_server_unencrypted_connection"), "HTTP"),
+        (Provider::Sftp, _) => (t!("ui.secure_transfer_over_ssh_default"), "SSH"),
+        (Provider::Ftp, Protocol::Ftps) => (t!("ui.explicit_or_implicit_ftp_with"), "FTPS"),
+        (Provider::Ftp, _) => (t!("ui.standard_ftp_turn_on_ssl"), "FTP"),
+        (Provider::WebDav, Protocol::Davs) => (t!("ui.secure_webdav_server_default_port"), "HTTPS"),
+        (Provider::WebDav, _) => (t!("ui.unencrypted_webdav_server_default_port"), "HTTP"),
         (Provider::Service(b), _) => (crate::services::of(b).map_or("WebDAV", |svc| svc.about()), "HTTPS"),
     };
 
@@ -2815,7 +2720,7 @@ fn account_configure_body(
         row()
             .key(key)
             .role("button")
-            .label(if revealed { t("Ocultar senha", "Hide password") } else { t("Mostrar senha", "Show password") })
+            .label(if revealed { t!("ui.hide_password") } else { t!("ui.show_password") })
             .preserve_focus_on_press(true)
             .focusable(true)
             .focus_ring(2.0, 1.0, k.c.border_focus)
@@ -2854,10 +2759,7 @@ fn account_configure_body(
                 .gap(12.0)
                 .child(banner)
                 .child(
-                    text(t(
-                        "Ao continuar, o navegador abrirá a página do Google para você escolher a conta e autorizar o acesso ao Meu Drive e aos Drives compartilhados.",
-                        "When you continue, the browser opens Google's page so you can pick the account and allow access to My Drive and Shared drives.",
-                    ))
+                    text(t!("ui.when_you_continue_the_browser"))
                     .font(k.ty.text_small)
                     .color(k.c.text_muted)
                     .wrap()
@@ -2878,15 +2780,15 @@ fn account_configure_body(
                         .radius(k.radius.sm)
                         .fill(k.alpha(k.c.text_accent, if k.dark { 0.10 } else { 0.06 }))
                         .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
-                        .child(text(tr!("Já conectadas: {emails}", "Already connected: {emails}")).font(k.ty.text_xsmall).color(k.c.text_base).truncate().min_w(0.0).grow(1.0)),
+                        .child(text(tr!("ui.already_connected_emails", emails)).font(k.ty.text_xsmall).color(k.c.text_base).truncate().min_w(0.0).grow(1.0)),
                 );
             }
 
             if show_oauth_form {
                 let id_input = rune_kit::TextInput::new(&f.client_id)
                     .width(None)
-                    .label(t("Client ID (ou JSON completo)", "Client ID (or the full JSON)"))
-                    .placeholder(t("123456-abc.apps.googleusercontent.com ou cole o JSON inteiro", "123456-abc.apps.googleusercontent.com or paste the whole JSON"))
+                    .label(t!("ui.client_id_or_the_full"))
+                    .placeholder(t!("ui.123456_abc_apps_googleusercontent_com"))
                     .on_edit(|s: &mut State| account_part(s, |f| &mut f.client_id))
                     .on_submit(|s: &mut State, tx: &mut Tx| crate::servers::submit_google(s, tx));
                 let secret_eye = eye_toggle("secret-eye", f.reveal_secret, |s| {
@@ -2897,17 +2799,17 @@ fn account_configure_body(
                 let secret_input = rune_kit::TextInput::new(&f.client_secret)
                     .width(None)
                     .label("Client Secret")
-                    .placeholder(t("GOCSPX-… (dispensável se colar o JSON acima)", "GOCSPX-… (not needed if you paste the JSON above)"))
+                    .placeholder(t!("ui.gocspx_not_needed_if_you"))
                     .revealed(f.reveal_secret)
                     .trailing(secret_eye)
                     .on_edit(|s: &mut State| account_part(s, |f| &mut f.client_secret))
                     .on_submit(|s: &mut State, tx: &mut Tx| crate::servers::submit_google(s, tx));
-                let console_btn = Button::new(t("Abrir Google Cloud Console", "Open Google Cloud Console"))
+                let console_btn = Button::new(t!("ui.open_google_cloud_console"))
                     .icon(&icons::EXTERNAL_LINK)
                     .variant(ButtonVariant::Neutral)
                     .on_press_tx(|s: &mut State, tx: &mut Tx| {
                         if let Err(e) = tx.open_url("https://console.cloud.google.com/apis/credentials") {
-                            crate::fail(s, tr!("Não consegui abrir o navegador: {e:?}", "Couldn't open the browser: {e:?}"));
+                            crate::fail(s, tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)));
                         }
                     })
                     .build(k).cursor(Cursor::Pointer);
@@ -2923,21 +2825,18 @@ fn account_configure_body(
                         row()
                             .w_full()
                             .center_y()
-                            .child(text(t("Cliente OAuth (App para computador)", "OAuth client (Desktop app)")).font(k.ty.text_small_medium).color(k.c.text_base).grow(1.0))
+                            .child(text(t!("ui.oauth_client_desktop_app")).font(k.ty.text_small_medium).color(k.c.text_base).grow(1.0))
                             .child(console_btn),
                     )
                     .child(
-                        text(t(
-                            "Crie uma credencial OAuth do tipo “App para computador” no Google Cloud Console, ou cole o arquivo google-client.json diretamente abaixo:",
-                            "Create an OAuth credential of type “Desktop app” in the Google Cloud Console, or paste the google-client.json file right below:",
-                        ))
+                        text(t!("ui.create_an_oauth_credential_of"))
                         .font(k.ty.caption())
                         .color(k.c.text_muted)
                         .wrap()
                         .w_full()
                         .min_w(0.0),
                     )
-                    .child(col().w_full().gap(4.0).child(text(t("Client ID ou JSON", "Client ID or JSON")).font(k.ty.text_xsmall_medium).color(k.c.text_base)).child(id_input.build(k)))
+                    .child(col().w_full().gap(4.0).child(text(t!("ui.client_id_or_json")).font(k.ty.text_xsmall_medium).color(k.c.text_base)).child(id_input.build(k)))
                     .child(col().w_full().gap(4.0).child(text("Client Secret").font(k.ty.text_xsmall_medium).color(k.c.text_base)).child(secret_input.build(k)));
                 inner = inner.child(oauth_box);
             } else {
@@ -2952,9 +2851,9 @@ fn account_configure_body(
                     .fill(k.c.bg_base)
                     .border(1.0, k.c.border_weak)
                     .child(icon(k.glyph.lock, 15.0).color(k.c.success.fg))
-                    .child(text(t("Cliente OAuth configurado e pronto para conectar.", "OAuth client set up and ready to connect.")).font(k.ty.text_xsmall).color(k.c.text_muted).grow(1.0).min_w(0.0))
+                    .child(text(t!("ui.oauth_client_set_up_and")).font(k.ty.text_xsmall).color(k.c.text_muted).grow(1.0).min_w(0.0))
                     .child(
-                        Button::new(t("Alterar Client ID", "Change Client ID"))
+                        Button::new(t!("ui.change_client_id"))
                             .variant(ButtonVariant::GhostMuted)
                             .on_press(|s: &mut State| {
                                 if let Some(f) = &mut s.account_form {
@@ -2976,18 +2875,18 @@ fn account_configure_body(
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(Button::new(t("Voltar", "Back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).on_press(crate::servers::back_to_pick).build(k).cursor(Cursor::Pointer))
+                .child(Button::new(t!("common.back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).on_press(crate::servers::back_to_pick).build(k).cursor(Cursor::Pointer))
                 .child(el().grow(1.0))
-                .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
-                .child(Button::new(t("Conectar no navegador", "Connect in browser")).variant(ButtonVariant::Submit).on_press_tx(crate::servers::submit_google).build(k).cursor(Cursor::Pointer).default_button());
+                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
+                .child(Button::new(t!("common.connect_in_browser")).variant(ButtonVariant::Submit).on_press_tx(crate::servers::submit_google).build(k).cursor(Cursor::Pointer).default_button());
             (inner, actions)
         }
         Provider::Mega => {
             let labeled = |key: &'static str, label: &'static str, input: El| col().key(key).w_full().gap(4.0).child(text(label).font(k.ty.text_small_medium).color(k.c.text_base)).child(input);
             let email_input = rune_kit::TextInput::new(&f.user)
                 .width(None)
-                .label(t("E-mail", "E-mail"))
-                .placeholder(t("voce@exemplo.com", "you@example.com"))
+                .label(t!("ui.e_mail"))
+                .placeholder(t!("ui.you_example_com"))
                 .on_edit(|s: &mut State| account_part(s, |f| &mut f.user))
                 .on_submit(|s: &mut State, _: &mut Tx| crate::mega::submit(s))
                 .build(k);
@@ -2998,7 +2897,7 @@ fn account_configure_body(
             });
             let pass_input = rune_kit::TextInput::new(&f.password)
                 .width(None)
-                .label(t("Senha", "Password"))
+                .label(t!("common.password"))
                 .revealed(f.reveal_password)
                 .trailing(pass_eye)
                 .on_edit(|s: &mut State| account_part(s, |f| &mut f.password))
@@ -3009,52 +2908,46 @@ fn account_configure_body(
                 .gap(12.0)
                 .child(banner)
                 .child(
-                    text(t(
-                        "O Open Explorer guarda só a sessão, no cofre de credenciais do sistema; a senha não fica salva em lugar nenhum.",
-                        "Open Explorer keeps only the session, in the system's credential store; the password isn't saved anywhere.",
-                    ))
+                    text(t!("ui.open_explorer_keeps_only_the"))
                     .font(k.ty.text_small)
                     .color(k.c.text_muted)
                     .wrap()
                     .w_full()
                     .min_w(0.0),
                 )
-                .child(labeled("mega-email", t("E-mail", "E-mail"), email_input))
-                .child(labeled("mega-password", t("Senha", "Password"), pass_input));
+                .child(labeled("mega-email", t!("ui.e_mail"), email_input))
+                .child(labeled("mega-password", t!("common.password"), pass_input));
             if f.needs_code {
                 let code_input = rune_kit::TextInput::new(&f.code)
                     .width(None)
-                    .label(t("Código de verificação", "Verification code"))
+                    .label(t!("ui.verification_code"))
                     .placeholder("123456")
                     .on_edit(|s: &mut State| account_part(s, |f| &mut f.code))
                     .on_submit(|s: &mut State, _: &mut Tx| crate::mega::submit(s))
                     .build(k);
-                inner = inner.child(labeled("mega-code", t("Código de verificação (app autenticador)", "Verification code (authenticator app)"), code_input));
+                inner = inner.child(labeled("mega-code", t!("ui.verification_code_authenticator_app"), code_input));
             }
             let checking = f.checking.is_some();
             if checking {
-                let wait = t(
-                    "Conectando… o MEGA pede uma verificação de segurança e a conta é lida inteira, o que leva alguns segundos.",
-                    "Connecting… MEGA asks for a security check and the whole account is read, which takes a few seconds.",
-                );
+                let wait = t!("ui.connecting_mega_asks_for_a");
                 inner = inner.child(text(wait).key("mega-wait").font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
             }
             if let Some(e) = &f.error {
                 inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
             }
             let connect = if checking {
-                Button::new(t("Conectando…", "Connecting…")).variant(ButtonVariant::Submit).disabled(true).build(k).cursor(Cursor::Pointer)
+                Button::new(t!("common.connecting")).variant(ButtonVariant::Submit).disabled(true).build(k).cursor(Cursor::Pointer)
             } else {
-                Button::new(t("Conectar", "Connect")).variant(ButtonVariant::Submit).on_press(crate::mega::submit).build(k).cursor(Cursor::Pointer).default_button()
+                Button::new(t!("common.connect")).variant(ButtonVariant::Submit).on_press(crate::mega::submit).build(k).cursor(Cursor::Pointer).default_button()
             };
             let actions = row()
                 .key("actions")
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(Button::new(t("Voltar", "Back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(crate::servers::back_to_pick).build(k).cursor(Cursor::Pointer))
+                .child(Button::new(t!("common.back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(crate::servers::back_to_pick).build(k).cursor(Cursor::Pointer))
                 .child(el().grow(1.0))
-                .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
+                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
                 .child(connect);
             (inner, actions)
         }
@@ -3074,10 +2967,10 @@ fn account_configure_body(
                 }
             });
             let password_label = match (f.editing.is_some(), f.provider) {
-                (true, _) => t("Senha (vazio: manter a salva)", "Password (empty: keep the saved one)"),
-                (false, Provider::Service(_)) => service.map_or(t("Senha", "Password"), |svc| svc.password_label()),
-                (false, Provider::Nextcloud | Provider::OwnCloud) => t("Senha ou senha de app", "Password or app password"),
-                (false, _) => t("Senha", "Password"),
+                (true, _) => t!("ui.password_empty_keep_the_saved"),
+                (false, Provider::Service(_)) => service.map_or(t!("common.password"), |svc| svc.password_label()),
+                (false, Provider::Nextcloud | Provider::OwnCloud) => t!("ui.password_or_app_password"),
+                (false, _) => t!("common.password"),
             };
             let password_field = col()
                 .key("password")
@@ -3099,34 +2992,34 @@ fn account_configure_body(
             let port_hint = proto.default_port().to_string();
             let half = |a: El, b: El| row().w_full().gap(10.0).child(a.grow(1.0).w(0.0)).child(b.grow(1.0).w(0.0));
             let host_hint = match f.provider {
-                Provider::Nextcloud => t("cloud.exemplo.com ou https://cloud.exemplo.com", "cloud.example.com or https://cloud.example.com"),
-                Provider::OwnCloud => t("owncloud.exemplo.com ou https://owncloud.exemplo.com", "owncloud.example.com or https://owncloud.example.com"),
-                Provider::Sftp => t("nas.local, 192.168.0.10 ou sftp://usuario@host", "nas.local, 192.168.0.10 or sftp://user@host"),
-                Provider::Ftp => t("ftp.exemplo.com, 192.168.0.10 ou ftp://usuario@host", "ftp.example.com, 192.168.0.10 or ftp://user@host"),
-                Provider::WebDav | Provider::GoogleDrive | Provider::Mega | Provider::Dropbox | Provider::B2 | Provider::OneDrive | Provider::Telegram => t("dav.exemplo.com, 192.168.0.10 ou https://host/dav", "dav.example.com, 192.168.0.10 or https://host/dav"),
+                Provider::Nextcloud => t!("ui.cloud_example_com_or_https"),
+                Provider::OwnCloud => t!("ui.owncloud_example_com_or_https"),
+                Provider::Sftp => t!("ui.sftp_host_hint"),
+                Provider::Ftp => t!("ui.ftp_host_hint"),
+                Provider::WebDav | Provider::GoogleDrive | Provider::Mega | Provider::Dropbox | Provider::B2 | Provider::OneDrive | Provider::Telegram => t!("ui.webdav_host_hint"),
                 Provider::Service(_) => match service.map(|svc| svc.host) {
-                    Some(crate::services::Host::Part { hint, .. }) => t(hint.0, hint.1),
+                    Some(crate::services::Host::Part { hint, .. }) => openexplorer_i18n::text(hint),
                     Some(crate::services::Host::Pasted { hint }) => hint,
                     _ => "",
                 },
             };
             let folder_hint = match f.provider {
-                Provider::Nextcloud | Provider::OwnCloud => t("/remote.php/webdav (automático, se vazio)", "/remote.php/webdav (automatic if empty)"),
-                Provider::WebDav => t("/dav ou /remote.php/dav/files/usuario (raiz /, se vazio)", "/dav or /remote.php/dav/files/user (root / if empty)"),
+                Provider::Nextcloud | Provider::OwnCloud => t!("ui.remote_php_webdav_automatic_if"),
+                Provider::WebDav => t!("ui.dav_or_remote_php_dav"),
                 Provider::Service(_) => match service.map(|svc| svc.root) {
                     Some(root) if !root.is_empty() => root,
-                    _ => t("a pasta de cima, se vazio", "the top folder if empty"),
+                    _ => t!("ui.the_top_folder_if_empty"),
                 },
-                Provider::Sftp => t("a pasta pessoal, se vazio", "the home folder if empty"),
-                Provider::Ftp | Provider::GoogleDrive | Provider::Mega | Provider::Dropbox | Provider::B2 | Provider::OneDrive | Provider::Telegram => t("a pasta do login, se vazio", "the login folder if empty"),
+                Provider::Sftp => t!("ui.the_home_folder_if_empty"),
+                Provider::Ftp | Provider::GoogleDrive | Provider::Mega | Provider::Dropbox | Provider::B2 | Provider::OneDrive | Provider::Telegram => t!("ui.the_login_folder_if_empty"),
             };
             let name_hint = match f.provider {
-                Provider::Nextcloud => t("Nextcloud (servidor), se vazio", "Nextcloud (server) if empty"),
-                Provider::OwnCloud => t("ownCloud (servidor), se vazio", "ownCloud (server) if empty"),
+                Provider::Nextcloud => t!("ui.nextcloud_server_if_empty"),
+                Provider::OwnCloud => t!("ui.owncloud_server_if_empty"),
                 Provider::Service(_) => service.map_or("", |svc| svc.name),
-                _ => t("o endereço do servidor, se vazio", "the server's address if empty"),
+                _ => t!("ui.the_servers_address_if_empty"),
             };
-            let user_hint = if matches!(proto, Protocol::Ftp | Protocol::Ftps) { t("anonymous, se vazio", "anonymous if empty") } else { "" };
+            let user_hint = if matches!(proto, Protocol::Ftp | Protocol::Ftps) { t!("ui.anonymous_if_empty") } else { "" };
 
             let mut inner = col().w_full().gap(10.0).child(banner);
             // A ready-made service needs no port, and its server only when it's the account's own:
@@ -3136,22 +3029,22 @@ fn account_configure_body(
                     row()
                         .w_full()
                         .gap(10.0)
-                        .child(field("host", t("Servidor", "Server"), &f.host, host_hint, |f| &mut f.host).grow(3.0).w(0.0))
-                        .child(field("port", t("Porta", "Port"), &f.port, &port_hint, |f| &mut f.port).grow(1.0).w(0.0)),
+                        .child(field("host", t!("ui.server"), &f.host, host_hint, |f| &mut f.host).grow(3.0).w(0.0))
+                        .child(field("port", t!("ui.port"), &f.port, &port_hint, |f| &mut f.port).grow(1.0).w(0.0)),
                 ),
-                Some(crate::services::Host::Part { label, .. }) => inner.child(field("host", t(label.0, label.1), &f.host, host_hint, |f| &mut f.host)),
-                Some(crate::services::Host::Pasted { .. }) => inner.child(field("host", t("Endereço WebDAV", "WebDAV address"), &f.host, host_hint, |f| &mut f.host)),
+                Some(crate::services::Host::Part { label, .. }) => inner.child(field("host", openexplorer_i18n::text(label), &f.host, host_hint, |f| &mut f.host)),
+                Some(crate::services::Host::Pasted { .. }) => inner.child(field("host", t!("common.webdav_address"), &f.host, host_hint, |f| &mut f.host)),
                 Some(crate::services::Host::Fixed(_) | crate::services::Host::FromUser(_)) => inner,
             };
-            let user_label = service.map_or(t("Usuário", "User name"), |svc| svc.user_label());
+            let user_label = service.map_or(t!("ui.user_name"), |svc| svc.user_label());
             inner = inner.child(half(field("user", user_label, &f.user, user_hint, |f| &mut f.user), password_field));
 
             match f.provider {
                 Provider::Ftp => {
                     inner = inner.child(
                         rune_kit::Checkbox::new(proto == Protocol::Ftps)
-                            .label(t("Usar SSL/TLS (FTPS)", "Use SSL/TLS (FTPS)"))
-                            .description(t("Criptografa login e arquivos via TLS (porta 21 ou 990).", "Encrypts the login and files with TLS (port 21 or 990)."))
+                            .label(t!("ui.use_ssl_tls_ftps"))
+                            .description(t!("ui.encrypts_the_login_and_files"))
                             .on_toggle(crate::servers::toggle_tls)
                             .build(k)
                             .key("tls-toggle"),
@@ -3160,8 +3053,8 @@ fn account_configure_body(
                 Provider::WebDav | Provider::Nextcloud | Provider::OwnCloud => {
                     inner = inner.child(
                         rune_kit::Checkbox::new(proto == Protocol::Davs)
-                            .label(t("Usar conexão segura SSL/TLS (HTTPS)", "Use a secure SSL/TLS connection (HTTPS)"))
-                            .description(t("Mantém senha e arquivos criptografados na rede.", "Keeps the password and files encrypted on the network."))
+                            .label(t!("ui.use_a_secure_ssl_tls"))
+                            .description(t!("ui.keeps_the_password_and_files"))
                             .on_toggle(crate::servers::toggle_tls)
                             .build(k)
                             .key("tls-toggle"),
@@ -3170,47 +3063,41 @@ fn account_configure_body(
                 Provider::Sftp | Provider::GoogleDrive | Provider::Mega | Provider::Dropbox | Provider::B2 | Provider::OneDrive | Provider::Telegram | Provider::Service(_) => {}
             }
 
-            inner = inner.child(field("folder", t("Pasta inicial", "Start folder"), &f.folder, folder_hint, |f| &mut f.folder));
+            inner = inner.child(field("folder", t!("ui.start_folder"), &f.folder, folder_hint, |f| &mut f.folder));
 
             if proto == Protocol::Sftp {
                 inner = inner.child(field(
                     "key",
-                    t("Chave SSH (opcional)", "SSH key (optional)"),
+                    t!("ui.ssh_key_optional"),
                     &f.key,
-                    t("C:\\Users\\voce\\.ssh\\id_ed25519 (a senha vira a da chave)", "C:\\Users\\you\\.ssh\\id_ed25519 (the password becomes the key's)"),
+                    t!("ui.c_users_you_ssh_id"),
                     |f| &mut f.key,
                 ));
                 inner = inner.child(muted(
-                    t(
-                        "Sem senha nem chave, as chaves de ~/.ssh são tentadas. Na primeira conexão a chave do servidor é guardada.",
-                        "With no password or key, the keys in ~/.ssh are tried. On the first connection the server's key is saved.",
-                    )
+                    t!("ui.with_no_password_or_key")
                     .into(),
                 ));
             } else if let Some(svc) = service {
                 inner = inner.child(muted(svc.note().into()));
             } else if matches!(f.provider, Provider::Nextcloud | Provider::OwnCloud) {
                 inner = inner.child(muted(
-                    t(
-                        "Dica: se a sua conta usa verificação em duas etapas (2FA), gere uma senha de aplicativo nas configurações de segurança do servidor.",
-                        "Tip: if your account uses two-step verification (2FA), create an app password in the server's security settings.",
-                    )
+                    t!("ui.tip_if_your_account_uses")
                     .into(),
                 ));
             }
 
-            let connections_hint = tr!("{} (de 1 a {})", "{} (1 to {})", openexplorer_remote::USUAL_CONNECTIONS, openexplorer_remote::MOST_CONNECTIONS);
+            let connections_hint = tr!("ui.usual_1_to_most", usual = openexplorer_remote::USUAL_CONNECTIONS, most = openexplorer_remote::MOST_CONNECTIONS);
             inner = inner.child(half(
-                field("name", t("Nome na árvore (opcional)", "Name in the tree (optional)"), &f.name, name_hint, |f| &mut f.name),
-                field("connections", t("Conexões simultâneas", "Simultaneous connections"), &f.connections, &connections_hint, |f| &mut f.connections),
+                field("name", t!("ui.name_in_the_tree_optional"), &f.name, name_hint, |f| &mut f.name),
+                field("connections", t!("ui.simultaneous_connections"), &f.connections, &connections_hint, |f| &mut f.connections),
             ));
 
             let active_fp = f.active_trusted();
             if let (Some(fp), None) = (active_fp, &f.untrusted) {
-                inner = inner.child(muted(tr!("Certificado confiado (SHA-256): {}", "Trusted certificate (SHA-256): {}", fingerprint_lines(fp))));
+                inner = inner.child(muted(tr!("ui.trusted_certificate_sha_256_fingerprint", fingerprint_lines = fingerprint_lines(fp))));
             }
             if proto.plain() {
-                let secure_alt = if proto == Protocol::Ftp { t("Usar SSL/TLS (FTPS) ou SFTP", "SSL/TLS (FTPS) or SFTP") } else { "HTTPS (SSL/TLS)" };
+                let secure_alt = if proto == Protocol::Ftp { t!("ui.ssl_tls_ftps_or_sftp") } else { "HTTPS (SSL/TLS)" };
                 inner = inner.child(
                     row()
                         .key("plain-warn")
@@ -3221,11 +3108,7 @@ fn account_configure_body(
                         .fill(k.alpha(k.c.warning.fg, if k.dark { 0.12 } else { 0.08 }))
                         .border(1.0, k.alpha(k.c.warning.fg, 0.38))
                         .child(
-                            text(tr!(
-                                "{} não usa criptografia: senha e arquivos passam abertos pela rede. Prefira {secure_alt} se o servidor aceitar.",
-                                "{} isn't encrypted: the password and files travel in the clear over the network. Prefer {secure_alt} if the server supports it.",
-                                proto.label()
-                            ))
+                            text(tr!("ui.label_isnt_encrypted_the_password", label = proto.label(), secure_alt))
                             .font(k.ty.text_xsmall)
                             .color(k.c.text_base)
                             .wrap()
@@ -3240,17 +3123,9 @@ fn account_configure_body(
             if let Some(r) = &f.untrusted {
                 let changed = active_fp.is_some_and(|old| old != r.fingerprint);
                 let lead = if changed {
-                    tr!(
-                        "O certificado do servidor mudou desde que você confiou nele: o novo {}. Se você não trocou o certificado do servidor, alguém pode estar se passando por ele.",
-                        "The server's certificate has changed since you trusted it: the new one {}. If you didn't change the server's certificate, someone may be impersonating it.",
-                        r.why
-                    )
+                    tr!("ui.the_servers_certificate_has_changed", why = r.why)
                 } else {
-                    tr!(
-                        "O certificado do servidor {}. Isso é comum num NAS ou servidor de casa; confira a impressão digital com a que o servidor mostra antes de confiar.",
-                        "The server's certificate {}. This is common on a NAS or home server; check the fingerprint against the one the server shows before trusting it.",
-                        r.why
-                    )
+                    tr!("ui.the_servers_certificate_why_this", why = r.why)
                 };
                 let warn = col()
                     .key("untrusted")
@@ -3265,19 +3140,19 @@ fn account_configure_body(
             }
 
             let checking = f.checking.is_some();
-            let save_label = if f.editing.is_some() { t("Salvar", "Save") } else { t("Conectar", "Connect") };
+            let save_label = if f.editing.is_some() { t!("common.save") } else { t!("common.connect") };
             let save_el = match (&f.untrusted, checking) {
-                (_, true) => Button::new(t("Conectando…", "Connecting…")).variant(ButtonVariant::Submit).disabled(true).build(k).cursor(Cursor::Pointer),
-                (Some(_), false) => Button::new(t("Confiar e salvar", "Trust and save")).variant(ButtonVariant::Danger).on_press(crate::servers::trust).build(k).cursor(Cursor::Pointer).default_button(),
+                (_, true) => Button::new(t!("common.connecting")).variant(ButtonVariant::Submit).disabled(true).build(k).cursor(Cursor::Pointer),
+                (Some(_), false) => Button::new(t!("ui.trust_and_save")).variant(ButtonVariant::Danger).on_press(crate::servers::trust).build(k).cursor(Cursor::Pointer).default_button(),
                 (None, false) => Button::new(save_label).variant(ButtonVariant::Submit).on_press(crate::servers::submit).build(k).cursor(Cursor::Pointer).default_button(),
             };
             let mut actions = row().key("actions").w_full().gap(8.0).center_y();
             if f.editing.is_none() {
-                actions = actions.child(Button::new(t("Voltar", "Back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(crate::servers::back_to_pick).build(k).cursor(Cursor::Pointer));
+                actions = actions.child(Button::new(t!("common.back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(crate::servers::back_to_pick).build(k).cursor(Cursor::Pointer));
             }
             actions = actions
                 .child(el().grow(1.0))
-                .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
+                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
                 .child(save_el);
             (inner, actions)
         }
@@ -3339,49 +3214,49 @@ fn account_configure_body(
 /// card aesthetic. Clicking any option card resolves the item (or batch); Cancel aborts the batch.
 fn conflict_dialog(k: &Kit, prompt: &conflict::Prompt, layer: &mut Vec<El>) {
     let modal_title = match prompt.op {
-        transfers::Op::Copy => t("Copiar arquivo", "Copy file"),
-        transfers::Op::Move => t("Mover arquivo", "Move file"),
-        transfers::Op::Download => t("Baixar arquivo", "Download file"),
-        transfers::Op::Upload => t("Enviar arquivo", "Upload file"),
+        transfers::Op::Copy => t!("ui.copy_file"),
+        transfers::Op::Move => t!("ui.move_file"),
+        transfers::Op::Download => t!("ui.download_file"),
+        transfers::Op::Upload => t!("ui.upload_file"),
     };
     let (replace_title, skip_title, keep_title, newer_title) = match prompt.op {
         transfers::Op::Copy => (
-            t("Copiar e substituir", "Copy and replace"),
-            t("Não copiar", "Don't copy"),
-            t("Copiar, mas manter ambos os arquivos", "Copy, but keep both files"),
-            t("Copiar arquivos mais recentes da origem para o destino", "Copy newer files from origin to destination"),
+            t!("ui.copy_and_replace"),
+            t!("ui.dont_copy"),
+            t!("ui.copy_but_keep_both_files"),
+            t!("ui.copy_newer_files_from_origin"),
         ),
         transfers::Op::Move => (
-            t("Mover e substituir", "Move and replace"),
-            t("Não mover", "Don't move"),
-            t("Mover, mas manter ambos os arquivos", "Move, but keep both files"),
-            t("Mover arquivos mais recentes da origem para o destino", "Move newer files from origin to destination"),
+            t!("ui.move_and_replace"),
+            t!("ui.dont_move"),
+            t!("ui.move_but_keep_both_files"),
+            t!("ui.move_newer_files_from_origin"),
         ),
         transfers::Op::Download => (
-            t("Baixar e substituir", "Download and replace"),
-            t("Não baixar", "Don't download"),
-            t("Baixar, mas manter ambos os arquivos", "Download, but keep both files"),
-            t("Baixar arquivos mais recentes da origem para o destino", "Download newer files from origin to destination"),
+            t!("ui.download_and_replace"),
+            t!("ui.dont_download"),
+            t!("ui.download_but_keep_both_files"),
+            t!("ui.download_newer_files_from_origin"),
         ),
         transfers::Op::Upload => (
-            t("Enviar e substituir", "Upload and replace"),
-            t("Não enviar", "Don't upload"),
-            t("Enviar, mas manter ambos os arquivos", "Upload, but keep both files"),
-            t("Enviar arquivos mais recentes da origem para o destino", "Upload newer files from origin to destination"),
+            t!("ui.upload_and_replace"),
+            t!("ui.dont_upload"),
+            t!("ui.upload_but_keep_both_files"),
+            t!("ui.upload_newer_files_from_origin"),
         ),
     };
 
     let lead_title = if prompt.src.is_dir || prompt.dst.is_dir {
-        t("Esta pasta já contém um item com o mesmo nome", "This folder already contains an item with the same name")
+        t!("ui.this_folder_already_contains_an")
     } else {
-        t("Esta pasta já contém um arquivo com o mesmo nome", "This folder already contains a file with the same name")
+        t!("ui.this_folder_already_contains_a")
     };
     let header = col()
         .key("lead")
         .w_full()
         .gap(2.0)
         .child(text(lead_title).font(k.ty.body_medium).color(k.c.text_base).wrap().w_full().min_w(0.0))
-        .child(text(t("Clique no arquivo que deseja manter", "Click on the file you want to keep")).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+        .child(text(t!("ui.click_on_the_file_you")).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0));
 
     let option_card = |key: &'static str, title: &str, choice: Choice, detail: El| {
         let arrow_badge = row()
@@ -3445,15 +3320,15 @@ fn conflict_dialog(k: &Kit, prompt: &conflict::Prompt, layer: &mut Vec<El>) {
         let mut has_meta = false;
         if let Some(size) = info.size {
             has_meta = true;
-            meta = meta.child(text(tr!("Tamanho: {}", "Size: {}", format_size_exact(size))).font(k.ty.caption()).color(k.c.text_muted));
+            meta = meta.child(text(tr!("ui.size_size", size = format_size_exact(size))).font(k.ty.caption()).color(k.c.text_muted));
         }
         if let Some(modified) = info.modified {
             has_meta = true;
-            meta = meta.child(text(tr!("Data: {}", "Date: {}", format_time_secs(modified))).font(k.ty.caption()).color(k.c.text_muted));
+            meta = meta.child(text(tr!("ui.date_time", time = format_time_secs(modified))).font(k.ty.caption()).color(k.c.text_muted));
         }
         if newer {
             has_meta = true;
-            meta = meta.child(rune_kit::Badge::new(t("mais recente", "newer")).variant(rune_kit::BadgeVariant::Accent).build(k));
+            meta = meta.child(rune_kit::Badge::new(t!("ui.newer")).variant(rune_kit::BadgeVariant::Accent).build(k));
         }
         if has_meta {
             block = block.child(meta);
@@ -3466,11 +3341,8 @@ fn conflict_dialog(k: &Kit, prompt: &conflict::Prompt, layer: &mut Vec<El>) {
     let keep_desc = col()
         .w_full()
         .gap(1.0)
-        .child(text(tr!("O arquivo será renomeado para {}", "The file will be renamed to {}", shown(&prompt.renamed))).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0));
-    let newer_desc = text(t(
-        "Arquivos com a mesma data ou mais antigos serão ignorados",
-        "Files with the same date or older will be skipped",
-    ))
+        .child(text(tr!("ui.the_file_will_be_renamed", shown = shown(&prompt.renamed))).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+    let newer_desc = text(t!("ui.files_with_the_same_date"))
     .font(k.ty.caption())
     .color(k.c.text_muted)
     .wrap()
@@ -3490,13 +3362,13 @@ fn conflict_dialog(k: &Kit, prompt: &conflict::Prompt, layer: &mut Vec<El>) {
     if prompt.may_have_more {
         footer = footer.child(
             rune_kit::Checkbox::new(prompt.apply_all)
-                .label(t("Aplicar a todos os conflitos", "Apply to all conflicts"))
+                .label(t!("ui.apply_to_all_conflicts"))
                 .on_toggle(actions::toggle_conflict_all)
                 .build(k),
         );
     }
     footer = footer.child(el().grow(1.0)).child(
-        Button::new(t("Cancelar", "Cancel"))
+        Button::new(t!("common.cancel"))
             .variant(ButtonVariant::Neutral)
             .on_press(|s: &mut State| actions::answer_conflict(s, None))
             .build(k)
@@ -3523,7 +3395,7 @@ fn item_list(s: &State, k: &Kit, loc: &Location, items: &[crate::model::Entry]) 
         );
     }
     if items.len() > 6 {
-        list = list.child(text(tr!("e mais {}", "and {} more", ui_count(items.len() - 6))).font(k.ty.text_small).color(k.c.text_muted));
+        list = list.child(text(tr!("ui.and_number_more", number = ui_count(items.len() - 6))).font(k.ty.text_small).color(k.c.text_muted));
     }
     list
 }
@@ -3545,7 +3417,7 @@ fn rename_field(s: &State, look: RenameLook) -> El {
     let field = rune::text_input(&s.name_edit, look.font)
         .single_line()
         .key("rename-input")
-        .label(t("Novo nome", "New name"))
+        .label(t!("ui.new_name"))
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -3585,7 +3457,7 @@ fn ui_count(n: usize) -> String {
 
 /// How many a search found: "1 resultado", "12 resultados".
 fn results(n: usize) -> String {
-    if n == 1 { tr!("{} resultado", "{} result", ui_count(n)) } else { tr!("{} resultados", "{} results", ui_count(n)) }
+    tn!("ui.results", n, number = ui_count(n))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3631,7 +3503,7 @@ fn place_of(p: &actions::Props) -> String {
     match (&p.loc, p.single()) {
         (loc @ (Location::Local(_) | Location::Found(_)), Some(e)) => loc.local_path(e).map(|p| p.display().to_string()).unwrap_or_default(),
         (Location::Local(dir), None) => dir.display().to_string(),
-        (Location::Found(f), None) => tr!("Resultados de “{}” em {}", "Results for “{}” in {}", f.text, f.place),
+        (Location::Found(f), None) => tr!("ui.results_for_text_in_place", text = f.text, place = f.place),
         (loc @ Location::Server { server, path, .. }, single) => match single {
             Some(e) => format!("{}{}", server.address(), crate::servers::path_of(loc, e).unwrap_or_default()),
             None => format!("{}{}", server.address(), server.path(path)),
@@ -3640,7 +3512,7 @@ fn place_of(p: &actions::Props) -> String {
             Some(o) => format!("{}/{}/{}", o.email, o.label, shown(&e.name)),
             None => shown(&e.name),
         },
-        (Location::DriveSearch(q), None) => tr!("Resultados de “{}” em todas as contas", "Results for “{}” in all accounts", q.text),
+        (Location::DriveSearch(q), None) => tr!("ui.results_for_text_in_all", text = q.text),
         (loc, single) => {
             let mut parts: Vec<String> = crumbs(loc).into_iter().skip(1).map(|c| c.label).collect();
             if let Some(e) = single {
@@ -3669,15 +3541,15 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
     // Header: the item's icon and its name, which renames on OK.
     let (glyph, title) = match p.single() {
         Some(e) => (entry_icon(s, loc, e, 40.0), shown(&e.name)),
-        None if p.items.iter().all(|e| e.is_dir) => (shell_icon(s, Some(&IconKey::Folder), &icons::FOLDER, 40.0), tr!("{} itens", "{} items", ui_count(p.items.len()))),
-        None => (icon(&icons::FILE, 40.0), tr!("{} itens", "{} items", ui_count(p.items.len()))),
+        None if p.items.iter().all(|e| e.is_dir) => (shell_icon(s, Some(&IconKey::Folder), &icons::FOLDER, 40.0), tn!("ui.item_count", p.items.len(), number = ui_count(p.items.len()))),
+        None => (icon(&icons::FILE, 40.0), tn!("ui.item_count", p.items.len(), number = ui_count(p.items.len()))),
     };
     let editable_name = p.renamable();
     let name: El = if editable_name {
         rune::text_input(&s.name_edit, k.ty.text_small)
             .single_line()
             .key("prop-name")
-            .label(t("Nome", "Name"))
+            .label(t!("common.name"))
             .w_full()
             .min_w(0.0)
             .color(k.c.text_base)
@@ -3699,14 +3571,14 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
         .child(glyph)
         .child(name_box.child(name));
 
-    let mut tabs = row().key("prop-tabs").w_full().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak).child(prop_tab(k, t("Geral", "General"), PropTab::General, p.tab == PropTab::General)).child(prop_tab(
+    let mut tabs = row().key("prop-tabs").w_full().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak).child(prop_tab(k, t!("common.general"), PropTab::General, p.tab == PropTab::General)).child(prop_tab(
         k,
-        t("Detalhes", "Details"),
+        t!("common.details"),
         PropTab::Details,
         p.tab == PropTab::Details,
     ));
     if p.has_versions() {
-        tabs = tabs.child(prop_tab(k, t("Histórico de versões", "Version history"), PropTab::Versions, p.tab == PropTab::Versions));
+        tabs = tabs.child(prop_tab(k, t!("common.version_history"), PropTab::Versions, p.tab == PropTab::Versions));
     }
 
     // A floor on the height, so switching tabs doesn't make the dialog jump.
@@ -3715,43 +3587,42 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
         PropTab::General => {
             body = body.child(header).child(prop_sep(k));
             // What it is and where it lives.
-            body = body.child(prop_text(k, t("Tipo", "Type"), p.kind.clone()));
+            body = body.child(prop_text(k, t!("ui.type"), p.kind.clone()));
             if let Some(desc) = details.and_then(|d| d.description.clone()) {
-                body = body.child(prop_text(k, t("Descrição", "Description"), desc));
+                body = body.child(prop_text(k, t!("ui.description"), desc));
             }
-            body = body.child(prop_text(k, t("Local", "Location"), if drive.is_some() { "Google Drive" } else { t("Este computador", "This PC") }));
+            body = body.child(prop_text(k, t!("ui.location"), if drive.is_some() { "Google Drive" } else { t!("ui.this_pc") }));
             if let Some(email) = &drive {
-                body = body.child(prop_text(k, t("Conta", "Account"), email.clone()));
+                body = body.child(prop_text(k, t!("ui.account"), email.clone()));
             }
             body = body.child(prop_sep(k));
             // Where and how big.
-            body = body.child(prop_text(k, t("Caminho", "Path"), place_of(p)));
+            body = body.child(prop_text(k, t!("ui.path"), place_of(p)));
             let size = match (p.single(), &p.totals) {
                 (_, Some(t)) => format_bytes(t.bytes),
                 // A server folder whose size came with the listing (OneDrive's).
                 (Some(e), None) if !e.is_dir || e.size.is_some() => e.size.map(format_bytes).unwrap_or_else(|| "—".into()),
-                (_, None) if loc.is_local() => t("Calculando…", "Calculating…").into(),
+                (_, None) if loc.is_local() => t!("ui.calculating").into(),
                 (None, None) => format_bytes(p.listed_bytes),
                 _ => "—".into(),
             };
-            body = body.child(prop_text(k, t("Tamanho", "Size"), size));
+            body = body.child(prop_text(k, t!("ui.size"), size));
             if let Some(totals) = &p.totals
                 && (p.items.len() > 1 || p.items.iter().any(|e| e.is_dir))
             {
-                let plural = |n: u64, one: &str, many: &str| format!("{} {}", thousands(n as usize), if n == 1 { one } else { many });
-                let files = plural(totals.files, t("arquivo", "file"), t("arquivos", "files"));
-                let dirs = plural(totals.dirs, t("pasta", "folder"), t("pastas", "folders"));
-                body = body.child(prop_text(k, t("Contém", "Contains"), format!("{files}, {dirs}")));
+                let files = tn!("ui.file_count", totals.files, number = thousands(totals.files as usize));
+                let dirs = tn!("ui.folder_count", totals.dirs, number = thousands(totals.dirs as usize));
+                body = body.child(prop_text(k, t!("ui.contains"), format!("{files}, {dirs}")));
             }
             if let Some(e) = p.single() {
                 body = body.child(prop_sep(k));
                 // When, and the content's fingerprint.
                 let created = p.local.as_ref().and_then(|l| l.created).or_else(|| details.and_then(|d| d.created));
-                body = body.child(prop_text(k, t("Criado", "Created"), when(created))).child(prop_text(k, t("Modificado", "Modified"), when(e.modified)));
+                body = body.child(prop_text(k, t!("ui.created"), when(created))).child(prop_text(k, t!("ui.modified"), when(e.modified)));
                 if let Some(l) = &p.local {
-                    body = body.child(prop_text(k, t("Acessado", "Accessed"), when(l.accessed)));
+                    body = body.child(prop_text(k, t!("ui.accessed"), when(l.accessed)));
                 } else if let Some(v) = details.and_then(|d| d.viewed) {
-                    body = body.child(prop_text(k, t("Aberto por você", "Opened by you"), format_long(v)));
+                    body = body.child(prop_text(k, t!("ui.opened_by_you"), format_long(v)));
                 }
                 if !e.is_dir {
                     let mono = |h: &String| text(h.clone()).font(k.ty.mono).color(k.c.text_base).selectable(true);
@@ -3762,12 +3633,12 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                     let hash: El = match (&p.local, &p.md5) {
                         (_, Some(Ok(h))) => mono(h),
                         (_, Some(Err(err))) => text(err.clone()).font(k.ty.text_small).color(k.c.danger.fg),
-                        (Some(_), None) if p.md5_running => muted(t("Calculando…", "Calculating…")),
-                        (Some(_), None) => Button::new(t("Calcular", "Calculate")).variant(ButtonVariant::Neutral).on_press(actions::props_md5).build(k).cursor(Cursor::Pointer).key("md5"),
+                        (Some(_), None) if p.md5_running => muted(t!("ui.calculating")),
+                        (Some(_), None) => Button::new(t!("ui.calculate")).variant(ButtonVariant::Neutral).on_press(actions::props_md5).build(k).cursor(Cursor::Pointer).key("md5"),
                         (None, None) => match drive_md5 {
                             Some(h) => mono(h),
-                            None if google_format => muted(t("— (formato do Google, sem arquivo binário)", "— (Google format, no binary file)")),
-                            None if details.is_none() && p.details.is_none() && matches!(p.loc, Location::Drive { .. }) => muted(t("Carregando…", "Loading…")),
+                            None if google_format => muted(t!("ui.google_format_no_binary_file")),
+                            None if details.is_none() && p.details.is_none() && matches!(p.loc, Location::Drive { .. }) => muted(t!("common.loading")),
                             None => muted("—"),
                         },
                     };
@@ -3778,10 +3649,10 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
         PropTab::Details => {
             match (p.single(), &p.local, drive.is_some()) {
                 (Some(e), Some(l), _) => {
-                    let attrs = if l.attributes.is_empty() { t("Nenhum", "None").to_string() } else { l.attributes.join(", ") };
-                    body = body.child(prop_text(k, t("Atributos", "Attributes"), attrs));
+                    let attrs = if l.attributes.is_empty() { t!("ui.none").to_string() } else { l.attributes.join(", ") };
+                    body = body.child(prop_text(k, t!("ui.attributes"), attrs));
                     let ext = e.name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty() && !e.is_dir).map(|(_, x)| format!(".{x}")).unwrap_or_else(|| "—".into());
-                    body = body.child(prop_text(k, t("Extensão", "Extension"), ext)).child(prop_text(k, t("Caminho completo", "Full path"), l.path.display().to_string()));
+                    body = body.child(prop_text(k, t!("common.extension"), ext)).child(prop_text(k, t!("ui.full_path"), l.path.display().to_string()));
                 }
                 (Some(e), None, true) => {
                     body = body.child(prop_text(k, "ID", e.id.clone()));
@@ -3789,28 +3660,28 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                         Some(Ok(d)) => {
                             let or_dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "—".into());
                             body = body
-                                .child(prop_text(k, t("Tipo MIME", "MIME type"), or_dash(&d.mime)))
-                                .child(prop_text(k, t("Proprietário", "Owner"), or_dash(&d.owner)))
-                                .child(prop_text(k, t("Modificado por", "Modified by"), or_dash(&d.modified_by)))
-                                .child(prop_text(k, t("Compartilhado", "Shared"), if d.shared { t("Sim", "Yes") } else { t("Não", "No") }));
+                                .child(prop_text(k, t!("ui.mime_type"), or_dash(&d.mime)))
+                                .child(prop_text(k, t!("common.owner"), or_dash(&d.owner)))
+                                .child(prop_text(k, t!("ui.modified_by"), or_dash(&d.modified_by)))
+                                .child(prop_text(k, t!("ui.shared"), if d.shared { t!("ui.yes") } else { t!("ui.no") }));
                             let me = drive.as_deref().unwrap_or_default();
                             body = body.child(match &p.sharing {
-                                Some(Ok(sh)) => prop_text(k, t("Compartilhamento", "Sharing"), sh.summary(me)),
-                                Some(Err(err)) => prop_row(k, t("Compartilhamento", "Sharing"), muted(err)),
-                                None => prop_row(k, t("Compartilhamento", "Sharing"), muted(t("Carregando…", "Loading…"))),
+                                Some(Ok(sh)) => prop_text(k, t!("common.sharing"), sh.summary(me)),
+                                Some(Err(err)) => prop_row(k, t!("common.sharing"), muted(err)),
+                                None => prop_row(k, t!("common.sharing"), muted(t!("common.loading"))),
                             });
                             if let Some(by) = &d.shared_by {
-                                body = body.child(prop_text(k, t("Compartilhado por", "Shared by"), by.clone()));
+                                body = body.child(prop_text(k, t!("ui.shared_by"), by.clone()));
                             }
-                            body = body.child(prop_text(k, t("Com estrela", "Starred"), if d.starred { t("Sim", "Yes") } else { t("Não", "No") }));
+                            body = body.child(prop_text(k, t!("common.starred"), if d.starred { t!("ui.yes") } else { t!("ui.no") }));
                             if let Some(url) = d.link.clone() {
                                 body = body.child(prop_sep(k)).child(
                                     row().w_full().justify_end().child(
-                                        Button::new(t("Abrir no Google Drive", "Open in Google Drive"))
+                                        Button::new(t!("ui.open_in_google_drive"))
                                             .variant(ButtonVariant::Neutral)
                                             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                                                 if let Err(e) = tx.open_url(&url) {
-                                                    crate::fail(s, tr!("Não consegui abrir o navegador: {e:?}", "Couldn't open the browser: {e:?}"));
+                                                    crate::fail(s, tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)));
                                                 }
                                             })
                                             .build(k).cursor(Cursor::Pointer),
@@ -3818,8 +3689,8 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                                 );
                             }
                         }
-                        Some(Err(err)) => body = body.child(prop_text(k, t("Detalhes", "Details"), err.clone())),
-                        None => body = body.child(prop_row(k, t("Detalhes", "Details"), muted(t("Carregando…", "Loading…")))),
+                        Some(Err(err)) => body = body.child(prop_text(k, t!("common.details"), err.clone())),
+                        None => body = body.child(prop_row(k, t!("common.details"), muted(t!("common.loading")))),
                     }
                 }
                 _ => {
@@ -3829,16 +3700,16 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                         names = names.child(row().gap(6.0).center_y().child(entry_icon(s, loc, e, 16.0)).child(text(shown(&e.name)).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0)));
                     }
                     if p.items.len() > 20 {
-                        names = names.child(muted(&tr!("e mais {}", "and {} more", ui_count(p.items.len() - 20))));
+                        names = names.child(muted(&tr!("ui.and_number_more", number = ui_count(p.items.len() - 20))));
                     }
-                    body = body.child(prop_row(k, t("Itens", "Items"), names));
+                    body = body.child(prop_row(k, t!("ui.items"), names));
                 }
             }
         }
         PropTab::Versions => match &p.revisions {
-            None => body = body.child(muted(t("Carregando…", "Loading…"))),
+            None => body = body.child(muted(t!("common.loading"))),
             Some(Err(err)) => body = body.child(text(err.clone()).font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full()),
-            Some(Ok(list)) if list.is_empty() => body = body.child(muted(t("Nenhuma versão guardada.", "No versions kept."))),
+            Some(Ok(list)) if list.is_empty() => body = body.child(muted(t!("ui.no_versions_kept"))),
             Some(Ok(list)) => {
                 let head = |label: &str, w: f32| text(label.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).w(w);
                 body = body.child(
@@ -3846,9 +3717,9 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                         .w_full()
                         .pb(6.0)
                         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-                        .child(head(t("Data", "Date"), 150.0))
-                        .child(head(t("Tamanho", "Size"), 90.0))
-                        .child(head(t("Por", "By"), 150.0)),
+                        .child(head(t!("common.date"), 150.0))
+                        .child(head(t!("ui.size"), 90.0))
+                        .child(head(t!("ui.by"), 150.0)),
                 );
                 let mut rows = col().w_full();
                 // Newest first, as the Drive website lists them.
@@ -3856,7 +3727,7 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                     let date = r.modified.map(format_time).unwrap_or_else(|| "—".into());
                     let mut by = r.by.clone().unwrap_or_else(|| "—".into());
                     if r.keep_forever {
-                        by.push_str(t(" · mantida para sempre", " · kept forever"));
+                        by.push_str(t!("ui.kept_forever"));
                     }
                     rows = rows.child(
                         row()
@@ -3880,9 +3751,9 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
         .gap(8.0)
         .justify_end()
         .child(Button::new("OK").variant(ButtonVariant::Submit).on_press(actions::props_ok).build(k).cursor(Cursor::Pointer))
-        .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(actions::close_properties).build(k).cursor(Cursor::Pointer));
+        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(actions::close_properties).build(k).cursor(Cursor::Pointer));
     let content = col().key("content").w_full().px(16.0).pb(16.0).child(tabs).child(body).child(buttons);
-    Modal::new("props", tr!("Propriedades: {title}", "Properties: {title}")).open(true).child(content).width(520.0).fit().on_close(actions::close_properties).build(k, layer);
+    Modal::new("props", tr!("ui.properties_title", title)).open(true).child(content).width(520.0).fit().on_close(actions::close_properties).build(k, layer);
 }
 
 /// Windows' icon for `key` once it has loaded, else the app's own `fallback`.
@@ -4026,19 +3897,19 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     };
 
     let refresh_help = match s.main_tab {
-        MainTab::Explore => t("Recarregar a pasta atual", "Reload the current folder"),
-        MainTab::Accounts => t("Atualizar o espaço utilizado nas contas", "Refresh storage usage across accounts"),
-        MainTab::Sync => t("Comparar pastas configuradas", "Compare configured folders"),
+        MainTab::Explore => t!("ui.reload_the_current_folder"),
+        MainTab::Accounts => t!("ui.refresh_storage_usage_across_accounts"),
+        MainTab::Sync => t!("ui.compare_configured_folders"),
     };
 
-    let view_label = t("Visualizar", "View");
+    let view_label = t!("ui.view");
     let view_anchor = "toolbar-view";
     let view_open = s.view_menu_open;
     let view_btn = row()
         .key(view_anchor)
         .role("button")
         .label(view_label)
-        .help(t("Escolher a disposição dos painéis (1, 2 ou 4)", "Choose the pane layout (1, 2, or 4)"))
+        .help(t!("ui.choose_the_pane_layout"))
         .h(30.0)
         .px(8.0)
         .gap(6.0)
@@ -4104,12 +3975,12 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .center_y()
         .fill(k.c.bg_base)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(nav_tab("tab-explore", MainTab::Explore, &icons::TAB_EXPLORE, t("Explorar", "Explore"), None, false))
-        .child(nav_tab("tab-accounts", MainTab::Accounts, &icons::TAB_ACCOUNTS, t("Contas", "Accounts"), Some(total_accounts), waiting_oauth))
-        .child(nav_tab("tab-sync", MainTab::Sync, &icons::TAB_SYNC, t("Sincronizar", "Sync"), None, s.sync.is_busy()))
+        .child(nav_tab("tab-explore", MainTab::Explore, &icons::TAB_EXPLORE, t!("ui.explore"), None, false))
+        .child(nav_tab("tab-accounts", MainTab::Accounts, &icons::TAB_ACCOUNTS, t!("common.accounts"), Some(total_accounts), waiting_oauth))
+        .child(nav_tab("tab-sync", MainTab::Sync, &icons::TAB_SYNC, t!("ui.sync"), None, s.sync.is_busy()))
         .child(sep())
         .child(
-            tool(k, "reload-all", &icons::REFRESH, t("Atualizar", "Refresh"), true, |s: &mut State, _| match s.main_tab {
+            tool(k, "reload-all", &icons::REFRESH, t!("common.refresh"), true, |s: &mut State, _| match s.main_tab {
                 MainTab::Explore => {
                     if !s.tabs[s.active].is_picker() {
                         refresh(s, s.active);
@@ -4124,7 +3995,7 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(view_btn)
         .child(el().grow(1.0))
         .child(update_toolbar_pill(s, k))
-        .child(tool(k, "options", &icons::SETTINGS, t("Opções", "Options"), true, |s: &mut State, _| {
+        .child(tool(k, "options", &icons::SETTINGS, t!("common.options"), true, |s: &mut State, _| {
             s.dialog = Some(Dialog::Options(Box::new(crate::settings::OptionsView::open(crate::settings::OptionsTab::General))));
         }))
         .child(
@@ -4142,9 +4013,9 @@ fn update_toolbar_pill(s: &State, k: &Kit) -> El {
         return el();
     };
     let label = if s.updater.is_ready() {
-        t("Reiniciar para atualizar", "Restart to update").to_string()
+        t!("ui.restart_to_update").to_string()
     } else {
-        tr!("Atualizar v{}", "Update v{}", rel.version)
+        tr!("ui.update_v_version", version = rel.version)
     };
     let fill = k.alpha(k.c.text_accent, if k.dark { 0.22 } else { 0.12 });
     let hover = k.alpha(k.c.text_accent, if k.dark { 0.30 } else { 0.18 });
@@ -4266,11 +4137,11 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
                         total: q.total,
                         free: q.remaining,
                         used_frac: (q.used as f64 / q.total as f64).clamp(0.0, 1.0) as f32,
-                        help: tr!("Usado: {} de {}", "Used: {} of {}", format_size(q.used), whole_size(q.total)),
+                        help: tr!("common.used_size_of_whole_size", size = format_size(q.used), whole_size = whole_size(q.total)),
                     },
                     Some(Some(q)) => HubQuota::UnlimitedUsed {
                         used: q.used,
-                        help: tr!("Usado: {}", "Used: {}", format_size(q.used)),
+                        help: tr!("ui.used_size", size = format_size(q.used)),
                     },
                     Some(None) | None => HubQuota::Loading,
                 };
@@ -4300,12 +4171,12 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
                             total: q.total,
                             free,
                             used_frac: (q.used as f64 / q.total as f64).clamp(0.0, 1.0) as f32,
-                            help: tr!("Usado: {} de {}", "Used: {} of {}", format_size(q.used), whole_size(q.total)),
+                            help: tr!("common.used_size_of_whole_size", size = format_size(q.used), whole_size = whole_size(q.total)),
                         }
                     }
                     Some(Some(q)) => HubQuota::UnlimitedUsed {
                         used: q.used,
-                        help: tr!("Usado: {}", "Used: {}", format_size(q.used)),
+                        help: tr!("ui.used_size", size = format_size(q.used)),
                     },
                     Some(None) | None => HubQuota::Loading,
                 };
@@ -4360,7 +4231,7 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
                     drive_name: "Backblaze B2".into(),
                     user_name,
                     email_or_addr: sv.user.clone(),
-                    quota: HubQuota::Info(t("Armazenamento sob demanda · Buckets B2", "Pay-as-you-go storage · B2 Buckets").into()),
+                    quota: HubQuota::Info(t!("ui.pay_as_you_go_storage").into()),
                     open_loc: crate::b2::top(sv),
                     in_pane: std::array::from_fn(&in_pane),
                     edit_id: None,
@@ -4375,7 +4246,7 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
                     drive_name: "Telegram".into(),
                     user_name,
                     email_or_addr: format!("ID {}", sv.user),
-                    quota: HubQuota::Info(t("Armazenamento ilimitado · Canal privado", "Unlimited storage · Private channel").into()),
+                    quota: HubQuota::Info(t!("ui.unlimited_storage_private_channel").into()),
                     open_loc: crate::servers::folder(sv, Vec::new()),
                     in_pane: std::array::from_fn(&in_pane),
                     edit_id: None,
@@ -4484,7 +4355,7 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
 
     let all_on = active_filter.is_none();
     let globe_icon = icon(&icons::GLOBE, 16.0).color(if all_on { k.c.text_accent } else { k.c.icon_muted });
-    sidebar = sidebar.child(sidebar_row("hub-filter-all".into(), t("Todos", "All"), globe_icon, all_cards.len(), all_on, None));
+    sidebar = sidebar.child(sidebar_row("hub-filter-all".into(), t!("common.filter_all"), globe_icon, all_cards.len(), all_on, None));
 
     for provider in Provider::all() {
         let count = all_cards.iter().filter(|c| c.provider == provider).count();
@@ -4515,7 +4386,7 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
             row()
                 .key("hub-add-account")
                 .role("button")
-                .label(t("Adicionar conta", "Add account"))
+                .label(t!("ui.add_account"))
                 .focusable(true)
                 .focus_ring(2.0, 1.0, k.c.border_focus)
                 .h(34.0)
@@ -4528,7 +4399,7 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                 .press(add_press)
                 .cursor(Cursor::Pointer)
                 .child(icon(&icons::PERSON_PLUS, 16.0).color(Color::WHITE))
-                .child(text(t("Adicionar conta", "Add account")).font(k.ty.text_small_medium).color(Color::WHITE)),
+                .child(text(t!("ui.add_account")).font(k.ty.text_small_medium).color(Color::WHITE)),
         )
         .on_press(crate::servers::ask_add);
 
@@ -4536,7 +4407,7 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
         row()
             .key("hub-search-clear")
             .role("button")
-            .label(t("Limpar pesquisa", "Clear search"))
+            .label(t!("ui.clear_search"))
             .preserve_focus_on_press(true)
             .size(20.0, 20.0)
             .center()
@@ -4554,8 +4425,8 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
 
     let search_box = rune_kit::TextInput::new(&s.accounts_search)
         .width(Some(248.0))
-        .label(t("Pesquisar contas", "Search accounts"))
-        .placeholder(t("Pesquisar", "Search"))
+        .label(t!("ui.search_accounts"))
+        .placeholder(t!("common.search_placeholder"))
         .trailing(search_trailing)
         .on_edit(|s: &mut State| &mut s.accounts_search)
         .build(k)
@@ -4581,7 +4452,7 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                 .radius(14.0)
                 .fill(k.alpha(k.c.text_accent, if k.dark { 0.16 } else { 0.09 }))
                 .child(el().size(6.5, 6.5).radius(3.5).fill(k.c.text_accent))
-                .child(text(t("Aguardando autorização no navegador…", "Waiting for authorization in the browser…")).font(k.ty.caption()).color(k.c.text_accent)),
+                .child(text(t!("ui.waiting_for_authorization_in_the")).font(k.ty.caption()).color(k.c.text_accent)),
         );
     }
 
@@ -4606,12 +4477,9 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
             .fill(card_bg)
             .border(1.0, card_border)
             .child(icon(&icons::CLOUD, 32.0))
-            .child(text(t("Nenhuma conta conectada ainda", "No accounts connected yet")).font(k.ty.body_medium).color(k.c.text_base))
+            .child(text(t!("ui.no_accounts_connected_yet")).font(k.ty.body_medium).color(k.c.text_base))
             .child(
-                text(t(
-                    "Clique em “Adicionar conta” acima para conectar Google Drive, OneDrive, Dropbox, MEGA, Backblaze B2, Telegram ou um servidor SFTP, FTP ou WebDAV.",
-                    "Click “Add account” above to connect Google Drive, OneDrive, Dropbox, MEGA, Backblaze B2, Telegram or an SFTP, FTP or WebDAV server.",
-                ))
+                text(t!("ui.click_add_account_above_to"))
                 .font(k.ty.text_small)
                 .color(k.c.text_muted)
                 .wrap()
@@ -4630,9 +4498,9 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
             .radius(8.0)
             .fill(card_bg)
             .border(1.0, card_border)
-            .child(text(t("Nenhuma conta corresponde à pesquisa.", "No accounts match your search.")).font(k.ty.text_small_medium).color(k.c.text_base))
+            .child(text(t!("ui.no_accounts_match_your_search")).font(k.ty.text_small_medium).color(k.c.text_base))
             .child(
-                Button::new(t("Limpar filtros", "Clear filters"))
+                Button::new(t!("ui.clear_filters"))
                     .variant(ButtonVariant::Neutral)
                     .on_press(|s: &mut State| {
                         s.accounts_filter = None;
@@ -4690,9 +4558,9 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                         .gap(8.0)
                         .center_y()
                         .help(help.clone())
-                        .child(text(t("Tamanho", "Size")).font(k.ty.text_xsmall).color(k.c.text_muted))
+                        .child(text(t!("ui.size")).font(k.ty.text_xsmall).color(k.c.text_muted))
                         .child(text(whole_size(*total)).font(k.ty.text_xsmall_medium).color(k.c.text_base))
-                        .child(text(t("Livre", "Free")).font(k.ty.text_xsmall).color(k.c.text_muted).ml(4.0))
+                        .child(text(t!("ui.free")).font(k.ty.text_xsmall).color(k.c.text_muted).ml(4.0))
                         .child(text(format_size(*free)).font(k.ty.text_xsmall_medium).color(k.c.text_base))
                         .child(bar.ml(4.0))
                 }
@@ -4700,16 +4568,16 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                     .gap(8.0)
                     .center_y()
                     .help(help.clone())
-                    .child(text(t("Usado", "Used")).font(k.ty.text_xsmall).color(k.c.text_muted))
+                    .child(text(t!("ui.used")).font(k.ty.text_xsmall).color(k.c.text_muted))
                     .child(text(format_size(*used)).font(k.ty.text_xsmall_medium).color(k.c.text_base))
                     .child(text("·").font(k.ty.text_xsmall).color(k.c.text_faint))
-                    .child(text(t("Ilimitado", "Unlimited")).font(k.ty.text_xsmall).color(k.c.text_muted)),
+                    .child(text(t!("ui.unlimited")).font(k.ty.text_xsmall).color(k.c.text_muted)),
                 HubQuota::Loading => row()
                     .gap(8.0)
                     .center_y()
-                    .child(text(t("Tamanho", "Size")).font(k.ty.text_xsmall).color(k.c.text_muted))
+                    .child(text(t!("ui.size")).font(k.ty.text_xsmall).color(k.c.text_muted))
                     .child(text("—").font(k.ty.text_xsmall).color(k.c.text_faint))
-                    .child(text(t("Livre", "Free")).font(k.ty.text_xsmall).color(k.c.text_muted).ml(4.0))
+                    .child(text(t!("ui.free")).font(k.ty.text_xsmall).color(k.c.text_muted).ml(4.0))
                     .child(row().w(120.0).h(5.0).radius(2.5).fill(track_bg).ml(2.0)),
                 HubQuota::Info(info) => row()
                     .gap(6.0)
@@ -4764,8 +4632,8 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                         "open-left",
                         0,
                         &icons::VIEW_ONE_PANE,
-                        t("Abrir", "Open"),
-                        t("Abrir este drive no painel", "Open this drive in the pane"),
+                        t!("common.open"),
+                        t!("ui.open_this_drive_in_the"),
                         c.in_pane[0],
                         c.open_loc.clone(),
                     ));
@@ -4776,8 +4644,8 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                             "open-left",
                             0,
                             &icons::OPEN_LEFT_PANE,
-                            t("Esquerda", "Left"),
-                            t("Abrir este drive no painel esquerdo", "Open this drive in the left pane"),
+                            t!("common.left"),
+                            t!("ui.open_this_drive_in_the_left_pane"),
                             c.in_pane[0],
                             c.open_loc.clone(),
                         ))
@@ -4785,18 +4653,18 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                             "open-right",
                             1,
                             &icons::OPEN_RIGHT_PANE,
-                            t("Direita", "Right"),
-                            t("Abrir este drive no painel direito", "Open this drive in the right pane"),
+                            t!("common.right"),
+                            t!("ui.open_this_drive_in_the_right_pane"),
                             c.in_pane[1],
                             c.open_loc.clone(),
                         ));
                 }
                 crate::settings::PaneLayout::Four => {
                     let targets = [
-                        ("open-p0", 0, &icons::OPEN_LEFT_PANE, "1", t("Abrir no painel superior esquerdo", "Open in top-left pane")),
-                        ("open-p1", 1, &icons::OPEN_RIGHT_PANE, "2", t("Abrir no painel superior direito", "Open in top-right pane")),
-                        ("open-p2", 2, &icons::OPEN_LEFT_PANE, "3", t("Abrir no painel inferior esquerdo", "Open in bottom-left pane")),
-                        ("open-p3", 3, &icons::OPEN_RIGHT_PANE, "4", t("Abrir no painel inferior direito", "Open in bottom-right pane")),
+                        ("open-p0", 0, &icons::OPEN_LEFT_PANE, "1", t!("ui.open_in_top_left_pane")),
+                        ("open-p1", 1, &icons::OPEN_RIGHT_PANE, "2", t!("ui.open_in_top_right_pane")),
+                        ("open-p2", 2, &icons::OPEN_LEFT_PANE, "3", t!("ui.open_in_bottom_left_pane")),
+                        ("open-p3", 3, &icons::OPEN_RIGHT_PANE, "4", t!("ui.open_in_bottom_right_pane")),
                     ];
                     for (side_key, idx, glyph, short, help_text) in targets {
                         actions_bar = actions_bar.child(pane_btn(side_key, idx, glyph, short, help_text, c.in_pane[idx], c.open_loc.clone()));
@@ -4811,8 +4679,8 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                         row()
                             .key(format!("{}-edit", c.key))
                             .role("button")
-                            .label(t("Editar conta", "Edit account"))
-                            .help(t("Editar endereço ou credenciais", "Edit address or credentials"))
+                            .label(t!("ui.edit_account"))
+                            .help(t!("ui.edit_address_or_credentials"))
                             .focusable(true)
                             .focus_ring(2.0, 1.0, k.c.border_focus)
                             .size(30.0, 30.0)
@@ -4836,8 +4704,8 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                     row()
                         .key(format!("{}-delete", c.key))
                         .role("button")
-                        .label(t("Remover conta", "Remove account"))
-                        .help(t("Remover esta conta do Open Explorer", "Remove this account from Open Explorer"))
+                        .label(t!("ui.remove_account"))
+                        .help(t!("ui.remove_this_account_from_open"))
                         .focusable(true)
                         .focus_ring(2.0, 1.0, k.c.border_focus)
                         .size(30.0, 30.0)
@@ -4957,7 +4825,7 @@ fn splitter(k: &Kit, key: &str, thick: f32, way: Split, size: impl Fn(&mut State
     };
     bar.key(key.to_string())
         .role("separator")
-        .label(t("Arraste para redimensionar; clique duas vezes para voltar ao padrão", "Drag to resize; double-click to restore the default"))
+        .label(t!("ui.drag_to_resize_double_click"))
         .justify_center()
         .hover(k.alpha(line, 0.18))
         .press(k.alpha(line, 0.32))
@@ -5046,10 +4914,7 @@ fn gutter(s: &State, k: &Kit, left: usize, right: usize, centered: bool) -> El {
     if with_sync {
         let syncable = |p: usize| !s.tabs[p].is_picker() && crate::sync::SyncLocation::from_location(&s.panes[p].loc).is_some();
         let sync_ink = if syncable(0) && syncable(1) { k.c.text_base } else { k.alpha(k.c.icon_faint, 0.65) };
-        let sync_help = t(
-            "Sincronizar a pasta do painel esquerdo com a do painel direito",
-            "Synchronize the left pane folder with the right pane folder",
-        );
+        let sync_help = t!("ui.synchronize_the_left_pane_folder");
         g = g.child(
             el().key("gutter-sync")
                 .role("button")
@@ -5066,8 +4931,8 @@ fn gutter(s: &State, k: &Kit, left: usize, right: usize, centered: bool) -> El {
                 .child(icon(&icons::TAB_SYNC, 16.0).color(sync_ink)),
         );
     }
-    g.child(arrow(right_key, &icons::COPY_RIGHT, t("Copiar a seleção do painel esquerdo para o direito", "Copy the selection from the left pane to the right"), left, right))
-        .child(arrow(left_key, &icons::COPY_LEFT, t("Copiar a seleção do painel direito para o esquerdo", "Copy the selection from the right pane to the left"), right, left))
+    g.child(arrow(right_key, &icons::COPY_RIGHT, t!("ui.copy_the_selection_from_the"), left, right))
+        .child(arrow(left_key, &icons::COPY_LEFT, t!("ui.copy_the_selection_from_the_right_pane"), right, left))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5115,8 +4980,8 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
         let close_btn = row()
             .key(format!("tab-close-{p}-{}", slot.id))
             .role("button")
-            .label(t("Fechar aba", "Close tab"))
-            .help(t("Fechar aba", "Close tab"))
+            .label(t!("ui.close_tab"))
+            .help(t!("ui.close_tab"))
             .help_keys(["Ctrl", "W"])
             .size(18.0, 18.0)
             .mr(5.0)
@@ -5160,8 +5025,8 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
         row()
             .key(format!("tab-plus-{p}"))
             .role("tab")
-            .label(t("Nova aba", "New tab"))
-            .help(t("Abrir nova aba", "Open new tab"))
+            .label(t!("ui.new_tab"))
+            .help(t!("ui.open_new_tab"))
             .help_keys(["Ctrl", "T"])
             .checked(true)
             .w(48.0)
@@ -5177,8 +5042,8 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
         row()
             .key(format!("tab-plus-{p}"))
             .role("tab")
-            .label(t("Nova aba", "New tab"))
-            .help(t("Abrir nova aba", "Open new tab"))
+            .label(t!("ui.new_tab"))
+            .help(t!("ui.open_new_tab"))
             .help_keys(["Ctrl", "T"])
             .checked(false)
             .w(36.0)
@@ -5218,7 +5083,7 @@ fn new_tab_picker(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
     // 1. Top row: Provider filter dropdown ("Todos ▾") + Search box ("Pesquisar").
     let anchor_key = format!("tab-picker-filter-{p}");
     let filter_label = match active_filter {
-        None => t("Todos", "All"),
+        None => t!("common.filter_all"),
         Some(Provider::GoogleDrive) => "GoogleDrive",
         Some(prov) => prov.label(),
     };
@@ -5285,7 +5150,7 @@ fn new_tab_picker(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
 
         menu = menu.child(make_opt(
             format!("tp-opt-all-{p}"),
-            t("Todos", "All"),
+            t!("common.filter_all"),
             icon(&icons::GLOBE, 15.0).color(k.c.icon_muted),
             all_cards.len(),
             active_filter.is_none(),
@@ -5323,7 +5188,7 @@ fn new_tab_picker(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
         row()
             .key(format!("tp-search-clear-{p}"))
             .role("button")
-            .label(t("Limpar pesquisa", "Clear search"))
+            .label(t!("ui.clear_search"))
             .preserve_focus_on_press(true)
             .size(20.0, 20.0)
             .center()
@@ -5341,8 +5206,8 @@ fn new_tab_picker(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
 
     let search_input = rune_kit::TextInput::new(&picker.search)
         .width(Some(190.0))
-        .label(t("Pesquisar contas", "Search accounts"))
-        .placeholder(t("Pesquisar", "Search"))
+        .label(t!("ui.search_accounts"))
+        .placeholder(t!("common.search_placeholder"))
         .trailing(search_trailing)
         .on_edit(move |s: &mut State| &mut s.tabs[p].picker.search)
         .build(k)
@@ -5360,7 +5225,7 @@ fn new_tab_picker(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
     let register_row = row()
         .key(format!("tp-register-{p}"))
         .role("button")
-        .label(t("Registrar conta", "Register account"))
+        .label(t!("ui.register_account"))
         .h(30.0)
         .px(6.0)
         .gap(8.0)
@@ -5371,14 +5236,14 @@ fn new_tab_picker(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
         .cursor(Cursor::Pointer)
         .on_press(crate::servers::ask_add)
         .child(icon(&icons::PERSON_PLUS, 16.0).color(k.c.text_accent))
-        .child(text(t("Registrar conta", "Register account")).font(k.ty.text_small_medium).color(k.c.text_accent));
+        .child(text(t!("ui.register_account")).font(k.ty.text_small_medium).color(k.c.text_accent));
 
     // 3. Quick local places row: Este Computador, Documentos, Imagens.
     let mut quick_row = row().key(format!("tp-quick-{p}")).w_full().gap(6.0).center_y();
     let mut has_quick = false;
     let matches_local = |label: &str| q_lower.is_empty() || label.to_lowercase().contains(&q_lower);
 
-    let pc_label = t("Este Computador", "This PC");
+    let pc_label = t!("common.this_pc");
     if active_filter.is_none() && matches_local(pc_label) {
         has_quick = true;
         let pc_loc = crate::tabs::computer_location(s);
@@ -5462,7 +5327,7 @@ fn new_tab_picker(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
     let accounts_toggle = row()
         .key(format!("tp-accounts-toggle-{p}"))
         .role("button")
-        .label(t("Contas", "Accounts"))
+        .label(t!("common.accounts"))
         .h(26.0)
         .px(4.0)
         .gap(6.0)
@@ -5474,7 +5339,7 @@ fn new_tab_picker(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
             s.tabs[p].picker.accounts_open = !s.tabs[p].picker.accounts_open;
         })
         .child(icon(if picker.accounts_open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON }, 12.0).color(k.c.icon_muted))
-        .child(text(t("Contas", "Accounts")).font(k.ty.text_small_medium).color(k.c.text_muted))
+        .child(text(t!("common.accounts")).font(k.ty.text_small_medium).color(k.c.text_muted))
         .child(
             row()
                 .h(17.0)
@@ -5488,8 +5353,8 @@ fn new_tab_picker(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
     let manage_btn = row()
         .key(format!("tp-accounts-manage-{p}"))
         .role("button")
-        .label(t("Gerenciar contas", "Manage accounts"))
-        .help(t("Gerenciar contas conectadas", "Manage connected accounts"))
+        .label(t!("ui.manage_accounts"))
+        .help(t!("ui.manage_connected_accounts"))
         .size(24.0, 24.0)
         .center()
         .radius(k.radius.sm)
@@ -5534,9 +5399,9 @@ fn new_tab_picker(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
 
         if visible_cards.is_empty() {
             let msg = if all_cards.is_empty() {
-                t("Nenhuma conta conectada. Clique em Registrar conta acima.", "No accounts connected. Click Register account above.")
+                t!("ui.no_accounts_connected_click_register")
             } else {
-                t("Nenhuma conta encontrada.", "No accounts found.")
+                t!("ui.no_accounts_found")
             };
             accounts_list = accounts_list.child(
                 row()
@@ -5615,7 +5480,7 @@ fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec<El>) -> El
     let mut card = col()
         .key(pane_key(p))
         .focusable(true)
-        .label(tr!("Painel {}", "Pane {}", p + 1))
+        .label(tr!("ui.pane_number", number = p + 1))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -5709,12 +5574,8 @@ fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
     let cur_mode = s.panes[p].view_mode;
     let menu_open = s.view_mode_menu == Some(p);
     let split_anchor = format!("view-mode-split-{p}");
-    let cycle_help = tr!(
-        "Alterar visualização (atual: {})",
-        "Switch view mode (current: {})",
-        cur_mode.label()
-    );
-    let pick_help = t("Escolher modo de visualização", "Choose view mode");
+    let cycle_help = tr!("ui.switch_view_mode_current_label", label = cur_mode.label());
+    let pick_help = t!("ui.choose_view_mode");
 
     let split_bg = if menu_open {
         k.c.hover
@@ -5811,9 +5672,9 @@ fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
 
     let tree_on = s.show_tree[p];
     let tree_help = if tree_on {
-        t("Ocultar árvore", "Hide tree")
+        t!("ui.hide_tree")
     } else {
-        t("Exibir árvore", "Show tree")
+        t!("ui.show_tree")
     };
     let tree_bg = if tree_on {
         k.alpha(k.c.text_accent, if k.dark { 0.22 } else { 0.14 })
@@ -5845,7 +5706,7 @@ fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
         .child(icon(&icons::TOGGLE_TREE, 15.0).color(if tree_on { k.c.text_base } else { k.c.icon_muted }));
 
     let can_new = actions::editable(&s.panes[p].loc);
-    let new_help = t("Nova pasta", "New folder");
+    let new_help = t!("common.new_folder");
     let mut new_btn = row()
         .key(format!("pane-new-folder-{p}"))
         .role("button")
@@ -5904,7 +5765,7 @@ const PASTE_AND_GO: &str = "paste-and-go";
 
 /// The address field's own menu with Colar e ir right after Colar, enabled as Colar is.
 pub(crate) fn with_paste_and_go(menu: rune::PopupMenu) -> rune::PopupMenu {
-    let go = |enabled| rune::PopupItem::new(PASTE_AND_GO, t("Colar e ir", "Paste and go")).enabled(enabled);
+    let go = |enabled| rune::PopupItem::new(PASTE_AND_GO, t!("ui.paste_and_go")).enabled(enabled);
     let mut out = rune::PopupMenu::new();
     let mut placed = false;
     for entry in menu.entries() {
@@ -5942,7 +5803,7 @@ fn path_bar(s: &State, k: &Kit, p: usize) -> El {
         let field = rune::text_input(edit, k.ty.text_small)
             .single_line()
             .key(address_key(p))
-            .label(t("Endereço", "Address"))
+            .label(t!("ui.address"))
             .grow(1.0)
             .shrink()
             .min_w(0.0)
@@ -6030,12 +5891,12 @@ fn navbar(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
         .gap(2.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(nav_button(k, "back", &icons::BACK, t("Voltar", "Back"), &["Alt", "←"], !pane.back.is_empty(), move |s: &mut State| go_back(s, p)))
-        .child(nav_button(k, "forward", &icons::FORWARD, t("Avançar", "Forward"), &["Alt", "→"], !pane.forward.is_empty(), move |s: &mut State| go_forward(s, p)))
-        .child(nav_button(k, "up", &icons::UP, t("Acima", "Up"), &["Backspace"], can_go_up(s, &pane.loc), move |s: &mut State| go_up(s, p)))
+        .child(nav_button(k, "back", &icons::BACK, t!("common.back"), &["Alt", "←"], !pane.back.is_empty(), move |s: &mut State| go_back(s, p)))
+        .child(nav_button(k, "forward", &icons::FORWARD, t!("common.forward"), &["Alt", "→"], !pane.forward.is_empty(), move |s: &mut State| go_forward(s, p)))
+        .child(nav_button(k, "up", &icons::UP, t!("ui.up"), &["Backspace"], can_go_up(s, &pane.loc), move |s: &mut State| go_up(s, p)))
         .child(path_bar(s, k, p).mx(4.0))
         .child(search_box(s, k, p, layer))
-        .child(nav_button(k, "reload", &icons::REFRESH, t("Atualizar", "Refresh"), &["Ctrl", "R"], true, move |s: &mut State| refresh(s, p)))
+        .child(nav_button(k, "reload", &icons::REFRESH, t!("common.refresh"), &["Ctrl", "R"], true, move |s: &mut State| refresh(s, p)))
 }
 
 fn scope_menu_item(
@@ -6087,9 +5948,9 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
     let (here_scope, place) = match loc {
         Location::Local(dir) => (None, crate::finder::place_of(dir)),
         Location::Found(f) => (None, f.place.clone()),
-        Location::Computer => (None, t("todo o computador", "This PC").to_string()),
+        Location::Computer => (None, t!("common.whole_computer").to_string()),
         Location::Server { server, path, .. } => (None, path.last().unwrap_or(&server.name).clone()),
-        Location::DriveSearch(_) => (None, t("todas as contas", "all accounts").to_string()),
+        Location::DriveSearch(_) => (None, t!("ui.all_accounts").to_string()),
         _ => match actions::search_scope(loc) {
             Some((within, place)) => (Some(within), place),
             None => return el().key("search"),
@@ -6102,18 +5963,18 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
         (_, other) => other,
     };
     let placeholder = if !is_drive {
-        tr!("Pesquisar em {place}", "Search {place}")
+        tr!("ui.search_place", place)
     } else {
         match effective_scope {
-            DriveSearchScope::AllAccounts => t("Pesquisar em todas as contas", "Search all accounts").to_string(),
-            DriveSearchScope::Account => t("Pesquisar em toda a conta", "Search entire account").to_string(),
-            DriveSearchScope::Here => tr!("Pesquisar em {place}", "Search {place}"),
+            DriveSearchScope::AllAccounts => t!("ui.search_all_accounts").to_string(),
+            DriveSearchScope::Account => t!("ui.search_entire_account").to_string(),
+            DriveSearchScope::Here => tr!("ui.search_place", place),
         }
     };
     let field = rune::text_input(&s.search[p], k.ty.text_small)
         .single_line()
         .key(search_key(p))
-        .label(t("Pesquisar", "Search"))
+        .label(t!("common.search_placeholder"))
         .placeholder(placeholder, k.c.text_faint)
         .grow(1.0)
         .shrink()
@@ -6150,34 +6011,34 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
     let (scope_icon, scope_label, scope_help): (&'static Icon, &str, String) = match effective_scope {
         DriveSearchScope::AllAccounts => (
             &icons::TAB_ACCOUNTS,
-            t("Todas", "All"),
-            tr!("Pesquisar em todas as {} contas do Google Drive", "Search all {} Google Drive accounts", s.accounts.len()),
+            t!("ui.search_scope_all"),
+            tn!("ui.search_all_accounts_count", s.accounts.len()),
         ),
         DriveSearchScope::Account => (
             &icons::PROVIDER_GDRIVE,
-            t("Geral", "Account"),
-            t("Pesquisar em toda a conta (Meu Drive e drives compartilhados)", "Search entire account (My Drive & shared drives)").to_string(),
+            t!("ui.search_scope_account"),
+            t!("ui.search_entire_account_my_drive").to_string(),
         ),
         DriveSearchScope::Here => match &here_scope {
             Some(Within::Everything) | None => (
                 &icons::PROVIDER_GDRIVE,
-                t("Geral", "Account"),
-                t("Pesquisar em toda a conta (Meu Drive e drives compartilhados)", "Search entire account (My Drive & shared drives)").to_string(),
+                t!("ui.search_scope_account"),
+                t!("ui.search_entire_account_my_drive").to_string(),
             ),
             Some(Within::SharedDrive(_)) => (
                 &icons::SHARED,
-                t("Drive", "Drive"),
-                tr!("Pesquisar somente no drive “{place}”", "Search only in shared drive “{place}”"),
+                t!("ui.drive"),
+                tr!("ui.search_only_in_shared_drive", place),
             ),
             Some(Within::Folder { .. }) => (
                 &icons::FOLDER,
-                t("Pasta", "Folder"),
-                tr!("Pesquisar somente na pasta “{place}”", "Search only in folder “{place}”"),
+                t!("common.folder"),
+                tr!("ui.search_only_in_folder_place", place),
             ),
             Some(Within::MyDrive) => (
                 &icons::FOLDER,
-                t("Meu Drive", "My Drive"),
-                t("Pesquisar somente em Meu Drive", "Search only in My Drive").to_string(),
+                t!("common.my_drive"),
+                t!("ui.search_only_in_my_drive").to_string(),
             ),
         },
     };
@@ -6235,7 +6096,7 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
                         k,
                         format!("scope-here-{p}"),
                         here_icon,
-                        tr!("Só em “{place}”", "Only in “{place}”"),
+                        tr!("ui.only_in_place", place),
                         None,
                         effective_scope == DriveSearchScope::Here,
                         move |s: &mut State, tx: &mut Tx| actions::set_search_scope(s, p, DriveSearchScope::Here, tx),
@@ -6246,7 +6107,7 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
                     k,
                     format!("scope-account-{p}"),
                     &icons::PROVIDER_GDRIVE,
-                    t("Geral (toda a conta)", "All of this account").to_string(),
+                    t!("ui.all_of_this_account").to_string(),
                     Some(email.clone()),
                     account_selected,
                     move |s: &mut State, tx: &mut Tx| actions::set_search_scope(s, p, DriveSearchScope::Account, tx),
@@ -6257,8 +6118,8 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
                         k,
                         format!("scope-all-{p}"),
                         &icons::TAB_ACCOUNTS,
-                        tr!("Todas as contas ({})", "All accounts ({})", s.accounts.len()),
-                        Some(t("Meu Drive e drives compartilhados de todas", "My Drive and shared drives of all accounts").to_string()),
+                        tr!("ui.all_accounts_accounts_count", accounts_count = s.accounts.len()),
+                        Some(t!("ui.my_drive_and_shared_drives").to_string()),
                         effective_scope == DriveSearchScope::AllAccounts,
                         move |s: &mut State, tx: &mut Tx| actions::set_search_scope(s, p, DriveSearchScope::AllAccounts, tx),
                     ));
@@ -6269,7 +6130,7 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
                     k,
                     format!("scope-all-{p}"),
                     &icons::TAB_ACCOUNTS,
-                    tr!("Todas as contas ({})", "All accounts ({})", s.accounts.len()),
+                    tr!("ui.all_accounts_accounts_count", accounts_count = s.accounts.len()),
                     None,
                     true,
                     |s: &mut State, _| s.search_scope_menu = None,
@@ -6284,7 +6145,7 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
                             format!("scope-acc-{p}-{idx}"),
                             &icons::PROVIDER_GDRIVE,
                             label,
-                            Some(t("Geral (toda a conta)", "All of this account").to_string()),
+                            Some(t!("ui.all_of_this_account").to_string()),
                             false,
                             move |s: &mut State, tx: &mut Tx| actions::search_in_account(s, p, email.clone(), tx),
                         ));
@@ -6335,22 +6196,22 @@ fn found_bar(s: &State, k: &Kit, p: usize, f: &crate::model::Found) -> El {
     use crate::finder::Service;
     let pane = &s.panes[p];
     let info = s.found[p].as_ref();
-    let mut said = tr!("“{}” em {}", "“{}” in {}", f.text, f.place);
+    let mut said = tr!("common.text_in_place", text = f.text, place = f.place);
     let n = pane.entries.len();
     match info {
         // In WSL or on the network (no index): results come in as folders are read.
-        None if pane.loading && n > 0 => said.push_str(&tr!(" · Pesquisando… {} até agora", " · Searching… {} so far", results(n))),
+        None if pane.loading && n > 0 => said.push_str(&tr!("ui.status_searching_so_far", results = results(n))),
         None if !pane.loading && pane.error.is_none() => said.push_str(&format!(" · {}", results(n))),
-        _ if pane.loading => said.push_str(t(" · Pesquisando…", " · Searching…")),
-        Some(i) if i.service != Service::Running => said.push_str(t(" · sem o serviço", " · without the service")),
-        Some(i) if i.total > i.shown => said.push_str(&tr!(" · mostrando {} de {} resultados", " · showing {} of {} results", ui_count(i.shown), ui_count(i.total))),
+        _ if pane.loading => said.push_str(t!("ui.status_searching")),
+        Some(i) if i.service != Service::Running => said.push_str(t!("ui.without_the_service")),
+        Some(i) if i.total > i.shown => said.push_str(&tn!("ui.showing_results", i.total, shown = ui_count(i.shown), number = ui_count(i.total))),
         Some(i) => said.push_str(&format!(" · {}", results(i.total))),
         None => {}
     }
     if let Some(i) = info
         && !i.indexing.is_empty()
     {
-        said.push_str(&tr!(" · lendo {} (resultados incompletos)", " · reading {} (results incomplete)", i.indexing.join(", ")));
+        said.push_str(&tr!("ui.reading_volumes_results_incomplete", volumes = i.indexing.join(", ")));
     }
     let link = |key: &'static str, label: String, act: fn(&mut State, usize)| {
         text(label).key(key).role("link").font(k.ty.text_xsmall).color(k.c.text_accent).cursor(Cursor::Pointer).on_press(move |s: &mut State| act(s, p))
@@ -6366,11 +6227,11 @@ fn found_bar(s: &State, k: &Kit, p: usize, f: &crate::model::Found) -> El {
         .child(text(said).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().shrink().min_w(0.0))
         .child(el().grow(1.0));
     if info.is_some_and(|i| i.service != Service::Running) {
-        let label = if s.installing_finder { t("Instalando…", "Installing…") } else { t("Instalar o serviço de pesquisa", "Install the search service") };
+        let label = if s.installing_finder { t!("ui.installing") } else { t!("ui.install_the_search_service") };
         bar = bar.child(link("install-finder", label.into(), |s, _| actions::install_finder(s)));
     }
     if f.within.is_some() {
-        bar = bar.child(link("search-everywhere", t("Pesquisar no computador todo", "Search the whole computer").into(), actions::search_everywhere));
+        bar = bar.child(link("search-everywhere", t!("ui.search_the_whole_computer").into(), actions::search_everywhere));
     }
     bar
 }
@@ -6387,9 +6248,9 @@ fn search_bar(s: &State, k: &Kit, p: usize) -> El {
         let results = results(n);
         let place = path.last().unwrap_or(&server.name);
         let said = match (pane.loading, n) {
-            (true, 0) => tr!("“{text_}” em {place} · Pesquisando…", "“{text_}” in {place} · Searching…"),
-            (true, _) => tr!("“{text_}” em {place} · Pesquisando… {results} até agora", "“{text_}” in {place} · Searching… {results} so far"),
-            _ => tr!("“{text_}” em {place} e nas pastas dentro · {results}", "“{text_}” in {place} and the folders inside · {results}"),
+            (true, 0) => tr!("ui.text_in_place_searching", text = text_, place),
+            (true, _) => tr!("ui.text_in_place_searching_results", text = text_, place, results),
+            _ => tr!("ui.text_in_place_and_the", text = text_, place, results),
         };
         return row()
             .key("search-bar")
@@ -6405,11 +6266,11 @@ fn search_bar(s: &State, k: &Kit, p: usize) -> El {
         let pane = &s.panes[p];
         let n = pane.entries.len();
         let found = match (pane.loading, n) {
-            (true, 0) => t("Pesquisando…", "Searching…").to_string(),
-            (true, _) => tr!("Pesquisando… {} até agora", "Searching… {} so far", results(n)),
+            (true, 0) => t!("ui.searching").to_string(),
+            (true, _) => tr!("ui.searching_results_so_far", results = results(n)),
             _ => results(n),
         };
-        let mut said = tr!("“{}” em todas as contas ({}) · {found}", "“{}” in all accounts ({}) · {found}", q.text, s.accounts.len());
+        let mut said = tr!("ui.text_in_all_accounts_accounts", text = q.text, accounts_count = s.accounts.len(), found);
         let mut bar = row()
             .key("search-bar")
             .w_full()
@@ -6422,7 +6283,7 @@ fn search_bar(s: &State, k: &Kit, p: usize) -> El {
         if !s.drive_search_warnings[p].is_empty() {
             let failed_emails = s.drive_search_warnings[p].iter().map(|(e, _)| e.as_str()).collect::<Vec<_>>().join(", ");
             let details = s.drive_search_warnings[p].iter().map(|(e, err)| format!("{e}: {err}")).collect::<Vec<_>>().join("\n");
-            said = tr!("falha em {failed_emails}", "failed on {failed_emails}");
+            said = tr!("ui.failed_on_failed_emails", failed_emails);
             bar = bar
                 .child(el().grow(1.0))
                 .child(text(said).font(k.ty.text_xsmall).color(k.c.danger.fg).help(details).truncate().shrink().min_w(0.0));
@@ -6436,8 +6297,8 @@ fn search_bar(s: &State, k: &Kit, p: usize) -> El {
     let pane = &s.panes[p];
     let n = pane.entries.len();
     let found = match (pane.loading, n) {
-        (true, 0) => t("Pesquisando…", "Searching…").to_string(),
-        (true, _) => tr!("Pesquisando… {} até agora", "Searching… {} so far", results(n)),
+        (true, 0) => t!("ui.searching").to_string(),
+        (true, _) => tr!("ui.searching_results_so_far", results = results(n)),
         _ => results(n),
     };
     let mut bar = row()
@@ -6448,11 +6309,11 @@ fn search_bar(s: &State, k: &Kit, p: usize) -> El {
         .gap(10.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(text(tr!("“{}” em {} · {found}", "“{}” in {} · {found}", q.text, q.place)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().shrink().min_w(0.0))
+        .child(text(tr!("ui.text_in_place_found", text = q.text, place = q.place, found)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().shrink().min_w(0.0))
         .child(el().grow(1.0));
     if q.within != openexplorer_gdrive::search::Within::Everything {
         bar = bar.child(
-            text(t("Pesquisar em toda a conta", "Search all of this account"))
+            text(t!("ui.search_all_of_this_account"))
                 .key("search-everywhere")
                 .role("link")
                 .font(k.ty.text_xsmall)
@@ -6463,7 +6324,7 @@ fn search_bar(s: &State, k: &Kit, p: usize) -> El {
     }
     if s.accounts.len() >= 2 {
         bar = bar.child(
-            text(t("Pesquisar em todas as contas", "Search all accounts"))
+            text(t!("ui.search_all_accounts"))
                 .key("search-all-accounts")
                 .role("link")
                 .font(k.ty.text_xsmall)
@@ -6632,7 +6493,7 @@ fn tree(s: &State, k: &Kit, p: usize) -> El {
     let viewport = col()
         .key(key.clone())
         .role("tree")
-        .label(t("Pastas", "Folders"))
+        .label(t!("common.folders"))
         .focusable(true)
         // The row the keyboard is on shows focus with its own ring, while the tree has focus
         // however it got it (Tab from the search field, a click). Switching windows keeps it.
@@ -6669,7 +6530,7 @@ fn col_grip(k: &Kit, p: usize, i: usize, edge: f32) -> El {
 pub(crate) fn grip(k: &Kit, key: &str, edge: f32, height: f32, size: impl Fn(&mut State) -> &mut f32 + 'static, default: f32, clamp: impl Fn(f32) -> f32 + 'static) -> El {
     el().key(key.to_string())
         .role("separator")
-        .label(t("Arraste para mudar a largura da coluna; clique duas vezes para voltar ao padrão", "Drag to change the column's width; double-click to restore the default"))
+        .label(t!("ui.drag_to_change_the_columns"))
         .absolute(edge - 4.0, 0.0)
         .w(8.0)
         .h(height)
@@ -6792,10 +6653,10 @@ fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
         // From here on a drag of the same files comes from another app, which may only copy.
         let dragged = s.last_drag.take();
         s.status = match outcome {
-            DragOutcome::Cancelled => t("Arrastar cancelado.", "Drag canceled.").into(),
-            DragOutcome::Copied => t("Arrastar terminou: copiado.", "Drag ended: copied.").into(),
-            DragOutcome::Moved => t("Arrastar terminou: movido.", "Drag ended: moved.").into(),
-            o => tr!("Arrastar terminou: {o:?}", "Drag ended: {o:?}"),
+            DragOutcome::Cancelled => t!("ui.drag_canceled").into(),
+            DragOutcome::Copied => t!("ui.drag_ended_copied").into(),
+            DragOutcome::Moved => t!("common.drag_ended_moved").into(),
+            o => tr!("ui.drag_ended_outcome", outcome = format!("{:?}", o)),
         };
         // Explorer moves what it takes (a folder on the same disk, the Recycle Bin) itself, often
         // after the drag ended, and tells the drag nothing moved: whatever the outcome, the files
@@ -7147,58 +7008,54 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         notice(err.clone(), k.c.danger.fg)
     } else if pane.loading && n == 0 {
         let searching = actions::shows_results(&pane.loc);
-        notice(if searching { t("Pesquisando…", "Searching…") } else { t("Carregando…", "Loading…") }.into(), k.c.text_muted)
+        notice(if searching { t!("ui.searching") } else { t!("common.loading") }.into(), k.c.text_muted)
     } else if let (0, Location::Drive { space: Space::Search(q), path, .. }) = (n, &pane.loc)
         && path.is_empty()
     {
-        notice(tr!("Nada com “{}” no nome em {}.", "Nothing with “{}” in its name in {}.", q.text, q.place), k.c.text_faint)
+        notice(tr!("ui.nothing_with_text_in_its", text = q.text, place = q.place), k.c.text_faint)
     } else if let (0, Location::DriveSearch(q)) = (n, &pane.loc) {
-        notice(tr!("Nada com “{}” no nome em nenhuma conta.", "Nothing with “{}” in its name in any account.", q.text), k.c.text_faint)
+        notice(tr!("ui.nothing_with_text_in_its_name_in", text = q.text), k.c.text_faint)
     } else if let (0, Location::Found(f)) = (n, &pane.loc) {
-        notice(tr!("Nada com “{}” no nome em {}.", "Nothing with “{}” in its name in {}.", f.text, f.place), k.c.text_faint)
+        notice(tr!("ui.nothing_with_text_in_its", text = f.text, place = f.place), k.c.text_faint)
     } else if let (0, Location::Server { server, path, find: Some(text) }) = (n, &pane.loc) {
         notice(
-            tr!(
-                "Nada com “{text}” no nome em {} nem nas pastas dentro.",
-                "Nothing with “{text}” in its name in {} or the folders inside.",
-                path.last().unwrap_or(&server.name)
-            ),
+            tr!("ui.nothing_with_text_in_its_name_in_place_or_the", text, place = path.last().unwrap_or(&server.name)),
             k.c.text_faint,
         )
     } else if n == 0 && matches!(pane.loc, Location::Drive { space: Space::SharedDrives, .. }) {
-        notice(t("Esta conta não participa de nenhum drive compartilhado.", "This account isn't a member of any shared drive.").into(), k.c.text_muted)
+        notice(t!("ui.this_account_isnt_a_member").into(), k.c.text_muted)
     } else if let (0, Location::Drive { space, path, .. }) = (n, &pane.loc)
         && path.is_empty()
         && space.view().is_some()
     {
         let msg = match space {
-            Space::SharedWithMe => t("Ninguém compartilhou arquivos com esta conta.", "No one has shared files with this account."),
-            Space::Starred => t("Nenhum item com estrela. Use Adicionar estrela no menu de um arquivo.", "No starred items. Use Add star in a file's menu."),
-            Space::Recent => t("Nenhum arquivo aberto recentemente.", "No recently opened files."),
-            _ => t("A lixeira está vazia.", "The trash is empty."),
+            Space::SharedWithMe => t!("ui.no_one_has_shared_files"),
+            Space::Starred => t!("ui.no_starred_items_use_add"),
+            Space::Recent => t!("ui.no_recently_opened_files"),
+            _ => t!("ui.the_trash_is_empty"),
         };
         notice(msg.into(), k.c.text_faint)
     } else if n == 0 {
-        notice(t("Esta pasta está vazia.", "This folder is empty.").into(), k.c.text_faint)
+        notice(t!("ui.this_folder_is_empty").into(), k.c.text_faint)
     } else {
         rows
     };
 
     let table = if show_header {
         let col_meta: [(&'static str, &str, SortCol, bool); 4] = [
-            ("h-name", t("Nome", "Name"), SortCol::Name, false),
-            ("h-size", t("Tamanho", "Size"), SortCol::Size, true),
-            ("h-mod", crate::onedrive::bin_columns(&pane.loc).map_or(t("Data", "Date modified"), |c| c.0), SortCol::Modified, false),
+            ("h-name", t!("common.name"), SortCol::Name, false),
+            ("h-size", t!("ui.size"), SortCol::Size, true),
+            ("h-mod", crate::onedrive::bin_columns(&pane.loc).map_or(t!("ui.date_modified"), |c| c.0), SortCol::Modified, false),
             (
                 "h-kind",
                 if let Some(c) = crate::onedrive::bin_columns(&pane.loc) {
                     c.1
                 } else if pane.loc.finds() {
-                    t("Pasta", "Folder")
+                    t!("common.folder")
                 } else if pane.loc.is_drive_search() {
-                    t("Local", "Location")
+                    t!("ui.location")
                 } else {
-                    t("Tipo", "Type")
+                    t!("ui.type")
                 },
                 SortCol::Kind,
                 false,
@@ -7526,20 +7383,19 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
 fn statusbar(s: &State, k: &Kit, p: usize) -> El {
     let pane = &s.panes[p];
     let n = pane.entries.len();
-    let mut left = if n == 1 { tr!("{} item", "{} item", thousands(n)) } else { tr!("{} itens", "{} items", thousands(n)) };
+    let mut left = tn!("ui.item_count", n, number = thousands(n));
     let picked: Vec<_> = if pane.selected.is_empty() { Vec::new() } else { pane.entries.iter().filter(|e| pane.selected.contains(&e.id)).collect() };
     if !picked.is_empty() {
         let bytes: u64 = picked.iter().filter_map(|e| e.size).sum();
-        let count = thousands(picked.len());
-        left.push_str(&if picked.len() == 1 { tr!("   ·   {count} selecionado", "   ·   {count} selected") } else { tr!("   ·   {count} selecionados", "   ·   {count} selected") });
+        left.push_str(&tn!("ui.selected", picked.len(), number = thousands(picked.len())));
         if bytes > 0 {
             left.push_str(&format!(" ({})", format_size(bytes)));
         }
     }
     if pane.loading {
-        left.push_str(t("   ·   carregando…", "   ·   loading…"));
+        left.push_str(t!("ui.loading"));
     }
-    let right = pane.free.map(|b| tr!("{} livres", "{} free", format_size(b))).unwrap_or_default();
+    let right = pane.free.map(|b| tr!("ui.size_free", size = format_size(b))).unwrap_or_default();
     // A Drive account's storage, beside My Drive's folders (a shared drive's files count
     // against its organisation, not the account).
     let quota = match &pane.loc {
@@ -7577,8 +7433,8 @@ fn statusbar(s: &State, k: &Kit, p: usize) -> El {
             row()
                 .key("zoom-reset")
                 .role("button")
-                .label(t("Redefinir zoom (Ctrl+0)", "Reset zoom (Ctrl+0)"))
-                .help(t("Clique ou pressione Ctrl+0 para voltar a 100%", "Click or press Ctrl+0 to reset to 100%"))
+                .label(t!("ui.reset_zoom_ctrl_0"))
+                .help(t!("ui.click_or_press_ctrl_0"))
                 .h(16.0)
                 .px(5.0)
                 .mr(8.0)
@@ -7606,23 +7462,19 @@ fn statusbar(s: &State, k: &Kit, p: usize) -> El {
 /// when there's no limit.
 pub fn quota_label(q: &openexplorer_gdrive::Quota) -> String {
     match (q.limit, q.free()) {
-        (Some(limit), Some(free)) => tr!("{} livres de {}", "{} free of {}", format_size(free), whole_size(limit)),
-        _ => tr!("{} usados · Ilimitado", "{} used · Unlimited", format_size(q.usage)),
+        (Some(limit), Some(free)) => tr!("common.free_free_of_total", free = format_size(free), total = whole_size(limit)),
+        _ => tr!("ui.size_used_unlimited", size = format_size(q.usage)),
     }
 }
 
 /// The quota's breakdown, on hover.
 fn quota_help(q: openexplorer_gdrive::Quota) -> String {
     let mut out = match q.limit {
-        Some(l) => tr!("Usado: {} de {}", "Used: {} of {}", format_size(q.usage), whole_size(l)),
-        None => tr!("Usado: {}", "Used: {}", format_size(q.usage)),
+        Some(l) => tr!("common.used_size_of_whole_size", size = format_size(q.usage), whole_size = whole_size(l)),
+        None => tr!("ui.used_size", size = format_size(q.usage)),
     };
-    out.push_str(&tr!("
-No Drive: {} (lixeira: {})", "
-In Drive: {} (trash: {})", format_size(q.in_drive), format_size(q.in_trash)));
-    out.push_str(&tr!("
-Gmail e Fotos: {}", "
-Gmail and Photos: {}", format_size(q.usage.saturating_sub(q.in_drive))));
+    out.push_str(&tr!("ui.in_drive_in_drive_trash", in_drive = format_size(q.in_drive), in_trash = format_size(q.in_trash)));
+    out.push_str(&tr!("ui.gmail_and_photos_size", size = format_size(q.usage.saturating_sub(q.in_drive))));
     out
 }
 

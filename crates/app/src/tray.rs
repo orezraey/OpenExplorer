@@ -10,9 +10,9 @@ const TRAY_RGBA: &[u8] = include_bytes!("../assets/tray-32.rgba");
 /// Builds the tray context menu in the active UI language.
 pub fn menu() -> Vec<rune::TrayItem> {
     vec![
-        rune::TrayItem::action("open", t("Abrir Open Explorer", "Open Open Explorer")),
+        rune::TrayItem::action("open", t!("tray.open_open_explorer")),
         rune::TrayItem::Separator,
-        rune::TrayItem::action("quit", t("Sair", "Quit")),
+        rune::TrayItem::action("quit", t!("tray.quit")),
     ]
 }
 

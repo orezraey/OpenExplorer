@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 
 use crate::actions::Dialog;
 use crate::{Msg, State};
@@ -146,7 +146,7 @@ pub fn arrived(s: &mut State, answer: Answer) {
         _ => false,
     };
     match cleared {
-        Some(Ok(())) => s.status = t("Cache limpo. As pastas voltam a ser lidas da rede ao abrir.", "Cache cleared. Folders are read from the network again when opened.").into(),
+        Some(Ok(())) => s.status = t!("caches.cache_cleared_folders_are_read").into(),
         // Shown on the page; with the page gone, in the status bar.
         Some(Err(e)) if !shown => crate::fail(s, e),
         _ => {}
@@ -173,16 +173,8 @@ pub fn clear_dir(dir: &Path) -> Result<(), String> {
     empty(dir, &mut failed);
     let Some((path, e)) = failed.first() else { return Ok(()) };
     Err(match failed.len() {
-        1 => tr!(
-            "Não foi possível apagar {}: {e}. Feche o que estiver usando o arquivo e tente de novo.",
-            "Couldn't delete {}: {e}. Close whatever is using the file and try again.",
-            path.display()
-        ),
-        n => tr!(
-            "Não foi possível apagar {n} itens do cache, entre eles {}: {e}. Feche o que estiver usando os arquivos e tente de novo.",
-            "Couldn't delete {n} items of the cache, among them {}: {e}. Close whatever is using the files and try again.",
-            path.display()
-        ),
+        1 => tr!("caches.couldnt_delete_path_error_close", path = path.display(), error = e),
+        n => tn!("caches.couldnt_delete_items", n, path = path.display(), error = e),
     })
 }
 

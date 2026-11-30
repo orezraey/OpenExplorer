@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::{Datelike, NaiveDate, TimeZone, Utc};
 use md5::{Digest, Md5};
 use openexplorer_gdrive::{Drive, DriveFile};
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use openexplorer_remote::{Pool, Server};
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
@@ -53,33 +53,21 @@ impl SyncMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            SyncMode::Mirror => t("Espelho", "Mirror"),
-            SyncMode::MirrorUpdate => t("Atualização espelho", "Mirror update"),
-            SyncMode::Update => t("Atualizar", "Update"),
-            SyncMode::Bidirectional => t("Bidirecional", "Bidirectional"),
-            SyncMode::Custom => t("Personalizado", "Custom"),
+            SyncMode::Mirror => t!("sync.mirror"),
+            SyncMode::MirrorUpdate => t!("sync.mirror_update"),
+            SyncMode::Update => t!("sync.update"),
+            SyncMode::Bidirectional => t!("sync.bidirectional"),
+            SyncMode::Custom => t!("sync.custom"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            SyncMode::Mirror => t("Replicar lado esquerdo no lado direito", "Replicate left side to right side"),
-            SyncMode::MirrorUpdate => t(
-                "Replicar lado esquerdo no direito sem sobrescrever arquivos mais novos na direita",
-                "Replicate left side to right without overwriting newer files on the right",
-            ),
-            SyncMode::Update => t(
-                "Copiar novos e mais recentes da esquerda para a direita sem excluir na direita",
-                "Copy new and newer files from left to right without deleting on the right",
-            ),
-            SyncMode::Bidirectional => t(
-                "Manter ambos os lados sincronizados com os arquivos mais recentes",
-                "Keep both sides synchronized with the newest files",
-            ),
-            SyncMode::Custom => t(
-                "Definir manualmente a ação para cada condição de comparação",
-                "Manually choose the action for each comparison condition",
-            ),
+            SyncMode::Mirror => t!("sync.replicate_left_side_to_right"),
+            SyncMode::MirrorUpdate => t!("sync.replicate_left_side_to_right_without_overwriting"),
+            SyncMode::Update => t!("sync.copy_new_and_newer_files"),
+            SyncMode::Bidirectional => t!("sync.keep_both_sides_synchronized_with"),
+            SyncMode::Custom => t!("sync.manually_choose_the_action_for"),
         }
     }
 
@@ -127,9 +115,9 @@ impl LeftOnlyAction {
 
     pub fn label(self) -> &'static str {
         match self {
-            LeftOnlyAction::CopyToRight => t("Copiar para a direita", "Copy to right"),
-            LeftOnlyAction::DeleteLeft => t("Excluir da esquerda", "Delete from left"),
-            LeftOnlyAction::DoNothing => t("Não fazer nada", "Do nothing"),
+            LeftOnlyAction::CopyToRight => t!("sync.copy_to_right"),
+            LeftOnlyAction::DeleteLeft => t!("sync.delete_from_left"),
+            LeftOnlyAction::DoNothing => t!("sync.do_nothing"),
         }
     }
 
@@ -159,9 +147,9 @@ impl RightOnlyAction {
 
     pub fn label(self) -> &'static str {
         match self {
-            RightOnlyAction::CopyToLeft => t("Copiar para a esquerda", "Copy to left"),
-            RightOnlyAction::DeleteRight => t("Excluir da direita", "Delete from right"),
-            RightOnlyAction::DoNothing => t("Não fazer nada", "Do nothing"),
+            RightOnlyAction::CopyToLeft => t!("sync.copy_to_left"),
+            RightOnlyAction::DeleteRight => t!("sync.delete_from_right"),
+            RightOnlyAction::DoNothing => t!("sync.do_nothing"),
         }
     }
 
@@ -193,9 +181,9 @@ impl NewerAction {
 
     pub fn label(self) -> &'static str {
         match self {
-            NewerAction::CopyToRight => t("Copiar para a direita", "Copy to right"),
-            NewerAction::CopyToLeft => t("Copiar para a esquerda", "Copy to left"),
-            NewerAction::DoNothing => t("Não fazer nada", "Do nothing"),
+            NewerAction::CopyToRight => t!("sync.copy_to_right"),
+            NewerAction::CopyToLeft => t!("sync.copy_to_left"),
+            NewerAction::DoNothing => t!("sync.do_nothing"),
         }
     }
 
@@ -238,8 +226,8 @@ impl DateFilterMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            DateFilterMode::Period => t("Período", "Period"),
-            DateFilterMode::Date => t("Data", "Date"),
+            DateFilterMode::Period => t!("sync.period"),
+            DateFilterMode::Date => t!("common.date"),
         }
     }
 
@@ -263,11 +251,11 @@ impl DateUnit {
 
     pub fn label(self) -> &'static str {
         match self {
-            DateUnit::Hours => t("Hora(s)", "Hour(s)"),
-            DateUnit::Days => t("Dia(s)", "Day(s)"),
-            DateUnit::Weeks => t("Semana(s)", "Week(s)"),
-            DateUnit::Months => t("Mês(es)", "Month(s)"),
-            DateUnit::Years => t("Ano(s)", "Year(s)"),
+            DateUnit::Hours => t!("sync.hour_s"),
+            DateUnit::Days => t!("sync.day_s"),
+            DateUnit::Weeks => t!("sync.week_s"),
+            DateUnit::Months => t!("sync.month_s"),
+            DateUnit::Years => t!("sync.year_s"),
         }
     }
 
@@ -770,7 +758,7 @@ impl SyncLocation {
         match self {
             SyncLocation::Local(p) => p.display().to_string(),
             SyncLocation::Drive { email, shared_drive_name, path, .. } => {
-                let root = shared_drive_name.as_deref().unwrap_or(t("Meu Drive", "My Drive"));
+                let root = shared_drive_name.as_deref().unwrap_or(t!("common.my_drive"));
                 if path.is_empty() {
                     format!("Google Drive ({email}) / {root}")
                 } else {
@@ -798,7 +786,7 @@ impl SyncLocation {
             SyncLocation::Drive { shared_drive_name, path, .. } => path
                 .last()
                 .map(|(_, n)| n.clone())
-                .unwrap_or_else(|| shared_drive_name.clone().unwrap_or_else(|| t("Meu Drive", "My Drive").into())),
+                .unwrap_or_else(|| shared_drive_name.clone().unwrap_or_else(|| t!("common.my_drive").into())),
             SyncLocation::Server { server_name, path, .. } => path.last().cloned().unwrap_or_else(|| server_name.clone()),
         }
     }
@@ -852,21 +840,21 @@ pub enum SyncAction {
 impl SyncAction {
     pub fn label(self) -> &'static str {
         match self {
-            SyncAction::CopyRight => t("Copiar →", "Copy →"),
-            SyncAction::CopyLeft => t("← Copiar", "← Copy"),
-            SyncAction::DeleteRight => t("Excluir →", "Delete →"),
-            SyncAction::DeleteLeft => t("← Excluir", "← Delete"),
-            SyncAction::None => t("Igual", "Same"),
+            SyncAction::CopyRight => t!("sync.copy_right"),
+            SyncAction::CopyLeft => t!("sync.copy_left"),
+            SyncAction::DeleteRight => t!("sync.delete_right"),
+            SyncAction::DeleteLeft => t!("sync.delete_left"),
+            SyncAction::None => t!("sync.same"),
         }
     }
 
     pub fn long_label(self) -> &'static str {
         match self {
-            SyncAction::CopyRight => t("Copiar para a direita", "Copy to right"),
-            SyncAction::CopyLeft => t("Copiar para a esquerda", "Copy to left"),
-            SyncAction::DeleteRight => t("Excluir da direita", "Delete from right"),
-            SyncAction::DeleteLeft => t("Excluir da esquerda", "Delete from left"),
-            SyncAction::None => t("Sem ação", "No action"),
+            SyncAction::CopyRight => t!("sync.copy_to_right"),
+            SyncAction::CopyLeft => t!("sync.copy_to_left"),
+            SyncAction::DeleteRight => t!("sync.delete_from_right"),
+            SyncAction::DeleteLeft => t!("sync.delete_from_left"),
+            SyncAction::None => t!("sync.no_action"),
         }
     }
 }
@@ -890,13 +878,13 @@ pub enum RowStatus {
 impl RowStatus {
     pub fn label(&self) -> String {
         match self {
-            RowStatus::Pending => t("Na fila", "Queued").into(),
-            RowStatus::Running => t("Sincronizando…", "Syncing…").into(),
-            RowStatus::Done => t("Concluído", "Done").into(),
-            RowStatus::Skipped => t("Ignorado", "Skipped").into(),
-            RowStatus::Failed(e) => tr!("Erro: {e}", "Error: {e}"),
+            RowStatus::Pending => t!("sync.queued").into(),
+            RowStatus::Running => t!("sync.syncing").into(),
+            RowStatus::Done => t!("common.done").into(),
+            RowStatus::Skipped => t!("common.skipped").into(),
+            RowStatus::Failed(e) => tr!("sync.error_error", error = e),
             RowStatus::Idle => String::new(),
-            RowStatus::Filtered => t("Filtrado", "Filtered").into(),
+            RowStatus::Filtered => t!("sync.filtered").into(),
         }
     }
 
@@ -953,12 +941,12 @@ impl ActionFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            ActionFilter::All => t("Todas as ações", "All actions"),
-            ActionFilter::CopyRight => t("Copiar para a direita", "Copy to right"),
-            ActionFilter::CopyLeft => t("Copiar para a esquerda", "Copy to left"),
-            ActionFilter::DeleteRight => t("Excluir da direita", "Delete from right"),
-            ActionFilter::DeleteLeft => t("Excluir da esquerda", "Delete from left"),
-            ActionFilter::NoAction => t("Sem ação", "No action"),
+            ActionFilter::All => t!("sync.all_actions"),
+            ActionFilter::CopyRight => t!("sync.copy_to_right"),
+            ActionFilter::CopyLeft => t!("sync.copy_to_left"),
+            ActionFilter::DeleteRight => t!("sync.delete_from_right"),
+            ActionFilter::DeleteLeft => t!("sync.delete_from_left"),
+            ActionFilter::NoAction => t!("sync.no_action"),
         }
     }
 
@@ -1001,12 +989,12 @@ impl StatusFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            StatusFilter::All => t("Todos os estados", "All states"),
-            StatusFilter::Pending => t("Na fila", "Queued"),
-            StatusFilter::Done => t("Concluído", "Done"),
-            StatusFilter::Failed => t("Erro", "Error"),
-            StatusFilter::Skipped => t("Ignorado", "Skipped"),
-            StatusFilter::Filtered => t("Filtrado", "Filtered"),
+            StatusFilter::All => t!("sync.all_states"),
+            StatusFilter::Pending => t!("sync.queued"),
+            StatusFilter::Done => t!("common.done"),
+            StatusFilter::Failed => t!("common.error"),
+            StatusFilter::Skipped => t!("common.skipped"),
+            StatusFilter::Filtered => t!("sync.filtered"),
         }
     }
 
@@ -1627,12 +1615,7 @@ pub fn arrived(s: &mut State, ans: Answer) -> bool {
                     let total = rows.len();
                     s.sync.set_rows(rows);
                     s.sync.filtered_out_count = filtered_out;
-                    s.sync.progress_text = tr!(
-                        "Comparação concluída: {} itens ({} ações).",
-                        "Comparison complete: {} items ({} actions).",
-                        total,
-                        planned
-                    );
+                    s.sync.progress_text = tr!("sync.comparison_complete", items = tn!("common.items", total), actions = tn!("sync.action_count", planned));
                     s.status = s.sync.progress_text.clone();
                 }
                 Err(e) => {
@@ -1649,10 +1632,7 @@ pub fn arrived(s: &mut State, ans: Answer) -> bool {
             s.sync.set_status(row_id, status);
             s.sync.done_count = done;
             s.sync.total_count = total;
-            s.sync.progress_text = tr!(
-                "Sincronizando: {done} de {total}…",
-                "Syncing: {done} of {total}…"
-            );
+            s.sync.progress_text = tr!("sync.syncing_done_of_total", done, total);
             true
         }
         Answer::RowStatuses { job, changes, done, total } => {
@@ -1664,7 +1644,7 @@ pub fn arrived(s: &mut State, ans: Answer) -> bool {
             }
             s.sync.done_count = done;
             s.sync.total_count = total;
-            s.sync.progress_text = tr!("Sincronizando: {done} de {total}…", "Syncing: {done} of {total}…");
+            s.sync.progress_text = tr!("sync.syncing_done_of_total", done, total);
             true
         }
         Answer::SyncFinished { job, ok, failed, cancelled, undated, kept } => {
@@ -1674,37 +1654,22 @@ pub fn arrived(s: &mut State, ans: Answer) -> bool {
             s.sync.phase = SyncPhase::Idle;
             s.sync.cancel = None;
             let msg = if cancelled {
-                tr!(
-                    "Sincronização cancelada ({ok} concluídos, {failed} erros).",
-                    "Sync cancelled ({ok} completed, {failed} errors)."
-                )
+                tr!("sync.sync_cancelled", completed = tn!("sync.completed_count", ok), errors = tn!("sync.error_count", failed))
             } else if failed > 0 {
-                tr!(
-                    "Sincronização concluída com erros: {ok} concluídos, {failed} falhas.",
-                    "Sync finished with errors: {ok} completed, {failed} failed."
-                )
+                tr!("sync.sync_finished_with_errors", completed = tn!("sync.completed_count", ok), failed = tn!("sync.failed_count", failed))
             } else {
-                tr!(
-                    "Sincronização concluída: {ok} itens processados.",
-                    "Sync complete: {ok} items processed."
-                )
+                tn!("sync.sync_complete", ok)
             };
             // A server with no way to keep a file's date gave these the date they arrived:
             // said, because the next comparison will find them newer on that side.
             let msg = if undated > 0 {
-                tr!(
-                    "{msg} {undated} arquivos ficaram com a data do envio: o servidor não guarda a data original, e a próxima comparação os verá como mais novos.",
-                    "{msg} {undated} files took the date they were sent: the server doesn't keep the original date, and the next comparison will see them as newer."
-                )
+                tn!("sync.files_undated", undated, msg)
             } else {
                 msg
             };
             // A folder to delete that still held something stayed, with what it held.
             let msg = if kept > 0 {
-                tr!(
-                    "{msg} {kept} pastas não foram excluídas: ainda têm itens que esta sincronização não excluiu.",
-                    "{msg} {kept} folders were not deleted: they still hold items this synchronization didn't delete."
-                )
+                tn!("sync.folders_kept", kept, msg)
             } else {
                 msg
             };
@@ -1806,14 +1771,14 @@ pub fn set_pair_location(s: &mut State, pair_id: u64, side: Side, loc: SyncLocat
 
 pub fn use_pane_folder(s: &mut State, pair_id: u64, side: Side, pane: usize) {
     if s.tabs[pane].is_picker() {
-        s.status = t("Esse painel ainda não tem uma pasta aberta.", "That pane doesn't have an open folder yet.").into();
+        s.status = t!("sync.that_pane_doesnt_have_an").into();
         s.sync.open_menu = None;
         return;
     }
     if let Some(loc) = SyncLocation::from_location(&s.panes[pane].loc) {
         set_pair_location(s, pair_id, side, loc);
     } else {
-        s.status = t("Esta visualização não pode ser sincronizada diretamente.", "This view can't be synchronized directly.").into();
+        s.status = t!("sync.this_view_cant_be_synchronized").into();
         s.sync.open_menu = None;
     }
 }
@@ -1842,7 +1807,7 @@ pub fn open_save(s: &mut State) {
     let initial = if s.sync.active_name.is_empty() {
         match s.sync.pairs.first() {
             Some(FolderPair { left: Some(l), right: Some(r), .. }) => format!("{} ⇄ {}", l.short_label(), r.short_label()),
-            _ => t("Minha sincronização", "My sync").into(),
+            _ => t!("sync.my_sync").into(),
         }
     } else {
         s.sync.active_name.clone()
@@ -1858,7 +1823,7 @@ pub fn commit_save(s: &mut State) {
         Some(crate::actions::Dialog::SyncSave(d)) => {
             let trimmed = d.name_edit.text.trim().to_string();
             if trimmed.is_empty() {
-                d.error = Some(t("Digite um nome para a sincronização.", "Enter a name for the sync.").into());
+                d.error = Some(t!("sync.enter_a_name_for_the").into());
                 return;
             }
             trimmed
@@ -1884,7 +1849,7 @@ pub fn commit_save(s: &mut State) {
     s.sync.active_saved_id = Some(id);
     s.sync.active_name = name.clone();
     s.dialog = None;
-    s.status = tr!("Sincronização \"{name}\" salva.", "Sync \"{name}\" saved.");
+    s.status = tr!("sync.sync_name_saved", name);
 }
 
 pub fn load_saved(s: &mut State, id: &str) {
@@ -1919,7 +1884,7 @@ pub fn delete_saved(s: &mut State, id: &str) {
 pub fn cancel_current(s: &mut State) {
     if let Some(flag) = &s.sync.cancel {
         flag.store(true, Ordering::Relaxed);
-        s.sync.progress_text = t("Cancelando…", "Cancelling…").into();
+        s.sync.progress_text = t!("sync.cancelling").into();
     }
 }
 
@@ -2005,7 +1970,7 @@ pub fn browse_navigate(s: &mut State, loc: SyncLocation) {
     };
 
     background(s, move |emit| {
-        let res = catch_panic(t("listar pasta", "list folder"), || {
+        let res = catch_panic(t!("sync.list_folder"), || {
             list_sync_location(&loc, show_hidden, &pool, &servers_list, drive_ref, emit)
         });
         emit(Msg::Sync(Answer::BrowseListed { request, result: res }));
@@ -2084,7 +2049,7 @@ pub fn browse_go_typed(s: &mut State) {
     if path.is_dir() {
         browse_navigate(s, SyncLocation::Local(path));
     } else if let Some(crate::actions::Dialog::SyncBrowse(b)) = &mut s.dialog {
-        b.error = Some(t("Pasta local não encontrada.", "Local folder not found.").into());
+        b.error = Some(t!("sync.local_folder_not_found").into());
     }
 }
 
@@ -2120,7 +2085,7 @@ fn list_sync_location(
         SyncLocation::Local(dir) => crate::model::read_local(dir, show_hidden).map_err(|e| e.to_string()),
         SyncLocation::Drive { shared_drive_id, path, .. } => {
             let drive = drive_ref
-                .ok_or_else(|| t("Conta do Google Drive não encontrada.", "Google Drive account not found.").to_string())?
+                .ok_or_else(|| t!("sync.google_drive_account_not_found").to_string())?
                 .open(emit)?;
             let folder_id = path
                 .last()
@@ -2149,7 +2114,7 @@ fn list_sync_location(
             let server = servers_list
                 .iter()
                 .find(|sv| sv.id == *server_id)
-                .ok_or_else(|| t("Servidor não encontrado.", "Server not found.").to_string())?;
+                .ok_or_else(|| t!("sync.server_not_found").to_string())?;
             let dir = server.path(path);
             servers::with(pool, server, |c| {
                 let items = c.list(&dir)?;
@@ -2180,12 +2145,7 @@ type Scanned = BTreeMap<String, ScannedItem>;
 
 /// What a comparison answers for a pair whose sides overlap (see [`SyncLocation::overlaps`]).
 fn overlap_refused(left: &SyncLocation, right: &SyncLocation) -> String {
-    tr!(
-        "As duas pastas de um par são a mesma, ou uma está dentro da outra: “{}” e “{}”. Escolha pastas separadas.",
-        "The two folders of a pair are the same, or one is inside the other: “{}” and “{}”. Choose separate folders.",
-        left.display_label(),
-        right.display_label()
-    )
+    tr!("sync.the_two_folders_of_a", left = left.display_label(), right = right.display_label())
 }
 
 pub fn start_compare(s: &mut State) {
@@ -2200,7 +2160,7 @@ pub fn start_compare(s: &mut State) {
         .filter_map(|(i, p)| Some((i, p.left.clone()?, p.right.clone()?)))
         .collect();
     if valid_pairs.is_empty() {
-        crate::fail(s, t("Selecione pelo menos um par de pastas para comparar.", "Select at least one folder pair to compare.").into());
+        crate::fail(s, t!("sync.select_at_least_one_folder").into());
         return;
     }
 
@@ -2211,7 +2171,7 @@ pub fn start_compare(s: &mut State) {
     s.sync.phase = SyncPhase::Comparing;
     s.sync.clear_rows();
     s.sync.filtered_out_count = 0;
-    s.sync.progress_text = t("Lendo pastas…", "Reading folders…").into();
+    s.sync.progress_text = t!("sync.reading_folders").into();
     s.sync.open_menu = None;
 
     let options = s.sync.options.clone();
@@ -2230,7 +2190,7 @@ pub fn start_compare(s: &mut State) {
     }
 
     background(s, move |emit| {
-        let result = catch_panic(t("comparar pastas", "compare folders"), || {
+        let result = catch_panic(t!("sync.compare_folders"), || {
             let mut drives: HashMap<String, Arc<Drive>> = HashMap::new();
             for (email, aref) in drive_refs {
                 drives.insert(email, aref.open(emit)?);
@@ -2246,24 +2206,24 @@ pub fn start_compare(s: &mut State) {
 
             for (pair_index, left_loc, right_loc) in &valid_pairs {
                 if cancel.load(Ordering::Relaxed) {
-                    return Err(t("Comparação cancelada.", "Comparison cancelled.").into());
+                    return Err(t!("sync.comparison_cancelled").into());
                 }
                 let say = |text: String| emit(Msg::Sync(Answer::CompareProgress { job, text }));
-                say(t("Lendo pastas…", "Reading folders…").into());
-                let reading = |seen: usize| say(tr!("Lendo pastas: {seen} itens…", "Reading folders: {seen} items…"));
+                say(t!("sync.reading_folders").into());
+                let reading = |seen: usize| say(tn!("sync.reading_folders_count", seen));
                 let (left_map, right_map) =
                     scan_both(left_loc, right_loc, &options.filter, show_hidden, &pool, &servers_list, &drives, &cancel, &reading)?;
                 if cancel.load(Ordering::Relaxed) {
-                    return Err(t("Comparação cancelada.", "Comparison cancelled.").into());
+                    return Err(t!("sync.comparison_cancelled").into());
                 }
 
-                say(t("Comparando diferenças…", "Comparing differences…").into());
-                let checking = |done: usize, total: usize| say(tr!("Comparando o conteúdo: {done} de {total}…", "Comparing content: {done} of {total}…"));
+                say(t!("sync.comparing_differences").into());
+                let checking = |done: usize, total: usize| say(tr!("sync.comparing_content_done_of_total", done, total));
                 let (mut rows, filtered_out) =
                     compare_maps(*pair_index, left_loc, right_loc, left_map, right_map, &options, now, &cancel, &checking);
                 // A comparison stopped half way says nothing true about what is missing.
                 if cancel.load(Ordering::Relaxed) {
-                    return Err(t("Comparação cancelada.", "Comparison cancelled.").into());
+                    return Err(t!("sync.comparison_cancelled").into());
                 }
                 total_filtered_out += filtered_out;
                 all_rows.append(&mut rows);
@@ -2293,14 +2253,14 @@ fn scan_location(
     match root {
         SyncLocation::Local(dir) => {
             if !dir.is_dir() {
-                return Err(tr!("Pasta não encontrada: {}", "Folder not found: {}", dir.display()));
+                return Err(tr!("sync.folder_not_found_dir", dir = dir.display()));
             }
             return scan_local(dir, filter, show_hidden, cancel, seen);
         }
         SyncLocation::Drive { email, shared_drive_id, path, .. } => {
             let drive = drives
                 .get(email)
-                .ok_or_else(|| tr!("Conta não conectada: {email}", "Account not connected: {email}"))?;
+                .ok_or_else(|| tr!("sync.account_not_connected_email", email))?;
             let folder_id = path
                 .last()
                 .map(|(id, _)| id.as_str())
@@ -2312,7 +2272,7 @@ fn scan_location(
             let server = servers_list
                 .iter()
                 .find(|sv| sv.id == *server_id)
-                .ok_or_else(|| t("Servidor não encontrado.", "Server not found.").to_string())?;
+                .ok_or_else(|| t!("sync.server_not_found").to_string())?;
             let base = server.path(path);
             servers::with(pool, server, |conn| {
                 scan_server_dir(conn, &base, "", 0, filter, show_hidden, cancel, seen, &mut out)
@@ -2340,7 +2300,7 @@ fn scan_both(
     let seen = AtomicUsize::new(0);
     let scan = |loc: &SyncLocation| scan_location(loc, filter, show_hidden, pool, servers_list, drives, cancel, &seen);
     let reading = || tell(seen.load(Ordering::Relaxed));
-    let failed = || Err::<Scanned, String>(t("Erro interno ao ler a pasta.", "Internal error reading the folder.").into());
+    let failed = || Err::<Scanned, String>(t!("sync.internal_error_reading_the_folder").into());
     let one_server = matches!((left, right), (SyncLocation::Server { server_id: a, .. }, SyncLocation::Server { server_id: b, .. }) if a == b);
     let (l, r) = std::thread::scope(|sc| {
         if one_server {
@@ -2423,7 +2383,7 @@ fn walk<A: Send>(
             };
             let mut inside = Vec::new();
             // A panic must still count the folder as read, or the other readers wait for ever.
-            let done = if cancel.load(Ordering::Relaxed) { Ok(()) } else { catch_panic(t("ler a pasta", "read the folder"), || read(&folder, &mut items, &mut inside)) };
+            let done = if cancel.load(Ordering::Relaxed) { Ok(()) } else { catch_panic(t!("sync.read_the_folder"), || read(&folder, &mut items, &mut inside)) };
             let mut w = state.lock().unwrap();
             w.reading -= 1;
             match done {
@@ -2941,7 +2901,7 @@ pub fn start_sync(s: &mut State) {
         .cloned()
         .collect();
     if planned.is_empty() {
-        s.status = t("Nenhuma ação pendente para executar.", "No pending actions to run.").into();
+        s.status = t!("sync.no_pending_actions_to_run").into();
         return;
     }
 
@@ -2952,7 +2912,7 @@ pub fn start_sync(s: &mut State) {
     s.sync.phase = SyncPhase::Running;
     s.sync.done_count = 0;
     s.sync.total_count = planned.len();
-    s.sync.progress_text = tr!("Sincronizando: 0 de {}…", "Syncing: 0 of {}…", planned.len());
+    s.sync.progress_text = tr!("sync.syncing_0_of_planned_count", planned_count = planned.len());
     s.sync.open_menu = None;
 
     let pairs = s.sync.pairs.clone();
@@ -3045,17 +3005,17 @@ struct Run<'a> {
 impl Run<'_> {
     /// The two sides of the pair `row` is of.
     fn sides(&self, row: &CompareRow) -> Result<(&SyncLocation, &SyncLocation), String> {
-        let pair = self.pairs.get(row.pair_index).ok_or_else(|| t("Par de pastas inválido.", "Invalid folder pair.").to_string())?;
+        let pair = self.pairs.get(row.pair_index).ok_or_else(|| t!("sync.invalid_folder_pair").to_string())?;
         match (&pair.left, &pair.right) {
             (Some(left), Some(right)) => Ok((left, right)),
-            _ => Err(t("Par de pastas incompleto.", "Incomplete folder pair.").into()),
+            _ => Err(t!("sync.incomplete_folder_pair").into()),
         }
     }
 
     /// Does what `row` says. `false` is a folder to delete left where it is, for something
     /// is still in it.
     fn one(&self, row: &CompareRow) -> Result<bool, String> {
-        catch_panic(t("sincronizar item", "sync item"), || {
+        catch_panic(t!("sync.sync_item"), || {
             let (left, right) = self.sides(row)?;
             execute_row(row, left, right, self.skip_recycle_bin, self.segmented, self.pool, self.servers, self.drives, self.cancel, self.known)
         })
@@ -3115,7 +3075,7 @@ impl Run<'_> {
     /// it was or how far it went, so each file is then deleted by itself and answers for itself.
     fn recycle(&self, rows: &[&CompareRow]) -> Vec<Result<bool, String>> {
         let there: Vec<PathBuf> = rows.iter().filter_map(|row| Some(local_join_rel(self.bin_of(row)?, &row.rel_path))).filter(|path| path.exists()).collect();
-        let together = catch_panic(t("mover para a Lixeira", "move to the Recycle Bin"), || match there.is_empty() {
+        let together = catch_panic(t!("sync.move_to_the_recycle_bin"), || match there.is_empty() {
             true => Ok(()),
             false => trash::delete_all(&there).map_err(|e| e.to_string()),
         });
@@ -3343,7 +3303,7 @@ fn copy_item(
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        std::fs::copy(&from, &to).map_err(|e| tr!("Falha ao copiar {}: {e}", "Failed to copy {}: {e}", rel_path))?;
+        std::fs::copy(&from, &to).map_err(|e| tr!("sync.failed_to_copy_rel_path", rel_path, error = e))?;
         // Windows copies a file with its date; elsewhere the copy is dated now, and would read
         // as newer than what it was copied from.
         #[cfg(not(windows))]
@@ -3357,12 +3317,12 @@ fn copy_item(
         let server = servers_list
             .iter()
             .find(|sv| sv.id == *server_id)
-            .ok_or_else(|| t("Servidor não encontrado.", "Server not found.").to_string())?;
+            .ok_or_else(|| t!("sync.server_not_found").to_string())?;
         let dst_remote = remote_join_rel(server, path, rel_path);
         return servers::with(pool, server, |conn| {
             ensure_remote_parents(conn, server, &server.path(path), rel_path, known);
             // The date the file has now, not the one the comparison read: it may have changed.
-            let modified = std::fs::metadata(&from).and_then(|m| m.modified()).map_err(|e| tr!("Não consegui ler {}: {e}", "Couldn't read {}: {e}", from.display()))?;
+            let modified = std::fs::metadata(&from).and_then(|m| m.modified()).map_err(|e| tr!("sync.couldnt_read_from_error", from = from.display(), error = e))?;
             let dated = conn.upload_file_dated(&dst_remote, &from, modified, &mut |_| !cancel.load(Ordering::Relaxed))?;
             known.sent(dated);
             Ok(())
@@ -3378,7 +3338,7 @@ fn copy_item(
         let server = servers_list
             .iter()
             .find(|sv| sv.id == *server_id)
-            .ok_or_else(|| t("Servidor não encontrado.", "Server not found.").to_string())?;
+            .ok_or_else(|| t!("sync.server_not_found").to_string())?;
         let src_remote = remote_join_rel(server, path, rel_path);
         return servers::with(pool, server, |conn| {
             let mut f = std::fs::File::create(&to).map_err(|e| e.to_string())?;
@@ -3396,7 +3356,7 @@ fn copy_item(
         let from = local_join_rel(src_base, rel_path);
         let drive = drives
             .get(email)
-            .ok_or_else(|| tr!("Conta não conectada: {email}", "Account not connected: {email}"))?;
+            .ok_or_else(|| tr!("sync.account_not_connected_email", email))?;
         if let Some(existing) = dst_meta {
             drive.upload_version(&existing.id, &from, &mut |_| !cancel.load(Ordering::Relaxed))?;
         } else {
@@ -3415,10 +3375,10 @@ fn copy_item(
         }
         let drive = drives
             .get(email)
-            .ok_or_else(|| tr!("Conta não conectada: {email}", "Account not connected: {email}"))?;
+            .ok_or_else(|| tr!("sync.account_not_connected_email", email))?;
         let df = src_meta
             .and_then(|m| m.drive_file.as_deref())
-            .ok_or_else(|| t("Metadados do arquivo no Drive ausentes.", "Missing Drive file metadata.").to_string())?;
+            .ok_or_else(|| t!("sync.missing_drive_file_metadata").to_string())?;
         drive.download(df, &to, segmented, &mut |_| !cancel.load(Ordering::Relaxed))?;
         return Ok(());
     }
@@ -3438,17 +3398,17 @@ fn copy_item(
         SyncLocation::Drive { email, .. } => {
             let drive = drives
                 .get(email)
-                .ok_or_else(|| tr!("Conta não conectada: {email}", "Account not connected: {email}"))?;
+                .ok_or_else(|| tr!("sync.account_not_connected_email", email))?;
             let df = src_meta
                 .and_then(|m| m.drive_file.as_deref())
-                .ok_or_else(|| t("Metadados do arquivo no Drive ausentes.", "Missing Drive file metadata.").to_string())?;
+                .ok_or_else(|| t!("sync.missing_drive_file_metadata").to_string())?;
             drive.download(df, &tmp_file, segmented, &mut |_| !cancel.load(Ordering::Relaxed))?;
         }
         SyncLocation::Server { server_id, path, .. } => {
             let server = servers_list
                 .iter()
                 .find(|sv| sv.id == *server_id)
-                .ok_or_else(|| t("Servidor não encontrado.", "Server not found.").to_string())?;
+                .ok_or_else(|| t!("sync.server_not_found").to_string())?;
             let src_remote = remote_join_rel(server, path, rel_path);
             servers::with(pool, server, |conn| {
                 let mut f = std::fs::File::create(&tmp_file).map_err(|e| e.to_string())?;
@@ -3468,7 +3428,7 @@ fn copy_item(
         SyncLocation::Drive { email, .. } => {
             let drive = drives
                 .get(email)
-                .ok_or_else(|| tr!("Conta não conectada: {email}", "Account not connected: {email}"))?;
+                .ok_or_else(|| tr!("sync.account_not_connected_email", email))?;
             if let Some(existing) = dst_meta {
                 drive.upload_version(&existing.id, &tmp_file, &mut |_| !cancel.load(Ordering::Relaxed))?;
             } else {
@@ -3481,7 +3441,7 @@ fn copy_item(
             let server = servers_list
                 .iter()
                 .find(|sv| sv.id == *server_id)
-                .ok_or_else(|| t("Servidor não encontrado.", "Server not found.").to_string())?;
+                .ok_or_else(|| t!("sync.server_not_found").to_string())?;
             let dst_remote = remote_join_rel(server, path, rel_path);
             servers::with(pool, server, |conn| {
                 ensure_remote_parents(conn, server, &server.path(path), rel_path, known);
@@ -3542,10 +3502,10 @@ fn delete_item(
         SyncLocation::Drive { email, shared_drive_id, .. } => {
             let drive = drives
                 .get(email)
-                .ok_or_else(|| tr!("Conta não conectada: {email}", "Account not connected: {email}"))?;
+                .ok_or_else(|| tr!("sync.account_not_connected_email", email))?;
             let id = meta
                 .map(|m| m.id.as_str())
-                .ok_or_else(|| t("ID do arquivo no Drive ausente.", "Missing Drive file ID.").to_string())?;
+                .ok_or_else(|| t!("sync.missing_drive_file_id").to_string())?;
             if is_dir {
                 // What is in the bin isn't listed, so the files this run deleted don't count.
                 let mut holds = false;
@@ -3564,7 +3524,7 @@ fn delete_item(
             let server = servers_list
                 .iter()
                 .find(|sv| sv.id == *server_id)
-                .ok_or_else(|| t("Servidor não encontrado.", "Server not found.").to_string())?;
+                .ok_or_else(|| t!("sync.server_not_found").to_string())?;
             let remote = remote_join_rel(server, path, rel_path);
             servers::with(pool, server, |conn| {
                 // A link to a folder goes alone, as it did.
@@ -3694,7 +3654,7 @@ impl Known {
     /// [`Known::folder`] on Google Drive, for the folder at `rel_dir` of the side `root`.
     fn drive_folder(&self, drive: &Drive, root: &SyncLocation, rel_dir: &str) -> Result<String, String> {
         let (SyncLocation::Drive { shared_drive_id, .. }, Some((side, root_id))) = (root, drive_side(root)) else {
-            return Err(t("Par de pastas inválido.", "Invalid folder pair.").into());
+            return Err(t!("sync.invalid_folder_pair").into());
         };
         self.folder(&side, root_id, rel_dir.trim_matches('/'), &mut |parent, name| find_or_create_drive_folder(drive, parent, shared_drive_id.as_deref(), name))
     }
@@ -3745,14 +3705,14 @@ fn ensure_dir(
         SyncLocation::Drive { email, .. } => {
             let drive = drives
                 .get(email)
-                .ok_or_else(|| tr!("Conta não conectada: {email}", "Account not connected: {email}"))?;
+                .ok_or_else(|| tr!("sync.account_not_connected_email", email))?;
             known.drive_folder(drive, root, rel_path).map(|_| ())
         }
         SyncLocation::Server { server_id, path, .. } => {
             let server = servers_list
                 .iter()
                 .find(|sv| sv.id == *server_id)
-                .ok_or_else(|| t("Servidor não encontrado.", "Server not found.").to_string())?;
+                .ok_or_else(|| t!("sync.server_not_found").to_string())?;
             let base = server.path(path);
             if known.has_server_folders(&server.id, &base, rel_path) {
                 return Ok(());

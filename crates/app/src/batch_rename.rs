@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use regex::{NoExpand, Regex, RegexBuilder};
 use rune::{Anim, Color, Cursor, Cx, El, ScrollSpec, Spring, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog as Modal, ScrollBar};
@@ -130,22 +130,22 @@ impl BatchRename {
     pub fn analyze_simple_sample(&self, sample: &str) -> Vec<(String, String, Option<String>)> {
         let mode_str = format!(
             "{} · {} · {}",
-            if self.use_regex { t("Expressão Regular", "Regular Expression") } else { t("Texto literal", "Literal text") },
-            if self.replace_all { t("Todas as ocorrências", "All occurrences") } else { t("1ª ocorrência", "1st occurrence") },
-            if self.case_insensitive { t("Ignorar maiúsc./minúsc.", "Case insensitive") } else { t("Sensível a maiúsc.", "Case sensitive") },
+            if self.use_regex { t!("batch_rename.regular_expression") } else { t!("batch_rename.literal_text") },
+            if self.replace_all { t!("batch_rename.all_occurrences") } else { t!("batch_rename.1st_occurrence") },
+            if self.case_insensitive { t!("batch_rename.case_insensitive") } else { t!("batch_rename.case_sensitive") },
         );
 
         let search = self.search.text.as_str();
         let replace = self.replace.text.as_str();
-        let mut steps = vec![(t("Configuração", "Configuration").into(), mode_str, None)];
+        let mut steps = vec![(t!("batch_rename.configuration").into(), mode_str, None)];
 
         if search.is_empty() {
             steps.push((
-                t("Busca", "Search").into(),
-                t("Termo vazio (nenhuma alteração)", "Empty search term (no change)").into(),
+                t!("batch_rename.search").into(),
+                t!("batch_rename.empty_search_term_no_change").into(),
                 None,
             ));
-            steps.push((t("Resultado", "Result").into(), sample.to_string(), None));
+            steps.push((t!("common.result").into(), sample.to_string(), None));
             return steps;
         }
 
@@ -156,8 +156,8 @@ impl BatchRename {
                     (Matcher::Regex(re), c)
                 }
                 Err(e) => {
-                    steps.push((t("Busca", "Search").into(), String::new(), Some(format_regex_error(&e))));
-                    steps.push((t("Resultado", "Result").into(), sample.to_string(), None));
+                    steps.push((t!("batch_rename.search").into(), String::new(), Some(format_regex_error(&e))));
+                    steps.push((t!("common.result").into(), sample.to_string(), None));
                     return steps;
                 }
             }
@@ -174,17 +174,14 @@ impl BatchRename {
         };
 
         steps.push((
-            t("Busca", "Search").into(),
-            tr!(
-                "\"{search}\" → \"{replace}\" ({count} ocorrência(s))",
-                "\"{search}\" → \"{replace}\" ({count} match(es))"
-            ),
+            t!("batch_rename.search").into(),
+            tn!("batch_rename.search_replace_matches", count, search, replace),
             None,
         ));
 
         let next = apply_replace(sample, search, replace, self.replace_all, &matcher);
         let name_err = actions::name_problem(&self.loc, next.trim());
-        steps.push((t("Resultado", "Result").into(), next, name_err));
+        steps.push((t!("common.result").into(), next, name_err));
         steps
     }
 
@@ -374,15 +371,15 @@ impl BatchRename {
             let err = if let Some(why) = actions::name_problem(&self.loc, trimmed) {
                 Some(why)
             } else if in_renamed_folder(item) {
-                Some(t("Está numa pasta renomeada neste lote: faça em duas etapas", "It's in a folder this batch renames: do it in two steps").into())
+                Some(t!("batch_rename.its_in_a_folder_this").into())
             } else {
                 let key = (group_of(item), norm(trimmed));
                 if target_counts.get(&key).copied().unwrap_or(0) > 1 {
-                    Some(t("Nome duplicado", "Duplicate name").into())
+                    Some(t!("batch_rename.duplicate_name").into())
                 } else if occupied.contains(&key) {
-                    Some(t("Já existe", "Already exists").into())
+                    Some(t!("batch_rename.already_exists").into())
                 } else if freed.contains(&key) && key.1 != norm(&rows[i].current) {
-                    Some(t("Troca de nomes: faça em duas etapas neste servidor", "Name swap: do it in two steps on this server").into())
+                    Some(t!("batch_rename.name_swap_do_it_in").into())
                 } else {
                     None
                 }
@@ -438,7 +435,7 @@ fn apply_replace(input: &str, search: &str, replace: &str, replace_all: bool, ma
 fn format_regex_error(err: &regex::Error) -> String {
     let raw = err.to_string();
     let concise = raw.lines().last().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&raw);
-    tr!("Regex inválida: {concise}", "Invalid regex: {concise}")
+    tr!("batch_rename.invalid_regex_concise", concise)
 }
 
 /// Opens the independent batch rename window for `items` in pane `p`.
@@ -510,7 +507,7 @@ pub fn submit(s: &mut State) {
             undo::local_job(
                 s,
                 vec![loc.clone()],
-                move |n| tr!("renomear em massa ({})", "batch rename ({})", undo::items(n)),
+                move |n| tr!("batch_rename.batch_rename_items", items = undo::items(n)),
                 move |rec| run_local_batch(jobs, rec),
             );
         }
@@ -521,7 +518,7 @@ pub fn submit(s: &mut State) {
                 s,
                 email,
                 reload,
-                move |n| tr!("renomear em massa ({})", "batch rename ({})", undo::items(n)),
+                move |n| tr!("batch_rename.batch_rename_items", items = undo::items(n)),
                 move |d, rec| {
                     let mut done = 0usize;
                     for (item, shown_name) in pairs {
@@ -552,7 +549,7 @@ pub fn submit(s: &mut State) {
                 s,
                 server,
                 vec![loc.clone()],
-                move |n| tr!("renomear em massa ({})", "batch rename ({})", undo::items(n)),
+                move |n| tr!("batch_rename.batch_rename_items", items = undo::items(n)),
                 move |c, rec| {
                     let req: Vec<(String, String)> = moves.iter().map(|(_, from, to)| (from.clone(), to.clone())).collect();
                     let results = c.rename_many(&req);
@@ -595,7 +592,7 @@ pub fn submit(s: &mut State) {
                     s,
                     &email,
                     reload,
-                    move |n| tr!("renomear em massa ({})", "batch rename ({})", undo::items(n)),
+                    move |n| tr!("batch_rename.batch_rename_items", items = undo::items(n)),
                     move |d, rec| {
                         let mut done = 0usize;
                         for (item, shown_name) in group {
@@ -610,7 +607,7 @@ pub fn submit(s: &mut State) {
             }
         }
         Location::Mock(_) | Location::Computer => {
-            s.status = t("Aqui não dá para renomear itens.", "Items can't be renamed here.").into();
+            s.status = t!("batch_rename.items_cant_be_renamed_here").into();
         }
     }
     s.notify_main();
@@ -627,11 +624,7 @@ fn run_local_batch(jobs: Vec<(PathBuf, String)>, rec: &undo::Rec) -> Result<Stri
     // The preview refuses a folder together with an item inside it; nothing is touched if one
     // comes all the same: renaming the folder would leave the rest of the batch half done.
     if let Some((inside, _)) = jobs.iter().find(|(from, _)| from.ancestors().skip(1).any(|dir| source_keys.contains(&ops::path_key(dir)))) {
-        return Err(tr!(
-            "\"{}\" está numa pasta que este lote também renomeia: faça em duas etapas. Nada foi renomeado.",
-            "\"{}\" is in a folder this batch renames too: do it in two steps. Nothing was renamed.",
-            inside.display()
-        ));
+        return Err(tr!("batch_rename.inside_is_in_a_folder", inside = inside.display()));
     }
 
     if !needs_staging {
@@ -659,20 +652,17 @@ fn run_local_batch(jobs: Vec<(PathBuf, String)>, rec: &undo::Rec) -> Result<Stri
 
 fn batch_done_msg(done: usize) -> String {
     if done == 1 {
-        t("Renomeado: 1 item.", "Renamed: 1 item.").into()
+        t!("batch_rename.renamed_1_item").into()
     } else {
-        tr!("Renomeados: {done} itens.", "Renamed: {done} items.")
+        tn!("batch_rename.renamed_items", done)
     }
 }
 
 fn batch_err(done: usize, item: &str, err: &str) -> String {
     if done == 0 {
-        tr!("Não consegui renomear \"{item}\": {err}", "Couldn't rename \"{item}\": {err}")
+        tr!("batch_rename.couldnt_rename_item_error", item, error = err)
     } else {
-        tr!(
-            "Não consegui renomear \"{item}\": {err} (já renomeados: {done})",
-            "Couldn't rename \"{item}\": {err} (already renamed: {done})"
-        )
+        tr!("batch_rename.couldnt_rename_item_error_already", item, error = err, done)
     }
 }
 
@@ -680,7 +670,7 @@ fn batch_err(done: usize, item: &str, err: &str) -> String {
 // Independent Window UI
 
 pub fn window_title() -> &'static str {
-    t("Renomear em massa", "Batch rename")
+    t!("batch_rename.batch_rename")
 }
 
 /// Renders the independent, movable and resizable "Renomear em massa" native window.
@@ -755,28 +745,28 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .gap(6.0)
         .center_y()
-        .child(tab_btn("tab-simple", t("Simples (Procurar e substituir)", "Simple (Search & replace)"), Mode::Simple))
-        .child(tab_btn("tab-media", t("Mídia · TMDB / TVDB", "Media · TMDB / TVDB"), Mode::Media))
-        .child(tab_btn("tab-rules", t("Regras (Avançado)", "Rules (Advanced)"), Mode::Rules));
+        .child(tab_btn("tab-simple", t!("batch_rename.simple_search_replace"), Mode::Simple))
+        .child(tab_btn("tab-media", t!("batch_rename.media_tmdb_tvdb"), Mode::Media))
+        .child(tab_btn("tab-rules", t!("batch_rename.rules_advanced"), Mode::Rules));
 
     let mut layer: Vec<El> = Vec::new();
 
     let content = match br.mode {
         Mode::Simple => {
             let search_placeholder = if br.use_regex {
-                t("Ex.: ^PAD-(.+)", "e.g. ^PAD-(.+)")
+                t!("batch_rename.e_g_pad")
             } else {
-                t("Texto a procurar…", "Text to search…")
+                t!("batch_rename.text_to_search")
             };
             let replace_placeholder = if br.use_regex {
-                t("Ex.: $1 (vazio remove)", "e.g. $1 (empty removes)")
+                t!("batch_rename.e_g_1_empty_removes")
             } else {
-                t("Substituir por (vazio remove)…", "Replace with (empty removes)…")
+                t!("batch_rename.replace_with_empty_removes")
             };
 
             let search_input = crate::rules_ui::field_box(
                 &k,
-                t("Procurar por", "Search for"),
+                t!("batch_rename.search_for"),
                 search_placeholder,
                 Some(&icons::SEARCH),
                 preview.regex_error.is_some(),
@@ -790,7 +780,7 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
 
             let replace_input = crate::rules_ui::field_box(
                 &k,
-                t("Substituir por", "Replace with"),
+                t!("batch_rename.replace_with"),
                 replace_placeholder,
                 None,
                 false,
@@ -813,7 +803,7 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
                         .w(0.0)
                         .min_w(0.0)
                         .gap(4.0)
-                        .child(text(t("Procurar por", "Search for")).font(k.ty.text_xsmall_medium).color(k.c.text_base))
+                        .child(text(t!("batch_rename.search_for")).font(k.ty.text_xsmall_medium).color(k.c.text_base))
                         .child(search_input),
                 )
                 .child(
@@ -823,7 +813,7 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
                         .w(0.0)
                         .min_w(0.0)
                         .gap(4.0)
-                        .child(text(t("Substituir por", "Replace with")).font(k.ty.text_xsmall_medium).color(k.c.text_base))
+                        .child(text(t!("batch_rename.replace_with")).font(k.ty.text_xsmall_medium).color(k.c.text_base))
                         .child(replace_input),
                 );
 
@@ -837,7 +827,7 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
                     accent_bg,
                     "opt-replace-all".into(),
                     br.replace_all,
-                    t("Substituir todas as ocorrências", "Replace all occurrences"),
+                    t!("batch_rename.replace_all_occurrences"),
                     |s| {
                         if let Some(br) = &mut s.batch_rename {
                             br.replace_all = !br.replace_all;
@@ -849,7 +839,7 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
                     accent_bg,
                     "opt-case-insensitive".into(),
                     br.case_insensitive,
-                    t("Ignorar maiúsculas/minúsculas", "Case insensitive"),
+                    t!("batch_rename.case_insensitive_checkbox"),
                     |s| {
                         if let Some(br) = &mut s.batch_rename {
                             br.case_insensitive = !br.case_insensitive;
@@ -861,7 +851,7 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
                     accent_bg,
                     "opt-regex".into(),
                     br.use_regex,
-                    t("Usar Regex", "Use Regex"),
+                    t!("batch_rename.use_regex"),
                     |s| {
                         if let Some(br) = &mut s.batch_rename {
                             br.use_regex = !br.use_regex;
@@ -907,7 +897,7 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
                 },
                 "btn-simple-export",
                 "btn-simple-clear",
-                t("Limpar campos", "Clear fields"),
+                t!("batch_rename.clear_fields"),
                 has_fields,
                 |s| {
                     if let Some(b) = &mut s.batch_rename {
@@ -933,7 +923,7 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
                 crate::rules_ui::render_steps_analyze_modal(
                     &k,
                     "simple-analyze-modal",
-                    t("Analisar Substituição", "Analyze Replace"),
+                    t!("batch_rename.analyze_replace"),
                     &br.simple_analyze_input,
                     |s| match &mut s.batch_rename {
                         Some(b) => &mut b.simple_analyze_input,
@@ -1007,9 +997,9 @@ fn media_workspace(
     let has_any_key = !m.keys.tmdb.is_empty() || !m.keys.tvdb.is_empty();
 
     let match_btn_label = if m.searching {
-        t("Buscando…", "Matching…")
+        t!("batch_rename.matching")
     } else if m.loading_episodes {
-        t("Episódios…", "Episodes…")
+        t!("batch_rename.episodes")
     } else {
         "Match"
     };
@@ -1040,17 +1030,17 @@ fn media_workspace(
                 .child(icon(&icons::SEARCH, 12.0).color(k.c.text_accent))
                 .child(text(match_btn_label).font(k.ty.text_xsmall_medium).color(k.c.text_accent)),
         )
-        .child(crate::rules_ui::tool_btn(k, "btn-media-pick", t("Buscar título…", "Pick title…"), !busy, |s| {
+        .child(crate::rules_ui::tool_btn(k, "btn-media-pick", t!("batch_rename.pick_title"), !busy, |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.media.open_picker();
             }
         }))
-        .child(crate::rules_ui::tool_btn(k, "btn-media-presets", t("Presets", "Presets"), true, |s| {
+        .child(crate::rules_ui::tool_btn(k, "btn-media-presets", t!("batch_rename.presets"), true, |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.media.popup = Some(MediaPopup::PresetsMenu);
             }
         }))
-        .child(crate::rules_ui::tool_btn(k, "btn-media-format", t("Editar formato", "Edit format"), true, |s| {
+        .child(crate::rules_ui::tool_btn(k, "btn-media-format", t!("batch_rename.edit_format_button"), true, |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.media.popup = Some(MediaPopup::EditFormat);
             }
@@ -1075,7 +1065,7 @@ fn media_workspace(
                     }
                 })
                 .child(el().size(6.0, 6.0).radius(3.0).fill(if has_any_key { k.c.success.fg } else { k.c.warning.fg }))
-                .child(text(t("Preferências", "Preferences")).font(k.ty.text_xsmall_medium).color(k.c.text_base)),
+                .child(text(t!("batch_rename.preferences")).font(k.ty.text_xsmall_medium).color(k.c.text_base)),
         );
 
     let cfg_summary = format!(
@@ -1096,7 +1086,7 @@ fn media_workspace(
         .center_y()
         .fill(k.c.surface_raised)
         .border_sides([0.0, 0.0, 1.0, 0.0], panel_border)
-        .child(text(t("Correspondência & Formato", "Match & Format")).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
+        .child(text(t!("batch_rename.match_format")).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
         .child(el().grow(1.0))
         .child(text(cfg_summary).font(k.ty.caption()).color(k.c.text_faint).truncate());
 
@@ -1116,16 +1106,11 @@ fn media_workspace(
             None => cand.title.clone(),
         };
         let ep_info = if m.loading_episodes {
-            t("Carregando lista de episódios…", "Loading episode list…").to_string()
+            t!("batch_rename.loading_episode_list").to_string()
         } else if cand.kind == MediaKind::Series {
-            tr!(
-                "Formato: {} · {} episódios carregados",
-                "Format: {} · {} episodes loaded",
-                m.format.text,
-                m.episodes.len()
-            )
+            tn!("batch_rename.format_episodes_loaded", m.episodes.len(), text = m.format.text)
         } else {
-            tr!("Formato: {}", "Format: {}", m.format.text)
+            tr!("batch_rename.format_text", text = m.format.text)
         };
         let mut info_col = col()
             .grow(1.0)
@@ -1147,7 +1132,7 @@ fn media_workspace(
             .center_y()
             .child(thumb)
             .child(info_col)
-            .child(crate::rules_ui::tool_btn(k, "btn-media-change", t("Trocar…", "Change…"), true, |s| {
+            .child(crate::rules_ui::tool_btn(k, "btn-media-change", t!("batch_rename.change"), true, |s| {
                 if let Some(b) = &mut s.batch_rename {
                     b.media.open_picker();
                 }
@@ -1162,21 +1147,13 @@ fn media_workspace(
                     .center_y()
                     .child(icon(&icons::SEARCH, 14.0).color(k.c.text_accent))
                     .child(
-                        text(t(
-                            "Clique aqui ou em Match para identificar no TMDB ou TVDB",
-                            "Click here or Match to identify via TMDB or TVDB",
-                        ))
+                        text(t!("batch_rename.click_here_or_match_to"))
                         .font(k.ty.body_medium)
                         .color(k.c.text_muted),
                     ),
             )
             .child(
-                text(tr!(
-                    "Detectado: \"{}\" · Formato: {}",
-                    "Detected: \"{}\" · Format: {}",
-                    m.query.text,
-                    m.format.text
-                ))
+                text(tr!("batch_rename.detected_text_format_format", text = m.query.text, format = m.format.text))
                 .font(k.ty.caption())
                 .color(k.c.text_faint),
             );
@@ -1226,7 +1203,7 @@ fn media_workspace(
         },
         "btn-media-export",
         "btn-media-clear",
-        t("Limpar match", "Clear match"),
+        t!("batch_rename.clear_match"),
         can_clear,
         |s| {
             if let Some(b) = &mut s.batch_rename {
@@ -1323,7 +1300,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 .w_full()
                 .gap(2.0)
                 // Episode Mode (Series)
-                .child(section_title(t("Modo Episódio (Séries):", "Episode Mode (Series):")))
+                .child(section_title(t!("batch_rename.episode_mode_series")))
                 .child(menu_item(
                     "match-tmdb-tv".into(),
                     "TheMovieDB".into(),
@@ -1340,24 +1317,24 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 ))
                 .child(divider())
                 // Anime Mode (Absolute numbering)
-                .child(section_title(t("Modo Anime:", "Anime Mode:")))
+                .child(section_title(t!("batch_rename.anime_mode")))
                 .child(menu_item(
                     "match-tmdb-anime".into(),
                     "TheMovieDB".into(),
-                    Some(t("Absoluto", "Absolute").into()),
+                    Some(t!("common.absolute").into()),
                     is_anime && m.source == DataSource::Tmdb,
                     Box::new(|s| media_rename::match_anime(s, DataSource::Tmdb)),
                 ))
                 .child(menu_item(
                     "match-tvdb-anime".into(),
                     "TheTVDB".into(),
-                    Some(t("Absoluto", "Absolute").into()),
+                    Some(t!("common.absolute").into()),
                     is_anime && m.source == DataSource::Tvdb,
                     Box::new(|s| media_rename::match_anime(s, DataSource::Tvdb)),
                 ))
                 .child(divider())
                 // Movie Mode
-                .child(section_title(t("Modo Filme:", "Movie Mode:")))
+                .child(section_title(t!("batch_rename.movie_mode")))
                 .child(menu_item(
                     "match-tmdb-mv".into(),
                     "TheMovieDB".into(),
@@ -1374,17 +1351,17 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 ))
                 .child(divider())
                 // Smart Mode
-                .child(section_title(t("Modo Inteligente:", "Smart Mode:")))
+                .child(section_title(t!("batch_rename.smart_mode")))
                 .child(menu_item(
                     "match-auto".into(),
-                    t("Automático", "Automatic").into(),
-                    Some(t("Detecta série, anime ou filme", "Auto-detects series, anime or movie").into()),
+                    t!("common.automatic").into(),
+                    Some(t!("batch_rename.auto_detects_series_anime_or").into()),
                     false,
                     Box::new(media_rename::match_auto),
                 ))
                 .child(menu_item(
                     "match-manual".into(),
-                    t("Escolher título manualmente…", "Pick title manually…").into(),
+                    t!("batch_rename.pick_title_manually").into(),
                     None,
                     false,
                     Box::new(|s| {
@@ -1395,10 +1372,10 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 ))
                 .child(divider())
                 // Options
-                .child(section_title(t("Opções:", "Options:")))
+                .child(section_title(t!("batch_rename.options")))
                 .child(menu_item(
                     "match-edit-format".into(),
-                    t("Editar formato…", "Edit Format…").into(),
+                    t!("batch_rename.edit_format_menu").into(),
                     None,
                     false,
                     Box::new(|s| {
@@ -1409,7 +1386,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 ))
                 .child(menu_item(
                     "match-preferences".into(),
-                    t("Preferências…", "Preferences…").into(),
+                    t!("batch_rename.preferences_menu").into(),
                     None,
                     false,
                     Box::new(|s| {
@@ -1418,7 +1395,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                         }
                     }),
                 ));
-            Modal::new("media-match-menu", t("Buscar e corresponder dados", "Fetch & Match Data"))
+            Modal::new("media-match-menu", t!("batch_rename.fetch_match_data"))
                 .open(true)
                 .child(pad(body))
                 .width(340.0)
@@ -1428,7 +1405,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
         }
         MediaPopup::PresetsMenu => {
             let mut body = col().w_full().gap(2.0);
-            body = body.child(section_title(t("Séries:", "Series:")));
+            body = body.child(section_title(t!("batch_rename.series")));
             for (idx, p) in SERIES_PRESETS.iter().enumerate() {
                 let tpl = p.template;
                 let active = m.format.text.trim() == tpl;
@@ -1445,7 +1422,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                     }),
                 ));
             }
-            body = body.child(divider()).child(section_title(t("Animes:", "Anime:")));
+            body = body.child(divider()).child(section_title(t!("batch_rename.anime")));
             for (idx, p) in ANIME_PRESETS.iter().enumerate() {
                 let tpl = p.template;
                 let active = m.format.text.trim() == tpl;
@@ -1470,7 +1447,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                     }),
                 ));
             }
-            body = body.child(divider()).child(section_title(t("Filmes:", "Movies:")));
+            body = body.child(divider()).child(section_title(t!("batch_rename.movies")));
             for (idx, p) in MOVIE_PRESETS.iter().enumerate() {
                 let tpl = p.template;
                 let active = m.format.text.trim() == tpl;
@@ -1489,7 +1466,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
             }
             body = body.child(divider()).child(menu_item(
                 "preset-edit".into(),
-                t("Editar formato personalizado…", "Edit custom format…").into(),
+                t!("batch_rename.edit_custom_format").into(),
                 None,
                 false,
                 Box::new(|s| {
@@ -1498,7 +1475,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                     }
                 }),
             ));
-            Modal::new("media-presets-menu", t("Presets", "Presets"))
+            Modal::new("media-presets-menu", t!("batch_rename.presets"))
                 .open(true)
                 .child(pad(body))
                 .width(440.0)
@@ -1509,7 +1486,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
         MediaPopup::EditFormat => {
             let input = crate::rules_ui::field_box(
                 k,
-                t("Formato", "Format"),
+                t!("common.format"),
                 "{n} - {s00e00} - {t}",
                 None,
                 false,
@@ -1521,10 +1498,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 Some(|s: &mut State, _: &mut Tx| close_popup(s)),
             );
 
-            let tokens = text(t(
-                "Tokens: {n} título · {y} ano · {ny} título (ano) · {s00e00} S01E01 · {sxe} 1x01 · {s} temp · {e00} ep · {t} título do episódio · {abs} absoluto",
-                "Tokens: {n} title · {y} year · {ny} title (year) · {s00e00} S01E01 · {sxe} 1x01 · {s} season · {e00} ep · {t} episode title · {abs} absolute",
-            ))
+            let tokens = text(t!("batch_rename.tokens_n_title_y_year"))
             .font(k.ty.caption())
             .color(k.c.text_muted)
             .wrap()
@@ -1535,10 +1509,10 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 .w_full()
                 .pt(8.0)
                 .justify_end()
-                .child(Button::new(t("Concluído", "Done")).variant(ButtonVariant::Submit).on_press(close_popup).build(k).default_button().cursor(Cursor::Pointer));
+                .child(Button::new(t!("common.done")).variant(ButtonVariant::Submit).on_press(close_popup).build(k).default_button().cursor(Cursor::Pointer));
 
             let body = col().w_full().gap(10.0).child(input).child(tokens).child(actions);
-            Modal::new("media-edit-format", t("Editar formato", "Edit Format"))
+            Modal::new("media-edit-format", t!("batch_rename.edit_format"))
                 .open(true)
                 .child(pad(body))
                 .width(480.0)
@@ -1619,14 +1593,14 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                         .center_y()
                         .child(combo_field(
                             "dd-datasource",
-                            t("Fonte:", "Datasource:"),
+                            t!("batch_rename.datasource"),
                             None,
                             ds_label.to_string(),
                             PrefDropdown::Datasource,
                         ))
                         .child(combo_field(
                             "dd-order",
-                            t("Ordem:", "Episode Order:"),
+                            t!("batch_rename.episode_order"),
                             None,
                             m.order.label().to_string(),
                             PrefDropdown::EpisodeOrder,
@@ -1639,14 +1613,14 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                         .center_y()
                         .child(combo_field(
                             "dd-language",
-                            t("Idioma:", "Language:"),
+                            t!("batch_rename.language"),
                             Some(flag_el(m.lang)),
                             m.lang.label().to_string(),
                             PrefDropdown::Language,
                         ))
                         .child(combo_field(
                             "dd-match-mode",
-                            t("Match:", "Match Mode:"),
+                            t!("batch_rename.match_mode"),
                             None,
                             m.match_mode.label().to_string(),
                             PrefDropdown::MatchMode,
@@ -1659,7 +1633,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                     .center_y()
                     .child(el().size(6.0, 6.0).radius(3.0).fill(if filled { k.c.success.fg } else { k.c.text_faint }))
                     .child(
-                        text(if filled { t("Configurada", "Configured") } else { t("Não configurada", "Not set") })
+                        text(if filled { t!("batch_rename.configured") } else { t!("batch_rename.not_set") })
                             .font(k.ty.caption())
                             .color(if filled { k.c.success.fg } else { k.c.text_faint }),
                     )
@@ -1668,7 +1642,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
             let tmdb_in = crate::rules_ui::field_box(
                 k,
                 "TMDB API Key",
-                t("API Key v3 ou Read Access Token…", "v3 API Key or Read Access Token…"),
+                t!("batch_rename.v3_api_key_or_read"),
                 None,
                 false,
                 &m.tmdb_key_edit,
@@ -1682,7 +1656,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
             let tvdb_in = crate::rules_ui::field_box(
                 k,
                 "TVDB API Key",
-                t("TVDB v4 API Key…", "TVDB v4 API Key…"),
+                t!("batch_rename.tvdb_v4_api_key"),
                 None,
                 false,
                 &m.tvdb_key_edit,
@@ -1741,10 +1715,10 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 .pt(8.0)
                 .gap(8.0)
                 .justify_end()
-                .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer))
-                .child(Button::new(t("Salvar", "Save")).variant(ButtonVariant::Submit).on_press(media_rename::save_keys).build(k).default_button().cursor(Cursor::Pointer));
+                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer))
+                .child(Button::new(t!("common.save")).variant(ButtonVariant::Submit).on_press(media_rename::save_keys).build(k).default_button().cursor(Cursor::Pointer));
 
-            Modal::new("media-preferences", t("Preferências de Mídia", "Media Preferences"))
+            Modal::new("media-preferences", t!("batch_rename.media_preferences"))
                 .open(true)
                 .child(pad(body.child(actions)))
                 .width(620.0)
@@ -1895,8 +1869,8 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
         MediaPopup::SelectMatch => {
             let query_input = crate::rules_ui::field_box(
                 k,
-                t("Título", "Title"),
-                t("Digite o nome da série, anime ou filme…", "Type the series, anime or movie title…"),
+                t!("batch_rename.title"),
+                t!("batch_rename.type_the_series_anime_or"),
                 Some(&icons::SEARCH),
                 false,
                 &m.query,
@@ -1913,7 +1887,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 .center_y()
                 .child(query_input.grow(1.0).w(0.0).min_w(0.0))
                 .child(
-                    Button::new(if m.searching { t("Buscando…", "Searching…") } else { t("Buscar", "Search") })
+                    Button::new(if m.searching { t!("batch_rename.searching") } else { t!("batch_rename.search_button") })
                         .variant(ButtonVariant::Submit)
                         .disabled(m.searching)
                         .on_press(media_rename::start_search)
@@ -2053,7 +2027,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                         .radius(k.radius.md)
                         .fill(k.c.bg_base)
                         .border(1.0, k.c.border_weak)
-                        .child(text(t("Digite um título acima e clique em Buscar.", "Type a title above and click Search.")).font(k.ty.text_small).color(k.c.text_faint)),
+                        .child(text(t!("batch_rename.type_a_title_above_and")).font(k.ty.text_small).color(k.c.text_faint)),
                 );
             }
 
@@ -2063,9 +2037,9 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 .pt(6.0)
                 .gap(8.0)
                 .justify_end()
-                .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer))
+                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer))
                 .child(
-                    Button::new(t("Selecionar", "Select"))
+                    Button::new(t!("batch_rename.select"))
                         .variant(ButtonVariant::Submit)
                         .disabled(!can_confirm)
                         .on_press(media_rename::confirm_selected_candidate)
@@ -2074,7 +2048,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                         .cursor(Cursor::Pointer),
                 );
 
-            Modal::new("media-select-match", t("Selecionar correspondência", "Select Match"))
+            Modal::new("media-select-match", t!("batch_rename.select_match"))
                 .open(true)
                 .child(pad(body.child(actions)))
                 .width(680.0)
@@ -2087,7 +2061,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
             crate::rules_ui::render_steps_analyze_modal(
                 k,
                 "media-analyze-modal",
-                t("Analisar Mídia", "Analyze Media"),
+                t!("batch_rename.analyze_media"),
                 &m.analyze_input,
                 |s| match &mut s.batch_rename {
                     Some(b) => &mut b.media.analyze_input,
