@@ -81,6 +81,28 @@ pub fn stop() {
     }
 }
 
+/// The list or tree scrolled under a drag whose pointer may be held still: the pointer moves a
+/// point, back and forth from one call to the next. Rune's drop target hears a drag again only
+/// when it moves (a still one it skips), and so it finds the folder now under it, lights it and
+/// names it under the drag's picture. Only while a drag is over a pane (the hook runs): never
+/// outside one, as in the tests.
+pub fn nudge() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+    static BACK: AtomicBool = AtomicBool::new(false);
+    if !RUNNING.lock().is_ok_and(|running| running.is_some()) {
+        return;
+    }
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: plain queries and moves of the pointer; `at` is a live, writable POINT.
+    unsafe {
+        if GetCursorPos(&mut at) != 0 {
+            let dx = if BACK.fetch_xor(true, Ordering::Relaxed) { -1 } else { 1 };
+            SetCursorPos(at.x + dx, at.y);
+        }
+    }
+}
+
 /// Whether the window under screen point `pt` is one of this app's.
 fn ours(pt: POINT) -> bool {
     // SAFETY: plain queries about a point and the window there; a null window is checked.

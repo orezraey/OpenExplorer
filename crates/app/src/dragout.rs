@@ -13,6 +13,11 @@
 //! since `DoDragDrop` runs a modal loop of its own. When it ends over the app's own window,
 //! the app is told where, and whether Ctrl was held, and moves or copies into the pane there
 //! through the queue.
+//!
+//! Over this app's own window the pointer is the app's to choose ([`Pointing`]): Rune's drop
+//! target takes no drag without files on disk, so Windows would show "can't drop" all over the
+//! window, where the drop does land. Over other apps it's the system's, as their targets say.
+//! The app hears where the drag goes over its window that way too, to scroll what's under it.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -44,6 +49,20 @@ pub enum Ended {
     Cancelled,
 }
 
+/// The pointer over this app's window during the drag: what letting go there would do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pointer {
+    /// Nothing happens there.
+    No,
+    Move,
+    Copy,
+}
+
+/// The pointer at a point of the window (window points), with Ctrl held or not. Called with
+/// `None` while the drag is off the window, which it can take as the drag leaving; the system's
+/// cursors then, as for `None` back.
+pub type Pointing = Box<dyn Fn(Option<(f32, f32)>, bool) -> Option<Pointer>>;
+
 /// Where the dragged files come from: Google Drive or a server.
 pub trait Files: Send + Sync + 'static {
     /// The description of what's dragged: each item, and for folders everything in them, a
@@ -72,10 +91,11 @@ impl Files for DriveSource {
     }
 }
 
-/// Starts dragging what `source` describes out of the window `hwnd`; `done` hears how it ended,
-/// on the UI thread, once the session is over.
-pub fn start(hwnd: isize, source: Arc<dyn Files>, done: Box<dyn FnOnce(Ended)>) {
-    let pending = Pending { hwnd, source, done };
+/// Starts dragging what `source` describes out of the window `hwnd`; `pointing` picks the
+/// pointer over that window (the system's without it), and `done` hears how it ended, on the
+/// UI thread, once the session is over.
+pub fn start(hwnd: isize, source: Arc<dyn Files>, pointing: Option<Pointing>, done: Box<dyn FnOnce(Ended)>) {
+    let pending = Pending { hwnd, source, pointing, done };
     if let Some(old) = PENDING.with(|p| p.borrow_mut().replace(pending)) {
         (old.done)(Ended::Cancelled);
     }
@@ -96,6 +116,7 @@ pub fn start(hwnd: isize, source: Arc<dyn Files>, done: Box<dyn FnOnce(Ended)>) 
 struct Pending {
     hwnd: isize,
     source: Arc<dyn Files>,
+    pointing: Option<Pointing>,
     done: Box<dyn FnOnce(Ended)>,
 }
 
@@ -134,8 +155,9 @@ unsafe extern "system" fn procedure(hwnd: windows_sys::Win32::Foundation::HWND, 
 }
 
 fn run() {
-    let Some(p) = PENDING.with(|p| p.borrow_mut().take()) else { return };
-    let ended = session(&p).unwrap_or(Ended::Cancelled);
+    let Some(mut p) = PENDING.with(|p| p.borrow_mut().take()) else { return };
+    let pointing = p.pointing.take();
+    let ended = session(&p, pointing).unwrap_or(Ended::Cancelled);
     // OLE's loop took the button's release; Rune still holds the press that started the drag,
     // so it's told the button is up.
     // SAFETY: posting a message to a live window of this thread.
@@ -149,41 +171,77 @@ fn run() {
     (p.done)(ended);
 }
 
-fn session(p: &Pending) -> Option<Ended> {
+fn session(p: &Pending, pointing: Option<Pointing>) -> Option<Ended> {
     // SAFETY: the UI thread is an OLE apartment already (the window takes drops); again is a
     // no-op. The objects made here are released when they drop.
     unsafe {
         let _ = OleInitialize(None);
         let data: IDataObject = Data::new(p.source.clone()).into();
         let (escaped, ctrl) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let source: IDropSource = Source { escaped: escaped.clone(), ctrl: ctrl.clone() }.into();
+        let source: IDropSource = Source { escaped: escaped.clone(), ctrl: ctrl.clone(), hwnd: p.hwnd, pointing }.into();
         let mut effect = DROPEFFECT_NONE;
         let result = DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect);
         if escaped.load(Ordering::Relaxed) {
             return Some(Ended::Cancelled);
         }
-        // Over this app's own window: where, in the points the window lays out in.
-        let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-        windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at);
-        let under = windows_sys::Win32::UI::WindowsAndMessaging::WindowFromPoint(at);
-        let root = windows_sys::Win32::UI::WindowsAndMessaging::GetAncestor(under, windows_sys::Win32::UI::WindowsAndMessaging::GA_ROOT);
-        if root == p.hwnd as _ {
-            windows_sys::Win32::Graphics::Gdi::ScreenToClient(p.hwnd as _, &mut at);
-            let scale = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(p.hwnd as _) as f32 / 96.0;
-            let scale = if scale > 0.0 { scale } else { 1.0 };
-            return Some(Ended::InApp { at: (at.x as f32 / scale, at.y as f32 / scale), copy: ctrl.load(Ordering::Relaxed) });
+        if let Some(at) = over_window(p.hwnd) {
+            return Some(Ended::InApp { at, copy: ctrl.load(Ordering::Relaxed) });
         }
         Some(if result == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE { Ended::Outside } else { Ended::Cancelled })
     }
 }
 
+/// Where the pointer is over the window `hwnd`, in the points the window lays out in; `None`
+/// over anything else (another app, another window of this one).
+fn over_window(hwnd: isize) -> Option<(f32, f32)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetCursorPos, WindowFromPoint};
+    let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    // SAFETY: plain queries about the pointer and the window under it; `at` is a live POINT.
+    unsafe {
+        if GetCursorPos(&mut at) == 0 || GetAncestor(WindowFromPoint(at), GA_ROOT) != hwnd as _ {
+            return None;
+        }
+        windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd as _, &mut at);
+        let scale = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd as _) as f32 / 96.0;
+        let scale = if scale > 0.0 { scale } else { 1.0 };
+        Some((at.x as f32 / scale, at.y as f32 / scale))
+    }
+}
+
+/// OLE's own drag cursor for `pointer` (ole32.dll's cursors 1, 2 and 3: "can't drop", move and
+/// copy, as Windows shows them over other apps). `None` if one can't be had, and the system's
+/// are left as they are.
+fn cursor(pointer: Pointer) -> Option<windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR> {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::LoadCursorW;
+    // Kept as numbers: a handle isn't shared between threads as itself.
+    static CURSORS: OnceLock<[usize; 3]> = OnceLock::new();
+    let all = CURSORS.get_or_init(|| {
+        // SAFETY: ole32.dll is loaded in a process that runs OLE drags; its shared cursors are
+        // loaded by id and never freed.
+        unsafe {
+            let ole = GetModuleHandleW(wide("ole32.dll").as_ptr());
+            let ole_cursor = |id: usize| if ole.is_null() { 0 } else { LoadCursorW(ole, id as *const u16) as usize };
+            [ole_cursor(1), ole_cursor(2), ole_cursor(3)]
+        }
+    });
+    let handle = all[match pointer {
+        Pointer::No => 0,
+        Pointer::Move => 1,
+        Pointer::Copy => 2,
+    }];
+    (handle != 0).then_some(handle as _)
+}
+
 /// Ends the drag when the left button comes up, cancels it on Escape (noted, so a cancel isn't
-/// taken for a drop over the app), notes whether Ctrl is held (a copy, over the app); the
-/// system's cursors.
+/// taken for a drop over the app), notes whether Ctrl is held (a copy, over the app); over the
+/// window `hwnd` the pointer `pointing` picks, elsewhere the system's cursors.
 #[implement(IDropSource)]
 struct Source {
     escaped: Arc<AtomicBool>,
     ctrl: Arc<AtomicBool>,
+    hwnd: isize,
+    pointing: Option<Pointing>,
 }
 
 impl IDropSource_Impl for Source_Impl {
@@ -200,7 +258,12 @@ impl IDropSource_Impl for Source_Impl {
     }
 
     fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
-        DRAGDROP_S_USEDEFAULTCURSORS
+        let Some(pointing) = &self.pointing else { return DRAGDROP_S_USEDEFAULTCURSORS };
+        let Some(pointer) = pointing(over_window(self.hwnd), self.ctrl.load(Ordering::Relaxed)) else { return DRAGDROP_S_USEDEFAULTCURSORS };
+        let Some(cursor) = cursor(pointer) else { return DRAGDROP_S_USEDEFAULTCURSORS };
+        // SAFETY: a shared cursor handle, loaded once and never freed.
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetCursor(cursor) };
+        S_OK
     }
 }
 
