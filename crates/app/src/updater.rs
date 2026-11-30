@@ -574,13 +574,25 @@ pub fn check_latest(kind: Option<&InstallKind>) -> Result<Option<Release>, Strin
     Ok(Some(Release {
         version,
         url: gh.html_url,
-        notes: gh.body.trim().to_string(),
+        notes: release_notes(&gh.body),
         asset_name,
         download_url,
         size,
         sha256,
         signed,
     }))
+}
+
+/// The release's notes as the update window shows them: this version's part of CHANGELOG.md,
+/// without the list of pull requests GitHub adds after it (`## What's Changed`, `## New
+/// Contributors`, `**Full Changelog**: …`). The changelog's own sections are `###`: the release
+/// workflow cuts CHANGELOG.md at each `## ` line, so the first one in the body is GitHub's.
+pub fn release_notes(body: &str) -> String {
+    let ours = body.lines().take_while(|line| {
+        let line = line.trim_start();
+        !line.starts_with("## ") && !line.starts_with("**Full Changelog**")
+    });
+    ours.collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
 fn default_platform_asset(version: &str) -> String {
@@ -1160,6 +1172,19 @@ fn cleanup_leftovers() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_notes_leave_out_the_list_github_adds() {
+        let body = "Open Explorer 0.7.0 adds folder sync.\r\n\r\n### Fixes\r\n\r\n- A fix.\r\n\r\n\
+                    ## What's Changed\r\n* Merge x by @someone in https://github.com/o/r/pull/1\r\n\r\n\
+                    **Full Changelog**: https://github.com/o/r/compare/v0.6.0...v0.7.0\r\n";
+        assert_eq!(release_notes(body), "Open Explorer 0.7.0 adds folder sync.\n\n### Fixes\n\n- A fix.");
+        // GitHub's link alone, when it found no pull requests.
+        assert_eq!(release_notes("- A fix.\n\n**Full Changelog**: https://x\n"), "- A fix.");
+        // Only GitHub's part: nothing to show.
+        assert_eq!(release_notes("## What's Changed\n* Merge x\n"), "");
+        assert_eq!(release_notes("  - Kept as it is.  \n"), "- Kept as it is.");
+    }
 
     #[test]
     fn windows_update_scripts_are_ascii_and_take_paths_from_the_environment() {

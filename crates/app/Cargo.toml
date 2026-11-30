@@ -5,7 +5,8 @@ edition.workspace = true
 
 [dependencies]
 rune = { workspace = true }
-rune-kit = { workspace = true }
+# `markdown`: the release notes in the update window.
+rune-kit = { workspace = true, features = ["markdown"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 openexplorer-dropbox = { path = "../dropbox" }
 openexplorer-b2 = { path = "../b2" }
