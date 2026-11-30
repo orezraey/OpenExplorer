@@ -93,6 +93,23 @@ impl Watch {
         }
         can
     }
+
+    /// The viewport keyed `key` scrolled `by` points (negative toward its start) for a wheel
+    /// turned at `at` (window points). False when `at` isn't over it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn scroll_by(&self, key: &str, at: (f32, f32), by: f32, tx: &mut Tx) -> bool {
+        let ([x, y, w, h], mut pos) = (self.rect.get(), self.pos.get());
+        if w <= 0.0 || !(x..=x + w).contains(&at.0) || !(y..=y + h).contains(&at.1) {
+            return false;
+        }
+        let to = (pos.offset[1] + by).clamp(0.0, pos.max[1].max(0.0));
+        if to != pos.offset[1] {
+            pos.offset[1] = to;
+            self.pos.set(pos);
+            tx.scroll_to_y(key, to);
+        }
+        true
+    }
 }
 
 /// The two viewports of a pane that scroll during a drag.
@@ -141,9 +158,51 @@ pub fn tick(drag: &mut Option<Drag>, panes: &[Pane], keys: impl Fn(usize) -> (St
     }
 }
 
+/// Rows a notch of the wheel scrolls, as Windows' default ("3 lines at a time").
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const WHEEL_ROWS: f32 = 3.0;
+
+/// The mouse wheel turned during the drag (`dragwheel`), `delta` in Windows' units (120 a notch,
+/// positive away from the user): the list or tree under the drag scrolls as the wheel would
+/// scroll it, [`WHEEL_ROWS`] rows of `row` points a notch.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn wheel(drag: &Option<Drag>, panes: &[Pane], keys: impl Fn(usize) -> (String, String), delta: i32, row: f32, tx: &mut Tx) {
+    let Some(d) = drag else { return };
+    let (list, tree) = keys(d.pane);
+    let by = -(delta as f32 / 120.0) * WHEEL_ROWS * row;
+    let pane = &panes[d.pane];
+    if !pane.list.scroll_by(&list, d.at, by, tx) {
+        pane.tree.scroll_by(&tree, d.at, by, tx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A wheel notch during a drag scrolls the list under it three rows, toward the user
+    /// down and away from the user up, never past either end; over nothing it does nothing.
+    #[test]
+    fn a_wheel_notch_scrolls_the_list_under_the_drag() {
+        let pane = Pane::default();
+        pane.list.rect.set([0.0, 100.0, 400.0, 300.0]);
+        let mut pos = ScrollPos::default();
+        pos.offset = [0.0, 100.0];
+        pos.max = [0.0, 1000.0];
+        pane.list.pos.set(pos);
+        let panes = [pane.clone()];
+        let keys = |_| ("list".to_string(), "tree".to_string());
+        let mut tx = Tx::default();
+        let over = Some(Drag { pane: 0, at: (50.0, 200.0), last: 0.0 });
+        wheel(&over, &panes, keys, -120, 22.0, &mut tx);
+        assert_eq!(pane.list.pos.get().offset[1], 166.0);
+        wheel(&over, &panes, keys, 240, 22.0, &mut tx);
+        assert_eq!(pane.list.pos.get().offset[1], 34.0);
+        wheel(&over, &panes, keys, 1200, 22.0, &mut tx);
+        assert_eq!(pane.list.pos.get().offset[1], 0.0);
+        let elsewhere = Some(Drag { pane: 0, at: (50.0, 50.0), last: 0.0 });
+        wheel(&elsewhere, &panes, keys, -120, 22.0, &mut tx);
+        assert_eq!(pane.list.pos.get().offset[1], 0.0);
+    }
 
     #[test]
     fn faster_the_nearer_the_edge() {
