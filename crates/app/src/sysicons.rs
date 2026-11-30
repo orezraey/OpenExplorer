@@ -561,8 +561,10 @@ mod tests {
         let doc = Entry { mime: Some("application/vnd.google-apps.document".into()), ..file("Ata") };
         assert_eq!(key_for(&doc, &drive), None);
         // A program carries its own icon, so a local one is asked for by path; on Drive it can't be.
-        let local = Location::Local(r"C:\Apps".into());
-        assert_eq!(key_for(&file("setup.exe"), &local), Some(IconKey::Path(r"C:\Apps\setup.exe".into())));
+        // The folder as each system writes one: elsewhere a Windows path would join with `/`.
+        let (apps, setup) = if cfg!(windows) { (r"C:\Apps", r"C:\Apps\setup.exe") } else { ("/opt/apps", "/opt/apps/setup.exe") };
+        let local = Location::Local(apps.into());
+        assert_eq!(key_for(&file("setup.exe"), &local), Some(IconKey::Path(setup.into())));
         assert_eq!(key_for(&file("setup.exe"), &drive), Some(IconKey::Ext("exe".into())));
         let keys = keys_of(&[file("a.mp4"), file("b.MP4"), file("c.mkv")], &drive);
         assert_eq!(keys, vec![IconKey::Ext("mp4".into()), IconKey::Ext("mkv".into())]);
