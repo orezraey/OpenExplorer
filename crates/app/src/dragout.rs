@@ -11,7 +11,8 @@
 //!
 //! The session runs as Rune's does: posted to the window and started from its message loop,
 //! since `DoDragDrop` runs a modal loop of its own. When it ends over the app's own window,
-//! the app is told which half (pane) it ended over, and copies there through the queue.
+//! the app is told where, and whether Ctrl was held, and moves or copies into the pane there
+//! through the queue.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -27,7 +28,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, ReleaseStgMedium};
-use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::{CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, FD_ATTRIBUTES, FD_FILESIZE, FD_PROGRESSUI, FD_UNICODE, FD_WRITESTIME, FILEDESCRIPTORW, IDataObjectAsyncCapability, IDataObjectAsyncCapability_Impl, SHCreateStdEnumFmtEtc};
 use windows::core::{BOOL, HRESULT, Ref, implement};
 
@@ -38,8 +39,8 @@ use crate::work::Queue;
 pub enum Ended {
     /// Let go over another app, which pulls the files itself.
     Outside,
-    /// Let go over this app's window, over the left (0) or right (1) half.
-    InApp(usize),
+    /// Let go over this app's window, at `at` (window points), with Ctrl held if `copy`.
+    InApp { at: (f32, f32), copy: bool },
     Cancelled,
 }
 
@@ -154,39 +155,44 @@ fn session(p: &Pending) -> Option<Ended> {
     unsafe {
         let _ = OleInitialize(None);
         let data: IDataObject = Data::new(p.source.clone()).into();
-        let escaped = Arc::new(AtomicBool::new(false));
-        let source: IDropSource = Source(escaped.clone()).into();
+        let (escaped, ctrl) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let source: IDropSource = Source { escaped: escaped.clone(), ctrl: ctrl.clone() }.into();
         let mut effect = DROPEFFECT_NONE;
         let result = DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect);
         if escaped.load(Ordering::Relaxed) {
             return Some(Ended::Cancelled);
         }
-        // Over this app's own window: which half.
+        // Over this app's own window: where, in the points the window lays out in.
         let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
         windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at);
         let under = windows_sys::Win32::UI::WindowsAndMessaging::WindowFromPoint(at);
         let root = windows_sys::Win32::UI::WindowsAndMessaging::GetAncestor(under, windows_sys::Win32::UI::WindowsAndMessaging::GA_ROOT);
         if root == p.hwnd as _ {
-            let mut rect = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(p.hwnd as _, &mut rect);
             windows_sys::Win32::Graphics::Gdi::ScreenToClient(p.hwnd as _, &mut at);
-            return Some(Ended::InApp(usize::from(at.x * 2 >= rect.right)));
+            let scale = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(p.hwnd as _) as f32 / 96.0;
+            let scale = if scale > 0.0 { scale } else { 1.0 };
+            return Some(Ended::InApp { at: (at.x as f32 / scale, at.y as f32 / scale), copy: ctrl.load(Ordering::Relaxed) });
         }
         Some(if result == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE { Ended::Outside } else { Ended::Cancelled })
     }
 }
 
 /// Ends the drag when the left button comes up, cancels it on Escape (noted, so a cancel isn't
-/// taken for a drop over the app); the system's cursors.
+/// taken for a drop over the app), notes whether Ctrl is held (a copy, over the app); the
+/// system's cursors.
 #[implement(IDropSource)]
-struct Source(Arc<AtomicBool>);
+struct Source {
+    escaped: Arc<AtomicBool>,
+    ctrl: Arc<AtomicBool>,
+}
 
 impl IDropSource_Impl for Source_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
         if escape.as_bool() {
-            self.0.store(true, Ordering::Relaxed);
+            self.escaped.store(true, Ordering::Relaxed);
             return DRAGDROP_S_CANCEL;
         }
+        self.ctrl.store(keys.0 & MK_CONTROL.0 != 0 && keys.0 & MK_SHIFT.0 == 0, Ordering::Relaxed);
         if keys.0 & MK_LBUTTON.0 == 0 {
             return DRAGDROP_S_DROP;
         }

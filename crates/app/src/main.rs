@@ -218,6 +218,10 @@ struct State {
     /// Where each pane's file list viewport is and how far it's scrolled, for the rectangle
     /// selection and the menu the keyboard opens.
     views: [lasso::Viewport; MAX_PANES],
+    /// Where each pane is in the window, in points: a drag of Drive or server items, which
+    /// Rune's drop routing doesn't see, is let go over the one it lands in.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pane_rects: [[f32; 4]; MAX_PANES],
     /// Smooth Ctrl+wheel / pinch zoom state for each pane's file list.
     zoom: [anim::ZoomState; MAX_PANES],
     /// Gliding keyboard selection highlight for each pane.
@@ -564,6 +568,7 @@ impl State {
             renamed: Vec::new(),
             lasso: None,
             views: Default::default(),
+            pane_rects: Default::default(),
             zoom: Default::default(),
             kbd_sel: Default::default(),
             lasso_fade: None,
@@ -1086,6 +1091,7 @@ fn init() -> State {
         renamed: Vec::new(),
         lasso: None,
         views: Default::default(),
+        pane_rects: Default::default(),
         zoom: Default::default(),
         kbd_sel: Default::default(),
         lasso_fade: None,
@@ -2290,6 +2296,22 @@ fn keep_drive(s: &mut State, email: String, drive: Arc<Drive>) {
     if s.accounts.iter().any(|a| a.email == email) {
         s.drives.entry(email).or_insert(drive);
     }
+}
+
+/// [`drive_task`] with two accounts' Drives: `work` gets `a`'s, then `b`'s.
+fn drive_task_two<T>(
+    s: &State,
+    a: &str,
+    b: &str,
+    doing: &'static str,
+    work: impl FnOnce(&Drive, &Drive) -> Result<T, String> + Send + 'static,
+    done: impl FnOnce(Result<T, String>) -> Msg + Send + 'static,
+) {
+    let (first, second) = (AccountRef::of(s, a), AccountRef::of(s, b));
+    background(s, move |emit| {
+        let result = first.open(emit).and_then(|da| second.open(emit).and_then(|db| catch_panic(doing, || work(&da, &db))));
+        emit(done(result));
+    });
 }
 
 /// Runs `work` with `email`'s Drive on a background thread, then emits the message `done`
@@ -3541,20 +3563,43 @@ fn start_drive_drag(s: &State, p: usize, ids: Vec<String>) {
     );
 }
 
-/// A drag of Drive items ended: let go over the other pane, they're copied there as the
-/// arrows between the panes copy; let go over another app, that app is pulling them.
+/// A drag of Drive or server items ended: let go over another pane in the same place (see
+/// [`actions::moves_in_place`]), they move there as Recortar + Colar would; anywhere else, or
+/// with Ctrl, they're copied, as the arrows between the panes copy. Let go over another app,
+/// that app is pulling them.
 #[cfg(windows)]
 fn drive_drag_ended(s: &mut State, from: usize, ids: Vec<String>, ended: dragout::Ended) {
     match ended {
-        dragout::Ended::InApp(to) if to != from => {
+        dragout::Ended::InApp { at, copy } => {
+            // Procurar pasta's window has a pane of its own; let go there, the point is in that
+            // window, not over the main window's panes.
+            if from == PICKER_PANE {
+                return;
+            }
+            let Some(to) = pane_at(s, at).filter(|&to| to != from) else { return };
             let pane = &mut s.panes[from];
             pane.selected = ids.into_iter().collect();
             s.active = to;
-            actions::copy_across(s, from, to);
+            if !copy && actions::moves_in_place(s, &s.panes[from].loc, &s.panes[to].loc) {
+                actions::move_across(s, from, to)
+            } else {
+                actions::copy_across(s, from, to)
+            }
         }
         dragout::Ended::Outside => s.status = t!("main.downloading_to_where_the_items").into(),
-        _ => {}
+        dragout::Ended::Cancelled => {}
     }
+}
+
+/// The shown pane at `at` (main window points) showing a folder, if any: a hidden pane keeps
+/// the place it last had, and a pane on the "+" picker shows no folder (the one behind it
+/// takes no drop).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pane_at(s: &State, (x, y): (f32, f32)) -> Option<usize> {
+    (0..s.settings.pane_layout.count()).find(|&p| {
+        let [left, top, w, h] = s.pane_rects[p];
+        x >= left && x < left + w && y >= top && y < top + h
+    }).filter(|&p| !s.tabs[p].is_picker())
 }
 
 fn found_scene(s: &mut State, installed: bool) {
@@ -5175,6 +5220,12 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         let at = rt.find(&pane_key(1)).expect("the right pane is drawn");
+        // A drag of Drive items, which this routing doesn't see, finds the same pane there.
+        let left = rt.find(&pane_key(0)).expect("the left pane is drawn");
+        let mut hit = None;
+        rt.update(|s, _| hit = Some((pane_at(s, at), pane_at(s, left))));
+        assert_eq!(hit, Some((Some(1), Some(0))));
+        rt.frame(1.0 / 60.0);
         let offer = |rt: &rune::Runtime<State>| {
             let f = rt.drop_feedback();
             (f.and_then(|f| f.operation()), f.and_then(|f| f.drop_description()).map(|d| (d.message().to_string(), d.insert_text().to_string())))
@@ -5256,6 +5307,57 @@ mod tests {
         assert!(!a.join("nota.txt").exists(), "a move takes the original");
         let [t] = s.transfers.as_slice() else { panic!("one transfer: {}", s.transfers.len()) };
         assert_eq!(t.op, transfers::Op::Move);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A drag of Drive or server items let go over another pane lands in the pane under it, and
+    /// nowhere over a pane the layout doesn't show, the "+" picker or Procurar pasta's window.
+    /// Two folders on disk aren't one place to it (see `actions::moves_in_place`): a copy.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_drag_lands_in_the_pane_under_it() {
+        let root = std::env::temp_dir().join(format!("openexplorer-drive-drag-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("nota.txt"), "oi").unwrap();
+        let mut s = init();
+        s.settings.pane_layout = settings::PaneLayout::One;
+        s.panes[0] = Pane::new(Location::Local(a.clone()));
+        s.panes[1] = Pane::new(Location::Local(b.clone()));
+        for p in &mut s.panes {
+            p.load_now(&s.mock, s.settings.show_hidden);
+        }
+        s.pane_rects[0] = [0.0, 0.0, 800.0, 1000.0];
+        s.pane_rects[1] = [800.0, 0.0, 800.0, 1000.0];
+        let over_right = |copy| dragout::Ended::InApp { at: (1200.0, 500.0), copy };
+        let ended_well = |s: &State| loop {
+            if let Msg::Undo(undo::Answer::Did { result, .. }) = s.inbox.recv_timeout(std::time::Duration::from_secs(10)).expect("the transfer answers") {
+                break result.is_ok();
+            }
+        };
+
+        // One pane shown: the right one's old place takes nothing.
+        drive_drag_ended(&mut s, 0, vec!["nota.txt".into()], over_right(false));
+        assert!(s.transfers.is_empty() && a.join("nota.txt").exists());
+
+        // Nor a pane on the "+" picker, nor a drag in Procurar pasta's window.
+        s.settings.pane_layout = settings::PaneLayout::Two;
+        tabs::open_picker(&mut s, 1);
+        drive_drag_ended(&mut s, 0, vec!["nota.txt".into()], over_right(false));
+        tabs::cancel_picker(&mut s, 1);
+        s.panes[PICKER_PANE] = Pane::new(Location::Local(a.clone()));
+        s.panes[PICKER_PANE].load_now(&s.mock, s.settings.show_hidden);
+        drive_drag_ended(&mut s, PICKER_PANE, vec!["nota.txt".into()], over_right(false));
+        assert!(s.transfers.is_empty() && a.join("nota.txt").exists());
+        assert_eq!(s.panes[1].loc, Location::Local(b.clone()), "back from the picker");
+
+        drive_drag_ended(&mut s, 0, vec!["nota.txt".into()], over_right(false));
+        assert!(ended_well(&s), "the copy ends well");
+        assert!(b.join("nota.txt").exists() && a.join("nota.txt").exists(), "copied");
+        assert_eq!(s.active, 1);
+        let ops: Vec<_> = s.transfers.iter().map(|t| t.op).collect();
+        assert_eq!(ops, [transfers::Op::Copy]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -1,5 +1,5 @@
-//! Copying where neither end is the computer: within one server, between two servers, and
-//! between a server and Google Drive.
+//! Copying where neither end is the computer: within one server, between two servers, between
+//! a server and Google Drive, and between two Google Drive accounts.
 //!
 //! Between servers the bytes go straight through: one connection downloads into a small pipe
 //! while another uploads from it, nothing written to the disk. A WebDAV server copies within
@@ -809,6 +809,200 @@ fn down(
     })
     .map(|_| 0)
     .map_err(|e| if p.cancelled() { CANCELLED.into() } else { e })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Between two Google Drive accounts
+
+/// Copies (or with `cut` moves) `items` of account `src` that `from` lists into the Drive
+/// folder `to` shows, in an account that can't see them (else Google copies on its side, see
+/// [`crate::actions::drive_acting`]): each file down from one and up to the other through a
+/// temporary file. Google's own formats (Docs, Sheets...) arrive as the files they export to,
+/// so Recortar leaves those originals, and the folders holding them, where they are.
+pub fn drive_to_drive(s: &mut State, src: &str, from: &Location, items: Vec<Entry>, to: &Location, cut: bool, reload: Vec<Location>) {
+    let Some((dst, parent)) = drive_folder(to) else { return };
+    let (shared_from, shared_to) = (shared_drive(from), shared_drive(to));
+    let files: Vec<DriveFile> = items.iter().map(crate::actions::drive_file).collect();
+    let op = if cut { Op::Move } else { Op::Copy };
+    let batch = transfers::queue(&mut s.transfers, s.waker.clone(), op, items.iter().map(|e| (End::drive_item(from, e), End::drive(to, None))));
+    let may_have_more = items.len() > 1 || items.iter().any(|e| e.is_dir);
+    let resolver = crate::actions::make_resolver(s, op, may_have_more, &batch);
+    let src_place = End::drive(from, None).text;
+    let dst_place = End::drive(to, None).text;
+    let work = move |a: &Drive, b: &Drive| {
+        // Down and then up: the bar counts the bytes twice. A folder's size isn't known.
+        for (p, f) in batch.rows().iter().zip(&files) {
+            if let (false, Some(size)) = (f.is_dir, f.size) {
+                p.size(2 * size);
+            }
+        }
+        let mut existing: HashMap<String, DriveFile> = HashMap::new();
+        let mut taken = HashSet::new();
+        for f in drive_list(b, &parent, shared_to.as_deref())? {
+            taken.insert(f.name.to_lowercase());
+            existing.entry(f.name.clone()).or_insert(f);
+        }
+        batch.run(|i, p| {
+            let f = &files[i];
+            if !fetchable(f) {
+                return Err(tr!("relay.name_is_a_google_item", name = f.name));
+            }
+            let wanted = openexplorer_gdrive::download::local_name(f);
+            let (name, into, replace) = match existing.get(&wanted) {
+                None => {
+                    let chosen = if taken.contains(&wanted.to_lowercase()) { free_name(&wanted, f.is_dir, &taken) } else { wanted };
+                    taken.insert(chosen.to_lowercase());
+                    (chosen, None, None)
+                }
+                Some(ex) if f.is_dir && ex.is_dir => (ex.name.clone(), Some(ex.id.clone()), None),
+                Some(ex) => {
+                    let renamed = free_name(&wanted, f.is_dir, &taken);
+                    match resolver.resolve(FileInfo::drive(f, src_place.clone()), FileInfo::drive(ex, dst_place.clone()), renamed, || p.cancelled()) {
+                        Decision::Cancel => return Err(CANCELLED.into()),
+                        Decision::Skip => {
+                            p.skip();
+                            return Ok(());
+                        }
+                        Decision::Replace if !f.is_dir && !ex.is_dir && !ex.mime.starts_with("application/vnd.google-apps.") => {
+                            (ex.name.clone(), None, Some(ex.id.clone()))
+                        }
+                        Decision::KeepBoth | Decision::Replace => {
+                            let free = free_name(&wanted, f.is_dir, &taken);
+                            taken.insert(free.to_lowercase());
+                            (free, None, None)
+                        }
+                    }
+                }
+            };
+            let next_src = if f.is_dir { child_place(&src_place, &f.name) } else { src_place.clone() };
+            let next_dst = if f.is_dir { child_place(&dst_place, &name) } else { dst_place.clone() };
+            // A shortcut's target, or an item found in a search, may sit in another shared drive.
+            let item_shared = f.drive_id.as_deref().or(shared_from.as_deref());
+            let ends = Accounts { a, b, shared_a: item_shared, shared_b: shared_to.as_deref() };
+            let mut left_out = 0;
+            across(&ends, f, &parent, &name, into.as_deref(), replace.as_deref(), &next_src, &next_dst, &resolver, &mut left_out, p, 0)?;
+            if cut && left_out == 0 { a.trash(&f.id).map(|_| ()) } else { Ok(()) }
+        })
+    };
+    crate::drive_task_two(s, src, &dst, t!("relay.copy_between_accounts"), work, move |result| Msg::Done { reload, result });
+}
+
+/// The two accounts of a copy between them, and the shared drives their folders are in.
+struct Accounts<'a> {
+    a: &'a Drive,
+    b: &'a Drive,
+    shared_a: Option<&'a str>,
+    shared_b: Option<&'a str>,
+}
+
+/// A Drive file or folder of account `a` (a shortcut to a folder as the folder) and all it
+/// holds into folder `parent` of account `b` as `name`, or merging into folder `into`, or as a
+/// new version of file `replace`. Counts in `left_out` what didn't arrive as it is: Google's own
+/// formats (exported, or with nothing to export to) and what was skipped.
+#[allow(clippy::too_many_arguments)]
+fn across(
+    ends: &Accounts,
+    f: &DriveFile,
+    parent: &str,
+    name: &str,
+    into: Option<&str>,
+    replace: Option<&str>,
+    src_place: &str,
+    dst_place: &str,
+    resolver: &Resolver,
+    left_out: &mut usize,
+    p: &Progress,
+    depth: usize,
+) -> Result<(), String> {
+    if p.cancelled() {
+        return Err(CANCELLED.into());
+    }
+    let (a, b) = (ends.a, ends.b);
+    if f.is_dir {
+        if depth > DEEPEST {
+            return Err(tr!("relay.name_too_many_folders_inside", name = f.name));
+        }
+        let (folder_id, created) = match into {
+            Some(id) => (id.to_string(), false),
+            None => (b.create_folder(name, parent)?.id, true),
+        };
+        let mut existing: HashMap<String, DriveFile> = HashMap::new();
+        let mut taken = HashSet::new();
+        if !created {
+            for g in drive_list(b, &folder_id, ends.shared_b)? {
+                taken.insert(g.name.to_lowercase());
+                existing.entry(g.name.clone()).or_insert(g);
+            }
+        }
+        let source = f.target.clone().unwrap_or_else(|| f.id.clone());
+        let filled = drive_list(a, &source, ends.shared_a).and_then(|kids| {
+            kids.iter().try_for_each(|kid| {
+                if !fetchable(kid) {
+                    *left_out += 1;
+                    return Ok(());
+                }
+                let wanted = openexplorer_gdrive::download::local_name(kid);
+                let (child_name, child_into, child_replace) = match existing.get(&wanted) {
+                    None => {
+                        let chosen = if taken.contains(&wanted.to_lowercase()) { free_name(&wanted, kid.is_dir, &taken) } else { wanted };
+                        taken.insert(chosen.to_lowercase());
+                        (chosen, None, None)
+                    }
+                    Some(ex) if kid.is_dir && ex.is_dir => (ex.name.clone(), Some(ex.id.clone()), None),
+                    Some(ex) => {
+                        let renamed = free_name(&wanted, kid.is_dir, &taken);
+                        match resolver.resolve(FileInfo::drive(kid, src_place.to_string()), FileInfo::drive(ex, dst_place.to_string()), renamed, || p.cancelled()) {
+                            Decision::Cancel => return Err(CANCELLED.into()),
+                            Decision::Skip => {
+                                *left_out += 1;
+                                if !kid.is_dir {
+                                    p.unsize(2 * kid.size.unwrap_or(0));
+                                }
+                                return Ok(());
+                            }
+                            Decision::Replace if !kid.is_dir && !ex.is_dir && !ex.mime.starts_with("application/vnd.google-apps.") => {
+                                (ex.name.clone(), None, Some(ex.id.clone()))
+                            }
+                            Decision::KeepBoth | Decision::Replace => {
+                                let free = free_name(&wanted, kid.is_dir, &taken);
+                                taken.insert(free.to_lowercase());
+                                (free, None, None)
+                            }
+                        }
+                    }
+                };
+                let next_src = if kid.is_dir { child_place(src_place, &kid.name) } else { src_place.to_string() };
+                let next_dst = if kid.is_dir { child_place(dst_place, &child_name) } else { dst_place.to_string() };
+                across(ends, kid, &folder_id, &child_name, child_into.as_deref(), child_replace.as_deref(), &next_src, &next_dst, resolver, left_out, p, depth + 1)
+            })
+        });
+        // A copy that stopped leaves no half-filled newly created folder: it goes to the trash.
+        if filled.is_err() && created && depth == 0 {
+            let _ = b.trash(&folder_id);
+        }
+        return filled;
+    }
+    // Exported to a file: what arrives isn't the original, which stays.
+    if f.mime.starts_with("application/vnd.google-apps.") {
+        *left_out += 1;
+    }
+    let tmp = Temp::new()?;
+    let mut last = 0;
+    a.download(f, &tmp.0, false, &mut |n| {
+        p.reached(&mut last, n);
+        !p.cancelled()
+    })
+    .map_err(|e| if p.cancelled() { CANCELLED.into() } else { e })?;
+    let mut last = 0;
+    let mut sent = |n: u64| {
+        p.reached(&mut last, n);
+        !p.cancelled()
+    };
+    let uploaded = match replace {
+        Some(id) => b.upload_version(id, &tmp.0, &mut sent),
+        None => b.upload(&tmp.0, parent, name, &mut sent),
+    };
+    uploaded.map(|_| ()).map_err(|e| if p.cancelled() { CANCELLED.into() } else { e })
 }
 
 // ---------------------------------------------------------------------------------------------

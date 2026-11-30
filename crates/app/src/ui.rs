@@ -5490,6 +5490,12 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
         .fill(card_fill)
         .border_sides(if drop_over { [2.0, 2.0, 2.0, 2.0] } else { [0.0, 1.0, 1.0, 1.0] }, border)
         .clip_rounded(0.0)
+        // Where a drag of Drive or server items is let go (see `drive_drag_ended`). Only that
+        // handler reads it, so the view needn't run again.
+        .on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
+            s.pane_rects[p] = r;
+            tx.live_only();
+        })
         .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| key(s, p, ev, tx))
         .on_press(move |s: &mut State| s.active = p)
         // The mouse's side buttons go back and forward in the tab's history; over the "+"
