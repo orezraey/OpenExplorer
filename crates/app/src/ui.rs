@@ -4007,14 +4007,6 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(tool(k, "options", &icons::SETTINGS, t!("common.options"), true, |s: &mut State, _| {
             s.dialog = Some(Dialog::Options(Box::new(crate::settings::OptionsView::open(crate::settings::OptionsTab::General))));
         }))
-        .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .mx(8.0)
-                .child(icon(&icons::APP_ICON, 16.0))
-                .child(text("Open Explorer").font(k.ty.text_small_medium).color(k.c.text_faint)),
-        )
 }
 
 fn update_toolbar_pill(s: &State, k: &Kit) -> El {
@@ -6033,7 +6025,7 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
                 t!("ui.search_entire_account_my_drive").to_string(),
             ),
             Some(Within::SharedDrive(_)) => (
-                &icons::SHARED,
+                &icons::FOLDER,
                 t!("ui.drive"),
                 tr!("ui.search_only_in_shared_drive", place),
             ),
@@ -6095,14 +6087,10 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
             Location::Drive { email, .. } => {
                 let has_narrow = here_scope.as_ref().is_some_and(|w| *w != Within::Everything);
                 if has_narrow {
-                    let here_icon = match &here_scope {
-                        Some(Within::SharedDrive(_)) => &icons::SHARED,
-                        _ => &icons::FOLDER,
-                    };
                     menu = menu.child(scope_menu_item(
                         k,
                         format!("scope-here-{p}"),
-                        here_icon,
+                        &icons::FOLDER,
                         tr!("ui.only_in_place", place),
                         None,
                         effective_scope == DriveSearchScope::Here,
