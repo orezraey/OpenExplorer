@@ -2049,8 +2049,12 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
         let notes = rune_kit::Markdown::new(rel.notes.clone())
             .style(release_notes_style(k))
             .selectable(true)
+            // The notes come from the release's body on GitHub, which the signature doesn't
+            // cover: only web links open, never a file or another app's scheme.
             .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
-                let _ = tx.open_url(url);
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    let _ = tx.open_url(url);
+                }
             })
             .build(k);
         let notes_box = col()
