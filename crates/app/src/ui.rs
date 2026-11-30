@@ -6732,6 +6732,12 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                 } else if clip_anim {
                     r = r.animated_changes();
                 }
+                // `animated_changes` brings back every element's default fade in and out, so on a
+                // folder switch the old folder's rows faded out over the new one's. Rows come and
+                // go at once, as in Explorer; only their selection and cut look keep moving.
+                if sel_anim || clip_anim {
+                    r = r.transition_motion(Anim::INSTANT, Anim::INSTANT);
+                }
                 let stripe = if zebra && i % 2 == 1 { zebra_bg } else { Color::TRANSPARENT };
                 r = if is_sel && !kbd_sel_active {
                     r.fill(selected)

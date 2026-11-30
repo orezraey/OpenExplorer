@@ -2520,6 +2520,9 @@ fn switch(s: &mut State, p: usize, loc: Location) {
     if s.renaming.as_ref().is_some_and(|(rp, _)| *rp == p) {
         s.renaming = None;
     }
+    // A keyboard glide or a sort's reorder from the folder left doesn't carry into the next one.
+    s.kbd_sel[p].stop();
+    s.row_reorder[p].clear();
     s.panes[p].go(loc);
     list(s, p, false);
     tree::follow(s, p);
