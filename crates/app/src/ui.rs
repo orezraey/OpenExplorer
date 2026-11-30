@@ -1698,7 +1698,7 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
         }
         menu = menu
             .separator()
-            .item(item(t!("ui.cut"), &icons::M_CUT, "Ctrl+X", editable, |s, p, _| actions::pick_up(s, p, ClipMode::Cut)))
+            .item(item(t!("ui.cut"), &icons::M_CUT, "Ctrl+X", actions::cuttable(&s.panes[p].loc), |s, p, _| actions::pick_up(s, p, ClipMode::Cut)))
             .item(item(t!("common.copy"), &icons::M_COPY, "Ctrl+C", changeable, |s, p, _| actions::pick_up(s, p, ClipMode::Copy)));
     }
     menu = menu.item(item(t!("ui.paste"), &icons::M_PASTE, "Ctrl+V", actions::can_paste(s, p), |s, p, _| actions::paste(s, p)));
