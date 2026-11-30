@@ -577,9 +577,10 @@ mod tests {
     /// What the bar shows of each place reads back to that place.
     #[test]
     fn an_address_names_its_place_and_reads_back() {
-        let here = Location::Local(PathBuf::from(r"C:\Users\Ana"));
-        assert_eq!(text(&here), r"C:\Users\Ana");
-        assert_eq!(parse(&text(&here), &here, &accounts()), Ok(Target::Local(PathBuf::from(r"C:\Users\Ana"))));
+        let ana = crate::test_path("Users/Ana");
+        let here = Location::Local(ana.clone());
+        assert_eq!(text(&here), if cfg!(windows) { r"C:\Users\Ana" } else { "/Users/Ana" });
+        assert_eq!(parse(&text(&here), &here, &accounts()), Ok(Target::Local(ana)));
         let fotos = drive(Space::MyDrive, &[("f1", "Fotos"), ("f2", "2024")]);
         assert_eq!(text(&fotos), "ana@gmail.com/Meu Drive/Fotos/2024");
         let way = Way::Path { root: Root::MyDrive, names: vec!["Fotos".into(), "2024".into()] };
@@ -608,24 +609,31 @@ mod tests {
         assert_eq!(names_for("Fotos"), ["Fotos"]);
     }
 
-    /// Typed paths on the computer: quotes, relative to the folder shown, `..`, a bare disk,
-    /// and environment variables.
+    /// Typed paths on the computer: quotes, relative to the folder shown, `..`, environment
+    /// variables; on Windows also `\` between the steps and a bare disk.
     #[test]
     fn a_typed_path_is_read_as_explorer_reads_it() {
-        let here = Location::Local(PathBuf::from(r"C:\Users\Ana"));
+        let at = crate::test_path;
+        let here = Location::Local(at("Users/Ana"));
         let local = |t: &str| match parse(t, &here, &[]) {
             Ok(Target::Local(p)) => p,
             other => panic!("{t}: {other:?}"),
         };
-        assert_eq!(local(r#""C:\Program Files""#), PathBuf::from(r"C:\Program Files"));
-        assert_eq!(local("Downloads"), PathBuf::from(r"C:\Users\Ana\Downloads"));
-        assert_eq!(local(r"..\Bia\.\Fotos"), PathBuf::from(r"C:\Users\Bia\Fotos"));
-        assert_eq!(local("D:"), PathBuf::from(r"D:\"));
+        assert_eq!(local(&format!("\"{}\"", at("Program Files").display())), at("Program Files"));
+        assert_eq!(local("Downloads"), at("Users/Ana/Downloads"));
+        assert_eq!(local("../Bia/./Fotos"), at("Users/Bia/Fotos"));
         // SAFETY (set_var): only this test reads OE_ADDRESS_TEST.
-        unsafe { std::env::set_var("OE_ADDRESS_TEST", r"C:\Dados") };
-        assert_eq!(local(r"%OE_ADDRESS_TEST%\x"), PathBuf::from(r"C:\Dados\x"));
-        assert_eq!(local(r"100% certo"), PathBuf::from(r"C:\Users\Ana\100% certo"));
+        unsafe { std::env::set_var("OE_ADDRESS_TEST", at("Dados")) };
+        assert_eq!(local("%OE_ADDRESS_TEST%/x"), at("Dados/x"));
+        assert_eq!(local(r"100% certo"), at("Users/Ana/100% certo"));
         assert_eq!(parse("  ", &here, &[]), Err("Digite um endereço.".into()));
+        // As Explorer reads them; elsewhere `\` is a letter of a name and `D:` a folder's name.
+        #[cfg(windows)]
+        {
+            assert_eq!(local(r"..\Bia\.\Fotos"), PathBuf::from(r"C:\Users\Bia\Fotos"));
+            assert_eq!(local("D:"), PathBuf::from(r"D:\"));
+            assert_eq!(local(r"%OE_ADDRESS_TEST%\x"), PathBuf::from(r"C:\Dados\x"));
+        }
     }
 
     /// Drive paths: the account in any case, a space's English name, Meu Drive when none is

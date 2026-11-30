@@ -293,6 +293,8 @@ mod tests {
     use super::*;
 
     /// A computer, its shared folders and what's below them, with the steps `Path` doesn't take.
+    /// Network paths (`\\nas\Fotos`) are Windows' own, as are WSL's below.
+    #[cfg(windows)]
     #[test]
     fn the_levels_above_a_shared_folder() {
         let server = Path::new(r"\\nas");
@@ -313,6 +315,7 @@ mod tests {
         assert_eq!(deep.strip_prefix(share).unwrap(), Path::new("2024"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn wsl_by_its_old_name_is_the_same_place() {
         assert_eq!(tidy(PathBuf::from(r"\\wsl$\Ubuntu\home")), Path::new(r"\\wsl.localhost\Ubuntu\home"));
@@ -326,6 +329,7 @@ mod tests {
     /// Typed in the address bar, a computer alone and WSL's old name lead to the network; the
     /// path bar steps through the computer and the shared folder; a computer's listing takes
     /// no new items.
+    #[cfg(windows)]
     #[test]
     fn the_address_and_path_bars_reach_the_network() {
         use crate::address::{Target, parse};

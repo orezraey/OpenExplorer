@@ -2536,29 +2536,33 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         ask_empty_trash(&mut s, 1);
         assert!(s.dialog.is_none());
 
-        // On the network and in WSL there's no Lixeira: a folder's items, and a search's
-        // results there, are deleted for good after asking; on the computer's disks they go to
-        // the Lixeira.
-        let found = |text: &str, at: &str| Location::Found(Box::new(crate::finder::found(text, Some(at.into()))));
-        for (loc, id, purge) in [
-            (Location::Local(r"\\nas\Fotos".into()), "a.jpg", true),
-            (found("a", r"\\wsl.localhost\Ubuntu\home"), r"\\wsl.localhost\Ubuntu\home\a.txt", true),
-            (Location::Local(r"C:\Fotos".into()), "a.jpg", false),
-            (found("a", r"C:\Fotos"), r"C:\Fotos\a.jpg", false),
-        ] {
+        // On the computer's disks a folder's items, and a search's results there, go to the
+        // Lixeira; on the network and in WSL (Windows' own) there's none: they are deleted for
+        // good after asking.
+        let found = |text: &str, at: PathBuf| Location::Found(Box::new(crate::finder::found(text, Some(at))));
+        let fotos = crate::test_path("Fotos");
+        let mut cases = vec![(Location::Local(fotos.clone()), "a.jpg".to_string(), false), (found("a", fotos.clone()), fotos.join("a.jpg").display().to_string(), false)];
+        if cfg!(windows) {
+            cases.extend([
+                (Location::Local(r"\\nas\Fotos".into()), "a.jpg".to_string(), true),
+                (found("a", r"\\wsl.localhost\Ubuntu\home".into()), r"\\wsl.localhost\Ubuntu\home\a.txt".to_string(), true),
+            ]);
+        }
+        for (loc, id, purge) in cases {
             s.dialog = None;
             s.panes[0].go(loc);
-            s.panes[0].set_entries(Ok(vec![e(id)]));
-            s.panes[0].selected = [id.to_string()].into();
+            s.panes[0].set_entries(Ok(vec![e(&id)]));
+            s.panes[0].selected = [id.clone()].into();
             ask_delete(&mut s, 0);
             assert_eq!(matches!(s.dialog, Some(Dialog::Purge { .. })), purge, "{id}");
             assert_eq!(matches!(s.dialog, Some(Dialog::Delete { .. })), !purge, "{id}");
         }
         // A shared folder or a distribution found by a search of its computer or of Linux is
         // neither deleted nor renamed.
+        #[cfg(windows)]
         for (within, id) in [(r"\\nas", r"\\nas\Fotos"), (r"\\wsl.localhost", r"\\wsl.localhost\Ubuntu")] {
             s.dialog = None;
-            s.panes[0].go(found("x", within));
+            s.panes[0].go(found("x", within.into()));
             s.panes[0].set_entries(Ok(vec![Entry { is_dir: true, ..e(id) }]));
             s.panes[0].selected = [id.to_string()].into();
             ask_delete(&mut s, 0);
@@ -2575,11 +2579,12 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         let mut s = crate::init();
         s.cache = crate::cache::Cache::memory_only();
         s.settings.skip_recycle_bin = false;
-        let here = Location::Local(r"C:\A".into());
+        let local = |p: &str| Location::Local(crate::test_path(p));
+        let here = local("A");
         s.panes[0].go(here.clone());
-        let fotos = Location::Local(r"C:\B\Fotos".into());
+        let fotos = local("B/Fotos");
         let (parent, item) = parent_and_entry(&fotos).unwrap();
-        assert_eq!(parent, Location::Local(r"C:\B".into()));
+        assert_eq!(parent, local("B"));
         // Propriedades shows, and renames in, the folder's own place.
         properties_of(&mut s, 0, parent.clone(), vec![item.clone()]);
         assert!(matches!(&s.dialog, Some(Dialog::Properties(p)) if p.loc == parent));
@@ -2594,14 +2599,15 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         assert_eq!(s.panes[0].loc, here);
         s.dialog = None;
         // A pane in the folder being deleted goes up to the folder it was in.
-        s.panes[1].go(Location::Local(r"C:\B\Fotos\2024".into()));
+        s.panes[1].go(local("B/Fotos/2024"));
         leave_deleted(&mut s, &parent, std::slice::from_ref(&item));
         assert_eq!(s.panes[1].loc, parent);
         assert_eq!(s.panes[0].loc, here);
         // Windows' folders for the user are special; their subfolders aren't.
-        s.places.user.push((r"C:\Users\ana\Documents".into(), "Documentos".into()));
-        assert!(s.places.is_special(std::path::Path::new(r"C:\Users\ana\Documents")));
-        assert!(!s.places.is_special(std::path::Path::new(r"C:\Users\ana\Documents\Notas")));
+        let documents = crate::test_path("Users/ana/Documents");
+        s.places.user.push((documents.clone(), "Documentos".into()));
+        assert!(s.places.is_special(&documents));
+        assert!(!s.places.is_special(&documents.join("Notas")));
     }
 
     #[test]

@@ -2201,12 +2201,20 @@ mod tests {
         assert_eq!(p.error_count, 2);
 
         br.search = TextEdit::new("doc1");
-        br.replace = TextEdit::new("FINAL");
+        br.replace = TextEdit::new("final");
         br.use_regex = false;
         let p = br.preview();
         assert!(!p.can_submit());
         assert_eq!(p.error_count, 1);
         assert!(p.rows[0].error.is_some());
+
+        // A sibling's name in other letters is the same name where the disks ignore case
+        // (Windows, macOS), and another name on Linux.
+        br.replace = TextEdit::new("FINAL");
+        let p = br.preview();
+        assert_eq!(p.can_submit(), !ops::IGNORES_CASE);
+        assert_eq!(p.error_count, usize::from(ops::IGNORES_CASE));
+        assert_eq!(p.rows[0].error.is_some(), ops::IGNORES_CASE);
     }
 
     #[test]
