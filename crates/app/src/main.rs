@@ -22,6 +22,8 @@ mod downloads;
 mod dropbox;
 #[cfg(windows)]
 mod dragout;
+#[cfg(windows)]
+mod dragwheel;
 mod finder;
 mod history;
 mod icons;
@@ -123,6 +125,10 @@ enum Msg {
     Reached { pane: usize, moves: u64, result: Result<address::Reached, String> },
     /// An action that can be undone ended, or an undo did (see [`undo::arrived`]).
     Undo(undo::Answer),
+    /// The mouse wheel turned during a drag of files over a pane, 120 a notch, positive away
+    /// from the user (see `dragwheel`).
+    #[cfg(windows)]
+    DragWheel { delta: i32 },
     /// Something background work on a MEGA account brought back.
     Mega(mega::Answer),
     Dropbox(dropbox::Answer),
@@ -1602,6 +1608,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
             }
             Msg::Undo(answer) => undo::arrived(s, answer),
+            #[cfg(windows)]
+            Msg::DragWheel { delta } => autoscroll::wheel(&s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), delta, ROW_H, tx),
             Msg::Mega(answer) => mega::arrived(s, answer, tx, now),
             Msg::Dropbox(answer) => dropbox::arrived(s, answer, tx, now),
             Msg::B2(answer) => b2::arrived(s, answer),

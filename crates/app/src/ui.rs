@@ -5581,6 +5581,8 @@ fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec<El>) -> El
         card = card
             .on_drop_files(move |s: &mut State, files: &[PathBuf], tx: &mut Tx| {
                 crate::autoscroll::left(&mut s.autoscroll, p);
+                #[cfg(windows)]
+                crate::dragwheel::stop();
                 dropped(s, p, files, tx.drop_operation())
             })
             // Copiar, Mover or Enviar para this folder, or why not here, under the drag's picture.
@@ -5601,10 +5603,18 @@ fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec<El>) -> El
                 }
                 if !over {
                     crate::autoscroll::left(&mut s.autoscroll, p);
+                    #[cfg(windows)]
+                    crate::dragwheel::stop();
                 }
             })
             // Held near the top or bottom of the list or the tree, the drag scrolls it.
             .on_drop_move(move |s: &mut State, at: rune::PointerEvent, tx: &mut Tx| {
+                // The wheel scrolls the list or tree under the drag too (Windows sends it to the
+                // program the drag came from otherwise).
+                #[cfg(windows)]
+                if let Some(waker) = &s.waker {
+                    crate::dragwheel::start(&s.outbox, waker);
+                }
                 crate::autoscroll::moved(&mut s.autoscroll, p, (at.window_x, at.window_y), tx.clock(), tx)
             })
             .child(solid(navbar(s, k, p, layer)))
