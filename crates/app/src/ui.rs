@@ -6172,7 +6172,7 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
                 t("Pesquisar em toda a conta (Meu Drive e drives compartilhados)", "Search entire account (My Drive & shared drives)").to_string(),
             ),
             Some(Within::SharedDrive(_)) => (
-                &icons::SHARED,
+                &icons::FOLDER,
                 t("Drive", "Drive"),
                 tr!("Pesquisar somente no drive “{place}”", "Search only in shared drive “{place}”"),
             ),
@@ -6234,14 +6234,10 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
             Location::Drive { email, .. } => {
                 let has_narrow = here_scope.as_ref().is_some_and(|w| *w != Within::Everything);
                 if has_narrow {
-                    let here_icon = match &here_scope {
-                        Some(Within::SharedDrive(_)) => &icons::SHARED,
-                        _ => &icons::FOLDER,
-                    };
                     menu = menu.child(scope_menu_item(
                         k,
                         format!("scope-here-{p}"),
-                        here_icon,
+                        &icons::FOLDER,
                         tr!("Só em “{place}”", "Only in “{place}”"),
                         None,
                         effective_scope == DriveSearchScope::Here,
