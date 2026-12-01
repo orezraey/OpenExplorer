@@ -5199,6 +5199,12 @@ fn main() {
         // trees and listings were last kept is kept here, so the next start has less to catch up on.
         .on_quit(|_, _| {
             accounts::save_caches();
+            // Logging off, restarting or shutting down: nothing new starts while the system ends
+            // the session. A scheduled update stays downloaded for the next start, and Restart
+            // leaves the app closed.
+            if rune::session_ending() {
+                return;
+            }
             if !updater::run_pending_handoff() && RESTART.load(Ordering::Relaxed) {
                 relaunch();
             }
@@ -5620,6 +5626,105 @@ mod tests {
         // Words printed on the keys themselves stay.
         assert_eq!(rune_labels(rune::Label::Key("Ctrl")), None);
         assert_eq!(rune_labels(rune::Label::Key("Page Up")), None);
+    }
+
+    /// New folder on this computer's disks stops a name at Windows' 255 characters; a Google
+    /// Drive folder keeps what's typed, for Drive to judge.
+    #[test]
+    fn a_new_folders_name_stops_at_windows_limit_on_disk() {
+        let typed = |loc: Location| {
+            let mut s = init();
+            s.name_edit = rune::TextEdit::new("");
+            s.dialog = Some(actions::Dialog::NewFolder { pane: 0, loc, error: None });
+            let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(false, 1.0));
+            rt.window_focus(true);
+            for _ in 0..4 {
+                rt.frame(0.016);
+            }
+            rt.key(rune::KeyEvent::from(Key::Text("a".repeat(300))));
+            rt.frame(0.016);
+            let mut n = 0;
+            rt.update(|s, _| n = s.name_edit.text.chars().count());
+            n
+        };
+        let disk = typed(Location::Local(PathBuf::from(r"C:\")));
+        assert_eq!(disk, if cfg!(windows) { 255 } else { 300 });
+        assert_eq!(typed(Location::Drive { email: "a@example.com".into(), space: Space::MyDrive, path: Vec::new() }), 300);
+    }
+
+    /// In Add account, the arrows move between the provider cards by where they're drawn:
+    /// Right to the card beside, Down to the one below, Left back.
+    #[test]
+    fn arrows_move_between_the_add_account_cards() {
+        let mut s = init();
+        servers::ask_add(&mut s);
+        let mut rt = rune::Runtime::new(s, ui::account_window_view, (980.0, 640.0), rune::Env::new(false, 1.0));
+        rt.window_focus(true);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        let focused = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.focused && !e.exiting).map(|e| (e.key.clone().unwrap_or_default(), e.rect));
+        for _ in 0..12 {
+            if focused(&rt).is_some_and(|(key, _)| key.starts_with("pop-card-")) {
+                break;
+            }
+            rt.key(rune::KeyEvent::from(Key::Tab));
+            rt.frame(0.016);
+        }
+        let (first, at) = focused(&rt).expect("a focused card");
+        assert!(first.starts_with("pop-card-"), "{first}");
+        let press = |rt: &mut rune::Runtime<State>, k: Key| {
+            rt.key(rune::KeyEvent::from(k));
+            rt.frame(0.016);
+            focused(rt).expect("focus stays on a card")
+        };
+        let (right, r) = press(&mut rt, Key::Right);
+        assert!(right.starts_with("pop-card-") && right != first && r[0] > at[0] && (r[1] - at[1]).abs() < 1.0, "{right} {r:?}");
+        let (left, _) = press(&mut rt, Key::Left);
+        assert_eq!(left, first);
+        let (down, d) = press(&mut rt, Key::Down);
+        assert!(down.starts_with("pop-card-") && d[1] > at[1] && (d[0] - at[0]).abs() < 1.0, "{down} {d:?}");
+    }
+
+    /// Tab to Cancel in Delete and Enter cancels: Enter presses the focused button, as on
+    /// Windows, and not the dialog's default one (Delete).
+    #[test]
+    fn enter_on_cancel_in_delete_cancels() {
+        let mut s = init();
+        let loc = Location::Local(PathBuf::from(r"C:\no-such-folder-of-open-explorer-tests"));
+        let item = Entry { id: "a.txt".into(), name: "a.txt".into(), is_dir: false, size: Some(1), modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        s.panes[0].loc = loc.clone();
+        s.panes[0].entries = vec![item.clone()];
+        s.dialog = Some(actions::Dialog::Delete { pane: 0, loc, items: vec![item] });
+        let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(false, 1.0));
+        rt.window_focus(true);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        let cancel = t!("common.cancel");
+        let focused = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.focused && !e.exiting).and_then(|e| e.label.clone());
+        for _ in 0..8 {
+            if focused(&rt).as_deref() == Some(cancel) {
+                break;
+            }
+            rt.key(rune::KeyEvent::from(Key::Tab));
+            rt.frame(0.016);
+        }
+        assert_eq!(focused(&rt).as_deref(), Some(cancel));
+        let mut before = String::new();
+        rt.update(|s, _| before = s.status.clone());
+        rt.key(rune::KeyEvent::from(Key::Enter));
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        let (mut open, mut after) = (true, String::new());
+        rt.update(|s, _| {
+            open = s.dialog.is_some();
+            after = s.status.clone();
+        });
+        assert!(!open, "Cancel closes the dialog");
+        // Delete would say the items are going to the Recycle Bin.
+        assert_eq!(after, before, "nothing was deleted");
     }
 
     /// Opções lists the languages in a drop-down that opens over the dialog: Automático, then

@@ -45,8 +45,10 @@ pub(crate) fn kit(dark: bool) -> Kit {
 /// rows and boxes that hold it. And the `Kit` controls that take its hover default (text
 /// fields, check boxes, selects, toasts) hover with `hover`, also in the layer of menus and
 /// dialogs, which a window's `hover_motion_within` doesn't reach: the app's 80 ms glide, or at
-/// once. Its `Button` and `Menu` take none.
+/// once. Its `Button` and `Menu` take none. Enter presses the focused button, as on Windows: Tab
+/// to Cancel in Delete and Enter cancels, where it used to press the dialog's default button.
 pub(crate) fn window_kit(s: &State, cx: &mut Cx<State>, hover: Anim) -> Kit {
+    cx.press_on_return();
     let zoom = cx.system_text_scale();
     cx.zoom(zoom);
     TEXT_ZOOM.with(|z| z.set(zoom));
@@ -1901,11 +1903,11 @@ pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, 
                 .child(actions_row(k, t!("common.cancel"), Button::new(t!("ui.remove_account")).variant(ButtonVariant::Danger).on_press(actions::confirm_remove_account)));
             Modal::new("remove-account", title).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
         }
-        Dialog::NewFolder { error, .. } | Dialog::Rename { error, .. } => {
+        Dialog::NewFolder { error, loc, .. } | Dialog::Rename { error, loc, .. } => {
             let is_rename = matches!(d, Dialog::Rename { .. });
             // Rune's own field, so it can take the dialog's first focus (`autofocus`); Enter
             // confirms.
-            let field = rune::text_input(&s.name_edit, k.ty.ui_compact)
+            let field = name_limit(rune::text_input(&s.name_edit, k.ty.ui_compact), loc)
                 .single_line()
                 .key("name-input")
                 .label(t!("common.name"))
@@ -2395,7 +2397,9 @@ fn account_pick_body(
     let dropdown_border = if k.dark { rune::oklch(0.38, 0.0, 0.0) } else { k.c.border_base };
     let dropdown_hover = if k.dark { rune::oklch(0.33, 0.0, 0.0) } else { k.c.hover };
 
-    let mut scroll_inner = col().key("catalog-sections").w_full().px(22.0).py(18.0).gap(22.0);
+    // The arrows move between the cards by where they're drawn, as Tab does in order; the
+    // search field keeps its own.
+    let mut scroll_inner = col().key("catalog-sections").w_full().px(22.0).py(18.0).gap(22.0).directional_focus();
 
     if variants.is_empty() {
         let trimmed = f.filter.text.trim().trim_matches('"');
@@ -3409,6 +3413,17 @@ fn item_list(s: &State, k: &Kit, loc: &Location, items: &[crate::model::Entry]) 
     list
 }
 
+/// A name field for an item of `loc`, kept to the longest name the place takes: on Windows' own
+/// disks 255 characters, so typing stops there and a paste is cut to fit. Clouds and servers
+/// keep their own limits, which their answers report; Linux and macOS count bytes, not
+/// characters, so they keep the check the system does.
+fn name_limit(field: El, loc: &Location) -> El {
+    if cfg!(windows) && loc.is_local() { field.max_len(WINDOWS_NAME_MAX) } else { field }
+}
+
+/// The characters a file or folder name holds on Windows' own disks.
+const WINDOWS_NAME_MAX: usize = 255;
+
 /// The colours and font of the in-place rename field, copied out of the kit so the row builder
 /// can hold them.
 #[derive(Clone, Copy)]
@@ -3423,7 +3438,12 @@ struct RenameLook {
 /// The name field of an item renamed in place. It's a light modal: focus stays in it, a click
 /// anywhere else renames (as leaving the field does in Explorer), Enter renames, Esc cancels.
 fn rename_field(s: &State, look: RenameLook) -> El {
-    let field = rune::text_input(&s.name_edit, look.font)
+    let field = rune::text_input(&s.name_edit, look.font);
+    let field = match &s.renaming {
+        Some((p, _)) => name_limit(field, &s.panes[*p].loc),
+        None => field,
+    };
+    let field = field
         .single_line()
         .key("rename-input")
         .label(t!("ui.new_name"))
@@ -7102,7 +7122,11 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         }
     };
 
-    let notice = |msg: String, color| col().key("notice").w_full().grow(1.0).padding(16.0).child(text(msg).font(k.ty.text_small).color(color).wrap());
+    // A size in an error ("larger than 2 GB") keeps its number and unit on one line.
+    let notice = |msg: String, color| {
+        let sizes = crate::model::size_spans(&msg);
+        col().key("notice").w_full().grow(1.0).padding(16.0).child(text(msg).font(k.ty.text_small).color(color).wrap().no_wrap_ranges(sizes))
+    };
     let body = if let Some(consent) = crate::onedrive::bin_notice(s, k, p) {
         consent
     } else if let Some(err) = &pane.error {
