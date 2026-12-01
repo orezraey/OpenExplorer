@@ -5601,6 +5601,30 @@ mod tests {
         assert_eq!(rune_labels(rune::Label::Key("Page Up")), None);
     }
 
+    /// New folder on this computer's disks stops a name at Windows' 255 characters; a Google
+    /// Drive folder keeps what's typed, for Drive to judge.
+    #[test]
+    fn a_new_folders_name_stops_at_windows_limit_on_disk() {
+        let typed = |loc: Location| {
+            let mut s = init();
+            s.name_edit = rune::TextEdit::new("");
+            s.dialog = Some(actions::Dialog::NewFolder { pane: 0, loc, error: None });
+            let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(false, 1.0));
+            rt.window_focus(true);
+            for _ in 0..4 {
+                rt.frame(0.016);
+            }
+            rt.key(rune::KeyEvent::from(Key::Text("a".repeat(300))));
+            rt.frame(0.016);
+            let mut n = 0;
+            rt.update(|s, _| n = s.name_edit.text.chars().count());
+            n
+        };
+        let disk = typed(Location::Local(PathBuf::from(r"C:\")));
+        assert_eq!(disk, if cfg!(windows) { 255 } else { 300 });
+        assert_eq!(typed(Location::Drive { email: "a@example.com".into(), space: Space::MyDrive, path: Vec::new() }), 300);
+    }
+
     /// In Add account, the arrows move between the provider cards by where they're drawn:
     /// Right to the card beside, Down to the one below, Left back.
     #[test]
