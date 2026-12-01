@@ -133,10 +133,6 @@ impl LeftOnlyAction {
         }
     }
 
-    pub fn from_label(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|a| a.label() == s)
-    }
-
     pub fn to_sync_action(self) -> SyncAction {
         match self {
             LeftOnlyAction::CopyToRight => SyncAction::CopyRight,
@@ -163,10 +159,6 @@ impl RightOnlyAction {
             RightOnlyAction::DeleteRight => t("Excluir da direita", "Delete from right"),
             RightOnlyAction::DoNothing => t("Não fazer nada", "Do nothing"),
         }
-    }
-
-    pub fn from_label(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|a| a.label() == s)
     }
 
     pub fn to_sync_action(self) -> SyncAction {
@@ -197,10 +189,6 @@ impl NewerAction {
             NewerAction::CopyToLeft => t("Copiar para a esquerda", "Copy to left"),
             NewerAction::DoNothing => t("Não fazer nada", "Do nothing"),
         }
-    }
-
-    pub fn from_label(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|a| a.label() == s)
     }
 
     pub fn to_sync_action(self) -> SyncAction {
@@ -242,10 +230,6 @@ impl DateFilterMode {
             DateFilterMode::Date => t("Data", "Date"),
         }
     }
-
-    pub fn from_label(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|m| m.label() == s)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,10 +253,6 @@ impl DateUnit {
             DateUnit::Months => t("Mês(es)", "Month(s)"),
             DateUnit::Years => t("Ano(s)", "Year(s)"),
         }
-    }
-
-    pub fn from_label(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|u| u.label() == s)
     }
 
     pub fn to_duration(self, amount: u64) -> Duration {
@@ -308,10 +288,6 @@ impl SizeUnit {
             SizeUnit::GB => "GB",
             SizeUnit::TB => "TB",
         }
-    }
-
-    pub fn from_label(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|u| u.label() == s)
     }
 
     pub fn to_bytes(self, amount: u64) -> u64 {

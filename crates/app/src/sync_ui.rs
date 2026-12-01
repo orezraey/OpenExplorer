@@ -530,20 +530,12 @@ impl Pick {
             choose: None,
         }
     }
-    fn width(mut self, width: f32) -> Self {
-        self.width = width;
-        self
-    }
     fn appearance(mut self, appearance: SelectAppearance) -> Self {
         self.appearance = appearance;
         self
     }
     fn current(mut self, current: Option<&str>) -> Self {
         self.current = current.map(str::to_string);
-        self
-    }
-    fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
         self
     }
     fn open(mut self, open: bool) -> Self {
@@ -582,7 +574,9 @@ impl Pick {
         }
         // As wide as its longest option, and no narrower than a field it hangs from.
         let least = if self.appearance == SelectAppearance::Field { self.width } else { 180.0 };
-        let mut menu = col().key(format!("{}-menu", self.key)).role("listbox").min_w(least).padding(4.0).gap(2.0);
+        // Drawn as Opções' menus are: the chosen option on a quiet fill with a check.
+        let lit = k.alpha(k.c.text_base, if k.dark { 0.08 } else { 0.06 });
+        let mut menu = col().key(format!("{}-menu", self.key)).role("listbox").min_w(least).padding(5.0).gap(2.0);
         for (i, option) in self.options.iter().enumerate() {
             let chosen = self.current.as_deref() == Some(option.as_str());
             let mut item = row()
@@ -590,14 +584,16 @@ impl Pick {
                 .role("option")
                 .label(option.clone())
                 .w_full()
-                .h(28.0)
+                .h(32.0)
                 .pl(10.0)
-                .pr(6.0)
-                .gap(8.0)
+                .pr(8.0)
+                .gap(20.0)
                 .center_y()
-                .radius(k.radius.sm)
-                .fill(if chosen { k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.11 }) } else { Color::TRANSPARENT })
-                .hover(k.c.hover)
+                .radius(7.0)
+                .instant_changes()
+                .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+                .fill(if chosen { lit } else { Color::TRANSPARENT })
+                .hover_fill(if chosen { lit } else { k.alpha(k.c.text_base, 0.05) })
                 .cursor(Cursor::Pointer)
                 .child(text(option.clone()).font(k.ty.text_small).color(k.c.text_base))
                 .child(el().grow(1.0))
@@ -609,10 +605,10 @@ impl Pick {
             menu = menu.child(item);
         }
         let surface = menu
-            .radius(k.radius.md)
-            .fill(if k.dark { rune::oklch(0.22, 0.008, 255.0) } else { k.c.bg_base })
-            .border(1.0, k.c.border_weak)
-            .box_shadow(rune::Shadow { y: 6.0, blur: 18.0, color: k.dark_a(0.32), ..Default::default() });
+            .radius(10.0)
+            .fill(if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base })
+            .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }))
+            .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(if k.dark { 0.40 } else { 0.14 }), ..Default::default() });
         layer.push(popover::anchored(k, surface, &format!("{}-trigger", self.key), Placement::BottomStart, 4.0));
         field
     }
@@ -1092,53 +1088,31 @@ fn sync_footer(s: &State, k: &Kit, surface_bg: Color) -> El {
 // ---------------------------------------------------------------------------------------------
 // Sincronizar - Opções dialog (matches reference image 2)
 
-pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, layer: &mut Vec<El>) {
+/// Sincronizar › Opções' body, its footer included, where the window has room: what the busiest
+/// mode shows fits without scrolling.
+const OPTIONS_HEIGHT: f32 = 650.0;
+
+/// The Filtro dialog's body at most, footer included: all its filters in view.
+const FILTER_HEIGHT: f32 = 726.0;
+
+/// `window_h` is the window's height once known, for the dialog's height.
+pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option<f32>, layer: &mut Vec<El>) {
+    use crate::ui::{Dropdown, OptChoice, opt_card, opt_control_row, opt_divider, opt_group, opt_nav_fill, opt_nav_item, opt_page_about, opt_page_fill, opt_switch_row};
     let mut menus = Vec::new();
     let draft = &opt.draft;
     let is_custom = draft.mode == SyncMode::Custom;
     let rules = draft.effective_rules();
 
-    // Left sidebar with the 5 sync modes
-    let sidebar_bg = if k.dark { k.alpha(k.c.white, 0.018) } else { k.alpha(k.c.black, 0.022) };
-    let mut nav = col()
-        .key("sync-opt-sidebar")
-        .w(190.0)
-        .h_full()
-        .padding(10.0)
-        .gap(4.0)
-        .fill(sidebar_bg)
-        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak);
-
+    // Left: the 5 sync modes, listed as Opções lists its sections.
+    let mut modes = col().key("sync-opt-modes").w_full().gap(2.0);
     for mode in SyncMode::ALL {
         let on = draft.mode == mode;
-        let fill = if on {
-            k.alpha(k.c.text_accent, if k.dark { 0.22 } else { 0.12 })
-        } else {
-            Color::TRANSPARENT
-        };
-        let border = if on { k.alpha(k.c.text_accent, 0.45) } else { Color::TRANSPARENT };
-        let item = k
-            .interactive(
-                row()
-                    .key(format!("sync-mode-{mode:?}"))
-                    .role("tab")
-                    .checked(on)
-                    .focusable(true)
-                    .focus_ring(2.0, 1.0, k.c.border_focus)
-                    .w_full()
-                    .h(36.0)
-                    .px(12.0)
-                    .center_y()
-                    .radius(k.radius.md)
-                    .fill(fill)
-                    .border(1.0, border)
-                    .cursor(Cursor::Pointer)
-                    .child(
-                        text(mode.label())
-                            .font(if on { k.ty.text_small_medium } else { k.ty.text_small })
-                            .color(if on { k.c.text_base } else { k.c.text_muted }),
-                    ),
-            )
+        let item = opt_nav_item(k, format!("sync-mode-{mode:?}"), mode.label(), None, on)
+            .role("tab")
+            .label(mode.label())
+            .checked(on)
+            .focusable(true)
+            .focus_ring(2.0, 1.0, k.c.border_focus)
             .on_press(move |s: &mut State| {
                 if let Some(Dialog::SyncOptions(o)) = &mut s.dialog {
                     o.draft.mode = mode;
@@ -1148,204 +1122,186 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, layer: &mut Vec<
                     o.open_dropdown = None;
                 }
             });
-        nav = nav.child(item);
+        modes = modes.child(item);
     }
+    // The panel takes the whole column, top to bottom and edge to edge.
+    let nav = col()
+        .key("sync-opt-sidebar")
+        .w(220.0)
+        .h_full()
+        .px(6.0)
+        .pt(10.0)
+        .pb(8.0)
+        .fill(opt_nav_fill(k))
+        .border_sides([0.0, 1.0, 0.0, 0.0], crate::ui::opt_line(k))
+        .child(modes);
 
-    // Right panel: mode title, description, 4 rule rows, Opções (Filtro..., hash compare)
-    let card_bg = if k.dark { k.alpha(k.c.white, 0.03) } else { k.alpha(k.c.black, 0.025) };
-
-    let left_only_opts: Vec<&str> = LeftOnlyAction::ALL.iter().map(|a| a.label()).collect();
-    let right_only_opts: Vec<&str> = RightOnlyAction::ALL.iter().map(|a| a.label()).collect();
-    let newer_opts: Vec<&str> = NewerAction::ALL.iter().map(|a| a.label()).collect();
-    let right_newer_opts: Vec<&str> = NewerAction::FOR_RIGHT.iter().map(|a| a.label()).collect();
-
-    let rule_row = |label: &str, control: El| {
-        row()
-            .w_full()
-            .h(36.0)
-            .gap(12.0)
-            .center_y()
-            .child(text(label.to_string()).font(k.ty.text_small).color(k.c.text_base).grow(1.0).min_w(0.0))
-            .child(control)
+    // Right: the mode, what it does, its four rules and the comparison's options.
+    // Each rule's choices, set on the dialog's draft: `key` keys the field, its menu and its
+    // options (`{key}-option{i}`).
+    let rule = |key: &'static str, title: &str, dd: OptionsDropdown, choices: Vec<OptChoice>, menus: &mut Vec<El>| {
+        let menu = Dropdown::new(key, title, opt.open_dropdown == Some(dd), choices, move |s| toggle_opt_dd(s, dd), move |s| close_opt_dd(s, dd))
+            .disabled(!is_custom)
+            .build(k, menus);
+        opt_control_row(k, key, title, "", menu)
     };
-
-    let sel_left_only = Pick::new("sync-rule-left-only", &left_only_opts)
-        .width(210.0)
-        .appearance(SelectAppearance::Field)
-        .current(Some(rules.left_only.label()))
-        .disabled(!is_custom)
-        .open(opt.open_dropdown == Some(OptionsDropdown::LeftOnly))
-        .on_toggle(|s: &mut State| toggle_opt_dd(s, OptionsDropdown::LeftOnly))
-        .on_close(|s: &mut State| close_opt_dd(s, OptionsDropdown::LeftOnly))
-        .on_choose(|s: &mut State, v, _| {
-            if let Some(Dialog::SyncOptions(o)) = &mut s.dialog {
-                if let Some(a) = LeftOnlyAction::from_label(v) {
+    let left_only: Vec<OptChoice> = LeftOnlyAction::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &a)| {
+            OptChoice::new(format!("sync-rule-left-only-option{i}"), a.label(), rules.left_only == a, move |s: &mut State, _: &mut Tx| {
+                if let Some(Dialog::SyncOptions(o)) = &mut s.dialog {
                     o.draft.rules.left_only = a;
                 }
-                o.open_dropdown = None;
-            }
+            })
         })
-        .build(k, &mut menus);
-
-    let sel_right_only = Pick::new("sync-rule-right-only", &right_only_opts)
-        .width(210.0)
-        .appearance(SelectAppearance::Field)
-        .current(Some(rules.right_only.label()))
-        .disabled(!is_custom)
-        .open(opt.open_dropdown == Some(OptionsDropdown::RightOnly))
-        .on_toggle(|s: &mut State| toggle_opt_dd(s, OptionsDropdown::RightOnly))
-        .on_close(|s: &mut State| close_opt_dd(s, OptionsDropdown::RightOnly))
-        .on_choose(|s: &mut State, v, _| {
-            if let Some(Dialog::SyncOptions(o)) = &mut s.dialog {
-                if let Some(a) = RightOnlyAction::from_label(v) {
+        .collect();
+    let right_only: Vec<OptChoice> = RightOnlyAction::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &a)| {
+            OptChoice::new(format!("sync-rule-right-only-option{i}"), a.label(), rules.right_only == a, move |s: &mut State, _: &mut Tx| {
+                if let Some(Dialog::SyncOptions(o)) = &mut s.dialog {
                     o.draft.rules.right_only = a;
                 }
-                o.open_dropdown = None;
-            }
+            })
         })
-        .build(k, &mut menus);
-
-    let sel_left_newer = Pick::new("sync-rule-left-newer", &newer_opts)
-        .width(210.0)
-        .appearance(SelectAppearance::Field)
-        .current(Some(rules.left_newer.label()))
-        .disabled(!is_custom)
-        .open(opt.open_dropdown == Some(OptionsDropdown::LeftNewer))
-        .on_toggle(|s: &mut State| toggle_opt_dd(s, OptionsDropdown::LeftNewer))
-        .on_close(|s: &mut State| close_opt_dd(s, OptionsDropdown::LeftNewer))
-        .on_choose(|s: &mut State, v, _| {
-            if let Some(Dialog::SyncOptions(o)) = &mut s.dialog {
-                if let Some(a) = NewerAction::from_label(v) {
+        .collect();
+    let left_newer: Vec<OptChoice> = NewerAction::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &a)| {
+            OptChoice::new(format!("sync-rule-left-newer-option{i}"), a.label(), rules.left_newer == a, move |s: &mut State, _: &mut Tx| {
+                if let Some(Dialog::SyncOptions(o)) = &mut s.dialog {
                     o.draft.rules.left_newer = a;
                 }
-                o.open_dropdown = None;
-            }
+            })
         })
-        .build(k, &mut menus);
-
-    let sel_right_newer = Pick::new("sync-rule-right-newer", &right_newer_opts)
-        .width(210.0)
-        .appearance(SelectAppearance::Field)
-        .current(Some(rules.right_newer.label()))
-        .disabled(!is_custom)
-        .open(opt.open_dropdown == Some(OptionsDropdown::RightNewer))
-        .on_toggle(|s: &mut State| toggle_opt_dd(s, OptionsDropdown::RightNewer))
-        .on_close(|s: &mut State| close_opt_dd(s, OptionsDropdown::RightNewer))
-        .on_choose(|s: &mut State, v, _| {
-            if let Some(Dialog::SyncOptions(o)) = &mut s.dialog {
-                if let Some(a) = NewerAction::from_label(v) {
+        .collect();
+    let right_newer: Vec<OptChoice> = NewerAction::FOR_RIGHT
+        .iter()
+        .enumerate()
+        .map(|(i, &a)| {
+            OptChoice::new(format!("sync-rule-right-newer-option{i}"), a.label(), rules.right_newer == a, move |s: &mut State, _: &mut Tx| {
+                if let Some(Dialog::SyncOptions(o)) = &mut s.dialog {
                     o.draft.rules.right_newer = a;
                 }
-                o.open_dropdown = None;
-            }
+            })
         })
-        .build(k, &mut menus);
+        .collect();
 
-    let rules_card = col()
-        .w_full()
-        .padding(14.0)
-        .gap(8.0)
-        .radius(k.radius.lg)
-        .fill(card_bg)
-        .border(1.0, k.c.border_weak)
-        .child(rule_row(
-            t("O elemento existe somente no lado esquerdo", "Item exists only on the left side"),
-            sel_left_only,
-        ))
-        .child(rule_row(
-            t("O elemento existe somente no lado direito", "Item exists only on the right side"),
-            sel_right_only,
-        ))
-        .child(rule_row(
-            t("O arquivo do lado esquerdo é mais novo", "Left file is newer"),
-            sel_left_newer,
-        ))
-        .child(rule_row(
-            t("O arquivo do lado direito é mais novo", "Right file is newer"),
-            sel_right_newer,
-        ));
+    let rules_card = opt_card(k, "sync-rules-card")
+        .child(rule("sync-rule-left-only", t("O elemento existe somente no lado esquerdo", "Item exists only on the left side"), OptionsDropdown::LeftOnly, left_only, &mut menus))
+        .child(opt_divider(k))
+        .child(rule("sync-rule-right-only", t("O elemento existe somente no lado direito", "Item exists only on the right side"), OptionsDropdown::RightOnly, right_only, &mut menus))
+        .child(opt_divider(k))
+        .child(rule("sync-rule-left-newer", t("O arquivo do lado esquerdo é mais novo", "Left file is newer"), OptionsDropdown::LeftNewer, left_newer, &mut menus))
+        .child(opt_divider(k))
+        .child(rule("sync-rule-right-newer", t("O arquivo do lado direito é mais novo", "Right file is newer"), OptionsDropdown::RightNewer, right_newer, &mut menus));
+    // Only Personalizado's rules can change: the other modes say so under theirs.
+    let rules_note = (!is_custom).then(|| t("Para mudar as regras, escolha Personalizado.", "To change the rules, choose Custom."));
 
     let filter_active = draft.filter.active_count();
-    let filter_label = if filter_active > 0 {
-        tr!("Filtro… ({filter_active})", "Filter… ({filter_active})")
+    let filter_desc = if filter_active > 0 {
+        tr!("{filter_active} regra(s) ativa(s): por nome, data ou tamanho.", "{filter_active} rule(s) on: by name, date or size.")
     } else {
-        t("Filtro…", "Filter…").into()
+        t("Deixa de fora arquivos por nome, data ou tamanho.", "Leaves files out by name, date or size.").into()
     };
-
-    // A short label and the rest under it, where the text wraps: as one label it ran off the
-    // dialog and was cut.
-    let hash_cb = Checkbox::new(draft.compare_hash)
-        .label(t("Comparar o conteúdo dos arquivos", "Compare the content of files"))
-        .description(t(
-            "Quando for possível, verifica pelo conteúdo (hash) se os arquivos são os mesmos, mesmo que as datas sejam diferentes. É mais lento: lê os arquivos dos dois lados.",
-            "When possible, checks by content (hash) whether the files are the same, even when their dates differ. It is slower: it reads the files of both sides.",
+    let options_card = opt_card(k, "sync-options-card")
+        .child(opt_control_row(
+            k,
+            "sync-opt-filter",
+            t("Filtro", "Filter"),
+            &filter_desc,
+            Button::new(t("Editar…", "Edit…")).variant(ButtonVariant::Neutral).on_press(sync::open_filter).build(k).cursor(Cursor::Pointer).key("sync-filter-edit"),
         ))
-        .on_toggle(|s: &mut State| {
-            if let Some(Dialog::SyncOptions(o)) = &mut s.dialog {
-                o.draft.compare_hash = !o.draft.compare_hash;
-            }
-        })
-        .build(k);
+        .child(opt_divider(k))
+        .child(opt_switch_row(
+            k,
+            "sync-opt-hash",
+            t("Comparar o conteúdo dos arquivos", "Compare the content of files"),
+            t(
+                "Quando for possível, verifica pelo conteúdo (hash) se os arquivos são os mesmos, mesmo que as datas sejam diferentes. É mais lento: lê os arquivos dos dois lados.",
+                "When possible, checks by content (hash) whether the files are the same, even when their dates differ. It is slower: it reads the files of both sides.",
+            ),
+            None,
+            draft.compare_hash,
+            |s: &mut State| {
+                if let Some(Dialog::SyncOptions(o)) = &mut s.dialog {
+                    o.draft.compare_hash = !o.draft.compare_hash;
+                }
+            },
+        ));
 
+    // What the mode does, scrolling when the window is too short for it, over a footer with OK
+    // and Cancelar always in view, as in Opções.
+    let page = opt_page_about(k, "sync-opt-page", draft.mode.label(), draft.mode.description())
+        .child(opt_group(k, Some(t("Regras", "Rules")), rules_card, rules_note))
+        .child(opt_group(k, Some(t("Opções", "Options")), options_card, None));
+    let settings = col().key("sync-opt-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(28.0).pt(22.0).pb(28.0).child(page));
+    let footer = row()
+        .key("sync-opt-footer")
+        .w_full()
+        .h(50.0)
+        .px(16.0)
+        .gap(8.0)
+        .center_y()
+        .justify_end()
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
+        .child(
+            Button::new(t("OK", "OK"))
+                .variant(ButtonVariant::Submit)
+                .on_press(|s: &mut State| {
+                    if let Some(Dialog::SyncOptions(o)) = s.dialog.take() {
+                        s.sync.options = o.draft;
+                        s.sync.clear_rows();
+                    }
+                })
+                .build(k),
+        )
+        .child(
+            Button::new(t("Cancelar", "Cancel"))
+                .variant(ButtonVariant::Neutral)
+                .on_press(|s: &mut State| s.dialog = None)
+                .build(k),
+        );
     let right = col()
+        .key("sync-opt-right")
         .grow(1.0)
+        .w(0.0)
         .min_w(0.0)
         .h_full()
-        .padding(18.0)
-        .gap(12.0)
-        .child(
-            col()
-                .gap(3.0)
-                .child(text(draft.mode.label()).font(k.ty.ui_medium).color(k.c.text_base))
-                .child(text(draft.mode.description()).font(k.ty.text_small).color(k.c.text_muted).wrap()),
-        )
-        .child(rules_card)
-        .child(text(t("Opções", "Options")).font(k.ty.text_small_medium).color(k.c.text_base).mt(4.0))
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    Button::new(filter_label)
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(sync::open_filter)
-                        .build(k),
-                ),
-        )
-        .child(hash_cb)
-        .child(el().grow(1.0))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .justify_end()
-                .child(
-                    Button::new(t("OK", "OK"))
-                        .variant(ButtonVariant::Submit)
-                        .on_press(|s: &mut State| {
-                            if let Some(Dialog::SyncOptions(o)) = s.dialog.take() {
-                                s.sync.options = o.draft;
-                                s.sync.clear_rows();
-                            }
-                        })
-                        .build(k),
-                )
-                .child(
-                    Button::new(t("Cancelar", "Cancel"))
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(|s: &mut State| s.dialog = None)
-                        .build(k),
-                ),
-        );
+        .child(crate::scrollbars::v_bar(k, "sync-opt-scroll", settings).w_full().grow(1.0).min_h(0.0))
+        .child(footer);
+    let right = opt_page_fill(k, right);
 
-    let body = row().w_full().h(440.0).child(nav).child(right);
+    let mut body = row()
+        .key("sync-opt-split")
+        .w_full()
+        .h(crate::ui::dialog_body_height(window_h, OPTIONS_HEIGHT))
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
+        .child(nav)
+        .child(right);
+    // With a menu open, a press anywhere else in the dialog closes it and does nothing more;
+    // the scrim lies inside the dialog, as in Opções.
+    if opt.open_dropdown.is_some() {
+        body = body.child(rune_kit::scrim("sync-opt-menu-scrim", |s: &mut State| {
+            if let Some(Dialog::SyncOptions(o)) = &mut s.dialog {
+                o.open_dropdown = None;
+            }
+        }));
+    }
 
     Modal::new("sync-options", t("Sincronizar - Opções", "Sync - Options"))
         .open(true)
         .child(body)
-        .width(740.0)
+        .width(840.0)
         .fit()
-        .on_close(|s: &mut State| s.dialog = None)
+        // Esc or the close button with a menu open closes the menu.
+        .on_close(|s: &mut State| match &mut s.dialog {
+            Some(Dialog::SyncOptions(o)) if o.open_dropdown.is_some() => o.open_dropdown = None,
+            _ => s.dialog = None,
+        })
         .build(k, layer);
     // The menus of the choices above go over the dialog, so after it.
     layer.append(&mut menus);
@@ -1368,9 +1324,16 @@ fn close_opt_dd(s: &mut State, dd: OptionsDropdown) {
 // ---------------------------------------------------------------------------------------------
 // Filtro dialog (matches reference image 3)
 
-pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, layer: &mut Vec<El>) {
+pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32>, layer: &mut Vec<El>) {
+    use crate::ui::{Dropdown, OptChoice, opt_card, opt_divider, opt_group, opt_page_fill, opt_switch_row};
     let mut menus = Vec::new();
-    let card_bg = if k.dark { k.alpha(k.c.white, 0.03) } else { k.alpha(k.c.black, 0.025) };
+    let open = |dd: FilterDropdown| f.open_dropdown == Some(dd);
+    let menu = |key: &'static str, title: &str, dd: FilterDropdown, width: f32, enabled: bool, choices: Vec<OptChoice>, menus: &mut Vec<El>| {
+        Dropdown::new(key, title, open(dd), choices, move |s| toggle_flt_dd(s, dd), move |s| close_flt_dd(s, dd))
+            .width(width)
+            .disabled(!enabled)
+            .build(k, menus)
+    };
 
     // 1. Filtro de nome
     let exclude_area = TextArea::new(&f.exclude_edit)
@@ -1393,411 +1356,288 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, layer: &mut Vec<El>)
         })
         .build(k);
 
-    let name_card = col()
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(k.radius.lg)
-        .fill(card_bg)
-        .border(1.0, k.c.border_weak)
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(5.0)
-                        .child(
-                            text(t("Excluir arquivos com correspondência:", "Exclude files matching:"))
-                                .font(k.ty.text_small)
-                                .color(k.c.text_base),
-                        )
-                        .child(exclude_area),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(5.0)
-                        .child(
-                            text(t("Incluir somente arquivos que correspondam a:", "Include only files matching:"))
-                                .font(k.ty.text_small)
-                                .color(k.c.text_base),
-                        )
-                        .child(include_area),
-                ),
-        )
-        .child(
-            text(t(
-                "Digite uma condição por linha — Exemplos: *.ini   */thumbs.db   /subfolder/*.txt",
-                "Enter one condition per line — Examples: *.ini   */thumbs.db   /subfolder/*.txt",
-            ))
-            .font(k.ty.caption())
-            .color(k.c.text_faint),
-        );
+    let column = |label: &str, area: El| {
+        col().grow(1.0).w(0.0).min_w(0.0).gap(6.0).child(text(label.to_string()).font(k.ty.text_small).color(k.c.text_base)).child(area)
+    };
+    let name_card = opt_card(k, "flt-name-card").child(
+        row()
+            .w_full()
+            .padding(16.0)
+            .gap(12.0)
+            .child(column(t("Excluir arquivos com correspondência:", "Exclude files matching:"), exclude_area))
+            .child(column(t("Incluir somente arquivos que correspondam a:", "Include only files matching:"), include_area)),
+    );
 
-    // 2. Filtro de data
-    let mode_opts: Vec<&str> = DateFilterMode::ALL.iter().map(|m| m.label()).collect();
-    let date_unit_opts: Vec<&str> = DateUnit::ALL.iter().map(|u| u.label()).collect();
+    // A rule of the date or size filter: its checkbox and name on the left, what it takes on the
+    // right.
+    let rule_row = |key: &'static str, on: bool, label: &str, toggle: fn(&mut State), controls: El| {
+        row()
+            .key(key)
+            .w_full()
+            .px(16.0)
+            .py(11.0)
+            .gap(12.0)
+            .center_y()
+            .child(row().grow(1.0).w(0.0).min_w(0.0).child(Checkbox::new(on).label(label.to_string()).on_toggle(toggle).build(k)))
+            .child(controls)
+    };
+    let value_input = |edit: &rune::TextEdit, width: f32, hint: &str, enabled: bool, field: fn(&mut FilterDialog) -> &mut rune::TextEdit| {
+        TextInput::new(edit)
+            .width(Some(width))
+            .placeholder(hint.to_string())
+            .disabled(!enabled)
+            .on_edit(move |s: &mut State| match &mut s.dialog {
+                Some(Dialog::SyncFilter(fd)) => field(fd),
+                _ => &mut s.name_edit,
+            })
+            .build(k)
+    };
 
-    let older_mode_sel = Pick::new("flt-older-mode", &mode_opts)
-        .width(120.0)
-        .appearance(SelectAppearance::Field)
-        .current(Some(f.older_mode.label()))
-        .disabled(!f.older_enabled)
-        .open(f.open_dropdown == Some(FilterDropdown::OlderMode))
-        .on_toggle(|s: &mut State| toggle_flt_dd(s, FilterDropdown::OlderMode))
-        .on_close(|s: &mut State| close_flt_dd(s, FilterDropdown::OlderMode))
-        .on_choose(|s: &mut State, v, _| {
+    // 2. Filtro de data: by a period (an amount of a unit) or by a date.
+    let modes = |dd: FilterDropdown, current: DateFilterMode, base: &'static str| -> Vec<OptChoice> {
+        DateFilterMode::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &m)| {
+                OptChoice::new(format!("{base}-option{i}"), m.label(), current == m, move |s: &mut State, _: &mut Tx| {
+                    if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
+                        let rule = if dd == FilterDropdown::OlderMode { &fd.parent_options.filter.exclude_older } else { &fd.parent_options.filter.exclude_newer };
+                        let txt = match m {
+                            DateFilterMode::Period => rule.amount.to_string(),
+                            DateFilterMode::Date => rule.date.clone(),
+                        };
+                        if dd == FilterDropdown::OlderMode {
+                            fd.older_mode = m;
+                            fd.older_val = rune::TextEdit::new(&txt);
+                        } else {
+                            fd.newer_mode = m;
+                            fd.newer_val = rune::TextEdit::new(&txt);
+                        }
+                    }
+                })
+            })
+            .collect()
+    };
+    let date_units = |older: bool, current: DateUnit, base: &'static str| -> Vec<OptChoice> {
+        DateUnit::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &u)| {
+                OptChoice::new(format!("{base}-option{i}"), u.label(), current == u, move |s: &mut State, _: &mut Tx| {
+                    if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
+                        if older {
+                            fd.older_unit = u;
+                        } else {
+                            fd.newer_unit = u;
+                        }
+                    }
+                })
+            })
+            .collect()
+    };
+    let date_controls = |older: bool, menus: &mut Vec<El>| {
+        let (enabled, mode, unit, edit) = if older { (f.older_enabled, f.older_mode, f.older_unit, &f.older_val) } else { (f.newer_enabled, f.newer_mode, f.newer_unit, &f.newer_val) };
+        let (mode_key, unit_key, mode_dd, unit_dd) = if older {
+            ("flt-older-mode", "flt-older-unit", FilterDropdown::OlderMode, FilterDropdown::OlderUnit)
+        } else {
+            ("flt-newer-mode", "flt-newer-unit", FilterDropdown::NewerMode, FilterDropdown::NewerUnit)
+        };
+        let by_date = mode == DateFilterMode::Date;
+        let field: fn(&mut FilterDialog) -> &mut rune::TextEdit = if older { |fd| &mut fd.older_val } else { |fd| &mut fd.newer_val };
+        let mut controls = row()
+            .gap(8.0)
+            .center_y()
+            .child(menu(mode_key, t("Modo", "Mode"), mode_dd, 110.0, enabled, modes(mode_dd, mode, mode_key), menus))
+            .child(value_input(edit, if by_date { 120.0 } else { 64.0 }, if by_date { "YYYY-MM-DD" } else { "7" }, enabled, field));
+        if !by_date {
+            controls = controls.child(menu(unit_key, t("Unidade", "Unit"), unit_dd, 104.0, enabled, date_units(older, unit, unit_key), menus));
+        }
+        controls
+    };
+    let older_controls = date_controls(true, &mut menus);
+    let newer_controls = date_controls(false, &mut menus);
+    let date_card = opt_card(k, "flt-date-card")
+        .child(rule_row("flt-older", f.older_enabled, t("Excluir arquivos com mais de", "Exclude files older than"), |s| {
             if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
-                if let Some(m) = DateFilterMode::from_label(v) {
-                    fd.older_mode = m;
-                    let txt = match m {
-                        DateFilterMode::Period => fd.parent_options.filter.exclude_older.amount.to_string(),
-                        DateFilterMode::Date => fd.parent_options.filter.exclude_older.date.clone(),
-                    };
-                    fd.older_val = rune::TextEdit::new(&txt);
-                }
-                fd.open_dropdown = None;
+                fd.older_enabled = !fd.older_enabled;
             }
-        })
-        .build(k, &mut menus);
-
-    let older_val_input = TextInput::new(&f.older_val)
-        .width(Some(if f.older_mode == DateFilterMode::Date { 120.0 } else { 76.0 }))
-        .placeholder(if f.older_mode == DateFilterMode::Date { "YYYY-MM-DD" } else { "7" })
-        .disabled(!f.older_enabled)
-        .on_edit(|s: &mut State| match &mut s.dialog {
-            Some(Dialog::SyncFilter(fd)) => &mut fd.older_val,
-            _ => &mut s.name_edit,
-        })
-        .build(k);
-
-    let older_unit_sel = Pick::new("flt-older-unit", &date_unit_opts)
-        .width(110.0)
-        .appearance(SelectAppearance::Field)
-        .current(Some(f.older_unit.label()))
-        .disabled(!f.older_enabled)
-        .open(f.open_dropdown == Some(FilterDropdown::OlderUnit))
-        .on_toggle(|s: &mut State| toggle_flt_dd(s, FilterDropdown::OlderUnit))
-        .on_close(|s: &mut State| close_flt_dd(s, FilterDropdown::OlderUnit))
-        .on_choose(|s: &mut State, v, _| {
+        }, older_controls))
+        .child(opt_divider(k))
+        .child(rule_row("flt-newer", f.newer_enabled, t("Excluir arquivos mais novos que", "Exclude files newer than"), |s| {
             if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
-                if let Some(u) = DateUnit::from_label(v) {
-                    fd.older_unit = u;
-                }
-                fd.open_dropdown = None;
+                fd.newer_enabled = !fd.newer_enabled;
             }
-        })
-        .build(k, &mut menus);
-
-    let newer_mode_sel = Pick::new("flt-newer-mode", &mode_opts)
-        .width(120.0)
-        .appearance(SelectAppearance::Field)
-        .current(Some(f.newer_mode.label()))
-        .disabled(!f.newer_enabled)
-        .open(f.open_dropdown == Some(FilterDropdown::NewerMode))
-        .on_toggle(|s: &mut State| toggle_flt_dd(s, FilterDropdown::NewerMode))
-        .on_close(|s: &mut State| close_flt_dd(s, FilterDropdown::NewerMode))
-        .on_choose(|s: &mut State, v, _| {
-            if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
-                if let Some(m) = DateFilterMode::from_label(v) {
-                    fd.newer_mode = m;
-                    let txt = match m {
-                        DateFilterMode::Period => fd.parent_options.filter.exclude_newer.amount.to_string(),
-                        DateFilterMode::Date => fd.parent_options.filter.exclude_newer.date.clone(),
-                    };
-                    fd.newer_val = rune::TextEdit::new(&txt);
-                }
-                fd.open_dropdown = None;
-            }
-        })
-        .build(k, &mut menus);
-
-    let newer_val_input = TextInput::new(&f.newer_val)
-        .width(Some(if f.newer_mode == DateFilterMode::Date { 120.0 } else { 76.0 }))
-        .placeholder(if f.newer_mode == DateFilterMode::Date { "YYYY-MM-DD" } else { "7" })
-        .disabled(!f.newer_enabled)
-        .on_edit(|s: &mut State| match &mut s.dialog {
-            Some(Dialog::SyncFilter(fd)) => &mut fd.newer_val,
-            _ => &mut s.name_edit,
-        })
-        .build(k);
-
-    let newer_unit_sel = Pick::new("flt-newer-unit", &date_unit_opts)
-        .width(110.0)
-        .appearance(SelectAppearance::Field)
-        .current(Some(f.newer_unit.label()))
-        .disabled(!f.newer_enabled)
-        .open(f.open_dropdown == Some(FilterDropdown::NewerUnit))
-        .on_toggle(|s: &mut State| toggle_flt_dd(s, FilterDropdown::NewerUnit))
-        .on_close(|s: &mut State| close_flt_dd(s, FilterDropdown::NewerUnit))
-        .on_choose(|s: &mut State, v, _| {
-            if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
-                if let Some(u) = DateUnit::from_label(v) {
-                    fd.newer_unit = u;
-                }
-                fd.open_dropdown = None;
-            }
-        })
-        .build(k, &mut menus);
-
-    let mut older_row = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            row()
-                .w(205.0)
-                .child(
-                    Checkbox::new(f.older_enabled)
-                        .label(t("Excluir arquivos com mais de", "Exclude files older than"))
-                        .on_toggle(|s: &mut State| {
-                            if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
-                                fd.older_enabled = !fd.older_enabled;
-                            }
-                        })
-                        .build(k),
-                ),
-        )
-        .child(older_mode_sel)
-        .child(older_val_input);
-    if f.older_mode == DateFilterMode::Period {
-        older_row = older_row.child(older_unit_sel);
-    }
-
-    let mut newer_row = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            row()
-                .w(205.0)
-                .child(
-                    Checkbox::new(f.newer_enabled)
-                        .label(t("Excluir arquivos mais novos que", "Exclude files newer than"))
-                        .on_toggle(|s: &mut State| {
-                            if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
-                                fd.newer_enabled = !fd.newer_enabled;
-                            }
-                        })
-                        .build(k),
-                ),
-        )
-        .child(newer_mode_sel)
-        .child(newer_val_input);
-    if f.newer_mode == DateFilterMode::Period {
-        newer_row = newer_row.child(newer_unit_sel);
-    }
-
-    let date_card = col()
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(k.radius.lg)
-        .fill(card_bg)
-        .border(1.0, k.c.border_weak)
-        .child(older_row)
-        .child(newer_row);
+        }, newer_controls));
 
     // 3. Filtro de tamanho
-    let size_unit_opts: Vec<&str> = SizeUnit::ALL.iter().map(|u| u.label()).collect();
-
-    let smaller_val = TextInput::new(&f.smaller_val)
-        .width(Some(96.0))
-        .placeholder("100")
-        .disabled(!f.smaller_enabled)
-        .on_edit(|s: &mut State| match &mut s.dialog {
-            Some(Dialog::SyncFilter(fd)) => &mut fd.smaller_val,
-            _ => &mut s.name_edit,
-        })
-        .build(k);
-
-    let smaller_unit = Pick::new("flt-smaller-unit", &size_unit_opts)
-        .width(96.0)
-        .appearance(SelectAppearance::Field)
-        .current(Some(f.smaller_unit.label()))
-        .disabled(!f.smaller_enabled)
-        .open(f.open_dropdown == Some(FilterDropdown::SmallerUnit))
-        .on_toggle(|s: &mut State| toggle_flt_dd(s, FilterDropdown::SmallerUnit))
-        .on_close(|s: &mut State| close_flt_dd(s, FilterDropdown::SmallerUnit))
-        .on_choose(|s: &mut State, v, _| {
-            if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
-                if let Some(u) = SizeUnit::from_label(v) {
-                    fd.smaller_unit = u;
-                }
-                fd.open_dropdown = None;
-            }
-        })
-        .build(k, &mut menus);
-
-    let larger_val = TextInput::new(&f.larger_val)
-        .width(Some(96.0))
-        .placeholder("500")
-        .disabled(!f.larger_enabled)
-        .on_edit(|s: &mut State| match &mut s.dialog {
-            Some(Dialog::SyncFilter(fd)) => &mut fd.larger_val,
-            _ => &mut s.name_edit,
-        })
-        .build(k);
-
-    let larger_unit = Pick::new("flt-larger-unit", &size_unit_opts)
-        .width(96.0)
-        .appearance(SelectAppearance::Field)
-        .current(Some(f.larger_unit.label()))
-        .disabled(!f.larger_enabled)
-        .open(f.open_dropdown == Some(FilterDropdown::LargerUnit))
-        .on_toggle(|s: &mut State| toggle_flt_dd(s, FilterDropdown::LargerUnit))
-        .on_close(|s: &mut State| close_flt_dd(s, FilterDropdown::LargerUnit))
-        .on_choose(|s: &mut State, v, _| {
-            if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
-                if let Some(u) = SizeUnit::from_label(v) {
-                    fd.larger_unit = u;
-                }
-                fd.open_dropdown = None;
-            }
-        })
-        .build(k, &mut menus);
-
-    let size_card = col()
-        .w_full()
-        .padding(12.0)
+    let size_units = |smaller: bool, current: SizeUnit, base: &'static str| -> Vec<OptChoice> {
+        SizeUnit::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &u)| {
+                OptChoice::new(format!("{base}-option{i}"), u.label(), current == u, move |s: &mut State, _: &mut Tx| {
+                    if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
+                        if smaller {
+                            fd.smaller_unit = u;
+                        } else {
+                            fd.larger_unit = u;
+                        }
+                    }
+                })
+            })
+            .collect()
+    };
+    let smaller_controls = row()
         .gap(8.0)
-        .radius(k.radius.lg)
-        .fill(card_bg)
-        .border(1.0, k.c.border_weak)
+        .center_y()
+        .child(value_input(&f.smaller_val, 80.0, "100", f.smaller_enabled, |fd| &mut fd.smaller_val))
+        .child(menu("flt-smaller-unit", t("Unidade", "Unit"), FilterDropdown::SmallerUnit, 84.0, f.smaller_enabled, size_units(true, f.smaller_unit, "flt-smaller-unit"), &mut menus));
+    let larger_controls = row()
+        .gap(8.0)
+        .center_y()
+        .child(value_input(&f.larger_val, 80.0, "500", f.larger_enabled, |fd| &mut fd.larger_val))
+        .child(menu("flt-larger-unit", t("Unidade", "Unit"), FilterDropdown::LargerUnit, 84.0, f.larger_enabled, size_units(false, f.larger_unit, "flt-larger-unit"), &mut menus));
+    let size_card = opt_card(k, "flt-size-card")
+        .child(rule_row("flt-smaller", f.smaller_enabled, t("Excluir arquivos menores que", "Exclude files smaller than"), |s| {
+            if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
+                fd.smaller_enabled = !fd.smaller_enabled;
+            }
+        }, smaller_controls))
+        .child(opt_divider(k))
+        .child(rule_row("flt-larger", f.larger_enabled, t("Excluir arquivos maiores que", "Exclude files larger than"), |s| {
+            if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
+                fd.larger_enabled = !fd.larger_enabled;
+            }
+        }, larger_controls));
+
+    // 4. Subpastas
+    let folders_card = opt_card(k, "flt-folders-card")
+        .child(opt_switch_row(
+            k,
+            "flt-root-only",
+            t("Não sincronizar subpastas, somente a pasta raiz", "Do not synchronize subfolders, only the root folder"),
+            "",
+            None,
+            f.root_only,
+            |s: &mut State| {
+                if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
+                    fd.root_only = !fd.root_only;
+                }
+            },
+        ))
+        .child(opt_divider(k))
+        .child(opt_switch_row(
+            k,
+            "flt-skip-filtered",
+            t("Não ler e comparar pastas já filtradas", "Do not read and compare already filtered folders"),
+            "",
+            None,
+            f.skip_filtered_dirs,
+            |s: &mut State| {
+                if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
+                    fd.skip_filtered_dirs = !fd.skip_filtered_dirs;
+                }
+            },
+        ));
+
+    let groups = col()
+        .w_full()
+        .px(24.0)
+        .pt(18.0)
+        .pb(22.0)
+        .gap(20.0)
+        .child(opt_group(
+            k,
+            Some(t("Filtro de nome", "Name filter")),
+            name_card,
+            Some(t(
+                "Digite uma condição por linha — Exemplos: *.ini   */thumbs.db   /subfolder/*.txt",
+                "Enter one condition per line — Examples: *.ini   */thumbs.db   /subfolder/*.txt",
+            )),
+        ))
+        .child(opt_group(k, Some(t("Filtro de data", "Date filter")), date_card, None))
+        .child(opt_group(k, Some(t("Filtro de tamanho", "Size filter")), size_card, None))
+        .child(opt_group(k, Some(t("Subpastas", "Subfolders")), folders_card, None));
+
+    let footer = row()
+        .key("flt-footer")
+        .w_full()
+        .h(50.0)
+        .px(16.0)
+        .gap(8.0)
+        .center_y()
+        .justify_end()
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    row()
-                        .w(205.0)
-                        .child(
-                            Checkbox::new(f.smaller_enabled)
-                                .label(t("Excluir arquivos menores que", "Exclude files smaller than"))
-                                .on_toggle(|s: &mut State| {
-                                    if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
-                                        fd.smaller_enabled = !fd.smaller_enabled;
-                                    }
-                                })
-                                .build(k),
-                        ),
-                )
-                .child(smaller_val)
-                .child(smaller_unit),
+            Button::new(t("OK", "OK"))
+                .variant(ButtonVariant::Submit)
+                .on_press(|s: &mut State| {
+                    if let Some(Dialog::SyncFilter(fd)) = s.dialog.take() {
+                        let (mut parent, filter) = fd.into_filter();
+                        parent.filter = filter;
+                        s.dialog = Some(Dialog::SyncOptions(Box::new(OptionsDialog {
+                            draft: parent,
+                            open_dropdown: None,
+                        })));
+                    }
+                })
+                .build(k),
         )
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    row()
-                        .w(205.0)
-                        .child(
-                            Checkbox::new(f.larger_enabled)
-                                .label(t("Excluir arquivos maiores que", "Exclude files larger than"))
-                                .on_toggle(|s: &mut State| {
-                                    if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
-                                        fd.larger_enabled = !fd.larger_enabled;
-                                    }
-                                })
-                                .build(k),
-                        ),
-                )
-                .child(larger_val)
-                .child(larger_unit),
+            Button::new(t("Cancelar", "Cancel"))
+                .variant(ButtonVariant::Neutral)
+                .on_press(|s: &mut State| {
+                    if let Some(Dialog::SyncFilter(fd)) = s.dialog.take() {
+                        s.dialog = Some(Dialog::SyncOptions(Box::new(OptionsDialog {
+                            draft: fd.parent_options,
+                            open_dropdown: None,
+                        })));
+                    }
+                })
+                .build(k),
         );
 
-    // 4. Bottom subfolder checkboxes
-    let root_only_cb = Checkbox::new(f.root_only)
-        .label(t(
-            "Não sincronizar subpastas, somente a pasta raiz",
-            "Do not synchronize subfolders, only the root folder",
-        ))
-        .on_toggle(|s: &mut State| {
+    // The filters scroll in a window too short for them, over the footer, always in view.
+    let groups = col().key("flt-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(groups);
+    let groups = crate::scrollbars::v_bar(k, "flt-scroll", groups).w_full().grow(1.0).min_h(0.0);
+    let mut body = opt_page_fill(
+        k,
+        col()
+            .key("flt-body")
+            .w_full()
+            .h(crate::ui::dialog_body_height(window_h, FILTER_HEIGHT))
+            .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
+            .child(groups)
+            .child(footer),
+    );
+    // With a menu open, a press anywhere else in the dialog closes it and does nothing more;
+    // the scrim lies inside the dialog, as in Opções.
+    if f.open_dropdown.is_some() {
+        body = body.child(rune_kit::scrim("flt-menu-scrim", |s: &mut State| {
             if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
-                fd.root_only = !fd.root_only;
+                fd.open_dropdown = None;
             }
-        })
-        .build(k);
-
-    let skip_filtered_cb = Checkbox::new(f.skip_filtered_dirs)
-        .label(t(
-            "Não ler e comparar pastas já filtradas",
-            "Do not read and compare already filtered folders",
-        ))
-        .on_toggle(|s: &mut State| {
-            if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
-                fd.skip_filtered_dirs = !fd.skip_filtered_dirs;
-            }
-        })
-        .build(k);
-
-    let body = col()
-        .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(10.0)
-        .child(text(t("Filtro de nome", "Name filter")).font(k.ty.text_small_medium).color(k.c.text_base))
-        .child(name_card)
-        .child(text(t("Filtro de data", "Date filter")).font(k.ty.text_small_medium).color(k.c.text_base))
-        .child(date_card)
-        .child(text(t("Filtro de tamanho", "Size filter")).font(k.ty.text_small_medium).color(k.c.text_base))
-        .child(size_card)
-        .child(col().gap(6.0).mt(2.0).child(root_only_cb).child(skip_filtered_cb))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .mt(6.0)
-                .justify_end()
-                .child(
-                    Button::new(t("OK", "OK"))
-                        .variant(ButtonVariant::Submit)
-                        .on_press(|s: &mut State| {
-                            if let Some(Dialog::SyncFilter(fd)) = s.dialog.take() {
-                                let (mut parent, filter) = fd.into_filter();
-                                parent.filter = filter;
-                                s.dialog = Some(Dialog::SyncOptions(Box::new(OptionsDialog {
-                                    draft: parent,
-                                    open_dropdown: None,
-                                })));
-                            }
-                        })
-                        .build(k),
-                )
-                .child(
-                    Button::new(t("Cancelar", "Cancel"))
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(|s: &mut State| {
-                            if let Some(Dialog::SyncFilter(fd)) = s.dialog.take() {
-                                s.dialog = Some(Dialog::SyncOptions(Box::new(OptionsDialog {
-                                    draft: fd.parent_options,
-                                    open_dropdown: None,
-                                })));
-                            }
-                        })
-                        .build(k),
-                ),
-        );
+        }));
+    }
 
     Modal::new("sync-filter", t("Filtro", "Filter"))
         .open(true)
         .child(body)
-        .width(620.0)
+        .width(680.0)
         .fit()
-        .on_close(|s: &mut State| {
-            if let Some(Dialog::SyncFilter(fd)) = s.dialog.take() {
+        // Esc or the close button with a menu open closes the menu; otherwise back to the options.
+        .on_close(|s: &mut State| match s.dialog.take() {
+            Some(Dialog::SyncFilter(mut fd)) if fd.open_dropdown.is_some() => {
+                fd.open_dropdown = None;
+                s.dialog = Some(Dialog::SyncFilter(fd));
+            }
+            Some(Dialog::SyncFilter(fd)) => {
                 s.dialog = Some(Dialog::SyncOptions(Box::new(OptionsDialog {
                     draft: fd.parent_options,
                     open_dropdown: None,
                 })));
             }
+            other => s.dialog = other,
         })
         .build(k, layer);
     // The menus of the choices above go over the dialog, so after it.
@@ -2244,7 +2084,7 @@ mod tests {
         // The option to compare by content reads whole: its text wraps inside the dialog.
         let all = rt.elements();
         let dialog = all[place(&rt, "sync-options-dialog")].rect;
-        let said: Vec<_> = all.iter().filter(|e| e.key.as_deref() == Some("description") && e.text.is_some() && e.rect[0] > dialog[0]).collect();
+        let said: Vec<_> = all.iter().filter(|e| e.text.as_deref().is_some_and(|t| t.contains("(hash)")) && e.rect[0] > dialog[0]).collect();
         assert_eq!(said.len(), 1, "the option's description");
         assert!(!said[0].text_cut && said[0].rect[3] > 20.0 && said[0].rect[0] + said[0].rect[2] <= dialog[0] + dialog[2], "{:?} in {dialog:?}", said[0].rect);
 

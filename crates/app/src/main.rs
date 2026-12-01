@@ -1202,6 +1202,17 @@ fn init_rule_editor_window() -> State {
     State::placeholder()
 }
 
+/// A scene of the rule editor: adding a rule of `kind`, in Renomear's Avançado.
+fn rule_editor_scene(s: &mut State, kind: rules_rename::RuleKind) {
+    // The window's own state stands in for the main window's until it opens: a scene draws
+    // from a whole one.
+    *s = init();
+    let mut br = batch_rename::BatchRename::new(Location::Local(PathBuf::from("C:/tmp")), Vec::new(), Vec::new());
+    br.mode = batch_rename::Mode::Rules;
+    br.rules.editor = rules_rename::RuleEditorState::from_config(rules_rename::RuleConfig::default_for(kind));
+    s.batch_rename = Some(Box::new(br));
+}
+
 fn setup_rule_editor_window(_: &mut State, waker: Waker) {
     *RULE_EDITOR_WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
 }
@@ -3554,7 +3565,7 @@ fn clash_scene(s: &mut State, many: bool) {
 
 /// Opções open on Cache, its sizes fixed, then `then` applied to the page.
 fn cache_scene(s: &mut State, then: fn(&mut caches::Page)) {
-    let mut v = settings::OptionsView::open(settings::OptionsTab::Cache);
+    let mut v = settings::OptionsView::open(settings::OptionsTab::Cache, &s.settings);
     v.cache.usage = Some(caches::Usage { drive: 3_565_158, mega: 48_211_968, dropbox: 1_204_224, b2: 1_204_224, onedrive: 1_310_720, telegram: 524_288 });
     then(&mut v.cache);
     s.dialog = Some(actions::Dialog::Options(Box::new(v)));
@@ -3785,9 +3796,43 @@ fn main() {
             // The same server searched for "praia".
             ("server-search", |s| server_scene(s, Some("praia"))),
             // Opções open on each sidebar tab.
-            ("options", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General))))),
-            ("options-transfers", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers))))),
-            ("options-experimental", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Experimental))))),
+            ("options", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))))),
+            ("options-animations", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Animations, &s.settings))))),
+            ("options-search", |s| {
+                let mut view = settings::OptionsView::open(settings::OptionsTab::Animations, &s.settings);
+                view.search = rune::TextEdit::new("zebra");
+                s.dialog = Some(actions::Dialog::Options(Box::new(view)));
+            }),
+            ("options-menu", |s| {
+                let mut view = settings::OptionsView::open(settings::OptionsTab::General, &s.settings);
+                view.menu = Some("theme");
+                s.dialog = Some(actions::Dialog::Options(Box::new(view)));
+            }),
+            ("options-transfers", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers, &s.settings))))),
+            ("options-experimental", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Experimental, &s.settings))))),
+            // Sincronizar › Opções, its list of modes drawn as Opções' list of sections.
+            ("sync-options", |s| {
+                s.main_tab = MainTab::Sync;
+                sync::open_options(s);
+            }),
+            ("sync-filter", |s| {
+                s.main_tab = MainTab::Sync;
+                sync::open_options(s);
+                sync::open_filter(s);
+            }),
+            ("sync", |s| s.main_tab = MainTab::Sync),
+            ("sync-options-menu", |s| {
+                s.main_tab = MainTab::Sync;
+                sync::open_options(s);
+                if let Some(actions::Dialog::SyncOptions(o)) = &mut s.dialog {
+                    o.draft.mode = sync::SyncMode::Custom;
+                    o.open_dropdown = Some(sync::OptionsDropdown::LeftOnly);
+                }
+            }),
+            ("sync-actions-menu", |s| {
+                s.main_tab = MainTab::Sync;
+                s.sync.open_menu = Some(sync::ToolbarMenu::ActionFilter);
+            }),
             // Opções › Cache with fixed sizes (not the real folders'), as measured, asking to
             // clear, and after a clear that left a file in use.
             ("options-cache", |s| cache_scene(s, |_| {})),
@@ -3803,7 +3848,7 @@ fn main() {
                 })
             }),
             ("options-logs", |s| {
-                let mut v = settings::OptionsView::open(settings::OptionsTab::Logs);
+                let mut v = settings::OptionsView::open(settings::OptionsTab::Logs, &s.settings);
                 if v.log_lines.is_empty() {
                     v.log_lines = vec![
                         "22:14:03.118 conta Google conectada: voce@gmail.com".into(),
@@ -4349,6 +4394,10 @@ fn main() {
         setup: Some(setup_rule_editor_window),
         poll: Some(poll_rule_editor_window),
         on_key: Some(rule_editor_window_key),
+        scenes: &[
+            ("rule-padding", |s| rule_editor_scene(s, rules_rename::RuleKind::Padding)),
+            ("rule-serialize", |s| rule_editor_scene(s, rules_rename::RuleKind::Serialize)),
+        ],
         ..AppSpec::new(rules_ui::editor_window_title(None), ed_init_size, init_rule_editor_window, rules_ui::rule_editor_window_view)
     })
     .windowless()
@@ -5496,18 +5545,171 @@ mod tests {
 
         // The auto-clear option lives in Options -> Transfers, not General.
         rt.update(|s, _| {
-            s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General))));
+            s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))));
         });
         rt.frame(1.0 / 60.0);
         assert!(!rt.elements().into_iter().any(|e| e.key.as_deref() == Some("opt-clear-done")));
 
         rt.update(|s, _| {
-            s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers))));
+            s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers, &s.settings))));
         });
         rt.frame(1.0 / 60.0);
         assert!(rt.elements().into_iter().any(|e| e.key.as_deref() == Some("opt-clear-done")));
 
         drop(batch);
+    }
+
+    /// Pesquisar opções keeps the sections that hold what is typed, in their name or a setting's,
+    /// whatever the case and accents; nothing typed keeps them all.
+    #[test]
+    fn options_search_finds_the_sections_that_hold_it() {
+        use settings::OptionsTab::*;
+        assert_eq!(ui::found_tabs(""), settings::OptionsTab::ALL.to_vec());
+        assert_eq!(ui::found_tabs("  ZEBRA "), vec![Animations]);
+        assert_eq!(ui::found_tabs("mega"), vec![Cache]);
+        assert_eq!(ui::found_tabs("Ctrl+C"), vec![Animations]);
+        assert!(ui::found_tabs("xyzzy").is_empty());
+        assert_eq!(ui::fold("Ação Rápida Ç"), "acao rapida c");
+    }
+
+    /// Opções' choices among a few open in a menu under their field: choosing one takes it and
+    /// closes the menu, and Esc or a press outside closes the menu alone, leaving Opções open.
+    /// With the field focused, ↑ and ↓ choose too.
+    #[test]
+    fn options_choices_open_in_a_menu() {
+        let mut s = init();
+        s.settings = settings::Settings::default();
+        s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))));
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        rt.frame(1.0 / 60.0);
+        let click = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0 / 60.0);
+        };
+        let shown = |rt: &mut rune::Runtime<State>| {
+            let mut out = (None, settings::TextFont::System, settings::OptionsTab::Logs);
+            rt.update(|s, _| {
+                let Some(actions::Dialog::Options(opt)) = &s.dialog else { panic!("Opções closed") };
+                out = (opt.menu, s.settings.font, opt.tab);
+            });
+            out
+        };
+        use settings::{OptionsTab::General, TextFont::*};
+        assert!(rt.find("font-Inter").is_none());
+
+        // Opened, then Inter chosen.
+        click(&mut rt, "font-trigger");
+        assert_eq!(shown(&mut rt), (Some("font"), System, General));
+        click(&mut rt, "font-Inter");
+        assert_eq!(shown(&mut rt), (None, Inter, General));
+        assert!(rt.find("font-Inter").is_none());
+
+        // Esc closes the menu, not Opções.
+        click(&mut rt, "font-trigger");
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(shown(&mut rt), (None, Inter, General));
+
+        // So does a press outside it, on another section, which stays as it was.
+        click(&mut rt, "font-trigger");
+        click(&mut rt, "opt-tab-Animations");
+        assert_eq!(shown(&mut rt), (None, Inter, General));
+
+        // With the field focused, ↑ and ↓ choose, without opening the menu; Esc, closing the
+        // menu, leaves the focus on the field.
+        click(&mut rt, "font-trigger");
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        for (key, font) in [(Key::Up, System), (Key::Up, System), (Key::Down, Inter)] {
+            rt.key(KeyEvent { key, mods: Mods::default() });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(shown(&mut rt), (None, font, General));
+        }
+    }
+
+    /// Opções › Transferências takes the transfers at once typed, as the rule editor takes its
+    /// numbers: one past the bounds counts as the bound and shows so once the field is left, text
+    /// that is no number changes nothing, and ▲ ▼ step within the bounds.
+    #[test]
+    fn transfers_at_once_are_typed_or_stepped() {
+        let mut s = init();
+        s.settings = settings::Settings::default();
+        s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers, &s.settings))));
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        rt.frame(1.0 / 60.0);
+        let click = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        let press = |rt: &mut rune::Runtime<State>, key: Key| {
+            rt.key(KeyEvent { key, mods: Mods::default() });
+            rt.frame(1.0 / 60.0);
+        };
+        let typed = |rt: &mut rune::Runtime<State>, what: &str| {
+            for ch in what.chars() {
+                rt.key(KeyEvent { key: Key::Text(ch.to_string()), mods: Mods::default() });
+            }
+            rt.frame(1.0 / 60.0);
+        };
+        let shown = |rt: &mut rune::Runtime<State>| {
+            let mut out = (0, 0, String::new(), String::new());
+            rt.update(|s, _| {
+                let Some(actions::Dialog::Options(opt)) = &s.dialog else { panic!("Opções closed") };
+                out = (s.settings.uploads, s.settings.downloads, opt.uploads.text.clone(), opt.downloads.text.clone());
+            });
+            out
+        };
+        assert_eq!(shown(&mut rt), (4, 4, "4".into(), "4".into()));
+
+        // 4 erased and 7 typed in its place.
+        click(&mut rt, "uploads");
+        press(&mut rt, Key::End);
+        press(&mut rt, Key::Backspace);
+        typed(&mut rt, "7");
+        assert_eq!(shown(&mut rt), (7, 4, "7".into(), "4".into()));
+        // No number: nothing changes.
+        typed(&mut rt, "x");
+        assert_eq!(shown(&mut rt).0, 7);
+        press(&mut rt, Key::Backspace);
+        press(&mut rt, Key::Backspace);
+        // 50, past the bounds: 10 is taken, and shows once Tab leaves the field.
+        typed(&mut rt, "50");
+        assert_eq!(shown(&mut rt), (10, 4, "50".into(), "4".into()));
+        press(&mut rt, Key::Tab);
+        assert_eq!(shown(&mut rt), (10, 4, "10".into(), "4".into()));
+        // Left empty, the field shows again the number in use: 1, which erasing 10 went by.
+        click(&mut rt, "uploads");
+        press(&mut rt, Key::End);
+        press(&mut rt, Key::Backspace);
+        press(&mut rt, Key::Backspace);
+        assert_eq!(shown(&mut rt), (1, 4, String::new(), "4".into()));
+        press(&mut rt, Key::Tab);
+        assert_eq!(shown(&mut rt), (1, 4, "1".into(), "4".into()));
+        // And back to 10.
+        click(&mut rt, "uploads");
+        press(&mut rt, Key::End);
+        press(&mut rt, Key::Backspace);
+        typed(&mut rt, "10");
+        assert_eq!(shown(&mut rt), (10, 4, "10".into(), "4".into()));
+
+        // ▲ and ▼, and ▲ at the most changes nothing.
+        click(&mut rt, "downloads-up");
+        assert_eq!(shown(&mut rt), (10, 5, "10".into(), "5".into()));
+        click(&mut rt, "downloads-dn");
+        click(&mut rt, "downloads-dn");
+        assert_eq!(shown(&mut rt), (10, 3, "10".into(), "3".into()));
+        click(&mut rt, "uploads-up");
+        assert_eq!(shown(&mut rt), (10, 3, "10".into(), "3".into()));
+
+        // Opened again, Opções shows what was kept.
+        rt.update(|s, _| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers, &s.settings)))));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(shown(&mut rt), (10, 3, "10".into(), "3".into()));
     }
 
     fn f_my_template() -> DriveFile {

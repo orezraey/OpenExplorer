@@ -2495,6 +2495,45 @@ mod tests {
         assert_eq!(editing(&mut rt), Some(0));
     }
 
+    /// A number field of the rule editor left for another rule: it lets go of its text before
+    /// the other rule's settings come, so the number it puts back on leaving (here the one in
+    /// use, its text being no number) never lands in the other rule's fields.
+    #[test]
+    fn a_number_field_left_for_another_rule_keeps_to_its_own() {
+        use crate::rules_rename::{RuleConfig, RuleEditorState, RuleKind};
+        let mut br = local_br(&["a.txt"], &[]);
+        br.mode = Mode::Rules;
+        br.rules.editor = RuleEditorState::from_config(RuleConfig::default_for(RuleKind::Padding));
+        let mut s = crate::init();
+        s.batch_rename = Some(Box::new(br));
+        let mut rt = rune::Runtime::new(s, crate::rules_ui::rule_editor_window_view, (840.0, 520.0), rune::Env::new(false, 1.0));
+        rt.frame(1.0 / 60.0);
+        let click = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        let first_number = |rt: &mut rune::Runtime<State>| {
+            let mut out = (RuleKind::Insert, String::new());
+            rt.update(|s, _| {
+                let ed = &s.batch_rename.as_ref().unwrap().rules.editor;
+                out = (ed.kind, ed.nums[0].text.clone());
+            });
+            out
+        };
+        assert_eq!(first_number(&mut rt), (RuleKind::Padding, "2".into()));
+        click(&mut rt, "pad-pnl");
+        rt.key(rune::KeyEvent { key: rune::Key::End, mods: rune::Mods::default() });
+        rt.key(rune::KeyEvent { key: rune::Key::Backspace, mods: rune::Mods::default() });
+        rt.key(rune::KeyEvent { key: rune::Key::Text("x".into()), mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(first_number(&mut rt), (RuleKind::Padding, "x".into()));
+        // Substituir has no numbers: its fields stay empty.
+        click(&mut rt, "rk-Replace");
+        assert_eq!(first_number(&mut rt), (RuleKind::Replace, String::new()));
+    }
+
     #[test]
     fn two_clicks_on_a_rules_own_controls_do_not_open_it() {
         use crate::rules_rename::{Rule, RuleConfig, RuleKind};

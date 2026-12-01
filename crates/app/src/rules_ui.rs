@@ -127,6 +127,139 @@ pub(crate) fn field_colors(k: &rune_kit::Kit, invalid: bool) -> (Color, Color) {
     (fill, border)
 }
 
+/// The fill and border of the panels a window's parts sit in (the rule editor's list of rules
+/// and its settings), and of the list of sections in Opções and Sincronizar › Opções.
+pub(crate) fn panel_colors(k: &rune_kit::Kit) -> (Color, Color) {
+    let fill = if k.dark { rune::oklch(0.198, 0.0, 0.0) } else { k.c.bg_base };
+    let border = if k.dark { rune::oklch(0.285, 0.0, 0.0) } else { k.c.border_weak };
+    (fill, border)
+}
+
+/// An entry of a list of sections down the side, as the rule editor lists its rules: a
+/// 26-point row, the chosen one filled with the accent and its words white. Opções and
+/// Sincronizar › Opções list their sections with it too, so they all read alike. The caller
+/// gives it its role, its press and anything after the words (a count).
+pub(crate) fn side_item(k: &rune_kit::Kit, key: String, label: &str, glyph: Option<&'static rune::Icon>, active: bool) -> El {
+    let accent = k.c.bg_icon_button_contrast;
+    let mut item = row()
+        .key(key)
+        .w_full()
+        .h(26.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(k.radius.sm)
+        .instant_changes()
+        .transition_motion(Anim::INSTANT, Anim::INSTANT)
+        .cursor(Cursor::Pointer)
+        .fill(if active { accent } else { Color::TRANSPARENT })
+        .hover_fill(if active { accent } else { k.c.hover });
+    if let Some(glyph) = glyph {
+        item = item.child(icon(glyph, 13.0).color(if active { Color::WHITE } else { k.c.icon_muted }));
+    }
+    item.child(
+        text(label.to_string())
+            .font(if active { k.ty.text_xsmall_medium } else { k.ty.text_xsmall })
+            .color(if active { Color::WHITE } else { k.c.text_base })
+            .truncate()
+            .grow(1.0)
+            .w(0.0)
+            .min_w(0.0),
+    )
+}
+
+/// A whole number typed in a field, or stepped with − and + on either side of it, kept between
+/// `min` and `max`. `text_of` reaches the field's text, which the caller keeps (`None` once what
+/// holds it has closed); `on_set` takes each number the field gives. A number past the bounds is
+/// taken as the nearest bound, and once the field loses focus its text shows the number taken;
+/// text that is no number marks the field red and changes nothing. At a bound, the button past
+/// it dims. The rule editor's numbers and Opções › Transferências use it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn number_field(
+    k: &rune_kit::Kit,
+    key: &str,
+    label: &str,
+    val: i64,
+    min: i64,
+    max: i64,
+    edit: &TextEdit,
+    text_of: impl for<'a> Fn(&'a mut State) -> Option<&'a mut TextEdit> + Copy + 'static,
+    on_set: impl Fn(&mut State, i64) + Copy + 'static,
+) -> El {
+    let trimmed = edit.text.trim();
+    let invalid = !trimmed.is_empty()
+        && !(trimmed == "-" && min < 0)
+        && trimmed.parse::<i64>().is_err();
+    let shown = trimmed.parse::<i64>().unwrap_or(val);
+    let btn = |suffix: &'static str, glyph: &'static rune::Icon, delta: i64| {
+        let past = if delta < 0 { shown <= min } else { shown >= max };
+        row()
+            .key(format!("{key}-{suffix}"))
+            .role("button")
+            .label(if delta < 0 { t("Diminuir", "Decrease") } else { t("Aumentar", "Increase") })
+            .w(22.0)
+            .h_full()
+            .center()
+            .radius(5.0)
+            .instant_changes()
+            .transition_motion(Anim::INSTANT, Anim::INSTANT)
+            .cursor(if past { Cursor::Default } else { Cursor::Pointer })
+            .hover_fill(if past { Color::TRANSPARENT } else { k.alpha(k.c.text_base, 0.08) })
+            .on_press(move |s: &mut State| {
+                let Some(e) = text_of(s) else { return };
+                let cur = e.text.trim().parse::<i64>().unwrap_or(val);
+                let next = cur.saturating_add(delta).clamp(min, max);
+                *e = TextEdit::new(next.to_string());
+                on_set(s, next);
+            })
+            .child(icon(glyph, 14.0).color(if past { k.c.icon_faint } else { k.c.icon_base }))
+    };
+    // Rune's own field, so its text can be centred between the buttons.
+    let field = rune::text_input(edit, k.ty.text_small)
+        .single_line()
+        .key(format!("{key}-input"))
+        .label(label.to_string())
+        .align(rune::Align::Center)
+        .w_full()
+        .min_w(0.0)
+        .color(if invalid { k.c.danger.fg } else { k.c.text_base })
+        .caret(k.c.text_base, k.selection())
+        // The field is drawn only while its text is there to edit; were it not, a stray edit
+        // lands in the main window's rename text, as the log filter's does.
+        .on_edit(move |s: &mut State| if text_of(s).is_some() { text_of(s).unwrap() } else { &mut s.name_edit })
+        .on_input_change(move |s: &mut State, _: &mut Tx| {
+            if let Some(e) = text_of(s)
+                && let Ok(parsed) = e.text.trim().parse::<i64>()
+            {
+                on_set(s, parsed.clamp(min, max));
+            }
+        })
+        // Left with a number past the bounds, the field shows the one taken; left empty or
+        // with no number, the one still in use.
+        .on_focus_change(move |s: &mut State, focused, _: &mut Tx| {
+            if !focused && let Some(e) = text_of(s) {
+                let shown = e.text.trim().parse::<i64>().map_or(val, |n| n.clamp(min, max));
+                if e.text != shown.to_string() {
+                    *e = TextEdit::new(shown.to_string());
+                }
+            }
+        });
+    let border = if invalid { k.c.danger.fg } else { k.alpha(k.c.text_base, if k.dark { 0.12 } else { 0.10 }) };
+    row()
+        .key(key.to_string())
+        .w(88.0)
+        .h(28.0)
+        .padding(2.0)
+        .radius(7.0)
+        .fill(k.alpha(k.c.text_base, if k.dark { 0.06 } else { 0.05 }))
+        .border(1.0, border)
+        .center_y()
+        .child(btn("dn", &crate::icons::MINUS, -1))
+        .child(row().grow(1.0).w(0.0).min_w(0.0).h_full().center_y().child(field))
+        .child(btn("up", &crate::icons::PLUS, 1))
+}
+
+/// [`number_field`] on one of the rule editor's number fields.
 #[allow(clippy::too_many_arguments)]
 fn num_stepper(
     k: &rune_kit::Kit,
@@ -138,63 +271,7 @@ fn num_stepper(
     edit: &TextEdit,
     on_set: impl Fn(&mut State, i64) + Copy + 'static,
 ) -> El {
-    let trimmed = edit.text.trim();
-    let invalid = !trimmed.is_empty()
-        && !(trimmed == "-" && min < 0)
-        && trimmed.parse::<i64>().is_err();
-    let (fill, border) = field_colors(k, invalid);
-    let btn = |suffix: &'static str, glyph: &'static str, delta: i64| {
-        row()
-            .key(format!("{key}-{suffix}"))
-            .role("button")
-            .w(20.0)
-            .h(14.0)
-            .center()
-            .cursor(Cursor::Pointer)
-            .hover_fill(k.c.hover)
-            .on_press(move |s: &mut State| {
-                let e = ed_mut(s);
-                let cur = e.nums[slot].text.trim().parse::<i64>().unwrap_or(val);
-                let next = cur.saturating_add(delta).clamp(min, max);
-                e.nums[slot] = TextEdit::new(next.to_string());
-                on_set(s, next);
-            })
-            .child(text(glyph).font(k.ty.caption()).color(k.c.text_muted))
-    };
-    row()
-        .key(key)
-        .h(28.0)
-        .radius(k.radius.sm)
-        .fill(fill)
-        .border(1.0, border)
-        .center_y()
-        .child(
-            row()
-                .w(54.0)
-                .center_y()
-                .child(
-                    TextInput::new(edit)
-                        .plain()
-                        .width(Some(54.0))
-                        .height(26.0)
-                        .invalid(invalid)
-                        .label(key)
-                        .on_edit(move |s: &mut State| &mut ed_mut(s).nums[slot])
-                        .on_change(move |s: &mut State, _| {
-                            if let Ok(parsed) = ed_mut(s).nums[slot].text.trim().parse::<i64>() {
-                                on_set(s, parsed.clamp(min, max));
-                            }
-                        })
-                        .build(k),
-                ),
-        )
-        .child(
-            col()
-                .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_weak)
-                .child(btn("up", "▲", 1))
-                .child(el().w_full().h(1.0).fill(k.c.border_weak))
-                .child(btn("dn", "▼", -1)),
-        )
+    number_field(k, key, key, val, min, max, edit, move |s: &mut State| s.batch_rename.as_mut().map(|b| &mut b.rules.editor.nums[slot]), on_set)
 }
 
 pub(crate) fn tool_btn(k: &rune_kit::Kit, key: &'static str, label: &str, enabled: bool, on_press: fn(&mut State)) -> El {
@@ -975,8 +1052,7 @@ pub fn rule_editor_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
     cx.caption_color(k.c.text_base);
 
     let window_bg = if k.dark { rune::oklch(0.24, 0.0, 0.0) } else { k.c.page };
-    let panel_bg = if k.dark { rune::oklch(0.198, 0.0, 0.0) } else { k.c.bg_base };
-    let panel_border = if k.dark { rune::oklch(0.285, 0.0, 0.0) } else { k.c.border_weak };
+    let (panel_bg, panel_border) = panel_colors(&k);
     let accent = k.c.bg_icon_button_contrast;
 
     let default_br;
@@ -1008,32 +1084,14 @@ pub fn rule_editor_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
     // Left sidebar: 18 rules with right gutter so selection highlight never overlaps the scrollbar.
     let mut sidebar = col().key("rule-kinds-list").w_full().py(3.0).pl(3.0).pr(12.0).gap(1.0);
     for kind in RuleKind::ALL {
-        let active = ed.kind == kind;
-        let item = row()
-            .key(format!("rk-{kind:?}"))
+        let item = side_item(&k, format!("rk-{kind:?}"), kind.label(), None, ed.kind == kind)
             .role("option")
-            .w_full()
-            .h(26.0)
-            .px(10.0)
-            .center_y()
-            .radius(k.radius.sm)
-            .instant_changes()
             .hover_motion(Anim::INSTANT, Anim::INSTANT)
-            .transition_motion(Anim::INSTANT, Anim::INSTANT)
-            .cursor(Cursor::Pointer)
-            .fill(if active { accent } else { Color::TRANSPARENT })
-            .hover_fill(if active { accent } else { k.c.hover })
             .on_press(move |s: &mut State| {
                 if let Some(b) = &mut s.batch_rename {
                     b.rules.editor.switch_kind(kind);
                 }
-            })
-            .child(
-                text(kind.label())
-                    .font(if active { k.ty.text_xsmall_medium } else { k.ty.text_xsmall })
-                    .color(if active { Color::WHITE } else { k.c.text_base })
-                    .truncate(),
-            );
+            });
         sidebar = sidebar.child(item);
     }
 

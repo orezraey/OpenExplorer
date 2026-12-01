@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use rune::{Align, Anim, Color, Cursor, Cx, Drag, DragOutcome, El, GrowthSpec, Icon, KeyEvent, LiveRegion, Phase, ScrollSpec, Span, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit, MenuItem, Toast, ToastRegion, context_menu};
@@ -17,6 +18,7 @@ use openexplorer_i18n::{t, tr};
 use crate::sysicons::{self, IconKey};
 use crate::transfers;
 use crate::layout::{self, clamp_col, clamp_tree};
+use crate::rules_ui::number_field;
 
 const ROW_H: f32 = crate::ROW_H;
 
@@ -181,35 +183,20 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 // ---------------------------------------------------------------------------------------------
 // Opções
 
-/// A number with − and + beside it inside a pill box, modernized from Air Explorer's spin boxes.
-fn stepper(k: &Kit, key: &str, value: u8, set: fn(&mut State, i32)) -> El {
-    let btn = |label: &str, delta: i32, enabled: bool| {
-        let ink = if enabled { k.c.text_base } else { k.c.text_faint };
-        let b = row()
-            .key(format!("{key}-{delta}"))
-            .role("button")
-            .label(if delta < 0 { t("Diminuir", "Decrease") } else { t("Aumentar", "Increase") })
-            .size(26.0, 26.0)
-            .center()
-            .radius(k.radius.sm)
-            .child(text(label.to_string()).font(k.ty.text_small_medium).color(ink));
-        if enabled {
-            k.interactive(b).focusable(true).focus_ring(2.0, 1.0, k.c.border_focus).cursor(Cursor::Pointer).on_press(move |s: &mut State| set(s, delta))
-        } else {
-            b.disabled(true)
-        }
-    };
-    row()
-        .key(key.to_string())
-        .padding(2.0)
-        .gap(2.0)
-        .center_y()
-        .radius(k.radius.md)
-        .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
-        .border(1.0, k.c.border_weak)
-        .child(btn("−", -1, value > 1))
-        .child(text(value.to_string()).font(k.ty.text_small_medium).color(k.c.text_base).w(30.0).align(Align::Center))
-        .child(btn("+", 1, value < crate::settings::MAX_AT_ONCE))
+/// The text of Transferências' Uploads simultâneos field, while Opções is open.
+fn uploads_text(s: &mut State) -> Option<&mut rune::TextEdit> {
+    match &mut s.dialog {
+        Some(Dialog::Options(opt)) => Some(&mut opt.uploads),
+        _ => None,
+    }
+}
+
+/// The text of Transferências' Downloads simultâneos field, while Opções is open.
+fn downloads_text(s: &mut State) -> Option<&mut rune::TextEdit> {
+    match &mut s.dialog {
+        Some(Dialog::Options(opt)) => Some(&mut opt.downloads),
+        _ => None,
+    }
 }
 
 fn change_settings(s: &mut State, f: impl FnOnce(&mut crate::settings::Settings)) {
@@ -264,12 +251,16 @@ fn reset_settings(s: &mut State, tx: &mut Tx) {
     if s.settings.clear_completed {
         s.transfers.retain(|t| !matches!(t.progress.stage(), Stage::Done | Stage::Skipped));
     }
+    if let Some(Dialog::Options(opt)) = &mut s.dialog {
+        opt.show_counts(&s.settings);
+    }
     s.status = t("Opções restauradas para os valores padrão.", "Options restored to their defaults.").into();
 }
 
 fn set_options_tab(s: &mut State, tab: crate::settings::OptionsTab) {
     if let Some(Dialog::Options(opt)) = &mut s.dialog {
         opt.tab = tab;
+        opt.menu = None;
         if tab == crate::settings::OptionsTab::Logs {
             opt.refresh_logs();
         }
@@ -279,57 +270,439 @@ fn set_options_tab(s: &mut State, tab: crate::settings::OptionsTab) {
     }
 }
 
-/// The Opções body's height: 530 points, or less in a window too short for that (the dialog
+/// The Opções dialog's height: 608 points, or less in a window too short for that (the dialog
 /// doesn't scroll as a whole), keeping the footer's Concluído in view. `window_h` is the
-/// window's height once known; the layer around the dialog pads 16 points, its header takes 48.
+/// window's height once known; the layer around the dialog pads 16 points. It has no header:
+/// its sections' panel runs from top to bottom, as in the reference.
 fn options_height(window_h: Option<f32>) -> f32 {
-    window_h.map_or(530.0, |h| (h - 2.0 * 16.0 - 48.0).clamp(240.0, 530.0))
+    window_h.map_or(608.0, |h| (h - 2.0 * 16.0).clamp(240.0, 608.0))
+}
+
+/// A dialog without the kit's header, its body edge to edge: Opções, whose sections' panel
+/// runs from top to bottom. It closes as the kit's do (Esc, a press outside), through `close`;
+/// `label` names it for screen readers. Keyed `{key}-dialog`.
+pub(crate) fn bare_modal(k: &Kit, key: &str, label: &str, width: f32, body: El, close: impl Fn(&mut State) + Clone + 'static, layer: &mut Vec<El>) {
+    let panel = col()
+        .key(format!("{key}-dialog"))
+        .role("dialog")
+        .label(label.to_string())
+        .w_full()
+        .max_w(width)
+        .shrink()
+        .min_h(0.0)
+        .radius(k.radius.md)
+        .clip_rounded(k.radius.md)
+        .fill(k.c.layer_01)
+        .child(body)
+        .token_motion(k.motion.overlay);
+    let panel = k.elevate(panel, &k.elevation.overlay).modal(true, close);
+    layer.push(el().key(format!("{key}-scrim")).absolute(0.0, 0.0).w_full().h_full().fill(k.c.scrim).token_motion(k.motion.overlay).a11y_hidden());
+    layer.push(col().key(format!("{key}-layer")).absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(panel));
+}
+
+/// A dialog body's height: `most`, or less in a window too short for it, as [`options_height`]
+/// works it out. Sincronizar › Opções takes it too.
+pub(crate) fn dialog_body_height(window_h: Option<f32>, most: f32) -> f32 {
+    window_h.map_or(most, |h| (h - 2.0 * 16.0 - 48.0).clamp(240.0, most))
+}
+
+// Opções' look: down the left, its sections, the chosen one on a quiet fill; on the right, the
+// page's title over groups, each a small label over a card of rows, words on the left and the
+// control on the right.
+
+/// An Opções section down the left: its icon, if any, and name, the chosen one on a neutral
+/// fill. Sincronizar › Opções lists its modes with it too.
+pub(crate) fn opt_nav_item(k: &Kit, key: String, label: &str, glyph: Option<&'static rune::Icon>, active: bool) -> El {
+    opt_nav_row(k, key, label, glyph.map(|g| icon(g, 16.0).color(k.c.icon_muted)), active, false)
+}
+
+/// [`opt_nav_item`] led by any element, such as an account's coloured logo. `strong`: every
+/// name in full ink, not only the chosen one's (the accounts in Contas, read at a glance).
+pub(crate) fn opt_nav_row(k: &Kit, key: String, label: &str, lead: Option<El>, active: bool, strong: bool) -> El {
+    let on_fill = k.alpha(k.c.text_base, if k.dark { 0.09 } else { 0.07 });
+    let mut item = row()
+        .key(key)
+        .w_full()
+        .h(34.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(k.radius.md)
+        .instant_changes()
+        .transition_motion(Anim::INSTANT, Anim::INSTANT)
+        .cursor(Cursor::Pointer)
+        .fill(if active { on_fill } else { Color::TRANSPARENT })
+        .hover_fill(if active { on_fill } else { k.alpha(k.c.text_base, 0.05) });
+    if let Some(lead) = lead {
+        item = item.child(lead);
+    }
+    item.child(text(label.to_string()).font(k.ty.text_small).color(if active || strong { k.c.text_base } else { k.c.text_muted }).truncate().grow(1.0).w(0.0).min_w(0.0))
+}
+
+// Opções' greys, as the reference's: the sections' panel a step darker than the page beside it,
+// the cards a step off the page, a line between the panel and the page.
+
+/// The panel the sections sit on, down the left of Opções and Sincronizar › Opções.
+pub(crate) fn opt_nav_fill(k: &Kit) -> Color {
+    rune::oklch(if k.dark { 0.173 } else { 0.9702 }, 0.0, 0.0)
+}
+
+/// The page beside the sections.
+pub(crate) fn opt_page_fill(k: &Kit, el: El) -> El {
+    el.fill(opt_page_color(k))
+}
+
+/// [`opt_page_fill`]'s colour.
+pub(crate) fn opt_page_color(k: &Kit) -> Color {
+    rune::oklch(if k.dark { 0.1913 } else { 0.9911 }, 0.0, 0.0)
+}
+
+/// The line between the sections' panel and the page.
+pub(crate) fn opt_line(k: &Kit) -> Color {
+    rune::oklch(if k.dark { 0.2562 } else { 0.9189 }, 0.0, 0.0)
+}
+
+/// An Opções page's title.
+fn opt_title(k: &Kit, title: &str) -> El {
+    text(title.to_string()).font(rune::TextStyle { size: 18.0, weight: 600.0, line_height: 24.0, ..k.ty.body_medium }).color(k.c.text_base)
+}
+
+/// A card of Opções rows.
+pub(crate) fn opt_card(k: &Kit, key: &'static str) -> El {
+    opt_surface(k, col().key(key).w_full())
+}
+
+/// What an Opções card is drawn on: a step off the page behind it, lighter in the dark and
+/// greyer in the light, without a border.
+pub(crate) fn opt_surface(k: &Kit, el: El) -> El {
+    el.radius(10.0).clip_rounded(10.0).fill(k.alpha(k.c.text_base, if k.dark { 0.065 } else { 0.04 }))
+}
+
+/// The line between two rows of a card, short of its edges.
+pub(crate) fn opt_divider(k: &Kit) -> El {
+    row().w_full().px(16.0).child(el().w_full().h(1.0).fill(k.alpha(k.c.text_base, if k.dark { 0.04 } else { 0.055 })))
+}
+
+/// A row's words: its name over what it does, if anything is said.
+pub(crate) fn opt_words(k: &Kit, head: El, desc: &str) -> El {
+    let words = col().grow(1.0).w(0.0).min_w(0.0).gap(3.0).child(head);
+    if desc.is_empty() {
+        return words;
+    }
+    words.child(text(desc.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0))
+}
+
+/// A row's name.
+pub(crate) fn opt_row_title(k: &Kit, title: &str) -> El {
+    text(title.to_string()).font(k.ty.text_small).color(k.c.text_base)
+}
+
+/// A group of an Opções page: its label, if any, over its card, and a note under it, if any.
+pub(crate) fn opt_group(k: &Kit, label: Option<&str>, card: El, note: Option<&str>) -> El {
+    let small = |words: &str| text(words.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0);
+    let mut group = col().w_full().gap(8.0);
+    if let Some(label) = label {
+        group = group.child(row().w_full().px(2.0).child(text(label.to_string()).font(k.ty.text_xsmall_medium).color(k.c.text_muted)));
+    }
+    group = group.child(card);
+    if let Some(note) = note {
+        group = group.child(row().w_full().px(2.0).child(small(note)));
+    }
+    group
+}
+
+/// An Opções page: its title over its groups.
+pub(crate) fn opt_page(k: &Kit, key: &'static str, title: &str) -> El {
+    col().key(key).w_full().gap(22.0).child(opt_title(k, title))
+}
+
+/// [`opt_page`] with a line under the title saying what the page is about.
+pub(crate) fn opt_page_about(k: &Kit, key: &'static str, title: &str, about: &str) -> El {
+    col().key(key).w_full().gap(22.0).child(
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(opt_title(k, title))
+            .child(text(about.to_string()).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0)),
+    )
+}
+
+/// A row of a card: its name and what it does on the left, `control` on the right.
+pub(crate) fn opt_control_row(k: &Kit, key: &'static str, title: &str, desc: &str, control: El) -> El {
+    row().key(key).w_full().px(16.0).py(13.0).gap(16.0).center_y().child(opt_words(k, opt_row_title(k, title), desc)).child(control)
+}
+
+/// A row of a card that turns something on or off: its name (and a badge) and what it does on
+/// the left, a switch on the right. A press anywhere on the row flips it; the switch is keyed
+/// `sw-{key}`.
+pub(crate) fn opt_switch_row(
+    k: &Kit,
+    key: &'static str,
+    title: &str,
+    desc: &str,
+    badge: Option<(&str, rune_kit::BadgeVariant)>,
+    on: bool,
+    toggle: impl Fn(&mut State) + Clone + 'static,
+) -> El {
+    let mut head = row().gap(6.0).center_y().child(opt_row_title(k, title));
+    if let Some((b_label, b_var)) = badge {
+        head = head.child(rune_kit::Badge::new(b_label).variant(b_var).build(k));
+    }
+    let words = opt_words(k, head, desc);
+    // Custom high-contrast toggle switch so the OFF track stands out clearly on the cards in
+    // both light and dark themes.
+    let track_bg = if on { k.c.text_accent } else { k.alpha(k.c.text_base, if k.dark { 0.22 } else { 0.16 }) };
+    let track_border = if on { k.c.text_accent } else { k.alpha(k.c.text_base, 0.22) };
+    let knob = el()
+        .size(16.0, 16.0)
+        .radius(8.0)
+        .fill(k.c.white)
+        .box_shadow(rune::Shadow { y: 1.0, blur: 2.0, color: k.dark_a(0.25), ..Default::default() });
+    let mut sw = row()
+        .key(format!("sw-{key}"))
+        .role("switch")
+        .label(title.to_string())
+        .checked(on)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .w(36.0)
+        .h(20.0)
+        .px(2.0)
+        .center_y()
+        .radius(10.0)
+        .fill(track_bg)
+        .border(1.0, track_border)
+        .cursor(Cursor::Pointer)
+        .token_motion(k.motion.control)
+        .on_press(toggle.clone());
+    if on {
+        sw = sw.justify_end();
+    }
+    row()
+        .key(key)
+        .w_full()
+        .px(16.0)
+        .py(13.0)
+        .gap(16.0)
+        .center_y()
+        .hover(k.alpha(k.c.text_base, 0.025))
+        .cursor(Cursor::Pointer)
+        .on_press(toggle)
+        .child(words)
+        .child(sw.child(knob))
+}
+
+/// Opens the Opções menu hanging from the field `key`, or closes it if it is the one open.
+fn toggle_opt_menu(s: &mut State, key: &'static str) {
+    if let Some(Dialog::Options(opt)) = &mut s.dialog {
+        opt.menu = if opt.menu == Some(key) { None } else { Some(key) };
+    }
+}
+
+/// Closes the Opções menu open, if any.
+fn close_opt_menu(s: &mut State) {
+    if let Some(Dialog::Options(opt)) = &mut s.dialog {
+        opt.menu = None;
+    }
+}
+
+/// An option of an Opções menu: its key, its name, whether it is the one in use, and what
+/// choosing it does.
+pub(crate) struct OptChoice {
+    key: String,
+    name: &'static str,
+    chosen: bool,
+    choose: Choose,
+}
+
+/// What choosing an option of an Opções menu does.
+type Choose = Rc<dyn Fn(&mut State, &mut Tx)>;
+
+impl OptChoice {
+    pub(crate) fn new(key: String, name: &'static str, chosen: bool, choose: impl Fn(&mut State, &mut Tx) + 'static) -> OptChoice {
+        OptChoice { key, name, chosen, choose: Rc::new(choose) }
+    }
+}
+
+/// An Opções menu's choices among a few: [`Dropdown::new`] the menu's own, as an Opções page
+/// keeps them (one open at a time, by its key).
+fn opt_dropdown(k: &Kit, key: &'static str, title: &str, open: bool, choices: Vec<OptChoice>, menus: &mut Vec<El>) -> El {
+    Dropdown::new(key, title, open, choices, move |s| toggle_opt_menu(s, key), close_opt_menu).build(k, menus)
+}
+
+/// A choice among a few: a field showing the chosen one's name and, pressed, a menu of its
+/// choices under it, its right edge on the field's, the chosen one on a quiet fill with a check.
+/// With the field focused, ↑ and ↓ take the one before or after, and Esc closes the menu.
+/// `toggle` opens or closes it and `close` closes it; the field is keyed `{key}-trigger`, the
+/// menu `{key}-menu`. Opções and Sincronizar's dialogs use it.
+pub(crate) struct Dropdown<'a> {
+    key: &'static str,
+    title: &'a str,
+    open: bool,
+    disabled: bool,
+    width: Option<f32>,
+    choices: Vec<OptChoice>,
+    toggle: Rc<dyn Fn(&mut State)>,
+    close: Rc<dyn Fn(&mut State)>,
+}
+
+impl<'a> Dropdown<'a> {
+    pub(crate) fn new(
+        key: &'static str,
+        title: &'a str,
+        open: bool,
+        choices: Vec<OptChoice>,
+        toggle: impl Fn(&mut State) + 'static,
+        close: impl Fn(&mut State) + 'static,
+    ) -> Self {
+        Dropdown { key, title, open, disabled: false, width: None, choices, toggle: Rc::new(toggle), close: Rc::new(close) }
+    }
+
+    /// Dimmed, and neither opens nor takes keys.
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// The field this wide, its name cut short if it must; otherwise it fits its name.
+    pub(crate) fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// The field; the menu, while open, goes into `menus`, which the dialog draws over itself
+    /// (and closes on a press outside).
+    pub(crate) fn build(self, k: &Kit, menus: &mut Vec<El>) -> El {
+        let Dropdown { key, title, open, disabled, width, choices, toggle, close } = self;
+        let open = open && !disabled;
+        let trigger = format!("{key}-trigger");
+        let current = choices.iter().find(|c| c.chosen).map_or("", |c| c.name);
+        let order: Vec<Choose> = choices.iter().map(|c| c.choose.clone()).collect();
+        let at = choices.iter().position(|c| c.chosen);
+        let mut name = text(current.to_string()).font(k.ty.text_small).color(k.c.text_base);
+        if width.is_some() {
+            name = name.truncate().grow(1.0).w(0.0).min_w(0.0);
+        }
+        let mut field = row()
+            .key(trigger.clone())
+            .role("button")
+            .label(format!("{title}: {current}"))
+            .h(28.0)
+            .pl(10.0)
+            .pr(7.0)
+            .gap(4.0)
+            .center_y()
+            .radius(7.0)
+            .instant_changes()
+            .transition_motion(Anim::INSTANT, Anim::INSTANT)
+            .fill(match (k.dark, open) {
+                (false, false) => k.c.bg_base,
+                (false, true) => k.alpha(k.c.text_base, 0.05),
+                (true, open) => k.alpha(k.c.text_base, if open { 0.09 } else { 0.06 }),
+            })
+            .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.12 }))
+            .child(name)
+            .child(icon(k.glyph.chevron_down, 16.0).color(k.c.icon_base));
+        if let Some(width) = width {
+            field = field.w(width);
+        }
+        if disabled {
+            return field.opacity(0.5);
+        }
+        let shut = close.clone();
+        let field = field
+            .focusable(true)
+            .focus_ring(2.0, 1.0, k.c.border_focus)
+            .hover_fill(k.alpha(k.c.text_base, if k.dark { 0.09 } else { 0.05 }))
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut State| toggle(s))
+            .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+                let next = match (ev.key.clone(), at) {
+                    // Esc closes the menu here, where the focus stays, before the dialog takes it.
+                    (rune::Key::Escape, _) if open => {
+                        shut(s);
+                        return true;
+                    }
+                    (rune::Key::Down, Some(i)) => i + 1,
+                    (rune::Key::Up, Some(i)) => i.saturating_sub(1),
+                    (rune::Key::Down | rune::Key::Up, None) => 0,
+                    _ => return false,
+                };
+                if let Some(choose) = order.get(next).filter(|_| Some(next) != at) {
+                    choose(s, tx);
+                }
+                true
+            });
+        if !open {
+            return field;
+        }
+        let lit = k.alpha(k.c.text_base, if k.dark { 0.08 } else { 0.06 });
+        let mut menu = col().key(format!("{key}-menu")).role("listbox").label(title.to_string()).min_w(width.unwrap_or(160.0).max(120.0)).padding(5.0).gap(2.0);
+        for choice in choices {
+            let (choose, close) = (choice.choose, close.clone());
+            menu = menu.child(
+                row()
+                    .key(choice.key)
+                    .role("option")
+                    .label(choice.name)
+                    .checked(choice.chosen)
+                    .w_full()
+                    .h(32.0)
+                    .pl(10.0)
+                    .pr(8.0)
+                    .gap(20.0)
+                    .center_y()
+                    .radius(7.0)
+                    .instant_changes()
+                    .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                    .fill(if choice.chosen { lit } else { Color::TRANSPARENT })
+                    .hover_fill(if choice.chosen { lit } else { k.alpha(k.c.text_base, 0.05) })
+                    .cursor(Cursor::Pointer)
+                    .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                        close(s);
+                        choose(s, tx);
+                    })
+                    .child(text(choice.name).font(k.ty.text_small).color(k.c.text_base))
+                    .child(el().grow(1.0))
+                    .child(icon(k.glyph.check_small, 14.0).color(k.c.icon_base).opacity(if choice.chosen { 1.0 } else { 0.0 })),
+            );
+        }
+        let surface = menu
+            .radius(10.0)
+            .fill(if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base })
+            .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }))
+            .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(if k.dark { 0.40 } else { 0.14 }), ..Default::default() });
+        menus.push(rune_kit::popover::anchored(k, surface, &trigger, rune_kit::Placement::BottomEnd, 6.0));
+        field
+    }
 }
 
 fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window_h: Option<f32>, backdrop: bool, layer: &mut Vec<El>) {
     use crate::settings::{OptionsTab, Settings, TextFont, TextRender, Theme, at_once};
     let st = s.settings;
 
-    // Left sidebar navigation (Geral, Transferências, Logs + Restaurar padrões).
-    let sidebar_bg = if k.dark { k.alpha(k.c.white, 0.018) } else { k.alpha(k.c.black, 0.022) };
-    let mut nav = col()
-        .key("opt-sidebar")
-        .w(188.0)
-        .h_full()
-        .padding(10.0)
-        .gap(4.0)
-        .fill(sidebar_bg)
-        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak);
-
-    for tab in OptionsTab::ALL {
+    // Down the left, as the reference's: Voltar, Pesquisar opções, the sections it finds, and
+    // Restaurar padrões under them.
+    let found = found_tabs(&opt.search.text);
+    let mut sections = col().key("opt-sections").w_full().gap(2.0);
+    if found.is_empty() {
+        sections = sections.child(
+            row().w_full().px(10.0).py(8.0).child(text(t("Nenhuma opção encontrada.", "No option found.")).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0)),
+        );
+    }
+    for tab in found {
         let on = opt.tab == tab;
-        let fill = if on { k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.11 }) } else { Color::TRANSPARENT };
-        let border = if on { k.alpha(k.c.text_accent, 0.45) } else { Color::TRANSPARENT };
-        let icon_ink = if on { k.c.text_accent } else { k.c.icon_muted };
-        let text_ink = if on { k.c.text_base } else { k.c.text_muted };
-        let mut item = k
-            .interactive(
-                row()
-                    .key(format!("opt-tab-{tab:?}"))
-                    .role("tab")
-                    .label(tab.label())
-                    .checked(on)
-                    .focusable(true)
-                    .focus_ring(2.0, 1.0, k.c.border_focus)
-                    .w_full()
-                    .h(36.0)
-                    .px(10.0)
-                    .gap(9.0)
-                    .center_y()
-                    .radius(k.radius.md)
-                    .fill(fill)
-                    .border(1.0, border)
-                    .cursor(Cursor::Pointer),
-            )
-            .on_press(move |s: &mut State| set_options_tab(s, tab))
-            .child(icon(tab.icon(), 15.0).color(icon_ink))
-            .child(text(tab.label()).font(if on { k.ty.text_small_medium } else { k.ty.text_small }).color(text_ink).grow(1.0));
-
+        let mut item = opt_nav_item(k, format!("opt-tab-{tab:?}"), tab.label(), Some(tab.icon()), on)
+            .role("tab")
+            .label(tab.label())
+            .checked(on)
+            .focusable(true)
+            .focus_ring(2.0, 1.0, k.c.border_focus)
+            // The page shows at once, as a rule's settings do in the rule editor.
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                set_options_tab(s, tab);
+            });
         if tab == OptionsTab::Logs && !opt.log_lines.is_empty() {
             item = item.child(
                 row()
@@ -337,12 +710,84 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                     .px(5.0)
                     .center()
                     .radius(8.0)
-                    .fill(if on { k.alpha(k.c.text_accent, 0.20) } else { k.alpha(k.c.text_base, 0.07) })
-                    .child(text(opt.log_lines.len().to_string()).font(k.ty.caption()).color(if on { k.c.text_accent } else { k.c.text_faint })),
+                    .fill(k.alpha(k.c.text_base, 0.08))
+                    .child(text(opt.log_lines.len().to_string()).font(k.ty.caption()).color(k.c.text_muted)),
             );
         }
-        nav = nav.child(item);
+        sections = sections.child(item);
     }
+    // The panel takes the whole column, top to bottom and edge to edge.
+    let back = row()
+        .key("opt-back")
+        .role("button")
+        .label(t("Voltar", "Back"))
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .w_full()
+        .h(34.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(k.radius.md)
+        .instant_changes()
+        .transition_motion(Anim::INSTANT, Anim::INSTANT)
+        .cursor(Cursor::Pointer)
+        .hover_fill(k.alpha(k.c.text_base, 0.05))
+        .on_press(close)
+        .child(icon(&icons::BACK, 16.0).color(k.c.icon_muted))
+        .child(text(t("Voltar", "Back")).font(k.ty.text_small).color(k.c.text_muted));
+    let mut search = rune_kit::TextInput::new(&opt.search)
+        .plain()
+        .width(None)
+        .height(28.0)
+        .label(t("Pesquisar opções", "Search options"))
+        .leading_icon(&icons::SEARCH)
+        .placeholder(t("Pesquisar opções", "Search options"))
+        .on_edit(|s: &mut State| match &mut s.dialog {
+            Some(Dialog::Options(opt)) => &mut opt.search,
+            _ => &mut s.name_edit,
+        })
+        // The page shown is always one the search finds.
+        .on_change(|s: &mut State, _: &mut Tx| {
+            let Some(Dialog::Options(opt)) = &s.dialog else { return };
+            let found = found_tabs(&opt.search.text);
+            if let Some(&first) = found.first()
+                && !found.contains(&opt.tab)
+            {
+                set_options_tab(s, first);
+            }
+        });
+    if !opt.search.text.is_empty() {
+        search = search.clear_button().on_action(|s: &mut State, _: &mut Tx| {
+            if let Some(Dialog::Options(opt)) = &mut s.dialog {
+                opt.search = rune::TextEdit::new("");
+                opt.search.focused = true;
+            }
+        });
+    }
+    let search = row()
+        .key("opt-search")
+        .w_full()
+        .h(30.0)
+        .pl(2.0)
+        .center_y()
+        .radius(k.radius.md)
+        .fill(rune::oklch(if k.dark { 0.2002 } else { 0.9491 }, 0.0, 0.0))
+        .border(1.0, rune::oklch(if k.dark { 0.2645 } else { 0.8234 }, 0.0, 0.0))
+        .child(search.build(k));
+    let mut nav = col()
+        .key("opt-sidebar")
+        .w(220.0)
+        .h_full()
+        .px(6.0)
+        .pt(10.0)
+        .pb(8.0)
+        .gap(2.0)
+        .fill(opt_nav_fill(k))
+        .border_sides([0.0, 1.0, 0.0, 0.0], opt_line(k))
+        .child(back)
+        .child(col().w_full().px(2.0).pt(4.0).pb(10.0).child(search))
+        .child(sections);
 
     let modified = st != Settings::default();
     nav = nav.child(el().grow(1.0)).child(
@@ -354,196 +799,58 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
             .key("reset-options"),
     );
 
-    // Reusable card & row builders for clean grouped settings.
-    let card_box = |key: &'static str| col().key(key).w_full().radius(k.radius.lg).fill(k.c.bg_base).border(1.0, k.c.border_weak);
-    let divider = || el().w_full().h(1.0).fill(k.c.border_weak);
-    let section_head = |title: &str, sub: &str| {
-        col()
-            .w_full()
-            .gap(2.0)
-            .child(text(title.to_string()).font(k.ty.body_medium).color(k.c.text_base))
-            .child(text(sub.to_string()).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-    };
+    // The cards and rows the pages are made of.
+    let card_box = |key: &'static str| opt_card(k, key);
+    let divider = || opt_divider(k);
     let switch_row = |key: &'static str, title: &str, desc: &str, badge: Option<(&str, rune_kit::BadgeVariant)>, on: bool, toggle: fn(&mut State)| {
-        let mut head = row().gap(6.0).center_y().child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base));
-        if let Some((b_label, b_var)) = badge {
-            head = head.child(rune_kit::Badge::new(b_label).variant(b_var).build(k));
-        }
-        let words = col()
-            .grow(1.0)
-            .w(0.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(head)
-            .child(text(desc.to_string()).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0));
-        // Custom high-contrast toggle switch so the OFF track stands out clearly on bg_base cards
-        // in both light and dark themes.
-        let track_bg = if on { k.c.text_accent } else { k.alpha(k.c.text_base, if k.dark { 0.22 } else { 0.16 }) };
-        let track_border = if on { k.c.text_accent } else { k.alpha(k.c.text_base, 0.22) };
-        let knob = el()
-            .size(16.0, 16.0)
-            .radius(8.0)
-            .fill(k.c.white)
-            .box_shadow(rune::Shadow { y: 1.0, blur: 2.0, color: k.dark_a(0.25), ..Default::default() });
-        let mut sw = row()
-            .key(format!("sw-{key}"))
-            .role("switch")
-            .label(title.to_string())
-            .checked(on)
-            .focusable(true)
-            .focus_ring(2.0, 1.0, k.c.border_focus)
-            .w(36.0)
-            .h(20.0)
-            .px(2.0)
-            .center_y()
-            .radius(10.0)
-            .fill(track_bg)
-            .border(1.0, track_border)
-            .cursor(Cursor::Pointer)
-            .token_motion(k.motion.control)
-            .on_press(toggle);
-        if on {
-            sw = sw.justify_end();
-        }
-        row()
-            .key(key)
-            .w_full()
-            .px(14.0)
-            .py(11.0)
-            .gap(14.0)
-            .center_y()
-            .hover(k.alpha(k.c.text_base, 0.022))
-            .cursor(Cursor::Pointer)
-            .on_press(toggle)
-            .child(words)
-            .child(sw.child(knob))
+        opt_switch_row(k, key, title, desc, badge, on, toggle)
     };
+    let control_row = |key: &'static str, title: &str, desc: &str, control: El| opt_control_row(k, key, title, desc, control);
 
-    let seg_track = |key: &'static str| {
-        row()
-            .key(key)
-            .padding(2.0)
-            .gap(2.0)
-            .center_y()
-            .radius(k.radius.md)
-            .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
-            .border(1.0, k.c.border_weak)
-    };
-    let seg_btn = |key: String, label: &str, on: bool| {
-        let fill = if on { k.alpha(k.c.text_accent, if k.dark { 0.22 } else { 0.12 }) } else { Color::TRANSPARENT };
-        let border = if on { k.alpha(k.c.text_accent, 0.50) } else { Color::TRANSPARENT };
-        k.interactive(
-            row()
-                .key(key)
-                .role("radio")
-                .label(label.to_string())
-                .checked(on)
-                .focusable(true)
-                .focus_ring(2.0, 1.0, k.c.border_focus)
-                .h(28.0)
-                .px(9.0)
-                .center()
-                .radius(k.radius.sm)
-                .fill(fill)
-                .border(1.0, border)
-                .cursor(Cursor::Pointer),
-        )
-        .child(text(label.to_string()).font(if on { k.ty.text_small_medium } else { k.ty.text_small }).color(if on { k.c.text_base } else { k.c.text_muted }))
-    };
-    let make_font_pills = |track_key: &'static str, prefix: &'static str| {
-        let mut pills = seg_track(track_key);
-        for f in TextFont::ALL {
-            let on = st.font == f;
-            pills = pills.child(seg_btn(format!("{prefix}-{f:?}"), f.label(), on).on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                change_settings(s, |c| c.font = f);
-                let (sans, mono) = f.families();
-                tx.set_font_families(sans, mono);
-            }));
-        }
-        pills
-    };
-    let make_language_pills = |track_key: &'static str| {
-        let mut pills = seg_track(track_key);
-        for l in crate::settings::Language::ALL {
-            let on = st.language == l;
-            pills = pills.child(seg_btn(format!("lang-{l:?}"), l.label(), on).on_press(move |s: &mut State| {
-                change_settings(s, |c| c.language = l);
-                l.apply();
-                crate::tray::refresh_menu(s);
-            }));
-        }
-        pills
-    };
-    let make_render_pills = |track_key: &'static str, prefix: &'static str| {
-        let mut pills = seg_track(track_key);
-        for &r in TextRender::available() {
-            let on = st.text_render == r;
-            pills = pills.child(seg_btn(format!("{prefix}-{r:?}"), r.label(), on).on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                change_settings(s, |c| c.text_render = r);
-                tx.set_font_smoothing(r.smoothing());
-            }));
-        }
-        pills
-    };
-
-    let control_row = |key: &'static str, title: &str, desc: &str, control: El| {
-        row()
-            .key(key)
-            .w_full()
-            .px(14.0)
-            .py(11.0)
-            .gap(12.0)
-            .center_y()
-            .child(
-                col()
-                    .grow(1.0)
-                    .w(0.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base))
-                    .child(text(desc.to_string()).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0)),
-            )
-            .child(control)
-    };
+    // The menus open over the page; the dialog draws them over itself.
+    let mut menus: Vec<El> = Vec::new();
+    let menu_open = |key: &str| opt.menu == Some(key);
 
     // Right tab content.
     let page: El = match opt.tab {
         OptionsTab::General => {
-            // Theme picker pills with icons.
-            let mut theme_pills = row().key("theme-pills").w_full().gap(8.0);
-            for th in Theme::ALL {
-                let on = st.theme == th;
-                let fill = if on { k.alpha(k.c.text_accent, if k.dark { 0.18 } else { 0.10 }) } else { k.alpha(k.c.text_base, 0.025) };
-                let border = if on { k.alpha(k.c.text_accent, 0.55) } else { k.c.border_weak };
-                let pill = k
-                    .interactive(
-                        row()
-                            .key(format!("th-{th:?}"))
-                            .role("radio")
-                            .label(th.label())
-                            .checked(on)
-                            .focusable(true)
-                            .focus_ring(2.0, 1.0, k.c.border_focus)
-                            .grow(1.0)
-                            .w(0.0)
-                            .h(34.0)
-                            .gap(7.0)
-                            .center()
-                            .radius(k.radius.md)
-                            .fill(fill)
-                            .border(1.0, border)
-                            .cursor(Cursor::Pointer),
-                    )
-                    .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            let themes = Theme::ALL
+                .iter()
+                .map(|&th| {
+                    OptChoice::new(format!("th-{th:?}"), th.label(), st.theme == th, move |s: &mut State, tx: &mut Tx| {
                         change_settings(s, |c| c.theme = th);
                         if s.settings.mica || s.acrylic {
                             tx.set_color_scheme(th.color_scheme());
                         }
                     })
-                    .child(icon(th.icon(), 15.0).color(if on { k.c.text_accent } else { k.c.icon_muted }))
-                    .child(text(th.label()).font(if on { k.ty.text_small_medium } else { k.ty.text_small }).color(if on { k.c.text_base } else { k.c.text_muted }));
-                theme_pills = theme_pills.child(pill);
-            }
+                })
+                .collect();
+            let theme_title = t("Tema do aplicativo", "App theme");
+            let theme_menu = opt_dropdown(k, "theme", theme_title, menu_open("theme"), themes, &mut menus);
+            let fonts = TextFont::ALL
+                .iter()
+                .map(|&f| {
+                    OptChoice::new(format!("font-{f:?}"), f.label(), st.font == f, move |s: &mut State, tx: &mut Tx| {
+                        change_settings(s, |c| c.font = f);
+                        let (sans, mono) = f.families();
+                        tx.set_font_families(sans, mono);
+                    })
+                })
+                .collect();
+            let font_title = t("Fonte da interface", "Interface font");
+            let font_menu = opt_dropdown(k, "font", font_title, menu_open("font"), fonts, &mut menus);
+            let languages = crate::settings::Language::ALL
+                .iter()
+                .map(|&l| {
+                    OptChoice::new(format!("lang-{l:?}"), l.label(), st.language == l, move |s: &mut State, _: &mut Tx| {
+                        change_settings(s, |c| c.language = l);
+                        l.apply();
+                        crate::tray::refresh_menu(s);
+                    })
+                })
+                .collect();
+            let language_title = t("Idioma", "Language");
+            let language_menu = opt_dropdown(k, "language", language_title, menu_open("language"), languages, &mut menus);
 
             let font_desc = if cfg!(windows) {
                 t("Usa a fonte nativa do Windows (Segoe UI) ou a fonte integrada Inter.", "Uses Windows' own font (Segoe UI) or the built-in Inter font.")
@@ -554,30 +861,16 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
             };
 
             let appearance = card_box("card-theme")
-                .child(
-                    col()
-                        .w_full()
-                        .px(14.0)
-                        .py(12.0)
-                        .gap(9.0)
-                        .child(
-                            col()
-                                .w_full()
-                                .gap(2.0)
-                                .child(text(t("Tema do aplicativo", "App theme")).font(k.ty.text_small_medium).color(k.c.text_base))
-                                .child(text(t("Escolha a aparência das janelas ou acompanhe automaticamente o tema do sistema.", "Choose how the windows look, or follow the system theme automatically.")).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full()),
-                        )
-                        .child(theme_pills),
-                )
-                .child(divider())
-                .child(control_row("row-font", t("Fonte da interface", "Interface font"), font_desc, make_font_pills("font-pills", "font")))
-                .child(divider())
                 .child(control_row(
-                    "row-language",
-                    t("Idioma", "Language"),
-                    t("Automático segue o idioma do Windows.", "Automatic follows Windows' language."),
-                    make_language_pills("language-pills"),
-                ));
+                    "row-theme",
+                    theme_title,
+                    t("Escolha a aparência das janelas ou acompanhe automaticamente o tema do sistema.", "Choose how the windows look, or follow the system theme automatically."),
+                    theme_menu,
+                ))
+                .child(divider())
+                .child(control_row("row-font", font_title, font_desc, font_menu))
+                .child(divider())
+                .child(control_row("row-language", language_title, t("Automático segue o idioma do Windows.", "Automatic follows Windows' language."), language_menu));
 
             let purge_badge = st.skip_recycle_bin.then_some((t("Permanente", "Permanent"), rune_kit::BadgeVariant::Accent));
             let files_card = card_box("card-files")
@@ -654,14 +947,10 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .child(divider())
                 .child(control_row("row-update-check", &version_title, &update_desc, update_btn));
 
-            col()
-                .key("page-general")
-                .w_full()
-                .gap(12.0)
-                .child(section_head(t("Geral", "General"), t("Aparência, fonte da interface e comportamento de arquivos.", "Appearance, interface font, and how files behave.")))
-                .child(appearance)
-                .child(files_card)
-                .child(updates_card)
+            opt_page(k, "page-general", t("Geral", "General"))
+                .child(opt_group(k, Some(t("Aparência", "Appearance")), appearance, None))
+                .child(opt_group(k, Some(t("Arquivos", "Files")), files_card, None))
+                .child(opt_group(k, Some(t("Atualizações", "Updates")), updates_card, None))
         }
         OptionsTab::Animations => {
             let master_badge = Some(if st.animations {
@@ -743,39 +1032,28 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 |s| change_settings(s, |c| c.zebra_stripes = !c.zebra_stripes),
             ));
 
-            col()
-                .key("page-animations")
-                .w_full()
-                .gap(12.0)
-                .child(section_head(
-                    t("Animações", "Animations"),
-                    t(
-                        "Efeitos visuais fluidos para navegação, cópia de arquivos, ordenação e zoom. Todos vêm ativados por padrão.",
-                        "Fluid visual effects for browsing, copying files, sorting, and zooming. All are enabled by default.",
-                    ),
-                ))
-                .child(master_card)
-                .child(effects_card)
-                .child(visual_card)
+            opt_page(k, "page-animations", t("Animações", "Animations"))
+                .child(opt_group(k, None, master_card, None))
+                .child(opt_group(k, Some(t("Efeitos", "Effects")), effects_card, None))
+                .child(opt_group(k, Some(t("Lista de arquivos", "File list")), visual_card, None))
         }
         OptionsTab::Experimental => {
             let banner = row()
                 .key("exp-banner")
                 .w_full()
-                .px(12.0)
-                .py(10.0)
-                .gap(8.0)
+                .px(14.0)
+                .py(11.0)
+                .gap(10.0)
                 .center_y()
-                .radius(k.radius.md)
+                .radius(10.0)
                 .fill(k.alpha(k.c.warning.fg, if k.dark { 0.10 } else { 0.07 }))
-                .border(1.0, k.alpha(k.c.warning.fg, 0.28))
                 .child(rune_kit::Badge::new("Experimental").variant(rune_kit::BadgeVariant::Accent).build(k))
                 .child(
                     text(t(
                         "Recursos em teste e opções avançadas do motor gráfico. O padrão Suave (GPU) já entrega a melhor qualidade e eficiência.",
                         "Features being tried out, and advanced options for the graphics engine. The default, Smooth (GPU), already gives the best quality and efficiency.",
                     ))
-                        .font(k.ty.caption())
+                        .font(k.ty.text_xsmall)
                         .color(k.c.text_muted)
                         .wrap()
                         .grow(1.0)
@@ -836,20 +1114,30 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                     "Blurs what lies behind the window, other apps and the wallpaper. Uses the GPU more.",
                 ),
             };
-            let mut material_pills = seg_track("material-pills");
-            for m in crate::settings::Material::ALL {
-                material_pills = material_pills.child(seg_btn(format!("material-{m:?}"), m.label(), st.material == m).on_press(move |s: &mut State| {
-                    change_settings(s, |c| c.material = m);
-                }));
-            }
-            let material_row = control_row("row-material", t("Efeito", "Effect"), material_desc, material_pills);
+            let materials = crate::settings::Material::ALL
+                .iter()
+                .map(|&m| {
+                    OptChoice::new(format!("material-{m:?}"), m.label(), st.material == m, move |s: &mut State, _: &mut Tx| {
+                        change_settings(s, |c| c.material = m);
+                    })
+                })
+                .collect();
+            let material_title = t("Efeito", "Effect");
+            let material_menu = opt_dropdown(k, "material", material_title, menu_open("material"), materials, &mut menus);
+            let material_row = control_row("row-material", material_title, material_desc, material_menu);
+            let renders = TextRender::available()
+                .iter()
+                .map(|&r| {
+                    OptChoice::new(format!("render-{r:?}"), r.label(), st.text_render == r, move |s: &mut State, tx: &mut Tx| {
+                        change_settings(s, |c| c.text_render = r);
+                        tx.set_font_smoothing(r.smoothing());
+                    })
+                })
+                .collect();
+            let render_title = t("Nitidez e rasterização de texto", "Text sharpness and rendering");
+            let render_menu = opt_dropdown(k, "render", render_title, menu_open("render"), renders, &mut menus);
             let exp_card = card_box("card-experimental")
-                .child(control_row(
-                    "row-render",
-                    t("Nitidez e rasterização de texto", "Text sharpness and rendering"),
-                    render_desc,
-                    make_render_pills("render-pills", "render"),
-                ))
+                .child(control_row("row-render", render_title, render_desc, render_menu))
                 .child(divider())
                 .child(switch_row(
                     "opt-mica",
@@ -907,31 +1195,33 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 exp_card
             };
 
-            col()
-                .key("page-experimental")
-                .w_full()
-                .gap(12.0)
-                .child(section_head("Experimental", t("Recursos em teste e parâmetros internos de renderização.", "Features being tried out, and internal rendering settings.")))
-                .child(banner)
-                .child(exp_card)
+            opt_page(k, "page-experimental", "Experimental").child(banner).child(opt_group(k, None, exp_card, None))
         }
         OptionsTab::Transfers => {
-            // `control_row`, a little roomier around the steppers.
-            let count_row = |key: &'static str, title: &str, desc: &str, control: El| control_row(key, title, desc, control).py(12.0).gap(14.0);
+            let count_row = control_row;
+            // Typed or stepped as the rule editor's numbers are.
+            let most = i64::from(crate::settings::MAX_AT_ONCE);
+            let uploads_label = t("Uploads simultâneos", "Simultaneous uploads");
+            let downloads_label = t("Downloads simultâneos", "Simultaneous downloads");
 
             let concurrency = card_box("card-concurrency")
                 .child(count_row(
                     "row-uploads",
-                    t("Uploads simultâneos", "Simultaneous uploads"),
-                    t("Arquivos enviados ao mesmo tempo para o Google Drive ou servidor remoto (1 a 10).", "Files uploaded at the same time to Google Drive or a remote server (1 to 10)."),
-                    stepper(k, "uploads", st.uploads, |s, d| change_settings(s, |c| c.uploads = at_once(i32::from(c.uploads) + d))),
+                    uploads_label,
+                    // The bounds kept on one line.
+                    t("Arquivos enviados ao mesmo tempo para o Google Drive ou servidor remoto (1\u{a0}a\u{a0}10).", "Files uploaded at the same time to Google Drive or a remote server (1\u{a0}to\u{a0}10)."),
+                    number_field(k, "uploads", uploads_label, st.uploads.into(), 1, most, &opt.uploads, uploads_text, |s, n| {
+                        change_settings(s, |c| c.uploads = at_once(n as i32))
+                    }),
                 ))
                 .child(divider())
                 .child(count_row(
                     "row-downloads",
-                    t("Downloads simultâneos", "Simultaneous downloads"),
-                    t("Arquivos baixados ao mesmo tempo para o computador (1 a 10).", "Files downloaded at the same time to this PC (1 to 10)."),
-                    stepper(k, "downloads", st.downloads, |s, d| change_settings(s, |c| c.downloads = at_once(i32::from(c.downloads) + d))),
+                    downloads_label,
+                    t("Arquivos baixados ao mesmo tempo para o computador (1\u{a0}a\u{a0}10).", "Files downloaded at the same time to this PC (1\u{a0}to\u{a0}10)."),
+                    number_field(k, "downloads", downloads_label, st.downloads.into(), 1, most, &opt.downloads, downloads_text, |s, n| {
+                        change_settings(s, |c| c.downloads = at_once(n as i32))
+                    }),
                 ));
 
             let speed_card = card_box("card-segmented").child(switch_row(
@@ -955,54 +1245,17 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 toggle_clear_completed,
             ));
 
-            let info_box = row()
-                .key("transfer-note")
-                .w_full()
-                .px(12.0)
-                .py(9.0)
-                .radius(k.radius.md)
-                .fill(k.alpha(k.c.text_accent, if k.dark { 0.08 } else { 0.05 }))
-                .border(1.0, k.alpha(k.c.text_accent, 0.22))
-                .child(
-                    text(t(
-                        "As alterações de simultaneidade e segmentos paralelos passam a valer na próxima transferência iniciada. Cada servidor também respeita o próprio limite de conexões configurado na conta.",
-                        "Changes to simultaneous transfers and parallel segments take effect on the next transfer started. Each server also keeps to the connection limit set in its account.",
-                    ))
-                        .font(k.ty.caption())
-                        .color(k.c.text_muted)
-                        .wrap()
-                        .w_full()
-                        .min_w(0.0),
-                );
+            let note = t(
+                "As alterações de simultaneidade e segmentos paralelos passam a valer na próxima transferência iniciada. Cada servidor também respeita o próprio limite de conexões configurado na conta.",
+                "Changes to simultaneous transfers and parallel segments take effect on the next transfer started. Each server also keeps to the connection limit set in its account.",
+            );
 
-            col()
-                .key("page-transfers")
-                .w_full()
-                .gap(12.0)
-                .child(section_head(
-                    t("Transferências", "Transfers"),
-                    t(
-                        "Ajuste quantas transferências rodam em paralelo, a aceleração de downloads grandes e a limpeza da fila.",
-                        "Set how many transfers run in parallel, how large downloads are sped up, and how the queue is cleared.",
-                    ),
-                ))
-                .child(concurrency)
-                .child(speed_card)
-                .child(queue_card)
-                .child(info_box)
+            opt_page(k, "page-transfers", t("Transferências", "Transfers"))
+                .child(opt_group(k, Some(t("Ao mesmo tempo", "At the same time")), concurrency, Some(note)).key("transfer-note"))
+                .child(opt_group(k, Some(t("Downloads grandes", "Large downloads")), speed_card, None))
+                .child(opt_group(k, Some(t("Fila", "Queue")), queue_card, None))
         }
-        OptionsTab::Cache => cache_page(
-            k,
-            &opt.cache,
-            card_box("card-cache"),
-            section_head(
-                "Cache",
-                t(
-                    "Cópias locais das pastas do Google Drive e das contas MEGA, Dropbox, OneDrive e Backblaze B2, para que abram sem esperar pela rede.",
-                    "Local copies of Google Drive folders and MEGA, Dropbox, OneDrive and Backblaze B2 accounts, so they open without waiting for the network.",
-                ),
-            ),
-        ),
+        OptionsTab::Cache => cache_page(k, &opt.cache),
         OptionsTab::Logs => {
             let visible = opt.filtered_logs();
             let size_badge = if opt.log_bytes > 0 { format_size(opt.log_bytes) } else { t("Vazio", "Empty").into() };
@@ -1012,7 +1265,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .w_full()
                 .gap(6.0)
                 .center_y()
-                .child(text("Logs").font(k.ty.body_medium).color(k.c.text_base))
+                .child(opt_title(k, "Logs"))
                 .child(rune_kit::Badge::new(size_badge).variant(rune_kit::BadgeVariant::Subtle).standard().build(k))
                 .child(el().grow(1.0))
                 .child(
@@ -1090,15 +1343,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 } else {
                     t("Nenhuma linha do log corresponde ao filtro digitado.", "No log line matches the filter.")
                 };
-                col()
-                    .key("log-empty")
-                    .w_full()
-                    .grow(1.0)
-                    .center()
-                    .padding(20.0)
-                    .radius(k.radius.md)
-                    .fill(k.c.bg_base)
-                    .border(1.0, k.c.border_weak)
+                opt_surface(k, col().key("log-empty").w_full().grow(1.0).center().padding(20.0))
                     .child(text(empty_msg).font(k.ty.text_small).color(k.c.text_muted).align(Align::Center))
             } else {
                 let mut lines_col = col().key("log-lines").w_full().padding(10.0).pr(18.0).gap(4.0);
@@ -1127,15 +1372,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                     );
                     lines_col = lines_col.child(entry);
                 }
-                col()
-                    .key("log-box")
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .radius(k.radius.md)
-                    .fill(k.c.bg_base)
-                    .border(1.0, k.c.border_weak)
-                    .clip_rounded(k.radius.md)
+                opt_surface(k, col().key("log-box").w_full().grow(1.0).min_h(0.0))
                     .child(crate::scrollbars::v_bar(k, "log-scroll", col().key("log-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(lines_col)).w_full().h_full())
             };
 
@@ -1143,7 +1380,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .key("page-logs")
                 .w_full()
                 .h_full()
-                .gap(10.0)
+                .gap(12.0)
                 .child(tools)
                 .child(filter_input.build(k))
                 .child(viewer)
@@ -1151,9 +1388,9 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
     };
 
     let main_scroll: El = if opt.tab == OptionsTab::Logs {
-        col().key("opt-main-body").w_full().grow(1.0).min_h(0.0).padding(16.0).child(page)
+        col().key("opt-main-body").w_full().grow(1.0).min_h(0.0).px(28.0).pt(30.0).pb(16.0).child(page)
     } else {
-        let page = col().key("opt-main-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().padding(16.0).child(page));
+        let page = col().key("opt-main-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(28.0).pt(30.0).pb(28.0).child(page));
         crate::scrollbars::v_bar(k, "opt-main-scroll", page).w_full().grow(1.0)
     };
 
@@ -1164,9 +1401,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
         .px(16.0)
         .gap(8.0)
         .center_y()
+        .justify_end()
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
-        .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
-        .child(text(t("Alterações salvas automaticamente", "Changes are saved automatically")).font(k.ty.caption()).color(k.c.text_faint).grow(1.0))
         // Reiniciar, while a setting waits for a new window: Mica turned on in a window made
         // without it.
         .child(if s.settings.mica && cfg!(windows) && !crate::STARTED_WITH_MICA.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1177,40 +1413,132 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
         .child(Button::new(t("Concluído", "Done")).variant(ButtonVariant::Submit).on_press(close).build(k).cursor(Cursor::Pointer).default_button());
 
     let right_col = col().key("opt-right").grow(1.0).w(0.0).h_full().min_w(0.0).child(main_scroll).child(footer);
+    let right_col = opt_page_fill(k, right_col);
 
-    let body = row()
-        .key("opt-split")
-        .w_full()
-        .h(options_height(window_h))
-        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
-        .child(nav)
-        .child(right_col);
+    let mut body = row().key("opt-split").w_full().h(options_height(window_h)).child(nav).child(right_col);
+    // With a menu open, a press anywhere else in the dialog closes it and does nothing more.
+    // The scrim lies inside the dialog: put among the menus, after the dialog, a press on it
+    // went on to what lay under it (a section down the left).
+    if opt.menu.is_some() {
+        body = body.child(rune_kit::scrim("opt-menu-scrim", close_opt_menu));
+    }
 
-    Modal::new("options", t("Opções", "Options")).open(true).child(body).width(750.0).fit().on_close(close).build(k, layer);
+    // Without the kit's header, so the sections' panel and its line run from top to bottom.
+    // Esc or a press outside with a menu open closes the menu.
+    bare_modal(
+        k,
+        "options",
+        t("Opções", "Options"),
+        840.0,
+        body,
+        |s: &mut State| match &mut s.dialog {
+            Some(Dialog::Options(opt)) if opt.menu.is_some() => opt.menu = None,
+            _ => close(s),
+        },
+        layer,
+    );
+    layer.extend(menus);
+}
+
+/// The Opções sections that Pesquisar opções finds for `query`: those whose name, or the name of
+/// one of their settings, holds it, whatever the case and accents. All of them for no query.
+pub(crate) fn found_tabs(query: &str) -> Vec<crate::settings::OptionsTab> {
+    use crate::settings::OptionsTab;
+    let query = fold(query.trim());
+    OptionsTab::ALL
+        .into_iter()
+        .filter(|&tab| query.is_empty() || std::iter::once(tab.label()).chain(tab_terms(tab).iter().copied()).any(|term| fold(term).contains(&query)))
+        .collect()
+}
+
+/// `s` in lower case, without the accents Portuguese puts on its letters.
+pub(crate) fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect()
+}
+
+/// The names of what an Opções section holds, as its page shows them: what Pesquisar opções
+/// looks through besides the section's own name.
+fn tab_terms(tab: crate::settings::OptionsTab) -> Vec<&'static str> {
+    use crate::settings::OptionsTab;
+    match tab {
+        OptionsTab::General => vec![
+            t("Aparência", "Appearance"),
+            t("Tema do aplicativo", "App theme"),
+            t("Fonte da interface", "Interface font"),
+            t("Idioma", "Language"),
+            t("Arquivos", "Files"),
+            t("Exibir arquivos ocultos", "Show hidden files"),
+            t("Não mover arquivos locais para a Lixeira", "Don't move local files to the Recycle Bin"),
+            t("Atualizações", "Updates"),
+            t("Atualizar automaticamente", "Update automatically"),
+            t("Verificar atualizações", "Check for updates"),
+        ],
+        OptionsTab::Animations => vec![
+            t("Ativar animações", "Enable animations"),
+            t("Efeitos", "Effects"),
+            t("Realce fluido ao passar o mouse", "Fluid hover highlight"),
+            t("Animação ao copiar e recortar (Ctrl+C / Ctrl+X)", "Copy & cut icon animation (Ctrl+C / Ctrl+X)"),
+            t("Zoom suave na lista (Ctrl + Scroll)", "Smooth list zoom (Ctrl + Scroll)"),
+            t("Transições suaves de seleção, ordenação e árvore", "Smooth selection, sort & tree transitions"),
+            t("Lista de arquivos", "File list"),
+            t("Listras alternadas nas linhas (zebra)", "Alternating row stripes (zebra)"),
+        ],
+        OptionsTab::Transfers => vec![
+            t("Ao mesmo tempo", "At the same time"),
+            t("Uploads simultâneos", "Simultaneous uploads"),
+            t("Downloads simultâneos", "Simultaneous downloads"),
+            t("Downloads grandes", "Large downloads"),
+            t("Baixar arquivos grandes em segmentos paralelos", "Download large files in parallel segments"),
+            t("Fila", "Queue"),
+            t("Limpar concluídos automaticamente", "Clear finished automatically"),
+        ],
+        OptionsTab::Cache => vec![
+            t("Espaço usado pelo cache", "Space used by the cache"),
+            t("Limpar cache", "Clear cache"),
+            t("Listagens do Google Drive", "Google Drive listings"),
+            t("Contas MEGA", "MEGA accounts"),
+            t("Contas Dropbox", "Dropbox accounts"),
+            t("Listagens do Backblaze B2", "Backblaze B2 listings"),
+            t("Contas OneDrive", "OneDrive accounts"),
+            t("Contas do Telegram", "Telegram accounts"),
+        ],
+        OptionsTab::Logs => vec![t("Filtrar log", "Filter log")],
+        OptionsTab::Experimental => vec![
+            t("Nitidez e rasterização de texto", "Text sharpness and rendering"),
+            t("Fundo translúcido do Windows 11", "Windows 11 translucent background"),
+            t("Efeito", "Effect"),
+            t("Marca-texto nos resultados da busca", "Highlighter on search results"),
+            t("Fundo em acrílico", "Acrylic background"),
+            t("Redimensionar sem atraso", "Resize without lag"),
+        ],
+    }
 }
 
 /// Opções › Cache: what each cache takes, and Limpar cache with its confirmation and what it
-/// couldn't delete. `card` and `head` are the page's card and title, as the other pages draw them.
-fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
+/// couldn't delete, drawn as the other pages are.
+fn cache_page(k: &Kit, page: &crate::caches::Page) -> El {
     let usage = page.usage;
     let size = |n: Option<u64>| match n {
         Some(n) => format_size(n),
         None => t("Calculando…", "Measuring…").into(),
     };
     let ink = |known: bool| if known { k.c.text_base } else { k.c.text_faint };
-    let words = |title: &str, desc: String| {
-        col()
-            .grow(1.0)
-            .w(0.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base))
-            .child(text(desc).font(k.ty.caption()).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0))
-    };
+    let words = |title: &str, desc: String| opt_words(k, opt_row_title(k, title), &desc);
     let line = |key: &'static str, title: &str, desc: String, bytes: Option<u64>| {
-        row().key(key).w_full().px(14.0).py(11.0).gap(12.0).center_y().child(words(title, desc)).child(text(size(bytes)).font(k.ty.text_small).color(ink(bytes.is_some())))
+        row().key(key).w_full().px(16.0).py(12.0).gap(16.0).center_y().child(words(title, desc)).child(text(size(bytes)).font(k.ty.text_small).color(ink(bytes.is_some())))
     };
-    let divider = || el().w_full().h(1.0).fill(k.c.border_weak);
+    let divider = || opt_divider(k);
 
     let total_note = if page.clearing {
         t("Limpando…", "Clearing…")
@@ -1222,9 +1550,9 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
     let total = row()
         .key("cache-total")
         .w_full()
-        .px(14.0)
-        .py(12.0)
-        .gap(12.0)
+        .px(16.0)
+        .py(13.0)
+        .gap(16.0)
         .center_y()
         .child(words(t("Espaço usado pelo cache", "Space used by the cache"), total_note.into()))
         .child(text(size(usage.map(crate::caches::Usage::total))).font(k.ty.body_medium).color(ink(usage.is_some())));
@@ -1238,13 +1566,13 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
     let actions = row()
         .key("cache-actions")
         .w_full()
-        .px(14.0)
-        .py(11.0)
-        .gap(12.0)
+        .px(16.0)
+        .py(12.0)
+        .gap(16.0)
         .center_y()
         .child(
             text(t("Contas, sessões e configurações não são apagadas.", "Accounts, sessions and settings aren't deleted."))
-                .font(k.ty.caption())
+                .font(k.ty.text_xsmall)
                 .color(k.c.text_muted)
                 .wrap()
                 .grow(1.0)
@@ -1253,7 +1581,7 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
         )
         .child(clear.build(k).cursor(Cursor::Pointer).key("cache-clear"));
 
-    let card = card
+    let card = opt_card(k, "card-cache")
         .child(total)
         .child(divider())
         .child(line("cache-drive", t("Listagens do Google Drive", "Google Drive listings"), crate::cache::root().display().to_string(), usage.map(|u| u.drive)))
@@ -1267,7 +1595,11 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
         .child(divider())
         .child(actions);
 
-    let mut out = col().key("page-cache").w_full().gap(12.0).child(head).child(card);
+    let note = t(
+        "Cópias locais das pastas do Google Drive e das contas MEGA, Dropbox, OneDrive e Backblaze B2, para que abram sem esperar pela rede.",
+        "Local copies of Google Drive folders and MEGA, Dropbox, OneDrive and Backblaze B2 accounts, so they open without waiting for the network.",
+    );
+    let mut out = opt_page(k, "page-cache", "Cache").child(opt_group(k, None, card, Some(note)));
 
     if page.confirming {
         let ask = col()
@@ -1275,12 +1607,11 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
             .role("alertdialog")
             .label(t("Limpar o cache?", "Clear the cache?"))
             .w_full()
-            .px(14.0)
-            .py(12.0)
+            .px(16.0)
+            .py(13.0)
             .gap(10.0)
-            .radius(k.radius.md)
+            .radius(10.0)
             .fill(k.alpha(k.c.warning.fg, if k.dark { 0.10 } else { 0.07 }))
-            .border(1.0, k.alpha(k.c.warning.fg, 0.30))
             .child(text(t("Limpar o cache?", "Clear the cache?")).font(k.ty.text_small_medium).color(k.c.text_base))
             .child(
                 text(t(
@@ -1310,11 +1641,10 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
                 .key("cache-error")
                 .role("alert")
                 .w_full()
-                .px(12.0)
-                .py(10.0)
-                .radius(k.radius.md)
+                .px(16.0)
+                .py(11.0)
+                .radius(10.0)
                 .fill(k.alpha(k.c.danger.fg, if k.dark { 0.10 } else { 0.06 }))
-                .border(1.0, k.alpha(k.c.danger.fg, 0.30))
                 .child(text(e.clone()).font(k.ty.caption()).color(k.c.danger.fg).selectable(true).selection_color(k.selection()).wrap_anywhere().w_full().min_w(0.0)),
         );
     }
@@ -2026,8 +2356,8 @@ fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut
         Dialog::DropboxDeleted(v) => crate::dropbox::deleted_dialog(k, v, layer),
         Dialog::OneDriveLink(m) => crate::onedrive::link_dialog(k, m, layer),
         Dialog::B2Unfinished(d) => crate::b2::unfinished_dialog(k, d, layer),
-        Dialog::SyncOptions(o) => crate::sync_ui::options_dialog(s, k, o, layer),
-        Dialog::SyncFilter(f) => crate::sync_ui::filter_dialog(s, k, f, layer),
+        Dialog::SyncOptions(o) => crate::sync_ui::options_dialog(s, k, o, window_h, layer),
+        Dialog::SyncFilter(f) => crate::sync_ui::filter_dialog(s, k, f, window_h, layer),
         Dialog::SyncBrowse(b) => crate::sync_ui::browse_dialog(s, k, b, layer),
         Dialog::SyncSave(d) => crate::sync_ui::save_dialog(s, k, d, layer),
         Dialog::Update => update_dialog(s, k, layer),
@@ -2275,20 +2605,35 @@ pub fn account_window_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(icon(&icons::TITLE_REGISTER, 15.0).color(k.c.text_base))
         .child(text(win_title).font(k.ty.text_small).color(k.c.text_base));
 
-    let titlebar = rune_kit::WindowTitlebar::from_insets(cx.chrome_insets())
-        .key("account-titlebar")
-        .leading_padding(14.0)
-        .fill(window_bg)
-        .leading(title_leading)
-        .build(&k);
-
+    let insets = cx.chrome_insets();
     let win_w = cx.layout_with("account-window", |r| r[2]).unwrap_or(980.0);
     let mut layer = Vec::new();
 
-    let content = if f.step == crate::servers::Step::Pick {
-        account_pick_body(s, &k, f, win_w, panel_bg, panel_border, &mut layer)
+    let picking = f.step == crate::servers::Step::Pick;
+    let (titlebar, content) = if picking {
+        // Choosing a cloud, the categories' panel runs from the window's top to its bottom, as
+        // Opções' sections do: the title heads the panel, and the bar over the page keeps only
+        // the window's buttons.
+        let head = if insets.height > 0.0 {
+            row()
+                .key("account-titlebar-lead")
+                .w_full()
+                .h(insets.height)
+                .pl(insets.leading + 8.0)
+                .gap(8.0)
+                .center_y()
+                .window_drag()
+                .child(title_leading)
+        } else {
+            el()
+        };
+        let mut page_insets = insets;
+        page_insets.leading = 0.0;
+        let page_bar = rune_kit::WindowTitlebar::from_insets(page_insets).key("account-titlebar").fill(opt_page_color(&k)).build(&k);
+        (el(), account_pick_body(s, &k, f, win_w, head, page_bar, &mut layer))
     } else {
-        account_configure_body(s, &k, f, panel_bg, panel_border)
+        let titlebar = rune_kit::WindowTitlebar::from_insets(insets).key("account-titlebar").leading_padding(14.0).fill(window_bg).leading(title_leading).build(&k);
+        (titlebar, account_configure_body(s, &k, f, panel_bg, panel_border))
     };
     // Linux: the fields' Recortar, Copiar, Colar (keys, codes, passwords), drawn in the window.
     if let Some(request) = &s.account_popup {
@@ -2329,114 +2674,92 @@ fn account_pick_body(
     k: &Kit,
     f: &crate::servers::Form,
     win_w: f32,
-    panel_bg: Color,
-    panel_border: Color,
+    head: El,
+    page_bar: El,
     layer: &mut Vec<El>,
 ) -> El {
     use crate::servers::Category;
 
-    // Top bar: category tabs on the left + "Pesquisar nuvens" search input on the top right.
-    let tab_active_bg = if k.dark { rune::oklch(0.31, 0.06, 252.0) } else { k.alpha(k.c.text_accent, 0.13) };
-    let tab_hover_bg = if k.dark { rune::oklch(0.285, 0.0, 0.0) } else { k.alpha(k.c.text_base, 0.05) };
-
-    let mut tabs = row().key("cat-tabs").gap(4.0).center_y();
-    for cat in Category::ALL {
-        let on = f.category == cat;
-        let fill = if on { tab_active_bg } else { Color::TRANSPARENT };
-        let icon_ink = if on {
-            if k.dark { Color::WHITE } else { k.c.text_accent }
-        } else {
-            k.c.icon_muted
-        };
-        let text_ink = if on {
-            if k.dark { Color::WHITE } else { k.c.text_base }
-        } else {
-            if k.dark { rune::oklch(0.84, 0.0, 0.0) } else { k.c.text_muted }
-        };
-        let mut pill = row()
-            .key(format!("cat-{cat:?}"))
-            .role("tab")
-            .label(cat.label())
-            .checked(on)
-            .focusable(true)
-            .focus_ring(2.0, 1.0, k.c.border_focus)
-            .h(32.0)
-            .px(12.0)
-            .gap(7.0)
-            .center_y()
-            .radius(6.0)
-            .fill(fill)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State| crate::servers::set_category(s, cat))
-            .child(icon(cat.icon(), 14.0).color(icon_ink))
-            .child(text(cat.label()).font(if on { k.ty.text_small_medium } else { k.ty.text_small }).color(text_ink));
-        if !on {
-            pill = pill.hover(tab_hover_bg);
-        }
-        tabs = tabs.child(pill);
-    }
-
-    // Trailing magnifier (or clear button + magnifier when text is typed), matching the reference's top-right search bar.
-    let search_trailing = if f.filter.text.is_empty() {
-        row()
-            .size(22.0, 22.0)
-            .center()
-            .child(icon(&icons::SEARCH, 13.5).color(k.c.icon_muted))
+    // Down the left, as Opções' sections: Pesquisar nuvens over the categories.
+    let search_trailing: El = if f.filter.text.is_empty() {
+        el()
     } else {
         row()
-            .gap(2.0)
-            .center_y()
-            .child(
-                row()
-                    .key("clear-search")
-                    .role("button")
-                    .label(t("Limpar pesquisa", "Clear search"))
-                    .size(20.0, 20.0)
-                    .center()
-                    .radius(4.0)
-                    .hover(k.c.hover)
-                    .cursor(Cursor::Pointer)
-                    .on_press(crate::servers::clear_filter)
-                    .child(icon(k.glyph.close, 12.0).color(k.c.icon_muted)),
-            )
-            .child(row().size(20.0, 20.0).center().child(icon(&icons::SEARCH, 13.5).color(k.c.icon_muted)))
+            .key("clear-search")
+            .role("button")
+            .label(t("Limpar pesquisa", "Clear search"))
+            .size(20.0, 20.0)
+            .center()
+            .radius(4.0)
+            .hover(k.c.hover)
+            .cursor(Cursor::Pointer)
+            .on_press(crate::servers::clear_filter)
+            .child(icon(k.glyph.close, 12.0).color(k.c.icon_muted))
     };
-
-    let search_w = if win_w < 760.0 { 200.0 } else { 256.0 };
-    let search_box = rune_kit::TextInput::new(&f.filter)
-        .width(Some(search_w))
-        .label(t("Pesquisar nuvens", "Search clouds"))
-        .placeholder(t("Pesquisar nuvens", "Search clouds"))
-        .trailing(search_trailing)
-        .on_edit(|s: &mut State| account_part(s, |f| &mut f.filter))
-        .on_change(|s: &mut State, _: &mut Tx| crate::servers::close_group(s))
-        .on_submit(|s: &mut State, _: &mut Tx| crate::servers::submit_filter(s))
-        .build(k)
-        .key("cloud-search");
-
-    let top_bar = row()
-        .key("picker-topbar")
+    let search_box = row()
+        .key("cloud-search")
         .w_full()
-        .px(18.0)
-        .pt(4.0)
-        .pb(10.0)
-        .gap(12.0)
+        .h(30.0)
+        .pl(2.0)
+        .pr(6.0)
         .center_y()
-        .child(tabs)
-        .child(el().grow(1.0))
-        .child(search_box);
+        .radius(k.radius.md)
+        .fill(rune::oklch(if k.dark { 0.2002 } else { 0.9491 }, 0.0, 0.0))
+        .border(1.0, rune::oklch(if k.dark { 0.2645 } else { 0.8234 }, 0.0, 0.0))
+        .child(
+            rune_kit::TextInput::new(&f.filter)
+                .plain()
+                .width(None)
+                .height(28.0)
+                .leading_icon(&icons::SEARCH)
+                .label(t("Pesquisar nuvens", "Search clouds"))
+                .placeholder(t("Pesquisar nuvens", "Search clouds"))
+                .on_edit(|s: &mut State| account_part(s, |f| &mut f.filter))
+                .on_change(|s: &mut State, _: &mut Tx| crate::servers::close_group(s))
+                .on_submit(|s: &mut State, _: &mut Tx| crate::servers::submit_filter(s))
+                .build(k),
+        )
+        .child(search_trailing);
 
-    // Responsive column counts as the independent window is resized.
-    let pop_cols = if win_w >= 860.0 {
+    let mut tabs = col().key("cat-tabs").w_full().gap(2.0);
+    for cat in Category::ALL {
+        let on = f.category == cat;
+        tabs = tabs.child(
+            opt_nav_item(k, format!("cat-{cat:?}"), cat.label(), Some(cat.icon()), on)
+                .role("tab")
+                .label(cat.label())
+                .checked(on)
+                .focusable(true)
+                .focus_ring(2.0, 1.0, k.c.border_focus)
+                .on_press(move |s: &mut State| crate::servers::set_category(s, cat)),
+        );
+    }
+    let sidebar = col()
+        .key("picker-sidebar")
+        .w(220.0)
+        .h_full()
+        .px(6.0)
+        .pb(8.0)
+        .gap(2.0)
+        .fill(opt_nav_fill(k))
+        .border_sides([0.0, 1.0, 0.0, 0.0], opt_line(k))
+        .child(head)
+        .child(col().w_full().px(2.0).pt(4.0).pb(10.0).child(search_box))
+        .child(tabs);
+
+    // Responsive column counts as the independent window is resized: the page is the window
+    // less the categories down the left and its margins.
+    let page_w = win_w - 220.0 - 56.0;
+    let pop_cols = if page_w >= 780.0 {
         4
-    } else if win_w >= 640.0 {
+    } else if page_w >= 480.0 {
         3
     } else {
         2
     };
-    let all_cols = if win_w >= 920.0 {
+    let all_cols = if page_w >= 840.0 {
         5
-    } else if win_w >= 760.0 {
+    } else if page_w >= 600.0 {
         4
     } else {
         3
@@ -2445,17 +2768,13 @@ fn account_pick_body(
     let popular = f.visible_popular();
     let variants = f.visible_variants();
 
-    let card_bg = if k.dark { rune::oklch(0.285, 0.0, 0.0) } else { k.alpha(k.c.black, 0.025) };
-    let card_border = if k.dark { rune::oklch(0.34, 0.0, 0.0) } else { k.c.border_weak };
-    let card_hover = if k.dark { rune::oklch(0.32, 0.0, 0.0) } else { k.alpha(k.c.black, 0.05) };
-    let card_active_bg = if k.dark { rune::oklch(0.315, 0.048, 250.0) } else { k.alpha(k.c.text_accent, 0.12) };
-    let card_active_border = if k.dark { rune::oklch(0.43, 0.065, 250.0) } else { k.alpha(k.c.text_accent, 0.45) };
-    let accent_pill = if k.dark { rune::oklch(0.76, 0.135, 240.0) } else { k.c.text_accent };
-    let dropdown_bg = if k.dark { rune::oklch(0.275, 0.0, 0.0) } else { k.c.surface_raised };
-    let dropdown_border = if k.dark { rune::oklch(0.38, 0.0, 0.0) } else { k.c.border_base };
-    let dropdown_hover = if k.dark { rune::oklch(0.33, 0.0, 0.0) } else { k.c.hover };
+    // The tiles as Opções' cards: a step off the page, a quiet fill on hover and while open.
+    let tile_bg = k.alpha(k.c.text_base, if k.dark { 0.065 } else { 0.04 });
+    let tile_hover = k.alpha(k.c.text_base, if k.dark { 0.09 } else { 0.065 });
+    let tile_open = k.alpha(k.c.text_base, if k.dark { 0.11 } else { 0.08 });
+    let item_hover = k.alpha(k.c.text_base, 0.05);
 
-    let mut scroll_inner = col().key("catalog-sections").w_full().px(22.0).py(18.0).gap(22.0);
+    let mut scroll_inner = opt_page(k, "catalog-sections", f.category.label());
 
     if variants.is_empty() {
         let trimmed = f.filter.text.trim().trim_matches('"');
@@ -2471,13 +2790,7 @@ fn account_pick_body(
             Button::new(t("Limpar pesquisa", "Clear search")).variant(ButtonVariant::Neutral).on_press(crate::servers::clear_filter).build(k).cursor(Cursor::Pointer)
         };
         scroll_inner = scroll_inner.child(
-            col()
-                .key("empty-grid")
-                .w_full()
-                .min_h(240.0)
-                .padding(24.0)
-                .gap(12.0)
-                .center()
+            opt_surface(k, col().key("empty-grid").w_full().min_h(200.0).padding(24.0).gap(12.0).center())
                 .child(text(msg).font(k.ty.text_small).color(k.c.text_muted).align(Align::Center).wrap().w_full())
                 .child(act),
         );
@@ -2518,50 +2831,34 @@ fn account_pick_body(
                         .focus_ring(2.0, 1.0, k.c.border_focus)
                         .grow(1.0)
                         .w(0.0)
+                        .min_w(0.0)
                         .h(58.0)
                         .pl(16.0)
                         .pr(14.0)
                         .gap(12.0)
                         .center_y()
-                        .radius(6.0)
-                        .fill(if is_open { card_active_bg } else { card_bg })
-                        .border(1.0, if is_open { card_active_border } else { card_border })
+                        .radius(10.0)
+                        .instant_changes()
+                        .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                        .fill(if is_open { tile_open } else { tile_bg })
+                        .hover_fill(if is_open { tile_open } else { tile_hover })
                         .cursor(Cursor::Pointer)
                         .on_press(move |s: &mut State| crate::servers::toggle_group(s, provider))
                         .child(icon(provider.icon(), 26.0))
                         .child(labels_col);
 
-                    if !is_open {
-                        card = card.hover(card_hover);
-                    }
-
                     if connected > 0 && !multi {
-                        card = card.child(
-                            el()
-                                .size(6.0, 6.0)
-                                .radius(3.0)
-                                .fill(k.c.success.fg),
-                        );
+                        card = card.child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg));
                     }
 
                     if multi {
-                        card = card.child(icon(&icons::CHEVRON_DOWN, 13.0).color(if is_open { k.c.text_base } else { k.c.icon_muted }));
+                        card = card.child(icon(k.glyph.chevron_down, 16.0).color(k.c.icon_base));
                     }
 
-                    // Active left vertical accent indicator pill (matching the reference's expanded card).
+                    // The versions, in a menu drawn as Opções' menus are, under the card.
                     if is_open {
-                        card = card.child(
-                            el()
-                                .key("active-bar")
-                                .pin(Some(0.0), Some(20.0), None, None)
-                                .size(3.0, 18.0)
-                                .radius(1.5)
-                                .fill(accent_pill),
-                        );
-
-                        // Floating dropdown menu anchored beneath the card.
                         layer.push(rune_kit::scrim("group-menu-scrim", crate::servers::close_group));
-                        let mut menu_rows = col().key("group-menu-list").w(316.0).padding(6.0).gap(2.0);
+                        let mut menu_rows = col().key("group-menu-list").w(316.0).padding(5.0).gap(2.0);
                         for &v in versions {
                             let opt = row()
                                 .key(format!("opt-{}", v.label()))
@@ -2570,15 +2867,17 @@ fn account_pick_body(
                                 .focusable(true)
                                 .focus_ring(2.0, 1.0, k.c.border_focus)
                                 .w_full()
-                                .px(12.0)
-                                .py(9.0)
+                                .px(10.0)
+                                .py(8.0)
                                 .gap(12.0)
                                 .center_y()
-                                .radius(6.0)
-                                .hover(dropdown_hover)
+                                .radius(7.0)
+                                .instant_changes()
+                                .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                                .hover_fill(item_hover)
                                 .cursor(Cursor::Pointer)
                                 .on_press(move |s: &mut State| crate::servers::pick_variant(s, v))
-                                .child(icon(v.icon(), 25.0))
+                                .child(icon(v.icon(), 24.0))
                                 .child(
                                     col()
                                         .grow(1.0)
@@ -2590,36 +2889,29 @@ fn account_pick_body(
                             menu_rows = menu_rows.child(opt);
                         }
                         let surface = menu_rows
-                            .radius(8.0)
-                            .fill(dropdown_bg)
-                            .border(1.0, dropdown_border)
-                            .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(0.45), ..Default::default() });
-                        layer.push(rune_kit::popover::anchored(k, surface, &anchor_key, rune_kit::Placement::BottomStart, 4.0));
+                            .radius(10.0)
+                            .fill(if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base })
+                            .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }))
+                            .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(if k.dark { 0.40 } else { 0.14 }), ..Default::default() });
+                        layer.push(rune_kit::popover::anchored(k, surface, &anchor_key, rune_kit::Placement::BottomStart, 6.0));
                     }
 
                     line = line.child(card);
                 }
                 for filler in chunk.len()..pop_cols {
-                    line = line.child(el().key(format!("pop-filler-{r_idx}-{filler}")).grow(1.0).w(0.0));
+                    // As padded as a card, so the space shares out alike and the columns line up.
+                    line = line.child(el().key(format!("pop-filler-{r_idx}-{filler}")).grow(1.0).w(0.0).min_w(0.0).pl(16.0).pr(14.0));
                 }
                 pop_grid = pop_grid.child(line);
             }
 
-            scroll_inner = scroll_inner.child(
-                col()
-                    .key("sec-popular")
-                    .w_full()
-                    .gap(11.0)
-                    .child(text(t("Nuvens populares", "Popular clouds")).font(k.ty.text_small_medium).color(k.c.text_base))
-                    .child(pop_grid),
-            );
+            scroll_inner = scroll_inner.child(opt_group(k, Some(t("Nuvens populares", "Popular clouds")), pop_grid.key("sec-popular"), None));
         }
 
-        // Section 2: "Todas as nuvens A-Z · N"
-        let all_hover = if k.dark { rune::oklch(0.255, 0.0, 0.0) } else { k.alpha(k.c.black, 0.045) };
-        let mut az_grid = col().key("az-grid").w_full().gap(4.0);
+        // Section 2: "Todas as nuvens A-Z · N", in one card.
+        let mut az_grid = col().key("az-grid").w_full().padding(8.0).gap(2.0);
         for (r_idx, chunk) in variants.chunks(all_cols).enumerate() {
-            let mut line = row().key(format!("az-row-{r_idx}")).w_full().gap(8.0);
+            let mut line = row().key(format!("az-row-{r_idx}")).w_full().gap(4.0);
             for &variant in chunk {
                 let item = row()
                     .key(format!("az-{}", variant.label()))
@@ -2629,12 +2921,15 @@ fn account_pick_body(
                     .focus_ring(2.0, 1.0, k.c.border_focus)
                     .grow(1.0)
                     .w(0.0)
+                    .min_w(0.0)
                     .h(38.0)
                     .px(8.0)
                     .gap(10.0)
                     .center_y()
-                    .radius(6.0)
-                    .hover(all_hover)
+                    .radius(7.0)
+                    .instant_changes()
+                    .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                    .hover_fill(item_hover)
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut State| crate::servers::pick_variant(s, variant))
                     .child(icon(variant.icon(), 21.0))
@@ -2642,92 +2937,33 @@ fn account_pick_body(
                 line = line.child(item);
             }
             for filler in chunk.len()..all_cols {
-                line = line.child(el().key(format!("az-filler-{r_idx}-{filler}")).grow(1.0).w(0.0));
+                line = line.child(el().key(format!("az-filler-{r_idx}-{filler}")).grow(1.0).w(0.0).min_w(0.0).px(8.0));
             }
             az_grid = az_grid.child(line);
         }
-
-        let az_head = row()
-            .gap(6.0)
-            .center_y()
-            .child(text(t("Todas as nuvens", "All clouds")).font(k.ty.text_small_medium).color(k.c.text_base))
-            .child(text(format!("A-Z · {}", variants.len())).font(k.ty.text_small).color(k.c.text_muted));
-
-        scroll_inner = scroll_inner.child(
-            col()
-                .key("sec-all")
-                .w_full()
-                .gap(10.0)
-                .child(az_head)
-                .child(az_grid),
-        );
+        let az_label = tr!("Todas as nuvens · {}", "All clouds · {}", variants.len());
+        let waiting_oauth = s.login.is_some() || s.servers.onedrive.login.is_some() || s.servers.dropbox_login.is_some();
+        let note = if waiting_oauth {
+            t("Aguardando autorização no navegador…", "Waiting for authorization in the browser…")
+        } else {
+            t("Não está na lista? Muitas nuvens funcionam via WebDAV, SFTP ou FTP.", "Not on the list? Many clouds work via WebDAV, SFTP or FTP.")
+        };
+        scroll_inner = scroll_inner.child(opt_group(k, Some(&az_label), opt_card(k, "sec-all").child(az_grid), Some(note)));
     }
 
-    let scroll_panel = col()
-        .key("picker-panel-wrap")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(12.0)
-        .child(
-            col()
-                .key("picker-panel")
-                .w_full()
-                .h_full()
-                .min_h(0.0)
-                .radius(8.0)
-                .fill(panel_bg)
-                .border(1.0, panel_border)
-                .clip_rounded(8.0)
-                .child(
-                    crate::scrollbars::v_bar(
-                        k,
-                        "picker-scroll",
-                        col().key("picker-scroll").w_full().h_full().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(scroll_inner),
-                    )
-                    .w_full()
-                    .h_full(),
-                ),
-        );
+    let scroll = col().key("picker-scroll").w_full().h_full().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(28.0).pt(20.0).pb(28.0).child(scroll_inner));
+    let main = opt_page_fill(
+        k,
+        col().key("picker-page").grow(1.0).w(0.0).min_w(0.0).h_full().child(page_bar).child(crate::scrollbars::v_bar(k, "picker-scroll", scroll).w_full().grow(1.0).min_h(0.0)),
+    );
 
-    let waiting_oauth = s.login.is_some() || s.servers.onedrive.login.is_some() || s.servers.dropbox_login.is_some();
-    let footer: El = if waiting_oauth {
-        row()
-            .key("picker-footer")
-            .w_full()
-            .h(34.0)
-            .px(18.0)
-            .gap(7.0)
-            .center_y()
-            .child(el().size(7.0, 7.0).radius(3.5).fill(k.c.text_accent))
-            .child(text(t("Aguardando autorização no navegador…", "Waiting for authorization in the browser…")).font(k.ty.caption()).color(k.c.text_accent).truncate().min_w(0.0))
-    } else {
-        row()
-            .key("picker-footer")
-            .w_full()
-            .h(34.0)
-            .px(18.0)
-            .center_y()
-            .child(
-                text(t(
-                    "Não está na lista? Muitas nuvens funcionam via WebDAV, SFTP ou FTP.",
-                    "Not on the list? Many clouds work via WebDAV, SFTP or FTP.",
-                ))
-                .font(k.ty.caption())
-                .color(k.c.text_muted)
-                .truncate()
-                .min_w(0.0),
-            )
-    };
-
-    col()
+    row()
         .key("picker-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(top_bar)
-        .child(scroll_panel)
-        .child(footer)
+        .child(sidebar)
+        .child(main)
 }
 
 fn account_configure_body(
@@ -4102,7 +4338,7 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(el().grow(1.0))
         .child(update_toolbar_pill(s, k))
         .child(tool(k, "options", &icons::SETTINGS, t("Opções", "Options"), true, |s: &mut State, _| {
-            s.dialog = Some(Dialog::Options(Box::new(crate::settings::OptionsView::open(crate::settings::OptionsTab::General))));
+            s.dialog = Some(Dialog::Options(Box::new(crate::settings::OptionsView::open(crate::settings::OptionsTab::General, &s.settings))));
         }))
         .child(
             row()
@@ -4403,64 +4639,35 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
     let active_filter = s.accounts_filter.filter(|&p| all_cards.iter().any(|c| c.provider == p));
     let search_query = s.accounts_search.text.as_str();
 
-    // Left sidebar: "Todos" + each connected provider type.
-    let sidebar_bg = if k.dark { k.alpha(k.c.white, 0.015) } else { k.alpha(k.c.black, 0.014) };
+    // Left: "Todos" and each kind of account connected, listed as Opções lists its sections.
     let mut sidebar = col()
         .key("accounts-sidebar")
-        .w(214.0)
+        .w(220.0)
         .h_full()
-        .pt(14.0)
-        .pb(14.0)
-        .px(10.0)
-        .gap(3.0)
-        .fill(sidebar_bg)
-        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak);
+        .px(6.0)
+        .pt(10.0)
+        .pb(8.0)
+        .gap(2.0)
+        .fill(opt_nav_fill(k))
+        .border_sides([0.0, 1.0, 0.0, 0.0], opt_line(k));
 
     let sidebar_row = |key: String, label: &str, glyph: El, count: usize, on: bool, pick: Option<Provider>| -> El {
-        let fill = if on {
-            if k.dark {
-                rune::oklch(0.30, 0.055, 252.0)
-            } else {
-                k.alpha(k.c.text_accent, 0.12)
-            }
-        } else {
-            Color::TRANSPARENT
-        };
-        let text_ink = if on { k.c.text_base } else { k.c.text_muted };
-        let font = if on { k.ty.text_small_medium } else { k.ty.text_small };
-
-        let mut r = row()
-            .key(key)
+        let mut r = opt_nav_row(k, key, label, Some(glyph), on, true)
             .role("tab")
             .label(label.to_string())
             .checked(on)
             .focusable(true)
-            .focus_ring(2.0, 1.0, k.c.border_focus)
-            .w_full()
-            .h(34.0)
-            .pl(6.0)
-            .pr(10.0)
-            .gap(8.0)
-            .center_y()
-            .radius(6.0)
-            .fill(fill)
-            .hover(if on { fill } else { k.c.hover })
-            .cursor(Cursor::Pointer)
-            .child(el().w(3.0).h(16.0).radius(1.5).fill(if on { k.c.text_accent } else { Color::TRANSPARENT }))
-            .child(glyph)
-            .child(text(label.to_string()).font(font).color(text_ink).truncate().min_w(0.0).grow(1.0));
-
+            .focus_ring(2.0, 1.0, k.c.border_focus);
         if count > 0 {
-            r = r.child(text(count.to_string()).font(k.ty.caption()).color(if on { k.c.text_accent } else { k.c.text_faint }));
+            r = r.child(text(count.to_string()).font(k.ty.caption()).color(k.c.text_muted));
         }
-
-        k.interactive(r).on_press(move |s: &mut State| {
+        r.on_press(move |s: &mut State| {
             s.accounts_filter = pick;
         })
     };
 
     let all_on = active_filter.is_none();
-    let globe_icon = icon(&icons::GLOBE, 16.0).color(if all_on { k.c.text_accent } else { k.c.icon_muted });
+    let globe_icon = icon(&icons::GLOBE, 16.0).color(k.c.icon_muted);
     sidebar = sidebar.child(sidebar_row("hub-filter-all".into(), t("Todos", "All"), globe_icon, all_cards.len(), all_on, None));
 
     for provider in Provider::all() {
@@ -4476,38 +4683,21 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
         sidebar = sidebar.child(sidebar_row(
             format!("hub-filter-{provider:?}"),
             label,
-            icon(provider.icon(), 17.0),
+            icon(provider.icon(), 16.0),
             count,
             on,
             Some(provider),
         ));
     }
 
-    // Top bar inside Central de Contas: primary blue "+ Adicionar conta" + "Pesquisar" box.
-    let add_bg = if k.dark { rune::oklch(0.53, 0.16, 253.0) } else { rune::oklch(0.50, 0.165, 252.0) };
-    let add_hover = if k.dark { rune::oklch(0.57, 0.16, 253.0) } else { rune::oklch(0.46, 0.165, 252.0) };
-    let add_press = if k.dark { rune::oklch(0.48, 0.155, 253.0) } else { rune::oklch(0.42, 0.16, 252.0) };
-    let add_btn = k
-        .interactive(
-            row()
-                .key("hub-add-account")
-                .role("button")
-                .label(t("Adicionar conta", "Add account"))
-                .focusable(true)
-                .focus_ring(2.0, 1.0, k.c.border_focus)
-                .h(34.0)
-                .px(14.0)
-                .gap(8.0)
-                .center_y()
-                .radius(6.0)
-                .fill(add_bg)
-                .hover(add_hover)
-                .press(add_press)
-                .cursor(Cursor::Pointer)
-                .child(icon(&icons::PERSON_PLUS, 16.0).color(Color::WHITE))
-                .child(text(t("Adicionar conta", "Add account")).font(k.ty.text_small_medium).color(Color::WHITE)),
-        )
-        .on_press(crate::servers::ask_add);
+    // Over the list: what it shows, then the search and Adicionar conta on the right.
+    let add_btn = Button::new(t("Adicionar conta", "Add account"))
+        .icon(&icons::PERSON_PLUS)
+        .variant(ButtonVariant::Submit)
+        .on_press(crate::servers::ask_add)
+        .build(k)
+        .cursor(Cursor::Pointer)
+        .key("hub-add-account");
 
     let search_trailing: El = if !s.accounts_search.text.is_empty() {
         row()
@@ -4526,29 +4716,42 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
             })
             .child(icon(k.glyph.close, 12.0).color(k.c.icon_muted))
     } else {
-        icon(&icons::SEARCH, 13.0).color(k.c.icon_muted)
+        el()
     };
 
-    let search_box = rune_kit::TextInput::new(&s.accounts_search)
-        .width(Some(248.0))
-        .label(t("Pesquisar contas", "Search accounts"))
-        .placeholder(t("Pesquisar", "Search"))
-        .trailing(search_trailing)
-        .on_edit(|s: &mut State| &mut s.accounts_search)
-        .build(k)
-        .key("hub-search");
+    // The search field drawn as Opções' is.
+    let search_box = row()
+        .key("hub-search")
+        .w(240.0)
+        .h(30.0)
+        .pl(2.0)
+        .pr(6.0)
+        .center_y()
+        .radius(k.radius.md)
+        .fill(rune::oklch(if k.dark { 0.2002 } else { 0.9491 }, 0.0, 0.0))
+        .border(1.0, rune::oklch(if k.dark { 0.2645 } else { 0.8234 }, 0.0, 0.0))
+        .child(
+            rune_kit::TextInput::new(&s.accounts_search)
+                .plain()
+                .width(None)
+                .height(28.0)
+                .leading_icon(&icons::SEARCH)
+                .label(t("Pesquisar contas", "Search accounts"))
+                .placeholder(t("Pesquisar contas", "Search accounts"))
+                .on_edit(|s: &mut State| &mut s.accounts_search)
+                .build(k),
+        )
+        .child(if s.accounts_search.text.is_empty() { el() } else { search_trailing });
 
     let waiting_oauth = s.login.is_some() || s.servers.onedrive.login.is_some() || s.servers.dropbox_login.is_some();
-    let mut top_bar = row()
-        .key("accounts-topbar")
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .child(add_btn)
-        .child(search_box);
+    let title = match active_filter {
+        None => t("Contas", "Accounts"),
+        Some(Provider::GoogleDrive) => "GoogleDrive",
+        Some(p) => p.label(),
+    };
+    let mut top_bar = row().key("accounts-topbar").w_full().gap(10.0).center_y().child(opt_title(k, title)).child(el().grow(1.0));
 
-    if waiting_oauth {
-        top_bar = top_bar.child(
+    let waiting = waiting_oauth.then(|| {
             row()
                 .key("hub-oauth-waiting")
                 .h(28.0)
@@ -4558,30 +4761,21 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                 .radius(14.0)
                 .fill(k.alpha(k.c.text_accent, if k.dark { 0.16 } else { 0.09 }))
                 .child(el().size(6.5, 6.5).radius(3.5).fill(k.c.text_accent))
-                .child(text(t("Aguardando autorização no navegador…", "Waiting for authorization in the browser…")).font(k.ty.caption()).color(k.c.text_accent)),
-        );
+                .child(text(t("Aguardando autorização no navegador…", "Waiting for authorization in the browser…")).font(k.ty.caption()).color(k.c.text_accent))
+    });
+    if let Some(waiting) = waiting {
+        top_bar = top_bar.child(waiting);
     }
+    let top_bar = top_bar.child(search_box).child(add_btn);
 
     let visible: Vec<&HubCard> = all_cards
         .iter()
         .filter(|c| active_filter.is_none_or(|p| c.provider == p) && c.matches_search(search_query))
         .collect();
 
-    let card_bg = if k.dark { rune::oklch(0.245, 0.0, 0.0) } else { k.c.bg_base };
-    let card_border = if k.dark { k.alpha(k.c.white, 0.085) } else { k.c.border_weak };
 
     let list_content: El = if all_cards.is_empty() {
-        col()
-            .key("hub-empty")
-            .w_full()
-            .max_w(540.0)
-            .mt(24.0)
-            .padding(28.0)
-            .gap(10.0)
-            .items_start()
-            .radius(10.0)
-            .fill(card_bg)
-            .border(1.0, card_border)
+        opt_surface(k, col().key("hub-empty").w_full().max_w(540.0).mt(8.0).padding(28.0).gap(10.0).items_start())
             .child(icon(&icons::CLOUD, 32.0))
             .child(text(t("Nenhuma conta conectada ainda", "No accounts connected yet")).font(k.ty.body_medium).color(k.c.text_base))
             .child(
@@ -4596,17 +4790,7 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                 .min_w(0.0),
             )
     } else if visible.is_empty() {
-        col()
-            .key("hub-no-match")
-            .w_full()
-            .max_w(520.0)
-            .mt(12.0)
-            .padding(22.0)
-            .gap(10.0)
-            .items_start()
-            .radius(8.0)
-            .fill(card_bg)
-            .border(1.0, card_border)
+        opt_surface(k, col().key("hub-no-match").w_full().max_w(520.0).padding(22.0).gap(10.0).items_start())
             .child(text(t("Nenhuma conta corresponde à pesquisa.", "No accounts match your search.")).font(k.ty.text_small_medium).color(k.c.text_base))
             .child(
                 Button::new(t("Limpar filtros", "Clear filters"))
@@ -4618,8 +4802,11 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                     .build(k).cursor(Cursor::Pointer),
             )
     } else {
-        let mut cards = col().key("hub-cards").w_full().gap(10.0);
-        for c in visible {
+        let mut cards = opt_card(k, "hub-cards").max_w(920.0);
+        for (i, c) in visible.into_iter().enumerate() {
+            if i > 0 {
+                cards = cards.child(opt_divider(k));
+            }
             // Identity line: bold Drive name + optional display name + muted email/host.
             let mut head = row()
                 .w_full()
@@ -4698,14 +4885,14 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                 let bg = if active_here {
                     k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.10 })
                 } else if k.dark {
-                    k.alpha(k.c.white, 0.045)
+                    k.alpha(k.c.text_base, 0.06)
                 } else {
-                    k.alpha(k.c.black, 0.03)
+                    k.c.bg_base
                 };
                 let border = if active_here {
                     k.alpha(k.c.text_accent, 0.45)
                 } else {
-                    k.c.border_weak
+                    k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.12 })
                 };
                 let ink = if active_here { k.c.text_accent } else { k.c.text_base };
                 let icon_ink = if active_here { k.c.text_accent } else { k.c.icon_muted };
@@ -4718,14 +4905,14 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                         .help(help_text.to_string())
                         .focusable(true)
                         .focus_ring(2.0, 1.0, k.c.border_focus)
-                        .h(30.0)
+                        .h(28.0)
                         .px(9.0)
                         .gap(5.5)
                         .center_y()
-                        .radius(k.radius.sm)
+                        .radius(7.0)
                         .fill(bg)
                         .border(1.0, border)
-                        .hover(if active_here { k.alpha(k.c.text_accent, if k.dark { 0.28 } else { 0.16 }) } else { k.c.hover })
+                        .hover(if active_here { k.alpha(k.c.text_accent, if k.dark { 0.28 } else { 0.16 }) } else { k.alpha(k.c.text_base, if k.dark { 0.09 } else { 0.05 }) })
                         .press(k.c.pressed)
                         .cursor(Cursor::Pointer)
                         .child(icon(glyph, 15.0).color(icon_ink))
@@ -4792,11 +4979,10 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                             .help(t("Editar endereço ou credenciais", "Edit address or credentials"))
                             .focusable(true)
                             .focus_ring(2.0, 1.0, k.c.border_focus)
-                            .size(30.0, 30.0)
+                            .size(28.0, 28.0)
                             .center()
-                            .radius(k.radius.sm)
-                            .border(1.0, k.c.border_weak)
-                            .hover(k.c.hover)
+                            .radius(7.0)
+                            .hover(k.alpha(k.c.text_base, 0.08))
                             .press(k.c.pressed)
                             .cursor(Cursor::Pointer)
                             .child(icon(&icons::M_RENAME, 14.0).color(k.c.icon_muted)),
@@ -4817,10 +5003,9 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                         .help(t("Remover esta conta do Open Explorer", "Remove this account from Open Explorer"))
                         .focusable(true)
                         .focus_ring(2.0, 1.0, k.c.border_focus)
-                        .size(30.0, 30.0)
+                        .size(28.0, 28.0)
                         .center()
-                        .radius(k.radius.sm)
-                        .border(1.0, k.c.border_weak)
+                        .radius(7.0)
                         .hover(k.alpha(k.c.danger.fg, if k.dark { 0.18 } else { 0.10 }))
                         .press(k.alpha(k.c.danger.fg, if k.dark { 0.26 } else { 0.16 }))
                         .cursor(Cursor::Pointer)
@@ -4838,15 +5023,11 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
             let card = row()
                 .key(format!("hub-card-{}", c.key))
                 .w_full()
-                .max_w(880.0)
                 .px(16.0)
                 .py(13.0)
                 .gap(14.0)
                 .center_y()
-                .radius(8.0)
-                .fill(card_bg)
-                .border(1.0, card_border)
-                .child(row().size(38.0, 38.0).center().child(icon(c.provider.icon(), 33.0)))
+                .child(row().size(36.0, 36.0).center().child(icon(c.provider.icon(), 30.0)))
                 .child(col().grow(1.0).w(0.0).min_w(0.0).gap(5.0).child(head).child(quota_row))
                 .child(actions_bar);
 
@@ -4858,17 +5039,7 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
     let scroll = col().key("accounts-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().pb(16.0).child(list_content));
     let scroll = crate::scrollbars::v_bar(k, "accounts-scroll", scroll).w_full().grow(1.0);
 
-    let main_col = col()
-        .key("accounts-main")
-        .grow(1.0)
-        .w(0.0)
-        .min_w(0.0)
-        .h_full()
-        .pt(14.0)
-        .px(18.0)
-        .gap(14.0)
-        .child(top_bar)
-        .child(scroll);
+    let main_col = opt_page_fill(k, col().key("accounts-main").grow(1.0).w(0.0).min_w(0.0).h_full().pt(24.0).px(28.0).gap(18.0).child(top_bar).child(scroll));
 
     row()
         .key("accounts-hub")
@@ -5008,7 +5179,8 @@ fn gutter(s: &State, k: &Kit, left: usize, right: usize, centered: bool) -> El {
                 actions::copy_across(s, from, to);
             }
         })
-        .child(icon(glyph, 16.0).color(ink))
+        // Lucide's chevrons take half its square: drawn larger, they read as the triangles did.
+        .child(icon(glyph, 22.0).color(ink))
     };
     let (gutter_key, right_key, left_key) = if (left, right) == (0, 1) {
         ("gutter".to_string(), "copy-right".to_string(), "copy-left".to_string())
