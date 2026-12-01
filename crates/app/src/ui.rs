@@ -4802,7 +4802,7 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                     .build(k).cursor(Cursor::Pointer),
             )
     } else {
-        let mut cards = opt_card(k, "hub-cards").max_w(920.0);
+        let mut cards = opt_card(k, "hub-cards");
         for (i, c) in visible.into_iter().enumerate() {
             if i > 0 {
                 cards = cards.child(opt_divider(k));
@@ -4854,11 +4854,8 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                         .gap(8.0)
                         .center_y()
                         .help(help.clone())
-                        .child(text(t("Tamanho", "Size")).font(k.ty.text_xsmall).color(k.c.text_muted))
-                        .child(text(whole_size(*total)).font(k.ty.text_xsmall_medium).color(k.c.text_base))
-                        .child(text(t("Livre", "Free")).font(k.ty.text_xsmall).color(k.c.text_muted).ml(4.0))
-                        .child(text(format_size(*free)).font(k.ty.text_xsmall_medium).color(k.c.text_base))
-                        .child(bar.ml(4.0))
+                        .child(text(tr!("{} · {} livres", "{} · {} free", whole_size(*total), format_size(*free))).font(k.ty.text_xsmall).color(k.c.text_muted))
+                        .child(bar.ml(2.0))
                 }
                 HubQuota::UnlimitedUsed { used, help } => row()
                     .gap(8.0)
@@ -4968,9 +4965,11 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                 }
             }
 
+            let hovered = s.accounts_hovered.as_deref() == Some(c.key.as_str());
+            let mut more = row().gap(2.0).center_y().opacity(if hovered { 1.0 } else { 0.0 });
             if let Some(edit_id) = &c.edit_id {
                 let id = edit_id.clone();
-                actions_bar = actions_bar.child(
+                more = more.child(
                     k.interactive(
                         row()
                             .key(format!("{}-edit", c.key))
@@ -5018,12 +5017,25 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                         who: who.clone(),
                     });
                 });
-            actions_bar = actions_bar.child(del_btn);
+            // Where an account has no edit button, room for one, so the rows' buttons line up.
+            if c.edit_id.is_none() {
+                more = more.child(el().size(28.0, 28.0));
+            }
+            actions_bar = actions_bar.child(more.child(del_btn));
 
+            let hover_key = c.key.clone();
             let card = row()
                 .key(format!("hub-card-{}", c.key))
                 .w_full()
                 .px(16.0)
+                .hover(k.alpha(k.c.text_base, 0.03))
+                .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
+                    if inside {
+                        s.accounts_hovered = Some(hover_key.clone());
+                    } else if s.accounts_hovered.as_deref() == Some(hover_key.as_str()) {
+                        s.accounts_hovered = None;
+                    }
+                })
                 .py(13.0)
                 .gap(14.0)
                 .center_y()
@@ -5041,13 +5053,7 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
 
     let main_col = opt_page_fill(k, col().key("accounts-main").grow(1.0).w(0.0).min_w(0.0).h_full().pt(24.0).px(28.0).gap(18.0).child(top_bar).child(scroll));
 
-    row()
-        .key("accounts-hub")
-        .w_full()
-        .grow(1.0)
-        .min_h(160.0)
-        .child(sidebar)
-        .child(main_col)
+    row().key("accounts-hub").w_full().grow(1.0).min_h(160.0).child(sidebar).child(main_col)
 }
 
 // ---------------------------------------------------------------------------------------------

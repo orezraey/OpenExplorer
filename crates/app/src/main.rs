@@ -199,6 +199,8 @@ struct State {
     /// Number of rows per column in multi-column List view mode (updated from viewport height).
     list_rows: [usize; MAX_PANES],
     accounts_filter: Option<servers::Provider>,
+    /// The account card under the pointer in Contas, which shows its edit and remove buttons.
+    accounts_hovered: Option<String>,
     accounts_search: rune::TextEdit,
     sync: sync::SyncState,
     panes: [Pane; MAX_PANES],
@@ -486,6 +488,7 @@ impl State {
             grid_cols: [1; MAX_PANES],
             list_rows: [1; MAX_PANES],
             accounts_filter: None,
+            accounts_hovered: None,
             accounts_search: rune::TextEdit::new(""),
             sync: sync::SyncState::load(),
             panes: std::array::from_fn(|_| Pane::new(loc.clone())),
@@ -852,6 +855,7 @@ fn init() -> State {
         grid_cols: [1; MAX_PANES],
         list_rows: [1; MAX_PANES],
         accounts_filter: None,
+        accounts_hovered: None,
         accounts_search: rune::TextEdit::new(""),
         sync: sync::SyncState::load(),
         panes,
