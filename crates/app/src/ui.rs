@@ -891,6 +891,7 @@ pub(crate) enum Tone {
     Blue,
     Red,
     Green,
+    Orange,
     Grey,
 }
 
@@ -903,6 +904,8 @@ pub(crate) fn tone(k: &Kit, t: Tone) -> (Color, Color, Color) {
         (Tone::Red, true) => ("#FF453A", "#FF6961", 0.24),
         (Tone::Green, false) => ("#34C759", "#1F8A3B", 0.18),
         (Tone::Green, true) => ("#30D158", "#4CD964", 0.22),
+        (Tone::Orange, false) => ("#FF9500", "#C93400", 0.16),
+        (Tone::Orange, true) => ("#FF9F0A", "#FFB340", 0.24),
         (Tone::Grey, false) => ("#787880", "#8E8E93", 0.12),
         (Tone::Grey, true) => ("#787880", "#98989D", 0.24),
     };
@@ -1936,20 +1939,24 @@ fn queue_row(s: &State, k: &Kit, t_: &transfers::Transfer) -> El {
     let muted = |t: String| text(t).font(k.ty.text_xsmall).color(k.c.text_base).truncate().shrink().min_w(0.0);
     // A live text paints inside the box it was laid out in: the cell's width, not its words'.
     let live = |value: &rune::LiveText, ink: Color| muted(value.get().to_string()).w(0.0).grow(1.0).color(ink).live_text(value);
-    let dot = match p.stage() {
-        Stage::Waiting => k.c.text_faint,
-        Stage::Running if p.cancelled() => k.c.warning.fg,
-        Stage::Running => k.c.success.fg,
-        Stage::Done => k.c.text_accent,
-        Stage::Cancelled => k.c.warning.fg,
-        Stage::Failed => k.c.danger.fg,
-        Stage::Skipped => k.c.text_muted,
+    // The stage as a pill in its tone, as Sincronizar's actions are drawn.
+    let shade = match p.stage() {
+        Stage::Waiting | Stage::Running if p.cancelled() => Tone::Orange,
+        Stage::Waiting | Stage::Skipped => Tone::Grey,
+        Stage::Running => Tone::Green,
+        Stage::Done => Tone::Blue,
+        Stage::Cancelled => Tone::Orange,
+        Stage::Failed => Tone::Red,
     };
+    let (_, fill, ink) = tone(k, shade);
     let failed = p.stage() == Stage::Failed;
-    let label = live(&t_.shown.state, if failed { k.c.danger.fg } else { k.c.text_base });
+    let label = live(&t_.shown.state, ink).font(rune::TextStyle { weight: 500.0, ..k.ty.text_xsmall }).align(Align::Center);
     // On hover, the words as the row was last built: a failure's stay as they are.
     let label = if failed { label } else { label.help_when_truncated(t_.state_text()) };
-    let mut state_cell = queue_cell(w[3]).child(el().size(7.0, 7.0).radius(3.5).fill(dot)).child(label);
+    // A fixed width: its words change while it runs ("Em andamento · 120 de 1.946"), and a
+    // live text paints inside the box it was laid out in.
+    let pill = row().key("state-pill").w((w[3] - 12.0).clamp(0.0, 170.0)).h(20.0).px(8.0).center_y().radius(10.0).fill(fill).child(label);
+    let mut state_cell = queue_cell(w[3]).child(pill);
     if failed {
         state_cell = state_cell.help(p.error());
     }
