@@ -343,6 +343,7 @@ impl Bars {
         let at = self.pos.get();
         if !self.v_shows(at) {
             self.v_press.set(None);
+            self.sync();
             return;
         }
         let (y, h, travel) = v_thumb(at, self.v_track_len(), self.top.get());
