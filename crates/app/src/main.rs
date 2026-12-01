@@ -7253,14 +7253,15 @@ mod tests {
     }
 
     /// What scrolling Details costs on the frames that bring new rows in: Rune mounts them
-    /// without running the view when every virtual list in the window allows it. 2 000 items in
+    /// without running the view (a remount, not a rebuild) when the lists whose rows move allow
+    /// it. 2 000 items in
     /// both panes, notches 40 ms apart at 240 Hz, 10 runs of 6 notches. Run it with
     /// `cargo test --release -p openexplorer -- --ignored --exact --nocapture tests::wheel_rows_entering_cost`.
     #[test]
     #[ignore = "benchmark"]
     fn wheel_rows_entering_cost() {
         static VIEWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let (mut entering, mut others, mut views) = (Vec::new(), Vec::new(), 0);
+        let (mut entering, mut others, mut views, mut rebuilds, mut remounts) = (Vec::new(), Vec::new(), 0, 0, 0);
         for _ in 0..10 {
             let mut s = init();
             for p in 0..2 {
@@ -7279,6 +7280,7 @@ mod tests {
             rt.update(|s, _| rect = s.views[0].rect);
             rt.frame(1.0 / 60.0);
             let v0 = VIEWS.load(std::sync::atomic::Ordering::Relaxed);
+            let (r0, m0) = (rt.stats.rebuilds, rt.stats.remounts);
             for f in 0..60 {
                 if f % 10 == 0 {
                     rt.wheel_event(rune::WheelEvent::new(0.0, -400.0 / 3.0).at(rect[0] + 100.0, rect[1] + 200.0).notch(true));
@@ -7290,13 +7292,15 @@ mod tests {
                 if rt.stats.commits > c0 { entering.push(cost) } else { others.push(cost) }
             }
             views += VIEWS.load(std::sync::atomic::Ordering::Relaxed) - v0;
+            rebuilds += rt.stats.rebuilds - r0;
+            remounts += rt.stats.remounts - m0;
         }
         let median = |v: &mut Vec<f64>| {
             v.sort_by(f64::total_cmp);
             v[v.len() / 2]
         };
         println!(
-            "Details, rows entering: {} frames, median {:.0} µs, worst {:.0} µs; {views} view runs; other frames median {:.0} µs",
+            "Details, rows entering: {} frames, median {:.0} µs, worst {:.0} µs; {views} view runs, {rebuilds} rebuilds, {remounts} remounts; other frames median {:.0} µs",
             entering.len(),
             median(&mut entering),
             entering.last().copied().unwrap_or(0.0),
