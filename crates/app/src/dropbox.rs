@@ -732,8 +732,8 @@ pub fn tick(s: &mut State, now: f64) {
 /// and no other can start before it ends. Its folders on screen are read again only once the
 /// log was read: before, a reading failing for want of a network would replace what they show.
 pub fn catch_up(s: &mut State) {
-    let mut shown: Vec<Server> = s.panes.iter().filter_map(|p| at(&p.loc).map(|(sv, _)| sv.clone())).collect();
-    shown.dedup_by(|a, b| a.id == b.id);
+    let mut seen = std::collections::HashSet::new();
+    let shown: Vec<Server> = s.panes.iter().filter_map(|p| at(&p.loc).map(|(sv, _)| sv.clone())).filter(|sv| seen.insert(sv.id.clone())).collect();
     for server in shown {
         // Only an account already open: opening one is the listing's job.
         if dropbox::cached(&server.user).is_none() {

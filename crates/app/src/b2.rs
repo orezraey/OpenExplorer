@@ -339,6 +339,8 @@ struct Turn {
     /// When it's read next (app clock, seconds).
     next: f64,
     busy: bool,
+    /// B2 asked for the pause until `next`: a wake doesn't cut it short.
+    asked: bool,
 }
 
 /// The window gained or lost the focus. Back in front, a folder whose turn came meanwhile is
@@ -361,10 +363,11 @@ pub fn screen_lock(s: &mut State, locked: bool, tx: &mut Tx) {
 }
 
 /// The system woke: each folder on screen is read at `at`, once the network is back; one due
-/// sooner would fail and wait [`RETRY`].
+/// sooner would fail and wait [`RETRY`]. A pause B2 asked for is kept: at most it's waited out
+/// until `at`.
 pub fn catch_up(s: &mut State, at: f64) {
     for turn in s.servers.b2_watch.panes.iter_mut().flatten().filter(|t| !t.busy) {
-        turn.next = at;
+        turn.next = if turn.asked { turn.next.max(at) } else { at };
     }
 }
 
@@ -387,7 +390,7 @@ pub fn tick(s: &mut State, now: f64) {
         let w = &mut s.servers.b2_watch;
         let turn = match &mut w.panes[p] {
             Some(t) if t.loc == *loc => t,
-            slot => slot.insert(Turn { loc: loc.clone(), next: now + every(items), busy: false }),
+            slot => slot.insert(Turn { loc: loc.clone(), next: now + every(items), busy: false, asked: false }),
         };
         if w.away || w.locked || turn.busy || loading || now < turn.next {
             continue;
@@ -441,6 +444,7 @@ fn polled(s: &mut State, pane: usize, request: u64, loc: Location, result: Resul
     {
         t.busy = false;
         t.next = now + wait;
+        t.asked = matches!(result, Ok(b2::Polled::Wait(_)));
     }
     let Ok(b2::Polled::Changed(items)) = result else { return };
     // The pane moved on, or is loading anew, meanwhile: what it shows next comes from that.
@@ -1221,6 +1225,12 @@ mod tests {
         assert!(!busy(&s));
         tick(&mut s, 8.0);
         assert!(busy(&s));
+        // B2 asked for a pause: a wake doesn't cut it short.
+        let (request, loc) = (s.live[1].load(Ordering::Relaxed), at_path(&["fotos"]));
+        s.now = 9.0;
+        arrived(&mut s, Answer::Polled { pane: 1, request, loc: Box::new(loc), result: Ok(b2::Polled::Wait(300)) });
+        catch_up(&mut s, 17.0);
+        assert_eq!(next_ask(&s), Some(309.0));
     }
 
     /// A folder is read again once its turn comes, one reading at a time, and not while the

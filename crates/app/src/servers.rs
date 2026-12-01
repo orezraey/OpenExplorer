@@ -388,6 +388,8 @@ fn worker<P>(
     if done() {
         return Ok(());
     }
+    // Nothing left that anyone wants: every row over or cancelled.
+    let wanted = || !batch.rows().iter().all(|p| p.over() || p.cancelled());
     // A row taken that doesn't join the run before it starts the next; and rows that failed
     // across a sleep, to go again on a new connection.
     let mut held = None;
@@ -395,10 +397,12 @@ fn worker<P>(
     // The last connection ended for a wake, and how many logins failed since.
     let (mut woke, mut tries) = (false, 0);
     loop {
-        let before = wakes();
+        // The wake count when the last connection was had: a wake while waiting for one isn't
+        // what ended it.
+        let mut since = wakes();
         // Whether to go on over a new connection.
         let ran = lease(&mut |c| {
-            let since = wakes();
+            since = wakes();
             // The slot comes once the connection is held: a worker waiting for the server's pool
             // (two batches on one server) holds none, so it doesn't keep another transfer from
             // starting.
@@ -413,12 +417,13 @@ fn worker<P>(
             }
             let most = c.batches().0.max(1);
             loop {
-                // The system slept since this connection was made: the next rows go over a new
-                // one.
+                let Some(first) = held.take().or_else(|| batch.next(next)) else { return Ok(false) };
+                // The system slept since this connection was made: this row and the next go over
+                // a new one.
                 if wakes() != since {
+                    held = Some(first);
                     return Ok(true);
                 }
-                let Some(first) = held.take().or_else(|| batch.next(next)) else { return Ok(false) };
                 let mut rows = vec![first];
                 while joins(shared, first.0) && rows.len() < most {
                     match batch.next(next) {
@@ -452,10 +457,10 @@ fn worker<P>(
             }
         });
         match ran {
-            Ok(true) => (woke, tries) = (wakes() != before, 0),
+            Ok(true) => (woke, tries) = (wakes() != since, 0),
             Ok(false) => return Ok(()),
             // Just woke: the network may not be back yet. Unless nothing is left to do.
-            Err(_) if woke && !(redo.iter().chain(held.iter()).all(|(_, p)| p.cancelled()) && done()) && patience(tries + 1) => tries += 1,
+            Err(_) if woke && wanted() && patience(tries + 1) => tries += 1,
             // Couldn't log in: the rows it was holding end so; the others are left to the other
             // workers.
             Err(e) => {
@@ -2761,11 +2766,12 @@ pub(crate) mod tests {
     }
 
     /// Just after a wake the network may not be back: logging in again is tried while patience
-    /// lasts, and the cut row goes once it works. Past it, the rows held end with why.
+    /// lasts, and the cut row goes once it works. Past it, the rows held end with why; and no
+    /// longer once every row was cancelled meanwhile.
     #[test]
     fn after_a_wake_logging_in_is_tried_again_while_the_network_comes_back() {
         use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
-        for patient in [true, false] {
+        for (patient, cancel) in [(true, false), (false, false), (true, true)] {
             let mut list = Vec::new();
             let end = || transfers::End::local(Path::new(r"C:\x"));
             let batch = transfers::queue(&mut list, None, Op::Download, (0..2).map(|_| (end(), end())));
@@ -2792,12 +2798,19 @@ pub(crate) mod tests {
             let tried = AtomicUsize::new(0);
             let patience = |n: u32| {
                 tried.store(n as usize, SeqCst);
+                if cancel {
+                    batch.rows().iter().for_each(|p| p.cancel());
+                }
                 patient && n <= 5
             };
             let (slots, next) = (crate::work::Slots::new(1), std::sync::atomic::AtomicUsize::new(0));
             let done = worker(&lease, &|| wakes.load(SeqCst), &patience, &slots, &batch, &next, &(), &|_, _| false, &|_, _| true, &step);
             let stages: Vec<Stage> = batch.rows().iter().map(|p| p.stage()).collect();
-            if patient {
+            if cancel {
+                assert_eq!(done, Err("no network".to_string()));
+                assert_eq!(tried.load(SeqCst), 1, "not tried again once all was cancelled");
+                assert_eq!(stages[0], Stage::Cancelled);
+            } else if patient {
                 assert_eq!(done, Ok(()));
                 assert_eq!((attempts.load(SeqCst), tried.load(SeqCst)), (4, 2));
                 assert_eq!(stages, [Stage::Done, Stage::Done]);
