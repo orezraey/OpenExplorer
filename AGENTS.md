@@ -158,3 +158,5 @@ Windows, Linux (Wayland and X11) and macOS all ship. Windows-only code sits behi
 - `.claude/agents/open-explorer-designer.md` — applies an approved design or audits screens.
 - `.claude/skills/rebase` — rebasing a branch, or merging main into one, by reading both sides'
   intent for every conflict.
+- `.claude/commands/review-loop.md` (`/review-loop`) — fresh reviewer agents each round, a
+  ledger of decisions, fixes, until the review converges.
