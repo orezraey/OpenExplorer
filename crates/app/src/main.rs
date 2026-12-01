@@ -5172,6 +5172,12 @@ fn main() {
         // trees and listings were last kept is kept here, so the next start has less to catch up on.
         .on_quit(|_, _| {
             accounts::save_caches();
+            // Logging off, restarting or shutting down: nothing new starts while the system ends
+            // the session. A scheduled update stays downloaded for the next start, and Restart
+            // leaves the app closed.
+            if rune::session_ending() {
+                return;
+            }
             if !updater::run_pending_handoff() && RESTART.load(Ordering::Relaxed) {
                 relaunch();
             }
