@@ -5601,6 +5601,40 @@ mod tests {
         assert_eq!(rune_labels(rune::Label::Key("Page Up")), None);
     }
 
+    /// In Add account, the arrows move between the provider cards by where they're drawn:
+    /// Right to the card beside, Down to the one below, Left back.
+    #[test]
+    fn arrows_move_between_the_add_account_cards() {
+        let mut s = init();
+        servers::ask_add(&mut s);
+        let mut rt = rune::Runtime::new(s, ui::account_window_view, (980.0, 640.0), rune::Env::new(false, 1.0));
+        rt.window_focus(true);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        let focused = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.focused && !e.exiting).map(|e| (e.key.clone().unwrap_or_default(), e.rect));
+        for _ in 0..12 {
+            if focused(&rt).is_some_and(|(key, _)| key.starts_with("pop-card-")) {
+                break;
+            }
+            rt.key(rune::KeyEvent::from(Key::Tab));
+            rt.frame(0.016);
+        }
+        let (first, at) = focused(&rt).expect("a focused card");
+        assert!(first.starts_with("pop-card-"), "{first}");
+        let press = |rt: &mut rune::Runtime<State>, k: Key| {
+            rt.key(rune::KeyEvent::from(k));
+            rt.frame(0.016);
+            focused(rt).expect("focus stays on a card")
+        };
+        let (right, r) = press(&mut rt, Key::Right);
+        assert!(right.starts_with("pop-card-") && right != first && r[0] > at[0] && (r[1] - at[1]).abs() < 1.0, "{right} {r:?}");
+        let (left, _) = press(&mut rt, Key::Left);
+        assert_eq!(left, first);
+        let (down, d) = press(&mut rt, Key::Down);
+        assert!(down.starts_with("pop-card-") && d[1] > at[1] && (d[0] - at[0]).abs() < 1.0, "{down} {d:?}");
+    }
+
     /// Tab to Cancel in Delete and Enter cancels: Enter presses the focused button, as on
     /// Windows, and not the dialog's default one (Delete).
     #[test]

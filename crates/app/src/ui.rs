@@ -2397,7 +2397,9 @@ fn account_pick_body(
     let dropdown_border = if k.dark { rune::oklch(0.38, 0.0, 0.0) } else { k.c.border_base };
     let dropdown_hover = if k.dark { rune::oklch(0.33, 0.0, 0.0) } else { k.c.hover };
 
-    let mut scroll_inner = col().key("catalog-sections").w_full().px(22.0).py(18.0).gap(22.0);
+    // The arrows move between the cards by where they're drawn, as Tab does in order; the
+    // search field keeps its own.
+    let mut scroll_inner = col().key("catalog-sections").w_full().px(22.0).py(18.0).gap(22.0).directional_focus();
 
     if variants.is_empty() {
         let trimmed = f.filter.text.trim().trim_matches('"');
