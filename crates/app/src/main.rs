@@ -3882,6 +3882,11 @@ fn main() {
                 sync::open_filter(s);
             }),
             ("sync", |s| s.main_tab = MainTab::Sync),
+            // Salvar sincronização.
+            ("sync-save", |s| {
+                s.main_tab = MainTab::Sync;
+                sync::open_save(s);
+            }),
             ("sync-compared", |s| {
                 use sync::{CompareRow, RowStatus, SideMeta, SyncAction};
                 s.main_tab = MainTab::Sync;

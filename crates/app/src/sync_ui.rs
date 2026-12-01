@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use rune::{Color, Cursor, Drag, El, GrowthSpec, Phase, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Checkbox, Dialog as Modal, Kit, Placement, Select, SelectAppearance,
+    Badge, BadgeVariant, Button, ButtonVariant, Dialog as Modal, Kit, Placement, Select, SelectAppearance,
     TextArea, TextInput, popover, scrim,
 };
 
@@ -1335,17 +1335,18 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
             .child(column(t("Incluir somente arquivos que correspondam a:", "Include only files matching:"), include_area)),
     );
 
-    // A rule of the date or size filter: its checkbox and name on the left, what it takes on the
+    // A rule of the date or size filter: its switch and name on the left, what it takes on the
     // right.
     let rule_row = |key: &'static str, on: bool, label: &str, toggle: fn(&mut State), controls: El| {
         row()
             .key(key)
             .w_full()
             .px(16.0)
-            .py(11.0)
+            .py(10.0)
             .gap(12.0)
             .center_y()
-            .child(row().grow(1.0).w(0.0).min_w(0.0).child(Checkbox::new(on).label(label.to_string()).on_toggle(toggle).build(k)))
+            .child(crate::ui::opt_switch(k, format!("sw-{key}"), label, on, toggle))
+            .child(text(label.to_string()).font(k.ty.text_small).color(k.c.text_base).wrap().grow(1.0).w(0.0).min_w(0.0))
             .child(controls)
     };
     let value_input = |edit: &rune::TextEdit, width: f32, hint: &str, enabled: bool, field: fn(&mut FilterDialog) -> &mut rune::TextEdit| {
@@ -1510,7 +1511,7 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
     let groups = col()
         .w_full()
         .px(24.0)
-        .pt(18.0)
+        .pt(8.0)
         .pb(22.0)
         .gap(20.0)
         .child(opt_group(
@@ -1526,45 +1527,41 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
         .child(opt_group(k, Some(t("Filtro de tamanho", "Size filter")), size_card, None))
         .child(opt_group(k, Some(t("Subpastas", "Subfolders")), folders_card, None));
 
-    let footer = row()
-        .key("flt-footer")
-        .w_full()
-        .h(50.0)
-        .px(16.0)
-        .gap(8.0)
-        .center_y()
-        .justify_end()
-        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
-        .child(
-            Button::new(t("OK", "OK"))
-                .variant(ButtonVariant::Submit)
-                .on_press(|s: &mut State| {
-                    if let Some(Dialog::SyncFilter(fd)) = s.dialog.take() {
-                        let (mut parent, filter) = fd.into_filter();
-                        parent.filter = filter;
-                        s.dialog = Some(Dialog::SyncOptions(Box::new(OptionsDialog {
-                            draft: parent,
-                            open_dropdown: None,
-                        })));
-                    }
-                })
-                .build(k),
-        )
-        .child(
-            Button::new(t("Cancelar", "Cancel"))
-                .variant(ButtonVariant::Neutral)
-                .on_press(|s: &mut State| {
-                    if let Some(Dialog::SyncFilter(fd)) = s.dialog.take() {
-                        s.dialog = Some(Dialog::SyncOptions(Box::new(OptionsDialog {
-                            draft: fd.parent_options,
-                            open_dropdown: None,
-                        })));
-                    }
-                })
-                .build(k),
-        );
+    // Back to Sincronizar › Opções, with the filter taken (OK) or as it was (Cancelar, Esc, X).
+    let back = |s: &mut State| match s.dialog.take() {
+        Some(Dialog::SyncFilter(mut fd)) if fd.open_dropdown.is_some() => {
+            fd.open_dropdown = None;
+            s.dialog = Some(Dialog::SyncFilter(fd));
+        }
+        Some(Dialog::SyncFilter(fd)) => {
+            s.dialog = Some(Dialog::SyncOptions(Box::new(OptionsDialog {
+                draft: fd.parent_options,
+                open_dropdown: None,
+            })));
+        }
+        other => s.dialog = other,
+    };
+    let ok = |s: &mut State| {
+        if let Some(Dialog::SyncFilter(fd)) = s.dialog.take() {
+            let (mut parent, filter) = fd.into_filter();
+            parent.filter = filter;
+            s.dialog = Some(Dialog::SyncOptions(Box::new(OptionsDialog {
+                draft: parent,
+                open_dropdown: None,
+            })));
+        }
+    };
+    let foot = crate::ui::dialog_foot(
+        rune::el(),
+        vec![
+            Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(back).build(k).cursor(Cursor::Pointer),
+            Button::new(t("OK", "OK")).variant(ButtonVariant::Submit).on_press(ok).build(k).default_button().cursor(Cursor::Pointer),
+        ],
+        k,
+    )
+    .key("flt-footer");
 
-    // The filters scroll in a window too short for them, over the footer, always in view.
+    // The filters scroll in a window too short for them, over the foot, always in view.
     let groups = col().key("flt-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(groups);
     let groups = crate::scrollbars::v_bar(k, "flt-scroll", groups).w_full().grow(1.0).min_h(0.0);
     let mut body = opt_page_fill(
@@ -1573,9 +1570,9 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
             .key("flt-body")
             .w_full()
             .h(crate::ui::dialog_body_height(window_h, FILTER_HEIGHT))
-            .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
+            .child(crate::ui::dialog_head(k, t("Filtro", "Filter"), back))
             .child(groups)
-            .child(footer),
+            .child(foot),
     );
     // With a menu open, a press anywhere else in the dialog closes it and does nothing more;
     // the scrim lies inside the dialog, as in Opções.
@@ -1586,27 +1583,7 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
             }
         }));
     }
-
-    Modal::new("sync-filter", t("Filtro", "Filter"))
-        .open(true)
-        .child(body)
-        .width(680.0)
-        .fit()
-        // Esc or the close button with a menu open closes the menu; otherwise back to the options.
-        .on_close(|s: &mut State| match s.dialog.take() {
-            Some(Dialog::SyncFilter(mut fd)) if fd.open_dropdown.is_some() => {
-                fd.open_dropdown = None;
-                s.dialog = Some(Dialog::SyncFilter(fd));
-            }
-            Some(Dialog::SyncFilter(fd)) => {
-                s.dialog = Some(Dialog::SyncOptions(Box::new(OptionsDialog {
-                    draft: fd.parent_options,
-                    open_dropdown: None,
-                })));
-            }
-            other => s.dialog = other,
-        })
-        .build(k, layer);
+    crate::ui::bare_modal(k, "sync-filter", t("Filtro", "Filter"), 680.0, body, back, layer);
     // The menus of the choices above go over the dialog, so after it.
     layer.append(&mut menus);
 }
@@ -1854,59 +1831,40 @@ pub fn browse_dialog(s: &State, k: &Kit, b: &BrowseDialog, layer: &mut Vec<El>) 
 // Save Sync profile dialog
 
 pub fn save_dialog(_s: &State, k: &Kit, d: &SaveDialog, layer: &mut Vec<El>) {
-    let mut body = col()
-        .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(10.0)
-        .child(
-            text(t("Nome da sincronização:", "Sync name:"))
-                .font(k.ty.text_small)
-                .color(k.c.text_base),
-        )
-        .child(
-            TextInput::new(&d.name_edit)
-                .width(None)
-                .placeholder(t("Ex.: Backup Documentos", "e.g. Documents Backup"))
-                .on_edit(|s: &mut State| match &mut s.dialog {
-                    Some(Dialog::SyncSave(sd)) => &mut sd.name_edit,
-                    _ => &mut s.name_edit,
-                })
-                .on_submit(|s: &mut State, _: &mut Tx| sync::commit_save(s))
-                .build(k),
-        );
-
+    let close = |s: &mut State| s.dialog = None;
+    let mut extra = vec![
+        TextInput::new(&d.name_edit)
+            .width(None)
+            .label(t("Nome da sincronização", "Sync name"))
+            .placeholder(t("Ex.: Backup Documentos", "e.g. Documents Backup"))
+            .on_edit(|s: &mut State| match &mut s.dialog {
+                Some(Dialog::SyncSave(sd)) => &mut sd.name_edit,
+                _ => &mut s.name_edit,
+            })
+            .on_submit(|s: &mut State, _: &mut Tx| sync::commit_save(s))
+            .build(k),
+    ];
     if let Some(err) = &d.error {
-        body = body.child(text(err.clone()).font(k.ty.caption()).color(k.c.danger.fg));
+        extra.push(text(err.clone()).font(k.ty.text_xsmall).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
     }
-
-    body = body.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .mt(4.0)
-            .justify_end()
-            .child(
-                Button::new(t("Salvar", "Save"))
-                    .variant(ButtonVariant::Submit)
-                    .on_press(sync::commit_save)
-                    .build(k),
-            )
-            .child(
-                Button::new(t("Cancelar", "Cancel"))
-                    .variant(ButtonVariant::Neutral)
-                    .on_press(|s: &mut State| s.dialog = None)
-                    .build(k),
-            ),
+    let buttons = vec![
+        Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer),
+        Button::new(t("Salvar", "Save")).variant(ButtonVariant::Submit).on_press(sync::commit_save).build(k).default_button().cursor(Cursor::Pointer),
+    ];
+    crate::ui::small_dialog(
+        k,
+        "sync-save",
+        t("Salvar sincronização", "Save sync"),
+        t("Dê um nome para encontrá-la depois na lista de sincronizações.", "Give it a name to find it later in the list of syncs."),
+        &icons::SYNC_SAVE,
+        k.c.text_accent,
+        extra,
+        rune::el(),
+        buttons,
+        420.0,
+        close,
+        layer,
     );
-
-    Modal::new("sync-save", t("Salvar sincronização", "Save sync"))
-        .open(true)
-        .child(body)
-        .width(420.0)
-        .fit()
-        .on_close(|s: &mut State| s.dialog = None)
-        .build(k, layer);
 }
 
 #[cfg(test)]
