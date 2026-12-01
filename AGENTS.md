@@ -187,7 +187,7 @@ next to the maintainer's own use of the app.
   session says it changed, wrote or tested something, read the file, the diff or the test
   output yourself before reporting it as done.
 
-## Skills and agents
+## Skills, commands and agents
 
 - `.claude/skills/cloud-provider` — adding a cloud service or protocol, or making one faster.
 - `.claude/skills/open-explorer-design` — any visible change: the design language, previews
@@ -197,3 +197,6 @@ next to the maintainer's own use of the app.
   intent for every conflict.
 - `.claude/commands/review-loop.md` (`/review-loop`) — fresh reviewer agents each round, a
   ledger of decisions, fixes, until the review converges.
+- `.claude/commands/release.md` (`/release`) — changelog in both languages from the git log,
+  the maintainer's approval, then the version bump and the release commit. Never tags or
+  pushes on its own.
