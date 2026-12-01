@@ -7122,7 +7122,11 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         }
     };
 
-    let notice = |msg: String, color| col().key("notice").w_full().grow(1.0).padding(16.0).child(text(msg).font(k.ty.text_small).color(color).wrap());
+    // A size in an error ("larger than 2 GB") keeps its number and unit on one line.
+    let notice = |msg: String, color| {
+        let sizes = crate::model::size_spans(&msg);
+        col().key("notice").w_full().grow(1.0).padding(16.0).child(text(msg).font(k.ty.text_small).color(color).wrap().no_wrap_ranges(sizes))
+    };
     let body = if let Some(consent) = crate::onedrive::bin_notice(s, k, p) {
         consent
     } else if let Some(err) = &pane.error {

@@ -869,7 +869,11 @@ fn unfinished_detail(r: &b2::Unfinished) -> String {
 
 pub fn unfinished_dialog(k: &Kit, d: &Unfinished, layer: &mut Vec<El>) {
     let close = |s: &mut State| s.dialog = None;
-    let small = |s: String| text(s).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
+    // "12,5 MB of 300 MB": a size breaks across lines before or after, never inside.
+    let small = |s: String| {
+        let sizes = crate::model::size_spans(&s);
+        text(s).font(k.ty.text_small).color(k.c.text_muted).wrap().no_wrap_ranges(sizes).w_full().min_w(0.0)
+    };
     let mut inner = col().key("content").w_full().px(16.0).gap(12.0).child(small(
         t!("b2.large_uploads_that_stopped_midway")
         .into(),
