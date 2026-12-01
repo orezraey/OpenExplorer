@@ -45,8 +45,10 @@ pub(crate) fn kit(dark: bool) -> Kit {
 /// rows and boxes that hold it. And the `Kit` controls that take its hover default (text
 /// fields, check boxes, selects, toasts) hover with `hover`, also in the layer of menus and
 /// dialogs, which a window's `hover_motion_within` doesn't reach: the app's 80 ms glide, or at
-/// once. Its `Button` and `Menu` take none.
+/// once. Its `Button` and `Menu` take none. Enter presses the focused button, as on Windows: Tab
+/// to Cancel in Delete and Enter cancels, where it used to press the dialog's default button.
 pub(crate) fn window_kit(s: &State, cx: &mut Cx<State>, hover: Anim) -> Kit {
+    cx.press_on_return();
     let zoom = cx.system_text_scale();
     cx.zoom(zoom);
     TEXT_ZOOM.with(|z| z.set(zoom));

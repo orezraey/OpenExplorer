@@ -5595,6 +5595,47 @@ mod tests {
         assert_eq!(rune_labels(rune::Label::Key("Page Up")), None);
     }
 
+    /// Tab to Cancel in Delete and Enter cancels: Enter presses the focused button, as on
+    /// Windows, and not the dialog's default one (Delete).
+    #[test]
+    fn enter_on_cancel_in_delete_cancels() {
+        let mut s = init();
+        let loc = Location::Local(PathBuf::from(r"C:\no-such-folder-of-open-explorer-tests"));
+        let item = Entry { id: "a.txt".into(), name: "a.txt".into(), is_dir: false, size: Some(1), modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        s.panes[0].loc = loc.clone();
+        s.panes[0].entries = vec![item.clone()];
+        s.dialog = Some(actions::Dialog::Delete { pane: 0, loc, items: vec![item] });
+        let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(false, 1.0));
+        rt.window_focus(true);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        let cancel = t!("common.cancel");
+        let focused = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.focused && !e.exiting).and_then(|e| e.label.clone());
+        for _ in 0..8 {
+            if focused(&rt).as_deref() == Some(cancel) {
+                break;
+            }
+            rt.key(rune::KeyEvent::from(Key::Tab));
+            rt.frame(0.016);
+        }
+        assert_eq!(focused(&rt).as_deref(), Some(cancel));
+        let mut before = String::new();
+        rt.update(|s, _| before = s.status.clone());
+        rt.key(rune::KeyEvent::from(Key::Enter));
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        let (mut open, mut after) = (true, String::new());
+        rt.update(|s, _| {
+            open = s.dialog.is_some();
+            after = s.status.clone();
+        });
+        assert!(!open, "Cancel closes the dialog");
+        // Delete would say the items are going to the Recycle Bin.
+        assert_eq!(after, before, "nothing was deleted");
+    }
+
     /// Opções lists the languages in a drop-down that opens over the dialog: Automático, then
     /// each language in its own words, the current one checked. (Choosing one saves settings.json,
     /// so it isn't pressed here.)
