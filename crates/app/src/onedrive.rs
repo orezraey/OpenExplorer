@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use openexplorer_i18n::{t, tr};
 use openexplorer_onedrive::{self as od, Account, Changes, Kind, Quota, StoredAccount};
 use openexplorer_remote::Server;
-use rune::{El, TextEdit, Tx, col, row, text};
+use rune::{El, TextEdit, Tx, col, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::actions::{Dialog, selected};
@@ -547,21 +547,40 @@ pub fn bin_notice(s: &State, k: &Kit, p: usize) -> Option<El> {
         }
     });
     let grant = Button::new(t!("onedrive.authorize_in_browser")).variant(ButtonVariant::Submit).on_press_tx(move |s: &mut State, tx: &mut Tx| authorize_bin(s, p, tx));
+    // A round lock by the title, as the app's small dialogs badge theirs.
+    let badge = row()
+        .size(28.0, 28.0)
+        .center()
+        .radius(14.0)
+        .fill(k.alpha(k.c.text_accent, if k.dark { 0.18 } else { 0.10 }))
+        .child(icon(k.glyph.lock, 14.0).color(k.c.text_accent));
+    let head = row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(badge)
+        .child(text(t!("onedrive.this_accounts_recycle_bin_needs")).font(k.ty.text_small_medium).color(k.c.text_base).wrap().grow(1.0).w(0.0).min_w(0.0));
+    let mut card = crate::ui::opt_surface(k, col().key("onedrive-bin-consent-card").w_full())
+        .padding(16.0)
+        .gap(12.0)
+        .child(head)
+        .child(small(od::bin::consent_help(), k.c.text_muted));
+    // Microsoft's own words, quieter, in a box of their own.
+    if !why.is_empty() {
+        card = card.child(
+            col()
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .radius(7.0)
+                .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
+                .child(text(tr!("onedrive.microsoft_said_why", why)).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().selectable(true).w_full().min_w(0.0)),
+        );
+    }
+    card = card.child(row().gap(8.0).pt(2.0).child(grant.build(k).cursor(rune::Cursor::Pointer)).child(portal.build(k).cursor(rune::Cursor::Pointer)));
     // As wide as the pane shows, not the columns (which may run past it): the words wrap.
     let shown_w = s.views[p].rect[2];
-    Some(
-        col()
-            .key("onedrive-bin-consent")
-            .w_full()
-            .max_w(if shown_w > 0.0 { shown_w.max(320.0) } else { 460.0 })
-            .grow(1.0)
-            .padding(16.0)
-            .gap(12.0)
-            .child(text(t!("onedrive.this_accounts_recycle_bin_needs")).font(k.ty.text_small_medium).color(k.c.text_base))
-            .child(small(od::bin::consent_help(), k.c.text_muted))
-            .children((!why.is_empty()).then(|| small(tr!("onedrive.microsoft_said_why", why), k.c.text_faint)))
-            .child(row().gap(8.0).child(grant.build(k).cursor(rune::Cursor::Pointer)).child(portal.build(k).cursor(rune::Cursor::Pointer))),
-    )
+    Some(col().key("onedrive-bin-consent").w_full().max_w(if shown_w > 0.0 { shown_w.max(320.0) } else { 460.0 }).grow(1.0).padding(16.0).child(card))
 }
 
 /// The Lixeira's Data and Tipo columns: when each item was deleted, and where from.
