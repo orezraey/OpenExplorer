@@ -432,6 +432,85 @@ pub(crate) fn opt_control_row(k: &Kit, key: &'static str, title: &str, desc: &st
     row().key(key).w_full().px(16.0).py(13.0).gap(16.0).center_y().child(opt_words(k, opt_row_title(k, title), desc)).child(control)
 }
 
+/// A field of an account's form as a row of a card: its name on the left, the box on the right.
+pub(crate) fn acct_line(k: &Kit, key: &'static str, label: &str, control: El) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .px(16.0)
+        .py(8.0)
+        .gap(12.0)
+        .center_y()
+        .child(text(label.to_string()).font(k.ty.text_small).color(k.c.text_base).w(150.0).shrink().min_w(0.0))
+        .child(row().grow(1.0).w(0.0).min_w(0.0).child(control))
+}
+
+/// Where the account window keeps its tip.
+pub(crate) fn account_tip(s: &mut State) -> Option<&mut Option<crate::tips::Tip>> {
+    s.account_form.as_mut().map(|f| &mut f.tip)
+}
+
+/// A group of an account's form: its label, with the (i) of its tip if it has one, over its card.
+pub(crate) fn acct_group(k: &Kit, label: &str, tip: Option<El>, card: El) -> El {
+    let mut head = row().w_full().h(20.0).px(2.0).gap(4.0).center_y().child(text(label.to_string()).font(k.ty.text_xsmall_medium).color(k.c.text_muted));
+    if let Some(tip) = tip {
+        head = head.child(tip);
+    }
+    col().w_full().gap(6.0).child(head).child(card)
+}
+
+/// A line under an account's form saying where its secret is kept, by a padlock.
+pub(crate) fn acct_lock(k: &Kit, words: &str) -> El {
+    row()
+        .key("lock-note")
+        .w_full()
+        .px(2.0)
+        .gap(6.0)
+        .child(row().h(16.0).center_y().child(icon(k.glyph.lock, 12.0).color(k.c.icon_muted)))
+        .child(text(words.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().grow(1.0).w(0.0).min_w(0.0))
+}
+
+/// A paragraph of an account's form, between its cards.
+pub(crate) fn acct_note(k: &Kit, words: &str) -> El {
+    row().w_full().px(2.0).child(text(words.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0))
+}
+
+/// The accounts of a cloud already connected, one to a row of a card.
+pub(crate) fn acct_connected(k: &Kit, key: &'static str, names: &[&str]) -> El {
+    let mut card = opt_card(k, key);
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            card = card.child(opt_divider(k));
+        }
+        card = card.child(
+            row()
+                .w_full()
+                .px(16.0)
+                .py(10.0)
+                .gap(10.0)
+                .center_y()
+                .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
+                .child(text(name.to_string()).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0).grow(1.0)),
+        );
+    }
+    opt_group(k, Some(t("Já conectadas", "Already connected")), card, None)
+}
+
+/// A card saying a cloud's app is set up, with the button that changes it.
+pub(crate) fn acct_ready(k: &Kit, key: &'static str, title: &str, desc: &str, change: El) -> El {
+    opt_card(k, key).child(
+        row()
+            .w_full()
+            .px(16.0)
+            .py(13.0)
+            .gap(12.0)
+            .center_y()
+            .child(icon(k.glyph.lock, 16.0).color(k.c.success.fg))
+            .child(opt_words(k, opt_row_title(k, title), desc))
+            .child(change),
+    )
+}
+
 /// A row of a card that turns something on or off: its name (and a badge) and what it does on
 /// the left, a switch on the right. A press anywhere on the row flips it; the switch is keyed
 /// `sw-{key}`.
@@ -667,14 +746,19 @@ impl<'a> Dropdown<'a> {
                     .child(icon(k.glyph.check_small, 14.0).color(k.c.icon_base).opacity(if choice.chosen { 1.0 } else { 0.0 })),
             );
         }
-        let surface = menu
-            .radius(10.0)
-            .fill(if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base })
-            .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }))
-            .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(if k.dark { 0.40 } else { 0.14 }), ..Default::default() });
+        let surface = popup_surface(k, menu);
         menus.push(rune_kit::popover::anchored(k, surface, &trigger, rune_kit::Placement::BottomEnd, 6.0));
         field
     }
+}
+
+/// What a menu or a tip over a page is drawn on: a step lighter than the page in the dark, white
+/// in the light, a faint line around it and a soft shadow under it.
+pub(crate) fn popup_surface(k: &Kit, el: El) -> El {
+    el.radius(10.0)
+        .fill(if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base })
+        .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }))
+        .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(if k.dark { 0.40 } else { 0.14 }), ..Default::default() })
 }
 
 fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window_h: Option<f32>, backdrop: bool, layer: &mut Vec<El>) {
@@ -2591,7 +2675,7 @@ pub fn account_window_view(s: &State, cx: &mut Cx<State>) -> El {
         }
     };
 
-    let window_bg = if k.dark { rune::oklch(0.24, 0.0, 0.0) } else { k.c.page };
+    let window_bg = opt_page_color(&k);
     let panel_bg = if k.dark { rune::oklch(0.198, 0.0, 0.0) } else { k.c.bg_base };
     let panel_border = if k.dark { rune::oklch(0.285, 0.0, 0.0) } else { k.c.border_weak };
 
@@ -2633,7 +2717,7 @@ pub fn account_window_view(s: &State, cx: &mut Cx<State>) -> El {
         (el(), account_pick_body(s, &k, f, win_w, head, page_bar, &mut layer))
     } else {
         let titlebar = rune_kit::WindowTitlebar::from_insets(insets).key("account-titlebar").leading_padding(14.0).fill(window_bg).leading(title_leading).build(&k);
-        (titlebar, account_configure_body(s, &k, f, panel_bg, panel_border))
+        (titlebar, account_configure_body(s, &k, f, panel_bg, panel_border, &mut layer))
     };
     // Linux: the fields' Recortar, Copiar, Colar (keys, codes, passwords), drawn in the window.
     if let Some(request) = &s.account_popup {
@@ -2972,8 +3056,10 @@ fn account_configure_body(
     f: &crate::servers::Form,
     panel_bg: Color,
     panel_border: Color,
+    layer: &mut Vec<El>,
 ) -> El {
     use crate::servers::{Form, Provider};
+    use crate::tips::{self, Body};
     use openexplorer_remote::Protocol;
 
     let proto = f.effective_protocol();
@@ -3003,26 +3089,30 @@ fn account_configure_body(
     };
 
     let banner_title = f.variant_label.unwrap_or_else(|| f.provider.label());
-    let banner = row()
-        .key("provider-banner")
-        .w_full()
-        .px(14.0)
-        .py(11.0)
-        .gap(12.0)
-        .center_y()
-        .radius(k.radius.md)
-        .fill(k.c.bg_base)
-        .border(1.0, k.c.border_weak)
-        .child(icon(f.provider.icon(), 28.0))
+    let about = match f.provider {
+        Provider::GoogleDrive => Some(t(
+            "Ao continuar, o navegador abre a página do Google para você escolher a conta e autorizar o acesso ao Meu Drive e aos Drives compartilhados.",
+            "When you continue, the browser opens Google's page so you can pick the account and allow access to My Drive and Shared drives.",
+        )),
+        Provider::OneDrive => Some(crate::onedrive::intro(f)),
+        Provider::Dropbox => Some(crate::dropbox::intro()),
+        Provider::Telegram => Some(crate::telegram::intro()),
+        _ => None,
+    };
+    let about = about.map(|words| tips::tip(k, f.tip.as_ref(), account_tip, "about", Body::new(t("Como funciona", "How it works")).about(words), layer));
+    // The cloud being set up, in a card at the page's top, as the clouds' tiles are drawn.
+    let banner = opt_surface(k, row().key("provider-banner").w_full().px(14.0).py(12.0).gap(12.0).center_y())
+        .child(icon(f.provider.icon(), 32.0))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
+                .gap(2.0)
                 .child(text(banner_title).font(k.ty.text_small_medium).color(k.c.text_base))
-                .child(text(summary).font(k.ty.caption()).color(k.c.text_muted).truncate().min_w(0.0)),
+                .child(text(summary).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0)),
         )
-        .child(rune_kit::Badge::new(badge_text).variant(badge_variant).standard().build(k));
+        .child(rune_kit::Badge::new(badge_text).variant(badge_variant).standard().build(k))
+        .children(about);
 
     let eye_toggle = |key: &'static str, revealed: bool, flip: fn(&mut State)| -> El {
         row()
@@ -3042,15 +3132,15 @@ fn account_configure_body(
     };
 
     let (inner, actions) = match f.provider {
-        Provider::OneDrive => crate::onedrive::configure(s, k, f, banner, close_account_win),
-        Provider::Dropbox => crate::dropbox::account_step(s, k, f, banner, close_account_win),
+        Provider::OneDrive => crate::onedrive::configure(s, k, f, banner, close_account_win, layer),
+        Provider::Dropbox => crate::dropbox::account_step(s, k, f, banner, close_account_win, layer),
         Provider::B2 => {
             let eye = eye_toggle("pass-eye", f.reveal_password, |s| {
                 if let Some(f) = &mut s.account_form {
                     f.reveal_password = !f.reveal_password;
                 }
             });
-            crate::b2::form(k, f, banner, eye, close_account_win)
+            crate::b2::form(k, f, banner, eye, close_account_win, layer)
         }
         Provider::Telegram => {
             let eye = eye_toggle("pass-eye", f.reveal_password, |s| {
@@ -3058,44 +3148,16 @@ fn account_configure_body(
                     f.reveal_password = !f.reveal_password;
                 }
             });
-            crate::telegram::form(k, f, banner, eye)
+            crate::telegram::form(k, f, banner, eye, layer)
         }
         Provider::GoogleDrive => {
-            let show_oauth_form = f.custom_oauth;
-            let mut inner = col()
-                .w_full()
-                .gap(12.0)
-                .child(banner)
-                .child(
-                    text(t(
-                        "Ao continuar, o navegador abrirá a página do Google para você escolher a conta e autorizar o acesso ao Meu Drive e aos Drives compartilhados.",
-                        "When you continue, the browser opens Google's page so you can pick the account and allow access to My Drive and Shared drives.",
-                    ))
-                    .font(k.ty.text_small)
-                    .color(k.c.text_muted)
-                    .wrap()
-                    .w_full()
-                    .min_w(0.0),
-                );
-
+            let mut inner = col().w_full().gap(16.0).child(banner);
             if !s.accounts.is_empty() {
-                let emails = s.accounts.iter().map(|a| a.email.as_str()).collect::<Vec<_>>().join(", ");
-                inner = inner.child(
-                    row()
-                        .key("connected-drives")
-                        .w_full()
-                        .px(10.0)
-                        .py(7.0)
-                        .gap(6.0)
-                        .center_y()
-                        .radius(k.radius.sm)
-                        .fill(k.alpha(k.c.text_accent, if k.dark { 0.10 } else { 0.06 }))
-                        .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
-                        .child(text(tr!("Já conectadas: {emails}", "Already connected: {emails}")).font(k.ty.text_xsmall).color(k.c.text_base).truncate().min_w(0.0).grow(1.0)),
-                );
+                let emails: Vec<&str> = s.accounts.iter().map(|a| a.email.as_str()).collect();
+                inner = inner.child(acct_connected(k, "connected-drives", &emails));
             }
 
-            if show_oauth_form {
+            if f.custom_oauth {
                 let id_input = rune_kit::TextInput::new(&f.client_id)
                     .width(None)
                     .label(t("Client ID (ou JSON completo)", "Client ID (or the full JSON)"))
@@ -3115,69 +3177,31 @@ fn account_configure_body(
                     .trailing(secret_eye)
                     .on_edit(|s: &mut State| account_part(s, |f| &mut f.client_secret))
                     .on_submit(|s: &mut State, tx: &mut Tx| crate::servers::submit_google(s, tx));
-                let console_btn = Button::new(t("Abrir Google Cloud Console", "Open Google Cloud Console"))
-                    .icon(&icons::EXTERNAL_LINK)
+                let how = Body::new(t("Criar o cliente OAuth", "Create the OAuth client"))
+                    .step(t("Abra o Google Cloud Console, em APIs e serviços › Credenciais.", "Open the Google Cloud Console, at APIs & Services › Credentials."))
+                    .step(t("Crie uma credencial “ID do cliente OAuth” do tipo “App para computador”.", "Create an “OAuth client ID” credential of type “Desktop app”."))
+                    .step(t(
+                        "Copie o Client ID e o Client Secret para cá, ou cole o arquivo google-client.json inteiro no primeiro campo.",
+                        "Copy the Client ID and the Client Secret here, or paste the whole google-client.json file into the first field.",
+                    ))
+                    .link(t("Abrir Google Cloud Console", "Open Google Cloud Console"), "https://console.cloud.google.com/apis/credentials");
+                let card = opt_card(k, "oauth-box")
+                    .child(acct_line(k, "client-id", t("Client ID ou JSON", "Client ID or JSON"), id_input.build(k)))
+                    .child(opt_divider(k))
+                    .child(acct_line(k, "client-secret", "Client Secret", secret_input.build(k)));
+                let tip = tips::tip(k, f.tip.as_ref(), account_tip, "drive-oauth", how, layer);
+                inner = inner.child(acct_group(k, t("Cliente OAuth (App para computador)", "OAuth client (Desktop app)"), Some(tip), card));
+            } else {
+                let change = Button::new(t("Alterar Client ID", "Change Client ID"))
                     .variant(ButtonVariant::Neutral)
-                    .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                        if let Err(e) = tx.open_url("https://console.cloud.google.com/apis/credentials") {
-                            crate::fail(s, tr!("Não consegui abrir o navegador: {e:?}", "Couldn't open the browser: {e:?}"));
+                    .on_press(|s: &mut State| {
+                        if let Some(f) = &mut s.account_form {
+                            f.custom_oauth = true;
+                            f.client_id.focused = true;
                         }
                     })
                     .build(k).cursor(Cursor::Pointer);
-                let oauth_box = col()
-                    .key("oauth-box")
-                    .w_full()
-                    .padding(12.0)
-                    .gap(8.0)
-                    .radius(k.radius.md)
-                    .fill(k.c.bg_base)
-                    .border(1.0, k.c.border_weak)
-                    .child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .child(text(t("Cliente OAuth (App para computador)", "OAuth client (Desktop app)")).font(k.ty.text_small_medium).color(k.c.text_base).grow(1.0))
-                            .child(console_btn),
-                    )
-                    .child(
-                        text(t(
-                            "Crie uma credencial OAuth do tipo “App para computador” no Google Cloud Console, ou cole o arquivo google-client.json diretamente abaixo:",
-                            "Create an OAuth credential of type “Desktop app” in the Google Cloud Console, or paste the google-client.json file right below:",
-                        ))
-                        .font(k.ty.caption())
-                        .color(k.c.text_muted)
-                        .wrap()
-                        .w_full()
-                        .min_w(0.0),
-                    )
-                    .child(col().w_full().gap(4.0).child(text(t("Client ID ou JSON", "Client ID or JSON")).font(k.ty.text_xsmall_medium).color(k.c.text_base)).child(id_input.build(k)))
-                    .child(col().w_full().gap(4.0).child(text("Client Secret").font(k.ty.text_xsmall_medium).color(k.c.text_base)).child(secret_input.build(k)));
-                inner = inner.child(oauth_box);
-            } else {
-                let ready_row = row()
-                    .key("oauth-ready")
-                    .w_full()
-                    .px(12.0)
-                    .py(8.0)
-                    .gap(8.0)
-                    .center_y()
-                    .radius(k.radius.md)
-                    .fill(k.c.bg_base)
-                    .border(1.0, k.c.border_weak)
-                    .child(icon(k.glyph.lock, 15.0).color(k.c.success.fg))
-                    .child(text(t("Cliente OAuth configurado e pronto para conectar.", "OAuth client set up and ready to connect.")).font(k.ty.text_xsmall).color(k.c.text_muted).grow(1.0).min_w(0.0))
-                    .child(
-                        Button::new(t("Alterar Client ID", "Change Client ID"))
-                            .variant(ButtonVariant::GhostMuted)
-                            .on_press(|s: &mut State| {
-                                if let Some(f) = &mut s.account_form {
-                                    f.custom_oauth = true;
-                                    f.client_id.focused = true;
-                                }
-                            })
-                            .build(k).cursor(Cursor::Pointer),
-                    );
-                inner = inner.child(ready_row);
+                inner = inner.child(acct_ready(k, "oauth-ready", t("Cliente OAuth configurado", "OAuth client set up"), t("Pronto para conectar.", "Ready to connect."), change));
             }
 
             if let Some(e) = &f.error {
@@ -3189,14 +3213,12 @@ fn account_configure_body(
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(Button::new(t("Voltar", "Back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).on_press(crate::servers::back_to_pick).build(k).cursor(Cursor::Pointer))
                 .child(el().grow(1.0))
                 .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
                 .child(Button::new(t("Conectar no navegador", "Connect in browser")).variant(ButtonVariant::Submit).on_press_tx(crate::servers::submit_google).build(k).cursor(Cursor::Pointer).default_button());
             (inner, actions)
         }
         Provider::Mega => {
-            let labeled = |key: &'static str, label: &'static str, input: El| col().key(key).w_full().gap(4.0).child(text(label).font(k.ty.text_small_medium).color(k.c.text_base)).child(input);
             let email_input = rune_kit::TextInput::new(&f.user)
                 .width(None)
                 .label(t("E-mail", "E-mail"))
@@ -3217,23 +3239,10 @@ fn account_configure_body(
                 .on_edit(|s: &mut State| account_part(s, |f| &mut f.password))
                 .on_submit(|s: &mut State, _: &mut Tx| crate::mega::submit(s))
                 .build(k);
-            let mut inner = col()
-                .w_full()
-                .gap(12.0)
-                .child(banner)
-                .child(
-                    text(t(
-                        "O Open Explorer guarda só a sessão, no cofre de credenciais do sistema; a senha não fica salva em lugar nenhum.",
-                        "Open Explorer keeps only the session, in the system's credential store; the password isn't saved anywhere.",
-                    ))
-                    .font(k.ty.text_small)
-                    .color(k.c.text_muted)
-                    .wrap()
-                    .w_full()
-                    .min_w(0.0),
-                )
-                .child(labeled("mega-email", t("E-mail", "E-mail"), email_input))
-                .child(labeled("mega-password", t("Senha", "Password"), pass_input));
+            let mut card = opt_card(k, "mega-card")
+                .child(acct_line(k, "mega-email", t("E-mail", "E-mail"), email_input))
+                .child(opt_divider(k))
+                .child(acct_line(k, "mega-password", t("Senha", "Password"), pass_input));
             if f.needs_code {
                 let code_input = rune_kit::TextInput::new(&f.code)
                     .width(None)
@@ -3242,15 +3251,22 @@ fn account_configure_body(
                     .on_edit(|s: &mut State| account_part(s, |f| &mut f.code))
                     .on_submit(|s: &mut State, _: &mut Tx| crate::mega::submit(s))
                     .build(k);
-                inner = inner.child(labeled("mega-code", t("Código de verificação (app autenticador)", "Verification code (authenticator app)"), code_input));
+                card = card.child(opt_divider(k)).child(acct_line(k, "mega-code", t("Código (autenticador)", "Code (authenticator)"), code_input));
             }
+            let mut inner = col().w_full().gap(16.0).child(banner).child(acct_group(k, t("Conta", "Account"), None, card)).child(acct_lock(
+                k,
+                t(
+                    "A senha não fica salva: só a sessão, no cofre de credenciais do sistema.",
+                    "The password isn't saved: only the session, in the system's credential store.",
+                ),
+            ));
             let checking = f.checking.is_some();
             if checking {
                 let wait = t(
                     "Conectando… o MEGA pede uma verificação de segurança e a conta é lida inteira, o que leva alguns segundos.",
                     "Connecting… MEGA asks for a security check and the whole account is read, which takes a few seconds.",
                 );
-                inner = inner.child(text(wait).key("mega-wait").font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+                inner = inner.child(acct_note(k, wait).key("mega-wait"));
             }
             if let Some(e) = &f.error {
                 inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
@@ -3265,7 +3281,6 @@ fn account_configure_body(
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(Button::new(t("Voltar", "Back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(crate::servers::back_to_pick).build(k).cursor(Cursor::Pointer))
                 .child(el().grow(1.0))
                 .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
                 .child(connect);
@@ -3276,9 +3291,12 @@ fn account_configure_body(
                 Provider::Service(b) => crate::services::of(b),
                 _ => None,
             };
+            let input = |label: &str, edit: &rune::TextEdit, placeholder: &str, pick: fn(&mut Form) -> &mut rune::TextEdit| {
+                rune_kit::TextInput::new(edit).width(None).label(label).placeholder(placeholder).on_edit(move |s: &mut State| account_part(s, pick)).on_submit(|s: &mut State, _: &mut Tx| crate::servers::submit(s)).build(k)
+            };
+            let line = |key: &'static str, label: &str, control: El| acct_line(k, key, label, control);
             let field = |key: &'static str, label: &str, edit: &rune::TextEdit, placeholder: &str, pick: fn(&mut Form) -> &mut rune::TextEdit| {
-                let input = rune_kit::TextInput::new(edit).width(None).label(label).placeholder(placeholder).on_edit(move |s: &mut State| account_part(s, pick)).on_submit(|s: &mut State, _: &mut Tx| crate::servers::submit(s));
-                col().key(key).w_full().gap(4.0).child(text(label.to_string()).font(k.ty.text_small_medium).color(k.c.text_base)).child(input.build(k))
+                line(key, label, input(label, edit, placeholder, pick))
             };
 
             let pass_eye = eye_toggle("pass-eye", f.reveal_password, |s| {
@@ -3292,25 +3310,21 @@ fn account_configure_body(
                 (false, Provider::Nextcloud | Provider::OwnCloud) => t("Senha ou senha de app", "Password or app password"),
                 (false, _) => t("Senha", "Password"),
             };
-            let password_field = col()
-                .key("password")
-                .w_full()
-                .gap(4.0)
-                .child(text(password_label).font(k.ty.text_small_medium).color(k.c.text_base))
-                .child(
-                    rune_kit::TextInput::new(&f.password)
-                        .width(None)
-                        .label(password_label)
-                        .revealed(f.reveal_password)
-                        .trailing(pass_eye)
-                        .on_edit(|s: &mut State| account_part(s, |f| &mut f.password))
-                        .on_submit(|s: &mut State, _: &mut Tx| crate::servers::submit(s))
-                        .build(k),
-                );
+            let password_field = line(
+                "password",
+                password_label,
+                rune_kit::TextInput::new(&f.password)
+                    .width(None)
+                    .label(password_label)
+                    .revealed(f.reveal_password)
+                    .trailing(pass_eye)
+                    .on_edit(|s: &mut State| account_part(s, |f| &mut f.password))
+                    .on_submit(|s: &mut State, _: &mut Tx| crate::servers::submit(s))
+                    .build(k),
+            );
 
-            let muted = |t: String| text(t).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0);
+            let muted = |t: String| row().w_full().px(2.0).child(text(t).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
             let port_hint = proto.default_port().to_string();
-            let half = |a: El, b: El| row().w_full().gap(10.0).child(a.grow(1.0).w(0.0)).child(b.grow(1.0).w(0.0));
             let host_hint = match f.provider {
                 Provider::Nextcloud => t("cloud.exemplo.com ou https://cloud.exemplo.com", "cloud.example.com or https://cloud.example.com"),
                 Provider::OwnCloud => t("owncloud.exemplo.com ou https://owncloud.exemplo.com", "owncloud.example.com or https://owncloud.example.com"),
@@ -3341,82 +3355,102 @@ fn account_configure_body(
             };
             let user_hint = if matches!(proto, Protocol::Ftp | Protocol::Ftps) { t("anonymous, se vazio", "anonymous if empty") } else { "" };
 
-            let mut inner = col().w_full().gap(10.0).child(banner);
+            let mut inner = col().w_full().gap(16.0).child(banner);
+            // The server and how to sign in to it, in one card.
+            let mut server = opt_card(k, "server-card");
             // A ready-made service needs no port, and its server only when it's the account's own:
             // the part of it to type, under the name the provider gives it.
-            inner = match service.map(|svc| svc.host) {
-                None => inner.child(
+            let host_row = match service.map(|svc| svc.host) {
+                None => Some(line(
+                    "host",
+                    t("Servidor", "Server"),
                     row()
                         .w_full()
-                        .gap(10.0)
-                        .child(field("host", t("Servidor", "Server"), &f.host, host_hint, |f| &mut f.host).grow(3.0).w(0.0))
-                        .child(field("port", t("Porta", "Port"), &f.port, &port_hint, |f| &mut f.port).grow(1.0).w(0.0)),
-                ),
-                Some(crate::services::Host::Part { label, .. }) => inner.child(field("host", t(label.0, label.1), &f.host, host_hint, |f| &mut f.host)),
-                Some(crate::services::Host::Pasted { .. }) => inner.child(field("host", t("Endereço WebDAV", "WebDAV address"), &f.host, host_hint, |f| &mut f.host)),
-                Some(crate::services::Host::Fixed(_) | crate::services::Host::FromUser(_)) => inner,
+                        .gap(8.0)
+                        .center_y()
+                        .child(row().grow(1.0).w(0.0).min_w(0.0).child(input(t("Servidor", "Server"), &f.host, host_hint, |f| &mut f.host)))
+                        .child(text(t("Porta", "Port")).font(k.ty.text_small).color(k.c.text_muted))
+                        .child(row().key("port").w(76.0).child(input(t("Porta", "Port"), &f.port, &port_hint, |f| &mut f.port))),
+                )),
+                Some(crate::services::Host::Part { label, .. }) => Some(field("host", t(label.0, label.1), &f.host, host_hint, |f| &mut f.host)),
+                Some(crate::services::Host::Pasted { .. }) => Some(field("host", t("Endereço WebDAV", "WebDAV address"), &f.host, host_hint, |f| &mut f.host)),
+                Some(crate::services::Host::Fixed(_) | crate::services::Host::FromUser(_)) => None,
             };
+            if let Some(host_row) = host_row {
+                server = server.child(host_row).child(opt_divider(k));
+            }
             let user_label = service.map_or(t("Usuário", "User name"), |svc| svc.user_label());
-            inner = inner.child(half(field("user", user_label, &f.user, user_hint, |f| &mut f.user), password_field));
+            server = server.child(field("user", user_label, &f.user, user_hint, |f| &mut f.user)).child(opt_divider(k)).child(password_field);
 
+            // The connection's security, as a switch in the server's card.
             match f.provider {
                 Provider::Ftp => {
-                    inner = inner.child(
-                        rune_kit::Checkbox::new(proto == Protocol::Ftps)
-                            .label(t("Usar SSL/TLS (FTPS)", "Use SSL/TLS (FTPS)"))
-                            .description(t("Criptografa login e arquivos via TLS (porta 21 ou 990).", "Encrypts the login and files with TLS (port 21 or 990)."))
-                            .on_toggle(crate::servers::toggle_tls)
-                            .build(k)
-                            .key("tls-toggle"),
+                    server = server.child(opt_divider(k)).child(
+                        opt_switch_row(
+                            k,
+                            "tls-row",
+                            t("Usar SSL/TLS (FTPS)", "Use SSL/TLS (FTPS)"),
+                            t("Criptografa login e arquivos via TLS (porta 21 ou 990).", "Encrypts the login and files with TLS (port 21 or 990)."),
+                            None,
+                            proto == Protocol::Ftps,
+                            crate::servers::toggle_tls,
+                        )
+                        .key("tls-toggle"),
                     );
                 }
                 Provider::WebDav | Provider::Nextcloud | Provider::OwnCloud => {
-                    inner = inner.child(
-                        rune_kit::Checkbox::new(proto == Protocol::Davs)
-                            .label(t("Usar conexão segura SSL/TLS (HTTPS)", "Use a secure SSL/TLS connection (HTTPS)"))
-                            .description(t("Mantém senha e arquivos criptografados na rede.", "Keeps the password and files encrypted on the network."))
-                            .on_toggle(crate::servers::toggle_tls)
-                            .build(k)
-                            .key("tls-toggle"),
+                    server = server.child(opt_divider(k)).child(
+                        opt_switch_row(
+                            k,
+                            "tls-row",
+                            t("Usar conexão segura SSL/TLS (HTTPS)", "Use a secure SSL/TLS connection (HTTPS)"),
+                            t("Mantém senha e arquivos criptografados na rede.", "Keeps the password and files encrypted on the network."),
+                            None,
+                            proto == Protocol::Davs,
+                            crate::servers::toggle_tls,
+                        )
+                        .key("tls-toggle"),
                     );
                 }
                 Provider::Sftp | Provider::GoogleDrive | Provider::Mega | Provider::Dropbox | Provider::B2 | Provider::OneDrive | Provider::Telegram | Provider::Service(_) => {}
             }
+            let how = if proto == Protocol::Sftp {
+                Some(t(
+                    "Sem senha nem chave, as chaves de ~/.ssh são tentadas. Na primeira conexão a chave do servidor é guardada.",
+                    "With no password or key, the keys in ~/.ssh are tried. On the first connection the server's key is saved.",
+                ))
+            } else if let Some(svc) = service {
+                Some(svc.note()).filter(|n| !n.is_empty())
+            } else if matches!(f.provider, Provider::Nextcloud | Provider::OwnCloud) {
+                Some(t(
+                    "Se a sua conta usa verificação em duas etapas (2FA), gere uma senha de aplicativo nas configurações de segurança do servidor e use-a aqui.",
+                    "If your account uses two-step verification (2FA), create an app password in the server's security settings and use it here.",
+                ))
+            } else {
+                None
+            };
+            let tip = how.map(|words| tips::tip(k, f.tip.as_ref(), account_tip, "server", Body::new(t("Como entrar", "Signing in")).about(words), layer));
+            inner = inner.child(acct_group(k, t("Servidor", "Server"), tip, server));
 
-            inner = inner.child(field("folder", t("Pasta inicial", "Start folder"), &f.folder, folder_hint, |f| &mut f.folder));
-
+            // The rest, optional, in a second card.
+            let mut more = opt_card(k, "more-card").child(field("folder", t("Pasta inicial", "Start folder"), &f.folder, folder_hint, |f| &mut f.folder));
             if proto == Protocol::Sftp {
-                inner = inner.child(field(
+                more = more.child(opt_divider(k)).child(field(
                     "key",
-                    t("Chave SSH (opcional)", "SSH key (optional)"),
+                    t("Chave SSH", "SSH key"),
                     &f.key,
                     t("C:\\Users\\voce\\.ssh\\id_ed25519 (a senha vira a da chave)", "C:\\Users\\you\\.ssh\\id_ed25519 (the password becomes the key's)"),
                     |f| &mut f.key,
                 ));
-                inner = inner.child(muted(
-                    t(
-                        "Sem senha nem chave, as chaves de ~/.ssh são tentadas. Na primeira conexão a chave do servidor é guardada.",
-                        "With no password or key, the keys in ~/.ssh are tried. On the first connection the server's key is saved.",
-                    )
-                    .into(),
-                ));
-            } else if let Some(svc) = service {
-                inner = inner.child(muted(svc.note().into()));
-            } else if matches!(f.provider, Provider::Nextcloud | Provider::OwnCloud) {
-                inner = inner.child(muted(
-                    t(
-                        "Dica: se a sua conta usa verificação em duas etapas (2FA), gere uma senha de aplicativo nas configurações de segurança do servidor.",
-                        "Tip: if your account uses two-step verification (2FA), create an app password in the server's security settings.",
-                    )
-                    .into(),
-                ));
             }
 
             let connections_hint = tr!("{} (de 1 a {})", "{} (1 to {})", openexplorer_remote::USUAL_CONNECTIONS, openexplorer_remote::MOST_CONNECTIONS);
-            inner = inner.child(half(
-                field("name", t("Nome na árvore (opcional)", "Name in the tree (optional)"), &f.name, name_hint, |f| &mut f.name),
-                field("connections", t("Conexões simultâneas", "Simultaneous connections"), &f.connections, &connections_hint, |f| &mut f.connections),
-            ));
+            more = more
+                .child(opt_divider(k))
+                .child(field("name", t("Nome na árvore", "Name in the tree"), &f.name, name_hint, |f| &mut f.name))
+                .child(opt_divider(k))
+                .child(field("connections", t("Conexões simultâneas", "Simultaneous connections"), &f.connections, &connections_hint, |f| &mut f.connections));
+            inner = inner.child(acct_group(k, t("Opções", "Options"), None, more));
 
             let active_fp = f.active_trusted();
             if let (Some(fp), None) = (active_fp, &f.untrusted) {
@@ -3484,11 +3518,11 @@ fn account_configure_body(
                 (Some(_), false) => Button::new(t("Confiar e salvar", "Trust and save")).variant(ButtonVariant::Danger).on_press(crate::servers::trust).build(k).cursor(Cursor::Pointer).default_button(),
                 (None, false) => Button::new(save_label).variant(ButtonVariant::Submit).on_press(crate::servers::submit).build(k).cursor(Cursor::Pointer).default_button(),
             };
-            let mut actions = row().key("actions").w_full().gap(8.0).center_y();
-            if f.editing.is_none() {
-                actions = actions.child(Button::new(t("Voltar", "Back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(crate::servers::back_to_pick).build(k).cursor(Cursor::Pointer));
-            }
-            actions = actions
+            let actions = row()
+                .key("actions")
+                .w_full()
+                .gap(8.0)
+                .center_y()
                 .child(el().grow(1.0))
                 .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
                 .child(save_el);
@@ -3496,12 +3530,27 @@ fn account_configure_body(
         }
     };
 
-    let centered_inner = row()
-        .w_full()
-        .justify_center()
-        .px(24.0)
-        .py(22.0)
-        .child(col().w_full().max_w(600.0).child(inner));
+    let mut column = col().w_full().max_w(600.0).gap(12.0);
+    if f.editing.is_none() {
+        let checking = f.checking.is_some();
+        let back = row()
+            .key("configure-back")
+            .role("button")
+            .label(t("Todas as nuvens", "All clouds"))
+            .focusable(!checking)
+            .focus_ring(2.0, 1.0, k.c.border_focus)
+            .h(28.0)
+            .px(6.0)
+            .gap(6.0)
+            .center_y()
+            .radius(7.0)
+            .hover_fill(k.alpha(k.c.text_base, 0.05))
+            .cursor(Cursor::Pointer)
+            .child(icon(&icons::BACK, 15.0).color(k.c.icon_muted))
+            .child(text(t("Todas as nuvens", "All clouds")).font(k.ty.text_small).color(k.c.text_muted));
+        column = column.child(row().w_full().child(if checking { back.opacity(0.5) } else { back.on_press(crate::servers::back_to_pick) }));
+    }
+    let centered_inner = row().w_full().justify_center().px(24.0).pt(14.0).pb(22.0).child(column.child(inner));
 
     let centered_footer = row()
         .key("configure-footer")
@@ -3509,31 +3558,28 @@ fn account_configure_body(
         .justify_center()
         .px(24.0)
         .py(12.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], opt_line(k))
         .child(col().w_full().max_w(600.0).child(actions));
 
-    col()
+    let _ = (panel_bg, panel_border);
+    opt_page_fill(k, col()
         .key("configure-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .pt(6.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], opt_line(k)))
         .child(
             col()
                 .key("configure-panel-wrap")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .px(12.0)
                 .child(
                     col()
                         .key("configure-panel")
                         .w_full()
                         .h_full()
                         .min_h(0.0)
-                        .radius(8.0)
-                        .fill(panel_bg)
-                        .border(1.0, panel_border)
-                        .clip_rounded(8.0)
                         .child(
                             crate::scrollbars::v_bar(
                                 k,

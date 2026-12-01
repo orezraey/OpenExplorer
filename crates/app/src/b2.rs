@@ -19,6 +19,7 @@ use crate::actions::{Dialog, selected};
 use crate::model::{Entry, Location};
 use crate::servers::{Address, Form, folder, path_of};
 use crate::undo::{Rec, Step};
+use crate::ui::{acct_group, acct_line, acct_lock, opt_card, opt_divider};
 use crate::{Msg, Part, State, background, catch_panic};
 
 /// The keys' list, beside the app's other settings.
@@ -1008,14 +1009,13 @@ pub fn summary() -> (&'static str, &'static str) {
 }
 
 /// The key ID and application key fields, what the key needs, and Conectar.
-pub fn form(k: &Kit, f: &Form, banner: El, eye: El, close: fn(&mut State, &mut Tx)) -> (El, El) {
+pub fn form(k: &Kit, f: &Form, banner: El, eye: El, close: fn(&mut State, &mut Tx), layer: &mut Vec<El>) -> (El, El) {
     fn part(s: &mut State, pick: fn(&mut Form) -> &mut rune::TextEdit) -> &mut rune::TextEdit {
         match &mut s.account_form {
             Some(f) => pick(f),
             None => &mut s.name_edit,
         }
     }
-    let labeled = |key: &'static str, label: &'static str, input: El| col().key(key).w_full().gap(4.0).child(text(label).font(k.ty.text_small_medium).color(k.c.text_base)).child(input);
     let id_input = rune_kit::TextInput::new(&f.user)
         .width(None)
         .label(t("ID da chave (keyID)", "Key ID (keyID)"))
@@ -1031,21 +1031,38 @@ pub fn form(k: &Kit, f: &Form, banner: El, eye: El, close: fn(&mut State, &mut T
         .on_edit(|s: &mut State| part(s, |f| &mut f.password))
         .on_submit(|s: &mut State, _: &mut Tx| submit(s))
         .build(k);
-    let note = |s: &'static str| text(s).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
     let mut inner = col()
         .w_full()
-        .gap(12.0)
+        .gap(16.0)
         .child(banner)
-        .child(note(t(
-            "Crie uma chave em Application Keys, no site da Backblaze: para todos os buckets ou só um (e, se quiser, só um prefixo). Ver e baixar pede listBuckets, listFiles e readFiles; enviar, criar pastas, renomear e excluir pede writeFiles; Excluir todas as versões pede deleteFiles.",
-            "Make a key under Application Keys on the Backblaze website: for all buckets or just one (and, if you like, just a prefix). Seeing and downloading needs listBuckets, listFiles and readFiles; uploading, making folders, renaming and deleting needs writeFiles; Delete every version needs deleteFiles.",
-        )))
-        .child(labeled("b2-key-id", t("ID da chave (keyID)", "Key ID (keyID)"), id_input))
-        .child(labeled("b2-key", t("Chave de aplicação (applicationKey)", "Application key (applicationKey)"), key_input))
-        .child(note(t(
-            "O Open Explorer guarda a chave no cofre de credenciais do sistema. O site só mostra a chave de aplicação uma vez, ao criá-la.",
-            "Open Explorer keeps the key in the system's credential store. The website shows the application key only once, when it's made.",
-        )));
+        .child(acct_group(
+            k,
+            t("Chave de aplicação", "Application key"),
+            Some(crate::tips::tip(
+                k,
+                f.tip.as_ref(),
+                crate::ui::account_tip,
+                "b2-key",
+                crate::tips::Body::new(t("Criar uma chave", "Make a key"))
+                    .wide()
+                    .step(t("No site da Backblaze, abra Application Keys e crie uma chave.", "On the Backblaze website, open Application Keys and make a key."))
+                    .step(t("Dê acesso a todos os buckets ou só a um (e, se quiser, só a um prefixo).", "Give it all buckets or just one (and, if you like, just a prefix)."))
+                    .step(t("Para ver e baixar, marque:", "To see and download, tick:"))
+                    .codes(["listBuckets", "listFiles", "readFiles"])
+                    .step(t("Para enviar, criar pastas, renomear e excluir, também:", "To upload, make folders, rename and delete, also:"))
+                    .codes(["writeFiles"])
+                    .step(t("Para Excluir todas as versões, também:", "For Delete every version, also:"))
+                    .codes(["deleteFiles"])
+                    .step(t("Copie o keyID e a applicationKey para cá. O site só mostra a applicationKey uma vez, ao criá-la.", "Copy the keyID and the applicationKey here. The website shows the applicationKey only once, when it's made."))
+                    .link(t("Abrir Application Keys", "Open Application Keys"), "https://secure.backblaze.com/app_keys.htm"),
+                layer,
+            )),
+            opt_card(k, "b2-card")
+                .child(acct_line(k, "b2-key-id", t("ID da chave", "Key ID"), id_input))
+                .child(opt_divider(k))
+                .child(acct_line(k, "b2-key", t("Chave", "Key"), key_input)),
+        ))
+        .child(acct_lock(k, t("A chave fica no cofre de credenciais do sistema.", "The key is kept in the system's credential store.")));
     let checking = f.checking.is_some();
     if let Some(e) = &f.error {
         inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
@@ -1060,7 +1077,6 @@ pub fn form(k: &Kit, f: &Form, banner: El, eye: El, close: fn(&mut State, &mut T
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(Button::new(t("Voltar", "Back")).icon(&crate::icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(crate::servers::back_to_pick).build(k).cursor(rune::Cursor::Pointer))
         .child(rune::el().grow(1.0))
         .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
         .child(connect);

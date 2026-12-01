@@ -53,6 +53,7 @@ mod sync;
 mod sync_ui;
 mod sysicons;
 mod tabs;
+mod tips;
 mod telegram;
 mod transfers;
 mod tray;
@@ -1034,7 +1035,7 @@ fn setup_account_window(_: &mut State, waker: Waker) {
     *ACCOUNT_WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
 }
 
-fn poll_account_window(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
+fn poll_account_window(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.is_placeholder {
         return false;
     }
@@ -1053,7 +1054,8 @@ fn poll_account_window(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         s.account_titled = Some(editing);
         tx.set_title(ui::account_window_title(editing));
     }
-    std::mem::take(&mut s.account_dirty)
+    let tipped = s.account_form.as_mut().is_some_and(|f| tips::poll(&mut f.tip, now, tx));
+    std::mem::take(&mut s.account_dirty) || tipped
 }
 
 fn account_window_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
@@ -1062,6 +1064,11 @@ fn account_window_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape && ev.mods == Mods::default() {
         if let Some(f) = &mut s.account_form {
+            // An open tip goes first, pinned or not.
+            if f.tip.is_some() {
+                f.tip = None;
+                return true;
+            }
             if f.open_group.is_some() {
                 f.open_group = None;
                 return true;
@@ -4245,6 +4252,49 @@ fn main() {
             ("add-gdrive", |s| {
                 let mut f = servers::Form::for_variant(servers::ProviderVariant::GoogleDriveCustom);
                 f.custom_oauth = true;
+                s.open_account_form(f);
+            }),
+            // Google Drive and Dropbox with their app already set up, as most people see them.
+            ("add-gdrive-ready", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::GoogleDrive);
+                f.custom_oauth = false;
+                s.open_account_form(f);
+            }),
+            // Tips: Telegram's app steps pressed open, Dropbox's under the pointer, Drive's
+            // banner's.
+            ("telegram-tip", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::Telegram);
+                f.tip = Some(tips::Tip::pinned("tg-app"));
+                s.open_account_form(f);
+            }),
+            ("dropbox-tip", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::Dropbox);
+                f.custom_oauth = true;
+                f.tip = Some(tips::Tip::hovered("dropbox-app"));
+                s.open_account_form(f);
+            }),
+            ("gdrive-about", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::GoogleDrive);
+                f.custom_oauth = false;
+                f.tip = Some(tips::Tip::hovered("about"));
+                s.open_account_form(f);
+            }),
+            ("b2-tip", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::B2);
+                f.tip = Some(tips::Tip::pinned("b2-key"));
+                s.open_account_form(f);
+            }),
+            ("onedrive-tip", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::OneDrive);
+                f.custom_oauth = true;
+                let mut tip = tips::Tip::pinned("od-app");
+                tip.copied = Some(("User.Read".into(), None));
+                f.tip = Some(tip);
+                s.open_account_form(f);
+            }),
+            ("dropbox-ready", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::Dropbox);
+                f.custom_oauth = false;
                 s.open_account_form(f);
             }),
             ("add-nextcloud", |s| {

@@ -14,14 +14,15 @@ use openexplorer_dropbox::store::StoredAccount;
 use openexplorer_dropbox::{self as dropbox, Account, AppConfig, Changes, Quota};
 use openexplorer_i18n::{t, tr};
 use openexplorer_remote::Server;
-use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, Dialog as Modal, Kit};
 
 use crate::actions::{Dialog, selected};
 use crate::model::{Entry, Location};
 use crate::servers::{Form, folder, path_of};
+use crate::ui::{acct_connected, acct_group, acct_line, acct_ready, opt_card};
 use crate::undo::{self, Step};
-use crate::{Msg, State, background, catch_panic, icons};
+use crate::{Msg, State, background, catch_panic};
 
 /// The accounts' list, beside the app's other settings.
 pub fn store() -> dropbox::store::Store {
@@ -249,33 +250,25 @@ pub fn remove(s: &mut State, server: &Server) -> bool {
 }
 
 /// The Dropbox step of Registrar conta: the App key when none is set, then the browser.
-pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State, &mut Tx)) -> (El, El) {
+/// What connecting a Dropbox account does, behind the (i) of its banner.
+pub fn intro() -> &'static str {
+    t(
+        "Ao continuar, o navegador abre a página do Dropbox para você entrar e autorizar o Open Explorer. Contas de um time veem também as pastas da equipe.",
+        "When you continue, the browser opens Dropbox's page so you can sign in and allow Open Explorer. Team accounts also see the team's folders.",
+    )
+}
+
+pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State, &mut Tx), layer: &mut Vec<El>) -> (El, El) {
     fn key_edit(s: &mut State) -> &mut rune::TextEdit {
         match &mut s.account_form {
             Some(f) => &mut f.client_id,
             None => &mut s.name_edit,
         }
     }
-    let note = |words: &str| text(words.to_string()).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
-    let mut inner = col().w_full().gap(12.0).child(banner).child(note(t(
-        "Ao continuar, o navegador abre a página do Dropbox para você entrar e autorizar o Open Explorer. Contas de um time veem também as pastas da equipe.",
-        "When you continue, the browser opens Dropbox's page so you can sign in and allow Open Explorer. Team accounts also see the team's folders.",
-    )));
+    let mut inner = col().w_full().gap(16.0).child(banner);
     let connected: Vec<&str> = s.servers.list.iter().filter(|sv| sv.is_dropbox()).map(|sv| sv.user.as_str()).collect();
     if !connected.is_empty() {
-        inner = inner.child(
-            row()
-                .key("connected-dropbox")
-                .w_full()
-                .px(10.0)
-                .py(7.0)
-                .gap(6.0)
-                .center_y()
-                .radius(k.radius.sm)
-                .fill(k.alpha(k.c.text_accent, if k.dark { 0.10 } else { 0.06 }))
-                .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
-                .child(text(tr!("Já conectadas: {}", "Already connected: {}", connected.join(", "))).font(k.ty.text_xsmall).color(k.c.text_base).truncate().min_w(0.0).grow(1.0)),
-        );
+        inner = inner.child(acct_connected(k, "connected-dropbox", &connected));
     }
     if f.custom_oauth {
         let port = AppConfig::load().map(|c| c.port).unwrap_or(dropbox::DEFAULT_PORT);
@@ -285,58 +278,29 @@ pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut Sta
             .placeholder(t("a App key do seu app (aba Settings)", "your app's App key (Settings tab)"))
             .on_edit(key_edit)
             .on_submit(submit);
-        let console = Button::new(t("Abrir App Console", "Open App Console"))
-            .icon(&icons::EXTERNAL_LINK)
+        let how = crate::tips::Body::new(t("Criar o app do Dropbox", "Make the Dropbox app"))
+            .wide()
+            .step(t("No App Console, crie um app em Create app: Scoped access, Full Dropbox.", "In the App Console, make an app with Create app: Scoped access, Full Dropbox."))
+            .step(t("Em Permissions, marque estas e clique em Submit:", "On Permissions, tick these, then click Submit:"))
+            .codes(["files.metadata.read", "files.metadata.write", "files.content.read", "files.content.write", "sharing.read", "sharing.write", "account_info.read"])
+            .step(t("Em Settings › OAuth 2 › Redirect URIs, adicione:", "On Settings › OAuth 2 › Redirect URIs, add:"))
+            .codes([format!("http://localhost:{port}")])
+            .step(t("Copie a App key para cá (o App secret não é preciso).", "Copy the App key here (the App secret isn't needed)."))
+            .link(t("Abrir App Console", "Open App Console"), "https://www.dropbox.com/developers/apps");
+        let tip = crate::tips::tip(k, f.tip.as_ref(), crate::ui::account_tip, "dropbox-app", how, layer);
+        let card = opt_card(k, "dropbox-app").child(acct_line(k, "dropbox-key", t("App key", "App key"), key_input.build(k)));
+        inner = inner.child(acct_group(k, t("App do Dropbox", "Dropbox app"), Some(tip), card));
+    } else {
+        let change = Button::new(t("Alterar App key", "Change App key"))
             .variant(ButtonVariant::Neutral)
-            .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                if let Err(e) = tx.open_url("https://www.dropbox.com/developers/apps") {
-                    crate::fail(s, tr!("Não consegui abrir o navegador: {e:?}", "Couldn't open the browser: {e:?}"));
+            .on_press(|s: &mut State| {
+                if let Some(f) = &mut s.account_form {
+                    f.custom_oauth = true;
+                    f.client_id.focused = true;
                 }
             })
             .build(k).cursor(rune::Cursor::Pointer);
-        let how = tr!(
-            "Crie um app em Create app: Scoped access, Full Dropbox. Em Permissions marque files.metadata.read e .write, files.content.read e .write, sharing.read e .write e account_info.read, e clique em Submit. Em Settings › OAuth 2 › Redirect URIs adicione http://localhost:{port}. Depois cole a App key aqui (não é preciso o App secret).",
-            "Create an app with Create app: Scoped access, Full Dropbox. On Permissions tick files.metadata.read and .write, files.content.read and .write, sharing.read and .write and account_info.read, then click Submit. On Settings › OAuth 2 › Redirect URIs add http://localhost:{port}. Then paste the App key here (the App secret isn't needed)."
-        );
-        inner = inner.child(
-            col()
-                .key("dropbox-app")
-                .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .radius(k.radius.md)
-                .fill(k.c.bg_base)
-                .border(1.0, k.c.border_weak)
-                .child(row().w_full().center_y().child(text(t("App do Dropbox", "Dropbox app")).font(k.ty.text_small_medium).color(k.c.text_base).grow(1.0)).child(console))
-                .child(text(how).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(col().w_full().gap(4.0).child(text(t("App key", "App key")).font(k.ty.text_xsmall_medium).color(k.c.text_base)).child(key_input.build(k))),
-        );
-    } else {
-        inner = inner.child(
-            row()
-                .key("dropbox-ready")
-                .w_full()
-                .px(12.0)
-                .py(8.0)
-                .gap(8.0)
-                .center_y()
-                .radius(k.radius.md)
-                .fill(k.c.bg_base)
-                .border(1.0, k.c.border_weak)
-                .child(icon(k.glyph.lock, 15.0).color(k.c.success.fg))
-                .child(text(t("App do Dropbox configurado e pronto para conectar.", "Dropbox app set up and ready to connect.")).font(k.ty.text_xsmall).color(k.c.text_muted).grow(1.0).min_w(0.0))
-                .child(
-                    Button::new(t("Alterar App key", "Change App key"))
-                        .variant(ButtonVariant::GhostMuted)
-                        .on_press(|s: &mut State| {
-                            if let Some(f) = &mut s.account_form {
-                                f.custom_oauth = true;
-                                f.client_id.focused = true;
-                            }
-                        })
-                        .build(k).cursor(rune::Cursor::Pointer),
-                ),
-        );
+        inner = inner.child(acct_ready(k, "dropbox-ready", t("App do Dropbox configurado", "Dropbox app set up"), t("Pronto para conectar.", "Ready to connect."), change));
     }
     if let Some(e) = &f.error {
         inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
@@ -346,7 +310,6 @@ pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut Sta
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(Button::new(t("Voltar", "Back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).on_press(crate::servers::back_to_pick).build(k).cursor(rune::Cursor::Pointer))
         .child(el().grow(1.0))
         .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
         .child(Button::new(t("Conectar no navegador", "Connect in browser")).variant(ButtonVariant::Submit).on_press_tx(submit).build(k).cursor(rune::Cursor::Pointer).default_button());

@@ -24,6 +24,7 @@ use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit};
 use crate::actions::{Dialog, selected};
 use crate::model::{Entry, Location};
 use crate::servers::{Form, folder, path_of};
+use crate::ui::{acct_connected, acct_group, acct_line, opt_card};
 use crate::undo::{self, Step};
 use crate::{Msg, State, background, catch_panic};
 
@@ -357,9 +358,10 @@ pub fn remove(s: &mut State, server: &Server) -> bool {
 }
 
 /// The OneDrive step of Registrar conta: what's needed, then the browser.
-pub fn configure(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State, &mut Tx)) -> (El, El) {
-    let muted = |words: String| text(words).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
-    let intro = match f.onedrive_tenant {
+/// What connecting a OneDrive account does, for the account kind chosen, behind the (i) of its
+/// banner.
+pub fn intro(f: &Form) -> &'static str {
+    match f.onedrive_tenant {
         Some("consumers") => t(
             "Ao continuar, o navegador abre a página da Microsoft para entrar com sua conta pessoal e autorizar o acesso aos seus arquivos do OneDrive.",
             "When you continue, the browser opens Microsoft's page to sign in with your personal account and allow access to your OneDrive files.",
@@ -372,11 +374,14 @@ pub fn configure(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State,
             "Ao continuar, o navegador abre a página da Microsoft para você escolher a conta (pessoal, corporativa ou de estudante) e autorizar o acesso aos seus arquivos do OneDrive.",
             "When you continue, the browser opens Microsoft's page so you can pick the account (personal, work or school) and allow access to your OneDrive files.",
         ),
-    };
-    let mut inner = col().key("onedrive-content").w_full().gap(12.0).child(banner).child(muted(intro.into()));
+    }
+}
+
+pub fn configure(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State, &mut Tx), layer: &mut Vec<El>) -> (El, El) {
+    let mut inner = col().key("onedrive-content").w_full().gap(16.0).child(banner);
     let connected: Vec<&str> = s.servers.onedrive.accounts.iter().map(|a| a.email.as_str()).collect();
     if !connected.is_empty() {
-        inner = inner.child(muted(tr!("Já conectadas: {}", "Already connected: {}", connected.join(", "))));
+        inner = inner.child(acct_connected(k, "connected-onedrive", &connected));
     }
     if f.custom_oauth {
         let input = rune_kit::TextInput::new(&f.client_id)
@@ -385,28 +390,31 @@ pub fn configure(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State,
             .placeholder("00000000-0000-0000-0000-000000000000")
             .on_edit(client_field)
             .on_submit(|s: &mut State, tx: &mut Tx| submit(s, tx));
-        let portal = Button::new(t("Abrir o portal do Entra", "Open the Entra portal"))
-            .icon(&crate::icons::EXTERNAL_LINK)
-            .variant(ButtonVariant::Neutral)
-            .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                if let Err(e) = tx.open_url(PORTAL) {
-                    crate::fail(s, tr!("Não consegui abrir o navegador: {e:?}", "Couldn't open the browser: {e:?}"));
-                }
-            })
-            .build(k).cursor(rune::Cursor::Pointer);
-        inner = inner.child(
-            col()
-                .key("onedrive-client")
-                .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .radius(k.radius.md)
-                .fill(k.c.bg_base)
-                .border(1.0, k.c.border_weak)
-                .child(row().w_full().center_y().child(text(t("Registro do aplicativo", "App registration")).font(k.ty.text_small_medium).color(k.c.text_base).grow(1.0)).child(portal))
-                .child(text(od::registration_help()).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(input.build(k)),
-        );
+        let how = crate::tips::Body::new(t("Registrar o aplicativo", "Register the app"))
+            .wide()
+            .step(t("No portal do Microsoft Entra, abra Registros de aplicativo e registre um novo.", "In the Microsoft Entra portal, open App registrations and register a new one."))
+            .step(t(
+                "Tipos de conta: \"Contas em qualquer diretório organizacional e contas pessoais da Microsoft\".",
+                "Account types: \"Accounts in any organizational directory and personal Microsoft accounts\".",
+            ))
+            .step(t(
+                "Adicione a plataforma \"Aplicativos móveis e da área de trabalho\" com este URI de redirecionamento:",
+                "Add the platform \"Mobile and desktop applications\" with this redirect URI:",
+            ))
+            .codes(["http://localhost"])
+            .step(t("Ligue \"Permitir fluxos de clientes públicos\".", "Turn on \"Allow public client flows\"."))
+            .step(t("Adicione estas permissões delegadas do Microsoft Graph:", "Add these Microsoft Graph delegated permissions:"))
+            .codes(["Files.ReadWrite.All", "offline_access", "User.Read"])
+            .step(t(
+                "Para a Lixeira de contas corporativas ou de estudante, adicione também esta do SharePoint:",
+                "For work or school accounts' recycle bin, also add this SharePoint one:",
+            ))
+            .codes(["AllSites.Write"])
+            .step(t("Copie o ID do aplicativo (cliente) para cá.", "Copy the Application (client) ID here."))
+            .link(t("Abrir o portal do Entra", "Open the Entra portal"), PORTAL);
+        let tip = crate::tips::tip(k, f.tip.as_ref(), crate::ui::account_tip, "od-app", how, layer);
+        let card = opt_card(k, "onedrive-client").child(acct_line(k, "od-client-id", t("ID do aplicativo", "Application ID"), input.build(k)));
+        inner = inner.child(acct_group(k, t("Registro do aplicativo", "App registration"), Some(tip), card));
     }
     if let Some(e) = &f.error {
         inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
@@ -416,7 +424,6 @@ pub fn configure(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State,
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(Button::new(t("Voltar", "Back")).icon(&crate::icons::BACK).variant(ButtonVariant::Neutral).on_press(crate::servers::back_to_pick).build(k).cursor(rune::Cursor::Pointer))
         .child(rune::el().grow(1.0))
         .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
         .child(Button::new(t("Conectar no navegador", "Connect in browser")).variant(ButtonVariant::Submit).on_press_tx(submit).build(k).cursor(rune::Cursor::Pointer).default_button());
