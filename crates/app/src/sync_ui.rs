@@ -971,11 +971,16 @@ fn table_row(s: &State, k: &Kit, cols: TableCols, r: &sync::CompareRow, i: usize
     let date = |side: &Option<sync::SideMeta>, w: f32| small(side.as_ref().and_then(|m| m.modified.map(format_time)).unwrap_or_default(), k.c.text_muted, w);
 
     let action = |w: f32| {
+        use crate::ui::{Tone, tone};
+        let pill = |t| {
+            let (_, fill, ink) = tone(k, t);
+            (fill, ink)
+        };
         let (fill, ink) = match r.action {
-            _ if off => (k.alpha(k.c.text_base, 0.06), k.c.text_faint),
-            SyncAction::CopyRight => (k.alpha(k.c.text_accent, if k.dark { 0.22 } else { 0.12 }), k.c.text_accent),
-            SyncAction::CopyLeft => (k.alpha(k.c.success.fg, if k.dark { 0.22 } else { 0.12 }), k.c.success.fg),
-            SyncAction::DeleteRight | SyncAction::DeleteLeft => (k.alpha(k.c.danger.fg, if k.dark { 0.22 } else { 0.12 }), k.c.danger.fg),
+            _ if off => pill(Tone::Grey),
+            SyncAction::CopyRight => pill(Tone::Blue),
+            SyncAction::CopyLeft => pill(Tone::Green),
+            SyncAction::DeleteRight | SyncAction::DeleteLeft => pill(Tone::Red),
             SyncAction::None => (Color::TRANSPARENT, k.c.text_faint),
         };
         row()
@@ -985,12 +990,12 @@ fn table_row(s: &State, k: &Kit, cols: TableCols, r: &sync::CompareRow, i: usize
             .h(20.0)
             .px(6.0)
             .center()
-            .radius(k.radius.sm)
+            .radius(10.0)
             .fill(fill)
             .cursor(if r.action != SyncAction::None && !s.sync.is_busy() { Cursor::Pointer } else { Cursor::Default })
             .help(r.action.long_label())
             .on_press(move |s: &mut State| sync::toggle_row(s, row_id))
-            .child(text(if filtered { "" } else if off { t!("sync_ui.skip") } else { r.action.label() }).font(k.ty.caption()).color(ink).truncate().shrink().min_w(0.0))
+            .child(text(if filtered { "" } else if off { t!("sync_ui.skip") } else { r.action.label() }).font(rune::TextStyle { weight: 500.0, ..k.ty.caption() }).color(ink).truncate().shrink().min_w(0.0))
     };
     let status = |w: f32| {
         let ink = match &r.status {
@@ -1097,31 +1102,21 @@ fn sync_footer(s: &State, k: &Kit, surface_bg: Color) -> El {
         ratio(bytes_done as f64, bytes as f64),
     );
     let divider = || el().w(1.0).h(32.0).fill(k.c.border_weak);
-    let chip = |key: &'static str, glyph: &'static rune::Icon, ink: Color, label: String| {
-        row()
-            .key(key)
-            .h(22.0)
-            .px(8.0)
-            .gap(5.0)
-            .center_y()
-            .radius(11.0)
-            .fill(k.alpha(k.c.text_base, if k.dark { 0.065 } else { 0.05 }))
-            .child(icon(glyph, 12.0).color(ink))
-            .child(text(label).font(k.ty.caption()).color(k.c.text_muted))
-    };
+    use crate::ui::{Tone, count_chip};
+    let chip = |key: &'static str, glyph: &'static rune::Icon, t: Tone, label: String| count_chip(k, key, icon(glyph, 12.0).color(crate::ui::tone(k, t).0), label);
     let n = crate::ui::thousands;
     let (copy_r, copy_l, same) = (n(counts.copy_right), n(counts.copy_left), n(counts.same));
     let mut chips = row()
         .key("sync-counts")
         .gap(6.0)
         .center_y()
-        .child(chip("sync-count-right", &icons::FORWARD, k.c.text_accent, tr!("sync_ui.copy_copy_r", copy_r)))
-        .child(chip("sync-count-left", &icons::BACK, k.c.success.fg, tr!("sync_ui.copy_copy_l", copy_l)))
-        .child(chip("sync-count-delete", &icons::M_DELETE, k.c.danger.fg, tr!("sync_ui.delete_delete", delete = n(counts.delete))))
-        .child(chip("sync-count-same", &icons::SYNC_COMPARE, k.c.icon_muted, tr!("sync_ui.same_same", same)));
+        .child(chip("sync-count-right", &icons::FORWARD, Tone::Blue, tr!("sync_ui.copy_copy_r", copy_r)))
+        .child(chip("sync-count-left", &icons::BACK, Tone::Green, tr!("sync_ui.copy_copy_l", copy_l)))
+        .child(chip("sync-count-delete", &icons::M_DELETE, Tone::Red, tr!("sync_ui.delete_delete", delete = n(counts.delete))))
+        .child(chip("sync-count-same", &icons::SYNC_COMPARE, Tone::Grey, tr!("sync_ui.same_same", same)));
     // What the filter left out, when it left something.
     if s.sync.filtered_out_count > 0 {
-        chips = chips.child(chip("sync-count-filtered", &icons::SEARCH, k.c.icon_muted, tr!("sync_ui.filtered_filtered_out_count", filtered_out_count = n(s.sync.filtered_out_count))));
+        chips = chips.child(chip("sync-count-filtered", &icons::SEARCH, Tone::Grey, tr!("sync_ui.filtered_filtered_out_count", filtered_out_count = n(s.sync.filtered_out_count))));
     }
 
     row()

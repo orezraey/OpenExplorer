@@ -884,6 +884,55 @@ impl<'a> Dropdown<'a> {
     }
 }
 
+/// The colours the app's pills take: macOS's system ones, vivid, the dark theme's a step
+/// lighter, as Finder and Mail draw their tags and counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tone {
+    Blue,
+    Red,
+    Green,
+    Grey,
+}
+
+/// A tone's colour (for a dot or an icon), a pill's fill of it, and its words on that fill.
+pub(crate) fn tone(k: &Kit, t: Tone) -> (Color, Color, Color) {
+    let (base, ink, a) = match (t, k.dark) {
+        (Tone::Blue, false) => ("#007AFF", "#0068DA", 0.14),
+        (Tone::Blue, true) => ("#0A84FF", "#4DA3FF", 0.24),
+        (Tone::Red, false) => ("#FF3B30", "#D70015", 0.14),
+        (Tone::Red, true) => ("#FF453A", "#FF6961", 0.24),
+        (Tone::Green, false) => ("#34C759", "#1F8A3B", 0.18),
+        (Tone::Green, true) => ("#30D158", "#4CD964", 0.22),
+        (Tone::Grey, false) => ("#787880", "#8E8E93", 0.12),
+        (Tone::Grey, true) => ("#787880", "#98989D", 0.24),
+    };
+    let hex = |h: &str| rune::color::hex(h).unwrap_or(k.c.text_base);
+    let base = hex(base);
+    (base, k.alpha(base, a), hex(ink))
+}
+
+/// A count chip in macOS's look: a capsule of its translucent grey, `glyph` (an icon or a dot)
+/// and its words.
+pub(crate) fn count_chip(k: &Kit, key: &'static str, glyph: El, words: String) -> El {
+    let (_, fill, _) = tone(k, Tone::Grey);
+    let ink = rune::color::hex(if k.dark { "#EBEBF5" } else { "#3C3C43" }).unwrap_or(k.c.text_muted);
+    row()
+        .key(key)
+        .h(22.0)
+        .px(9.0)
+        .gap(5.0)
+        .center_y()
+        .radius(11.0)
+        .fill(fill)
+        .child(glyph)
+        .child(text(words).font(rune::TextStyle { weight: 500.0, ..k.ty.caption() }).color(ink))
+}
+
+/// A tone's dot, for a [`count_chip`].
+pub(crate) fn tone_dot(k: &Kit, t: Tone) -> El {
+    el().size(6.0, 6.0).radius(3.0).fill(tone(k, t).0)
+}
+
 /// What a menu or a tip over a page is drawn on: a step lighter than the page in the dark, white
 /// in the light, a faint line around it and a soft shadow under it.
 pub(crate) fn popup_surface(k: &Kit, el: El) -> El {
@@ -1950,13 +1999,7 @@ fn transfers(s: &State, k: &Kit) -> El {
     }
     let count = |want: &dyn Fn(Stage) -> bool| s.transfers.iter().filter(|t| want(t.progress.stage())).count();
     let (running, waiting, failed, done) = (count(&|st| st == Stage::Running), count(&|st| st == Stage::Waiting), count(&|st| st == Stage::Failed), count(&|st| st == Stage::Done));
-    let chip = |key: &'static str, dot: Option<Color>, words: String| {
-        let mut c = row().key(key).h(20.0).px(8.0).gap(5.0).center_y().radius(10.0).fill(k.alpha(k.c.text_base, if k.dark { 0.07 } else { 0.05 }));
-        if let Some(dot) = dot {
-            c = c.child(el().size(6.0, 6.0).radius(3.0).fill(dot));
-        }
-        c.child(text(words).font(k.ty.text_xsmall).color(k.c.text_muted))
-    };
+    let chip = |key: &'static str, dot: Option<Tone>, words: String| count_chip(k, key, dot.map_or_else(el, |t| tone_dot(k, t)), words);
     let mut top = row()
         .key("queue-top")
         .w_full()
@@ -1967,16 +2010,16 @@ fn transfers(s: &State, k: &Kit) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], k.alpha(k.c.text_base, if k.dark { 0.08 } else { 0.07 }))
         .child(text(t!("common.transfers")).font(k.ty.text_small_medium).color(k.c.text_base).mr(4.0));
     if running > 0 {
-        top = top.child(chip("queue-running", Some(k.c.success.fg), tr!("ui.queue_in_progress", number = thousands(running))));
+        top = top.child(chip("queue-running", Some(Tone::Green), tr!("ui.queue_in_progress", number = thousands(running))));
     }
     if waiting > 0 {
         top = top.child(chip("queue-waiting", None, tr!("ui.queue_waiting", number = thousands(waiting))));
     }
     if failed > 0 {
-        top = top.child(chip("queue-failed", Some(k.c.danger.fg), tr!("ui.queue_failed", number = thousands(failed))));
+        top = top.child(chip("queue-failed", Some(Tone::Red), tr!("ui.queue_failed", number = thousands(failed))));
     }
     if done > 0 {
-        top = top.child(chip("queue-done", Some(k.c.text_accent), tr!("ui.queue_done", number = thousands(done))));
+        top = top.child(chip("queue-done", Some(Tone::Blue), tr!("ui.queue_done", number = thousands(done))));
     }
     let any_over = s.transfers.iter().any(|t| t.progress.over());
     let any_live = s.transfers.iter().any(|t| !t.progress.over());
