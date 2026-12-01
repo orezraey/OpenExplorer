@@ -2423,35 +2423,41 @@ fn quit_question(s: &State, k: &Kit, layer: &mut Vec<El>) {
     Modal::new("quit", title).open(true).child(pad(body)).width(460.0).fit().on_close(actions::keep_running).build(k, layer);
 }
 
+/// A small dialog in the app's look: a round badge (`glyph` on a tint of `ink`) by the title
+/// and its note, `extra` under them, `lead` at the bottom left and `buttons` at the bottom right.
+#[allow(clippy::too_many_arguments)]
+fn small_dialog(k: &Kit, key: &str, title: &str, note: &str, glyph: &'static Icon, ink: Color, extra: Vec<El>, lead: El, buttons: Vec<El>, width: f32, on_close: impl Fn(&mut State) + Clone + 'static, layer: &mut Vec<El>) {
+    let badge = row()
+        .size(28.0, 28.0)
+        .center()
+        .radius(14.0)
+        .fill(k.alpha(ink, if k.dark { 0.18 } else { 0.10 }))
+        .child(icon(glyph, 14.0).color(ink));
+    let mut words = col().grow(1.0).w(0.0).min_w(0.0).gap(3.0).child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base).wrap().w_full().min_w(0.0));
+    if !note.is_empty() {
+        words = words.child(text(note.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+    }
+    let content = col()
+        .w_full()
+        .px(18.0)
+        .pt(18.0)
+        .pb(16.0)
+        .gap(12.0)
+        .child(row().w_full().gap(12.0).child(badge).child(words))
+        .children(extra)
+        .child(row().key("actions").w_full().pt(4.0).gap(8.0).center_y().child(row().grow(1.0).w(0.0).min_w(0.0).child(lead)).children(buttons));
+    bare_modal(k, key, title, width, opt_page_fill(k, col().key("content").w_full()).child(content), on_close, layer);
+}
+
 /// Excluir, Excluir permanentemente, Esvaziar lixeira: a red trash by the title and what will
 /// happen, the items in a card, Cancelar and the red button. `enter_acts`: Enter presses the red
 /// button (the Recycle Bin's, which can be undone); else Enter cancels.
 #[allow(clippy::too_many_arguments)]
 fn confirm_delete(k: &Kit, key: &str, title: &str, note: &str, items: Option<El>, act: &'static str, on_act: fn(&mut State), enter_acts: bool, layer: &mut Vec<El>) {
-    // Small and quiet: a little red trash by the title, the note in small type, the buttons
-    // under them without a line.
-    let badge = row()
-        .size(28.0, 28.0)
-        .center()
-        .radius(14.0)
-        .fill(k.alpha(k.c.danger.fg, if k.dark { 0.18 } else { 0.10 }))
-        .child(icon(&icons::M_DELETE, 14.0).color(k.c.danger.fg));
-    let words = col()
-        .grow(1.0)
-        .w(0.0)
-        .min_w(0.0)
-        .gap(3.0)
-        .child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base).wrap().w_full().min_w(0.0))
-        .child(text(note.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
-    let mut content = col().w_full().px(18.0).pt(18.0).pb(16.0).gap(12.0).child(row().w_full().gap(12.0).child(badge).child(words));
-    if let Some(items) = items {
-        content = content.child(items);
-    }
     let cancel = Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer).key("cancel");
     let go = danger_button(k, "confirm", act, on_act);
     let (cancel, go) = if enter_acts { (cancel, go.default_button()) } else { (cancel.default_button(), go) };
-    content = content.child(row().key("actions").w_full().pt(4.0).gap(8.0).justify_end().child(cancel).child(go));
-    bare_modal(k, key, title, 380.0, opt_page_fill(k, col().key("content").w_full()).child(content), close, layer);
+    small_dialog(k, key, title, note, &icons::M_DELETE, k.c.danger.fg, items.into_iter().collect(), el(), vec![cancel, go], 380.0, close, layer);
 }
 
 /// `backdrop`: Windows shows Mica behind the main window now.
@@ -2544,12 +2550,9 @@ fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut
                     "The account {who} ({provider}) will be disconnected from Open Explorer on this computer. Your files in the cloud or on the server stay untouched."
                 )
             };
-            let body = col()
-                .w_full()
-                .gap(12.0)
-                .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(actions_row(k, t("Cancelar", "Cancel"), Button::new(t("Remover conta", "Remove account")).variant(ButtonVariant::Danger).on_press(actions::confirm_remove_account)));
-            Modal::new("remove-account", title).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+            let cancel = Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer).key("cancel");
+            let go = danger_button(k, "confirm", t("Remover conta", "Remove account"), actions::confirm_remove_account).default_button();
+            small_dialog(k, "remove-account", &title, &note, &icons::TAB_ACCOUNTS, k.c.icon_muted, Vec::new(), el(), vec![cancel, go], 400.0, close, layer);
         }
         Dialog::NewFolder { error, .. } | Dialog::Rename { error, .. } => {
             let is_rename = matches!(d, Dialog::Rename { .. });
@@ -2609,26 +2612,16 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     use crate::updater::{DownloadState, Offer};
 
     let Some(rel) = &s.updater.release else { return };
-    let pad = |e: El| col().key("content").w_full().px(16.0).pb(16.0).child(e);
-    let version_line = text(format!("v{} → v{}", crate::updater::VERSION, rel.version))
-        .font(k.ty.text_small_medium)
-        .color(k.c.text_muted);
-
-    let mut body = col().w_full().gap(12.0).child(version_line);
+    const WIDTH: f32 = 420.0;
+    let title = tr!("Nova versão: v{}", "New version: v{}", rel.version);
+    let note = tr!("Você está na v{}.", "You're on v{}.", crate::updater::VERSION);
+    let mut extra: Vec<El> = Vec::new();
 
     if !rel.notes.is_empty() {
-        let notes_box = col()
-            .key("update-notes")
-            .w_full()
-            .max_h(150.0)
-            .scroll(ScrollSpec { stick_bottom: false })
-            .px(12.0)
-            .py(10.0)
-            .radius(k.radius.md)
-            .fill(k.alpha(k.c.text_base, if k.dark { 0.04 } else { 0.03 }))
-            .border(1.0, k.c.border_weak)
-            .child(text(rel.notes.clone()).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0));
-        body = body.child(notes_box);
+        extra.push(
+            opt_surface(k, col().key("update-notes").w_full().max_h(150.0).scroll(ScrollSpec { stick_bottom: false }).px(14.0).py(10.0))
+                .child(text(rel.notes.clone()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0)),
+        );
     }
 
     let mut primary: Option<El> = None;
@@ -2641,73 +2634,52 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 t("Baixando atualização…", "Downloading update…")
             };
             let frac = if *total > 0 { (*received as f32 / *total as f32).clamp(0.0, 1.0) } else { 0.0 };
+            // The dialog less its margins: as wide as the track.
+            let track_w = WIDTH - 36.0;
             let track = row()
                 .w_full()
-                .h(6.0)
-                .radius(3.0)
+                .h(5.0)
+                .radius(2.5)
                 .fill(k.alpha(k.c.text_base, if k.dark { 0.14 } else { 0.10 }))
-                .child(el().w(frac * 412.0).h(6.0).radius(3.0).fill(k.c.text_accent));
-            let mut progress_col = col()
-                .w_full()
-                .gap(6.0)
-                .child(text(status_label).font(k.ty.text_small_medium).color(k.c.text_base))
-                .child(track);
+                .child(el().w(frac * track_w).h(5.0).radius(2.5).fill(k.c.text_accent));
+            let mut line = row().w_full().center_y().child(text(status_label).font(k.ty.text_xsmall_medium).color(k.c.text_base).grow(1.0));
             if *total > 0 {
                 let rec_mb = format!("{:.1}", *received as f64 / 1_000_000.0);
                 let tot_mb = format!("{:.1}", *total as f64 / 1_000_000.0);
-                progress_col = progress_col.child(
-                    text(tr!("{rec_mb} de {tot_mb} MB", "{rec_mb} of {tot_mb} MB"))
-                        .font(k.ty.caption())
-                        .color(k.c.text_muted),
-                );
+                line = line.child(text(tr!("{rec_mb} de {tot_mb} MB", "{rec_mb} of {tot_mb} MB")).font(k.ty.text_xsmall).color(k.c.text_muted));
             }
-            body = body.child(progress_col);
+            extra.push(col().w_full().gap(6.0).child(line).child(track));
         }
         DownloadState::Ready(_) => {
-            let mut ready_col = col()
-                .w_full()
-                .gap(4.0)
-                .child(text(t("Pronto para instalar", "Ready to install")).font(k.ty.text_small_medium).color(k.c.text_base));
+            let mut ready = col().w_full().gap(2.0).child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(icon(k.glyph.check_small, 14.0).color(k.c.success.fg))
+                    .child(text(t("Pronto para instalar", "Ready to install")).font(k.ty.text_xsmall_medium).color(k.c.text_base)),
+            );
             if s.updater.offer(s.settings.auto_update) == Some(Offer::Automatic) {
-                ready_col = ready_col.child(
+                ready = ready.child(
                     text(t(
                         "Se você não reiniciar agora, a atualização será instalada na próxima vez que o Open Explorer abrir.",
                         "If you don't restart now, the update will install the next time Open Explorer starts.",
                     ))
-                    .font(k.ty.caption())
+                    .font(k.ty.text_xsmall)
                     .color(k.c.text_muted)
                     .wrap()
                     .w_full()
                     .min_w(0.0),
                 );
             }
-            body = body.child(ready_col);
-            primary = Some(
-                Button::new(t("Reiniciar para atualizar", "Restart to update"))
-                    .variant(ButtonVariant::Submit)
-                    .on_press_tx(actions::install_update)
-                    .build(k)
-                    .cursor(Cursor::Pointer)
-                    .key("update-restart"),
-            );
+            extra.push(ready);
+            primary = Some(Button::new(t("Reiniciar para atualizar", "Restart to update")).variant(ButtonVariant::Submit).on_press_tx(actions::install_update).build(k).cursor(Cursor::Pointer).key("update-restart").default_button());
         }
         DownloadState::Installing => {
-            body = body.child(
-                text(t("Preparando para reiniciar…", "Preparing to restart…"))
-                    .font(k.ty.text_small)
-                    .color(k.c.text_muted),
-            );
+            extra.push(text(t("Preparando para reiniciar…", "Preparing to restart…")).font(k.ty.text_xsmall).color(k.c.text_muted));
         }
         DownloadState::Idle | DownloadState::Failed(_) => {
             if let DownloadState::Failed(err) = &s.updater.download {
-                body = body.child(
-                    text(err.clone())
-                        .font(k.ty.text_small)
-                        .color(k.c.danger.fg)
-                        .wrap()
-                        .w_full()
-                        .min_w(0.0),
-                );
+                extra.push(text(err.clone()).font(k.ty.text_xsmall).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
             }
             match &s.updater.support {
                 Ok(_) => {
@@ -2716,24 +2688,10 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     } else {
                         t("Baixar atualização", "Download update")
                     };
-                    primary = Some(
-                        Button::new(label)
-                            .variant(ButtonVariant::Submit)
-                            .on_press(actions::download_update)
-                            .build(k)
-                            .cursor(Cursor::Pointer)
-                            .key("update-download"),
-                    );
+                    primary = Some(Button::new(label).variant(ButtonVariant::Submit).on_press(actions::download_update).build(k).cursor(Cursor::Pointer).key("update-download").default_button());
                 }
                 Err(reason) => {
-                    body = body.child(
-                        text(reason.clone())
-                            .font(k.ty.text_small)
-                            .color(k.c.text_muted)
-                            .wrap()
-                            .w_full()
-                            .min_w(0.0),
-                    );
+                    extra.push(text(reason.clone()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
                     let gh_url = rel.url.clone();
                     primary = Some(
                         Button::new(t("Baixar no GitHub", "Download from GitHub"))
@@ -2750,50 +2708,26 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
         }
     }
 
+    // Notas da versão, a link in the accent at the bottom left.
     let notes_url = rel.url.clone();
-    let notes_link = k
-        .interactive(
-            row()
-                .key("update-release-notes")
-                .role("button")
-                .label(t("Notas da versão", "Release notes"))
-                .focusable(true)
-                .focus_ring(2.0, 1.0, k.c.border_focus)
-                .h(28.0)
-                .px(8.0)
-                .gap(5.0)
-                .center_y()
-                .radius(k.radius.sm)
-                .hover(k.c.hover)
-                .cursor(Cursor::Pointer),
-        )
+    let notes_link = row()
+        .key("update-release-notes")
+        .role("link")
+        .label(t("Notas da versão", "Release notes"))
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .gap(5.0)
+        .center_y()
+        .radius(4.0)
+        .cursor(Cursor::Pointer)
         .on_press_tx(move |_: &mut State, tx: &mut Tx| {
             let _ = tx.open_url(&notes_url);
         })
-        .child(icon(&icons::EXTERNAL_LINK, 13.0).color(k.c.text_muted))
-        .child(text(t("Notas da versão", "Release notes")).font(k.ty.text_small).color(k.c.text_muted));
-
-    let mut footer = row().w_full().center_y().gap(8.0).child(notes_link).child(el().grow(1.0));
-    footer = footer.child(
-        Button::new(t("Fechar", "Close"))
-            .variant(ButtonVariant::Neutral)
-            .on_press(close)
-            .build(k)
-            .cursor(Cursor::Pointer)
-            .key("update-close"),
-    );
-    if let Some(btn) = primary {
-        footer = footer.child(btn);
-    }
-    body = body.child(footer);
-
-    Modal::new("update", t("Atualizar o Open Explorer", "Update Open Explorer"))
-        .open(true)
-        .child(pad(body))
-        .width(444.0)
-        .fit()
-        .on_close(close)
-        .build(k, layer);
+        .child(text(t("Notas da versão", "Release notes")).font(k.ty.text_xsmall_medium).color(k.c.text_accent))
+        .child(icon(&icons::EXTERNAL_LINK, 12.0).color(k.c.text_accent));
+    let mut buttons = vec![Button::new(t("Fechar", "Close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer).key("update-close")];
+    buttons.extend(primary);
+    small_dialog(k, "update", &title, &note, &icons::DOWNLOAD, k.c.text_accent, extra, notes_link, buttons, WIDTH, close, layer);
 }
 
 /// A certificate's fingerprint, which has no spaces to wrap at, as two halves on two lines.

@@ -4202,6 +4202,10 @@ fn main() {
                 s.updater.download = updater::DownloadState::Downloading { received: 11_200_000, total: 18_400_000 };
                 s.dialog = Some(actions::Dialog::Update);
             }),
+            // Remover conta on a Google Drive account.
+            ("remove-account", |s| {
+                s.dialog = Some(actions::Dialog::RemoveAccount { target: actions::AccountTarget::GoogleDrive("voce@gmail.com".into()), provider: "Google Drive".into(), who: "voce@gmail.com".into() });
+            }),
             ("update-ready", |s| {
                 s.updater.support = Ok(updater::InstallKind::WindowsInstalled { install_dir: PathBuf::from(r"C:\Program Files\OpenExplorer") });
                 s.updater.release = Some(updater::Release {
