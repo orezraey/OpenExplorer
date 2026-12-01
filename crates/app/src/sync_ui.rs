@@ -6,18 +6,18 @@ use std::rc::Rc;
 
 use rune::{Color, Cursor, Drag, El, GrowthSpec, Phase, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Dialog as Modal, Kit, Placement, Select, SelectAppearance,
+    Badge, BadgeVariant, Button, ButtonVariant, Kit, Placement, Select, SelectAppearance,
     TextArea, TextInput, popover, scrim,
 };
 
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{Key, key, t, tn, tr};
 
 use crate::actions::Dialog;
 use crate::icons;
 use crate::layout;
 use crate::model::{format_size, format_time};
 use crate::sync::{
-    self, ActionFilter, BrowseDialog, DateFilterMode, DateUnit, FilterDialog, FilterDropdown, LeftOnlyAction,
+    self, ActionFilter, DateFilterMode, DateUnit, FilterDialog, FilterDropdown, LeftOnlyAction,
     NewerAction, OptionsDialog, OptionsDropdown, RightOnlyAction, RowStatus, SaveDialog, Side, SizeUnit, StatusFilter,
     SyncAction, SyncLocation, SyncMode, SyncPhase, ToolbarMenu,
 };
@@ -38,7 +38,7 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
     let saved_anchor = "sync-saved-trigger";
     let saved_open = s.sync.open_menu == Some(ToolbarMenu::SavedList);
     let active_title = if s.sync.active_name.is_empty() {
-        t("Nova sincronização", "New sync")
+        t!("sync_ui.new_sync")
     } else {
         s.sync.active_name.as_str()
     };
@@ -77,7 +77,7 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
         if s.sync.saved.is_empty() {
             menu = menu.child(
                 row().h(32.0).px(8.0).center_y().child(
-                    text(t("Nenhuma sincronização salva ainda.", "No saved syncs yet."))
+                    text(t!("sync_ui.no_saved_syncs_yet"))
                         .font(k.ty.text_small)
                         .color(k.c.text_faint),
                 ),
@@ -164,7 +164,7 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
                 row()
                     .key(format!("sync-swap-{pair_id}"))
                     .role("button")
-                    .label(t("Inverter pastas", "Swap folders"))
+                    .label(t!("sync_ui.swap_folders"))
                     .size(30.0, 30.0)
                     .center()
                     .radius(7.0)
@@ -172,7 +172,7 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
                     .cursor(Cursor::Pointer)
                     .child(icon(&icons::SYNC_SWAP, 16.0).color(if busy { k.c.text_faint } else { k.c.icon_muted })),
             )
-            .help(t("Trocar lado esquerdo e direito", "Swap left and right folders"))
+            .help(t!("sync_ui.swap_left_and_right_folders"))
             .on_press(move |s: &mut State| sync::swap_pair(s, pair_id));
 
         let mut pair_row = row()
@@ -201,7 +201,7 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
                     row()
                         .key(format!("sync-rm-{pair_id}"))
                         .role("button")
-                        .label(t("Remover par", "Remove pair"))
+                        .label(t!("sync_ui.remove_pair"))
                         .size(28.0, 28.0)
                         .center()
                         .radius(k.radius.md)
@@ -209,7 +209,7 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
                         .cursor(Cursor::Pointer)
                         .child(text("×").font(k.ty.text_small_medium).color(k.c.text_muted)),
                 )
-                .help(t("Remover este par de pastas", "Remove this folder pair"))
+                .help(t!("sync_ui.remove_this_folder_pair"))
                 .on_press(move |s: &mut State| sync::remove_pair(s, pair_id));
             pair_row = pair_row.child(remove_btn);
         }
@@ -222,12 +222,12 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
     let mut config_btn = row()
         .key("sync-config-btn")
         .role("button")
-        .label(t("Opções", "Options"))
+        .label(t!("common.options"))
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.border_focus)
         .h(26.0)
         .px(10.0)
-        .gap(6.0)
+        .gap(7.0)
         .center_y()
         .radius(13.0)
         .instant_changes()
@@ -239,19 +239,19 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
         .child(icon(&icons::SETTINGS, 14.0).color(k.c.icon_muted))
         .child(text(s.sync.options.mode.label()).font(k.ty.text_small).color(k.c.text_base));
     if filter_count > 0 {
-        config_btn = config_btn.child(Badge::new(tr!("{filter_count} filtro(s)", "{filter_count} filter(s)")).variant(BadgeVariant::Accent).build(k));
+        config_btn = config_btn.child(Badge::new(tn!("sync_ui.filter_count", filter_count)).variant(BadgeVariant::Accent).build(k));
     }
 
-    let add_folders_btn = Button::new(t("Adicionar par de pastas", "Add folder pair"))
+    let add_folders_btn = Button::new(t!("sync_ui.add_folder_pair"))
         .icon(&icons::PLUS)
         .variant(ButtonVariant::Ghost)
         .disabled(busy)
         .on_press(sync::add_pair)
         .build(k)
         .key("sync-add-pair");
-    let new_btn = crate::rules_ui::icon_btn(k, "sync-new".into(), &icons::PLUS, t("Nova sincronização", "New sync"), !busy, false, sync::new_sync);
-    let save_btn = crate::rules_ui::icon_btn(k, "sync-save".into(), &icons::SYNC_SAVE, t("Salvar…", "Save…"), !busy, false, sync::open_save);
-    let compare_btn = Button::new(t("Comparar", "Compare"))
+    let new_btn = crate::rules_ui::icon_btn(k, "sync-new".into(), &icons::PLUS, t!("sync_ui.new_sync"), !busy, false, sync::new_sync);
+    let save_btn = crate::rules_ui::icon_btn(k, "sync-save".into(), &icons::SYNC_SAVE, t!("sync_ui.save"), !busy, false, sync::open_save);
+    let compare_btn = Button::new(t!("sync_ui.compare"))
         .icon(&icons::SYNC_COMPARE)
         .variant(ButtonVariant::Neutral)
         .disabled(busy || !s.sync.has_valid_pair())
@@ -259,9 +259,9 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
         .build(k)
         .key("sync-compare");
     let start_or_cancel = if busy {
-        Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Danger).on_press(sync::cancel_current).build(k)
+        Button::new(t!("common.cancel")).variant(ButtonVariant::Danger).on_press(sync::cancel_current).build(k)
     } else {
-        Button::new(t("Sincronizar", "Sync"))
+        Button::new(t!("ui.sync"))
             .icon(&icons::TAB_SYNC)
             .variant(ButtonVariant::Submit)
             .disabled(s.sync.planned_action_count() == 0)
@@ -273,8 +273,8 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
     let auto_scroll_btn = row()
         .key("sync-autoscroll")
         .role("switch")
-        .label(t("Rolagem automática", "Auto-scroll"))
-        .help(t("Rolagem automática", "Auto-scroll"))
+        .label(t!("sync_ui.auto_scroll"))
+        .help(t!("sync_ui.auto_scroll"))
         .checked(auto_on)
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.border_focus)
@@ -357,8 +357,8 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
                 .width(None)
                 .height(26.0)
                 .leading_icon(&icons::SEARCH)
-                .label(t("Pesquisar", "Search"))
-                .placeholder(t("Pesquisar", "Search"))
+                .label(t!("common.search_placeholder"))
+                .placeholder(t!("common.search_placeholder"))
                 .on_edit(|s: &mut State| &mut s.sync.search)
                 .build(k),
         );
@@ -378,7 +378,7 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
 
     let pairs = pairs_col.child(row().w_full().child(add_folders_btn));
 
-    let compared = tr!("Comparação · {} itens", "Comparison · {} items", s.sync.rows.len());
+    let compared = tr!("sync_ui.comparison_items", number = s.sync.rows.len());
     let actions_bar = row()
         .key("sync-toolbar")
         .w_full()
@@ -426,7 +426,7 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
 /// option's text cut to nothing (a small empty box), and inside a dialog it opened under the
 /// dialog. `build` pushes the menu into `layer`, so a dialog gives it a list of its own and
 /// appends that after the dialog itself.
-struct Pick {
+pub(crate) struct Pick {
     key: String,
     options: Vec<String>,
     current: Option<String>,
@@ -434,6 +434,10 @@ struct Pick {
     appearance: SelectAppearance,
     disabled: bool,
     open: bool,
+    /// The tallest the open list gets before it scrolls.
+    max_height: Option<f32>,
+    /// What a screen reader calls the field.
+    label: Option<String>,
     toggle: Option<Pressed>,
     close: Option<Pressed>,
     choose: Option<Chosen>,
@@ -445,7 +449,7 @@ type Pressed = Rc<dyn Fn(&mut State)>;
 type Chosen = Rc<dyn Fn(&mut State, &str, &mut Tx)>;
 
 impl Pick {
-    fn new(key: &str, options: &[&str]) -> Pick {
+    pub(crate) fn new(key: &str, options: &[&str]) -> Pick {
         Pick {
             key: key.to_string(),
             options: options.iter().map(|o| o.to_string()).collect(),
@@ -454,37 +458,51 @@ impl Pick {
             appearance: SelectAppearance::Inline,
             disabled: false,
             open: false,
+            max_height: None,
+            label: None,
             toggle: None,
             close: None,
             choose: None,
         }
     }
-    fn appearance(mut self, appearance: SelectAppearance) -> Self {
+    pub(crate) fn max_height(mut self, height: f32) -> Self {
+        self.max_height = Some(height);
+        self
+    }
+    pub(crate) fn label(mut self, label: &str) -> Self {
+        self.label = Some(label.to_string());
+        self
+    }
+    pub(crate) fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+    pub(crate) fn appearance(mut self, appearance: SelectAppearance) -> Self {
         self.appearance = appearance;
         self
     }
-    fn current(mut self, current: Option<&str>) -> Self {
+    pub(crate) fn current(mut self, current: Option<&str>) -> Self {
         self.current = current.map(str::to_string);
         self
     }
-    fn open(mut self, open: bool) -> Self {
+    pub(crate) fn open(mut self, open: bool) -> Self {
         self.open = open;
         self
     }
-    fn on_toggle(mut self, f: impl Fn(&mut State) + 'static) -> Self {
+    pub(crate) fn on_toggle(mut self, f: impl Fn(&mut State) + 'static) -> Self {
         self.toggle = Some(Rc::new(f));
         self
     }
-    fn on_close(mut self, f: impl Fn(&mut State) + 'static) -> Self {
+    pub(crate) fn on_close(mut self, f: impl Fn(&mut State) + 'static) -> Self {
         self.close = Some(Rc::new(f));
         self
     }
-    fn on_choose(mut self, f: impl Fn(&mut State, &str, &mut Tx) + 'static) -> Self {
+    pub(crate) fn on_choose(mut self, f: impl Fn(&mut State, &str, &mut Tx) + 'static) -> Self {
         self.choose = Some(Rc::new(f));
         self
     }
 
-    fn build(self, k: &Kit, layer: &mut Vec<El>) -> El {
+    pub(crate) fn build(self, k: &Kit, layer: &mut Vec<El>) -> El {
         let mut field = Select::new(self.key.clone(), &self.options)
             .width(self.width)
             .appearance(self.appearance)
@@ -494,7 +512,10 @@ impl Pick {
         if let Some(toggle) = self.toggle {
             field = field.on_toggle(move |s: &mut State| toggle(s));
         }
-        let field = field.trigger(k);
+        let mut field = field.trigger(k);
+        if let Some(label) = &self.label {
+            field = field.label(label.clone());
+        }
         if !self.open || self.disabled {
             return field;
         }
@@ -505,7 +526,7 @@ impl Pick {
         let least = if self.appearance == SelectAppearance::Field { self.width } else { 180.0 };
         // Drawn as Opções' menus are: the chosen option on a quiet fill with a check.
         let lit = k.alpha(k.c.text_base, if k.dark { 0.08 } else { 0.06 });
-        let mut menu = col().key(format!("{}-menu", self.key)).role("listbox").min_w(least).padding(5.0).gap(2.0);
+        let mut items = Vec::with_capacity(self.options.len());
         for (i, option) in self.options.iter().enumerate() {
             let chosen = self.current.as_deref() == Some(option.as_str());
             let mut item = row()
@@ -531,8 +552,18 @@ impl Pick {
                 let (choose, option) = (choose.clone(), option.clone());
                 item = item.on_press_tx(move |s: &mut State, tx: &mut Tx| choose(s, &option, tx));
             }
-            menu = menu.child(item);
+            items.push(item);
         }
+        let menu = col().key(format!("{}-menu", self.key)).role("listbox").min_w(least).padding(4.0).gap(2.0);
+        // Each option takes 28 pixels and the 2 between them; more than fit scroll.
+        let menu = match self.max_height {
+            Some(most) if self.options.len() as f32 * 30.0 > most => {
+                let viewport = format!("{}-options", self.key);
+                let list = col().key(viewport.clone()).w_full().h_full().gap(2.0).scroll(ScrollSpec { stick_bottom: false }).children(items);
+                menu.child(crate::scrollbars::v_bar(k, &viewport, list).w(least).h(most))
+            }
+            _ => menu.children(items),
+        };
         let surface = menu
             .radius(10.0)
             .fill(if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base })
@@ -540,6 +571,23 @@ impl Pick {
             .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(if k.dark { 0.40 } else { 0.14 }), ..Default::default() });
         layer.push(popover::anchored(k, surface, &format!("{}-trigger", self.key), Placement::BottomStart, 4.0));
         field
+    }
+}
+
+/// The icon the explorer gives a side of a pair: Windows' for a disk or one of the user's
+/// folders, the service's for an account or a server.
+fn side_icon(s: &State, k: &Kit, loc: Option<&SyncLocation>) -> El {
+    match loc {
+        Some(SyncLocation::Local(path)) => {
+            let node = crate::tree::node_of(s, &crate::model::Location::Local(path.clone()));
+            crate::ui::shell_icon(s, node.as_ref().and_then(|n| n.icon.as_ref()), node.as_ref().map_or(&icons::FOLDER, |n| n.fallback), 15.0)
+        }
+        Some(SyncLocation::Drive { .. }) => icon(&icons::PROVIDER_GDRIVE, 15.0),
+        Some(SyncLocation::Server { server_id, .. }) => {
+            let server = s.servers.list.iter().find(|sv| sv.id == *server_id);
+            icon(server.map_or(&icons::GLOBE, |sv| crate::servers::Provider::of_server(sv).icon()), 15.0)
+        }
+        None => icon(&icons::CLOUD, 15.0).color(k.c.icon_muted),
     }
 }
 
@@ -556,41 +604,52 @@ fn folder_picker_box(
         Side::Left => "l",
         Side::Right => "r",
     };
-    let label_text = loc
-        .map(SyncLocation::display_label)
-        .unwrap_or_else(|| t("Selecionar pasta", "Select folder").into());
-    let has_loc = loc.is_some();
-    let glyph = match loc {
-        Some(SyncLocation::Local(_)) => &icons::FOLDER,
-        Some(SyncLocation::Drive { .. }) => &icons::CLOUD,
-        Some(SyncLocation::Server { .. }) => &icons::GLOBE,
-        None => &icons::CLOUD,
+    // A path is typed or pasted here (Enter or leaving the field takes it), as in Air
+    // Explorer; Procurar beside it browses.
+    let glyph = side_icon(s, k, loc);
+    let editing = s.sync.editing == Some((pair_id, side));
+    let invalid = sync::side_invalid(s, pair_id, side);
+    let shown;
+    let edit = match s.sync.side_edits.get(&(pair_id, side)) {
+        Some(edit) => edit,
+        None => {
+            shown = rune::TextEdit::new(sync::side_text(loc));
+            &shown
+        }
     };
-
-    let field = k
-        .interactive(
-            row()
-                .key(format!("sync-loc-{pair_id}-{side_tag}"))
-                .role("button")
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .pl(10.0)
-                .gap(8.0)
-                .center_y()
-                .cursor(Cursor::Pointer)
-                .child(icon(glyph, 15.0).color(if has_loc { k.c.text_accent } else { k.c.icon_muted }))
-                .child(
-                    text(label_text)
-                        .font(k.ty.text_small)
-                        .color(if has_loc { k.c.text_base } else { k.c.text_faint })
-                        .truncate()
-                        .min_w(0.0)
-                        .grow(1.0),
-                ),
-        )
-        .disabled(busy)
-        .on_press(move |s: &mut State| sync::open_browse(s, pair_id, side));
+    let input = TextInput::new(edit)
+        .plain()
+        .width(None)
+        .invalid(invalid)
+        .read_only(busy)
+        .placeholder(t!("sync_ui.paste_or_type_a_folders_path"))
+        .on_edit(move |s: &mut State| sync::side_edit(s, pair_id, side))
+        .on_submit(move |s: &mut State, _: &mut Tx| sync::side_typed(s, pair_id, side))
+        .on_focus_change(move |s: &mut State, on, _: &mut Tx| sync::side_focus(s, pair_id, side, on))
+        .build(k)
+        .key(format!("sync-path-{pair_id}-{side_tag}"))
+        .grow(1.0)
+        .min_w(0.0);
+    let ring = if invalid {
+        k.c.danger.fg
+    } else if editing {
+        k.c.border_focus
+    } else {
+        k.c.border_weak
+    };
+    let field = row()
+        .key(format!("sync-loc-{pair_id}-{side_tag}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .h(34.0)
+        .pl(10.0)
+        .gap(2.0)
+        .center_y()
+        .radius(k.radius.md)
+        .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
+        .border(1.0, ring)
+        .child(glyph)
+        .child(input);
 
     let anchor = format!("sync-browse-btn-{pair_id}-{side_tag}");
     let menu_open = s.sync.open_menu == Some(ToolbarMenu::BrowseQuick(pair_id, side));
@@ -600,8 +659,8 @@ fn folder_picker_box(
             row()
                 .key(anchor.clone())
                 .role("button")
-                .label(t("Procurar…", "Browse…"))
-                .help(t("Procurar…", "Browse…"))
+                .label(t!("sync_ui.browse"))
+                .help(t!("sync_ui.browse"))
                 .size(28.0, 28.0)
                 .center()
                 .radius(6.0)
@@ -620,7 +679,7 @@ fn folder_picker_box(
             s.sync.open_menu = None;
         }));
         let dropdown_bg = if k.dark { rune::oklch(0.22, 0.008, 255.0) } else { k.c.bg_base };
-        let menu_item = |key: String, label: &str, glyph: &'static rune::Icon, on_click: Box<dyn Fn(&mut State) + 'static>| {
+        let menu_item = |key: String, label: &str, glyph: El, on_click: Box<dyn Fn(&mut State) + 'static>| {
             row()
                 .key(key)
                 .role("menuitem")
@@ -633,30 +692,37 @@ fn folder_picker_box(
                 .hover(k.c.hover)
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State| on_click(s))
-                .child(icon(glyph, 14.0).color(k.c.icon_muted))
-                .child(text(label.to_string()).font(k.ty.text_small).color(k.c.text_base))
+                .child(glyph)
+                .child(text(label.to_string()).font(k.ty.text_small).color(k.c.text_base).truncate().help_when_truncated(label.to_string()).min_w(0.0).shrink())
         };
 
-        let mut menu = col().key(format!("sync-browse-menu-{pair_id}-{side_tag}")).w(230.0).padding(4.0).gap(2.0);
-        menu = menu.child(menu_item(
-            format!("sb-open-{pair_id}-{side_tag}"),
-            t("Procurar pasta…", "Browse folder…"),
-            &icons::FOLDER,
-            Box::new(move |s: &mut State| sync::open_browse(s, pair_id, side)),
-        ));
+        // Where to browse from, as Air Explorer offers: this computer, then each account and
+        // server connected, by its name and service.
+        let mut menu = col().key(format!("sync-browse-menu-{pair_id}-{side_tag}")).min_w(260.0).max_w(420.0).padding(4.0).gap(2.0);
+        for (i, (label, key, fallback, at)) in sync::browse_starts(s).into_iter().enumerate() {
+            menu = menu.child(menu_item(
+                format!("sb-start-{pair_id}-{side_tag}-{i}"),
+                &label,
+                crate::ui::shell_icon(s, key.as_ref(), fallback, 16.0),
+                Box::new(move |s: &mut State| sync::open_browse_at(s, pair_id, side, at.clone())),
+            ));
+        }
+        if !s.tabs[0].is_picker() || !s.tabs[1].is_picker() {
+            menu = menu.child(el().w_full().h(1.0).my(3.0).fill(k.c.border_weak));
+        }
         if !s.tabs[0].is_picker() {
             menu = menu.child(menu_item(
                 format!("sb-left-{pair_id}-{side_tag}"),
-                t("Usar painel esquerdo", "Use left pane"),
-                &icons::OPEN_LEFT_PANE,
+                t!("sync_ui.use_left_pane"),
+                icon(&icons::OPEN_LEFT_PANE, 16.0).color(k.c.icon_muted),
                 Box::new(move |s: &mut State| sync::use_pane_folder(s, pair_id, side, 0)),
             ));
         }
         if !s.tabs[1].is_picker() {
             menu = menu.child(menu_item(
                 format!("sb-right-{pair_id}-{side_tag}"),
-                t("Usar painel direito", "Use right pane"),
-                &icons::OPEN_RIGHT_PANE,
+                t!("sync_ui.use_right_pane"),
+                icon(&icons::OPEN_RIGHT_PANE, 16.0).color(k.c.icon_muted),
                 Box::new(move |s: &mut State| sync::use_pane_folder(s, pair_id, side, 1)),
             ));
         }
@@ -693,15 +759,15 @@ const TABLE_PAD: f32 = 8.0;
 const TABLE_BLOCK: usize = 32;
 
 /// What each of the table's columns is headed, at its place in [`layout::SYNC_COLS`].
-const TABLE_LABELS: [(&str, &str); 8] = [
-    ("Caminho (esquerda)", "Path (left)"),
-    ("Tamanho", "Size"),
-    ("Data", "Date"),
-    ("Ação", "Action"),
-    ("Caminho (direita)", "Path (right)"),
-    ("Tamanho", "Size"),
-    ("Data", "Date"),
-    ("Estado", "Status"),
+const TABLE_LABELS: [Key; 8] = [
+    key!("sync_ui.path_left"),
+    key!("ui.size"),
+    key!("common.date"),
+    key!("sync_ui.action"),
+    key!("sync_ui.path_right"),
+    key!("ui.size"),
+    key!("common.date"),
+    key!("ui.status"),
 ];
 
 /// The table's columns from left to right: which column stands at each place, and how wide
@@ -770,19 +836,16 @@ fn table_header(s: &State, k: &Kit, cols: TableCols, sticky: bool) -> El {
     if sticky {
         header = header.sticky_top(0.0);
     }
-    let help = t(
-        "Arraste para mudar a coluna de lugar; arraste a borda direita para mudar a largura",
-        "Drag to move the column; drag its right edge to change its width",
-    );
+    let help = t!("sync_ui.drag_to_move_the_column");
     let mut grips = Vec::new();
     for (place, (col, w)) in cols.places().enumerate() {
-        let (pt, en) = TABLE_LABELS[col];
+        let label = openexplorer_i18n::text(TABLE_LABELS[col]);
         let moving = s.sync.col_drag.is_some_and(|(from, _)| from == place);
         header = header.child(
             row()
                 .key(format!("sync-col-{col}"))
                 .role("columnheader")
-                .label(t(pt, en))
+                .label(label)
                 .help(help)
                 .w(w)
                 .h_full()
@@ -793,7 +856,7 @@ fn table_header(s: &State, k: &Kit, cols: TableCols, sticky: bool) -> El {
                 .hover(k.c.hover)
                 .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak)
                 .on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| move_col(s, d, place))
-                .child(text(t(pt, en)).font(k.ty.caption()).color(k.c.text_muted).truncate().shrink().min_w(0.0)),
+                .child(text(label).font(k.ty.caption()).color(k.c.text_muted).truncate().shrink().min_w(0.0)),
         );
         grips.push(crate::ui::grip(
             k,
@@ -828,12 +891,9 @@ fn comparison_table(s: &State, k: &Kit) -> El {
     }
     if shown.rows.is_empty() {
         let said = if s.sync.rows.is_empty() {
-            t(
-                "Selecione as pastas acima e clique em Comparar para visualizar as diferenças.",
-                "Select the folders above and click Compare to preview the differences.",
-            )
+            t!("sync_ui.select_the_folders_above_and")
         } else {
-            t("Nenhum item corresponde aos filtros de visualização atuais.", "No items match the current view filters.")
+            t!("sync_ui.no_items_match_the_current")
         };
         return table.child(table_header(s, k, cols, false)).child(message(28.0, k.c.text_faint, said.into()));
     }
@@ -941,7 +1001,7 @@ fn table_row(s: &State, k: &Kit, cols: TableCols, r: &sync::CompareRow, i: usize
             .cursor(if r.action != SyncAction::None && !s.sync.is_busy() { Cursor::Pointer } else { Cursor::Default })
             .help(r.action.long_label())
             .on_press(move |s: &mut State| sync::toggle_row(s, row_id))
-            .child(text(if filtered { "" } else if off { t("Ignorar", "Skip") } else { r.action.label() }).font(k.ty.caption()).color(ink).truncate().shrink().min_w(0.0))
+            .child(text(if filtered { "" } else if off { t!("sync_ui.skip") } else { r.action.label() }).font(k.ty.caption()).color(ink).truncate().shrink().min_w(0.0))
     };
     let status = |w: f32| {
         let ink = match &r.status {
@@ -979,10 +1039,75 @@ fn table_row(s: &State, k: &Kit, cols: TableCols, r: &sync::CompareRow, i: usize
     line
 }
 
+/// The foot of the screen, as Air Explorer's: what it's doing (or ready to do), then the items
+/// and the bytes to copy, each with how far a run has gone. The count of each action shows on
+/// hovering the items.
 fn sync_footer(s: &State, k: &Kit, surface_bg: Color) -> El {
-    let shown = s.sync.counts();
-    let (copy_r, copy_l, same) = (shown.copy_right, shown.copy_left, shown.same);
+    let counts = s.sync.counts();
+    let running = s.sync.phase == SyncPhase::Running;
+    let total = if running { s.sync.total_count } else { counts.planned() };
+    let done = s.sync.done_count.min(total);
+    let (bytes_done, bytes) = (s.sync.bytes_done.min(counts.copy_bytes), counts.copy_bytes);
 
+    let (glyph, said, tone) = match s.sync.phase {
+        SyncPhase::Comparing => (&icons::SYNC_COMPARE, s.sync.progress_text.clone(), k.c.text_base),
+        SyncPhase::Running => (&icons::TAB_SYNC, t!("sync_ui.synchronizing").to_string(), k.c.text_base),
+        // A run ended (done, cancelled or failed): what it said.
+        SyncPhase::Idle if total > 0 && done > 0 && !s.sync.progress_text.is_empty() => (&icons::TAB_SYNC, s.sync.progress_text.clone(), k.c.text_base),
+        SyncPhase::Idle if total > 0 => (k.glyph.check_small, t!("sync_ui.ready_to_synchronize").to_string(), k.c.text_base),
+        SyncPhase::Idle if !s.sync.rows.is_empty() => (k.glyph.check_small, t!("sync_ui.the_folders_are_already_in_sync").to_string(), k.c.text_base),
+        SyncPhase::Idle if !s.sync.progress_text.is_empty() => (&icons::SYNC_COMPARE, s.sync.progress_text.clone(), k.c.text_muted),
+        SyncPhase::Idle => (&icons::SYNC_COMPARE, t!("sync_ui.choose_the_folders_and_click_compare").to_string(), k.c.text_muted),
+    };
+    let state = row()
+        .key("sync-footer-state")
+        .w(280.0)
+        .min_w(150.0)
+        .shrink()
+        .gap(8.0)
+        .center_y()
+        .child(icon(glyph, 15.0).color(k.c.icon_muted))
+        .child(text(said.clone()).font(k.ty.text_small).color(tone).truncate().help_when_truncated(said).min_w(0.0).shrink());
+
+    // A part done of a whole: its name and percentage, the figures, and a bar.
+    let gauge = |key: &str, name: &str, figures: String, part: f64| {
+        let part = if part.is_finite() { part.clamp(0.0, 1.0) } else { 0.0 };
+        col()
+            .key(key.to_string())
+            .w(190.0)
+            .min_w(120.0)
+            .shrink()
+            .gap(3.0)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(text(name.to_string()).font(k.ty.caption()).color(k.c.text_muted))
+                    .child(el().grow(1.0))
+                    .child(text(format!("{:.0} %", part * 100.0)).font(k.ty.caption()).color(k.c.text_muted)),
+            )
+            .child(text(figures).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0))
+            .child(
+                row()
+                    .key("bar")
+                    .w_full()
+                    .h(4.0)
+                    .radius(2.0)
+                    .fill(k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }))
+                    .clip_rounded(2.0)
+                    .child(el().w_frac(part as f32).h_full().radius(2.0).fill(k.c.text_accent)),
+            )
+    };
+    let ratio = |a: f64, b: f64| if b > 0.0 { a / b } else { 0.0 };
+    let breakdown = tr!("sync_ui.copy_copy_right_copy_copy", copy_right = crate::ui::thousands(counts.copy_right), copy_left = crate::ui::thousands(counts.copy_left), delete = crate::ui::thousands(counts.delete), same = crate::ui::thousands(counts.same), filtered_out_count = crate::ui::thousands(s.sync.filtered_out_count));
+    let items = gauge("sync-footer-items", t!("ui.items"), format!("{} / {}", crate::ui::thousands(done), crate::ui::thousands(total)), ratio(done as f64, total as f64)).help(breakdown);
+    let size = gauge(
+        "sync-footer-size",
+        t!("ui.size"),
+        format!("{} / {}", format_size(bytes_done), format_size(bytes)),
+        ratio(bytes_done as f64, bytes as f64),
+    );
+    let divider = || el().w(1.0).h(32.0).fill(k.c.border_weak);
     let chip = |key: &'static str, glyph: &'static rune::Icon, ink: Color, label: String| {
         row()
             .key(key)
@@ -995,35 +1120,35 @@ fn sync_footer(s: &State, k: &Kit, surface_bg: Color) -> El {
             .child(icon(glyph, 12.0).color(ink))
             .child(text(label).font(k.ty.caption()).color(k.c.text_muted))
     };
-    let chips = row()
+    let n = crate::ui::thousands;
+    let (copy_r, copy_l, same) = (n(counts.copy_right), n(counts.copy_left), n(counts.same));
+    let mut chips = row()
         .key("sync-counts")
         .gap(6.0)
         .center_y()
-        .child(chip("sync-count-right", &icons::FORWARD, k.c.text_accent, tr!("Copiar {copy_r}", "Copy {copy_r}")))
-        .child(chip("sync-count-left", &icons::BACK, k.c.success.fg, tr!("Copiar {copy_l}", "Copy {copy_l}")))
-        .child(chip("sync-count-delete", &icons::M_DELETE, k.c.danger.fg, tr!("Excluir {}", "Delete {}", shown.delete)))
-        .child(chip("sync-count-same", &icons::SYNC_COMPARE, k.c.icon_muted, tr!("Iguais {same}", "Same {same}")))
-        .child(chip("sync-count-filtered", &icons::SEARCH, k.c.icon_muted, tr!("Filtrados {}", "Filtered {}", s.sync.filtered_out_count)));
+        .child(chip("sync-count-right", &icons::FORWARD, k.c.text_accent, tr!("sync_ui.copy_copy_r", copy_r)))
+        .child(chip("sync-count-left", &icons::BACK, k.c.success.fg, tr!("sync_ui.copy_copy_l", copy_l)))
+        .child(chip("sync-count-delete", &icons::M_DELETE, k.c.danger.fg, tr!("sync_ui.delete_delete", delete = n(counts.delete))))
+        .child(chip("sync-count-same", &icons::SYNC_COMPARE, k.c.icon_muted, tr!("sync_ui.same_same", same)));
+    // What the filter left out, when it left something.
+    if s.sync.filtered_out_count > 0 {
+        chips = chips.child(chip("sync-count-filtered", &icons::SEARCH, k.c.icon_muted, tr!("sync_ui.filtered_filtered_out_count", filtered_out_count = n(s.sync.filtered_out_count))));
+    }
 
     row()
         .key("sync-footer")
         .w_full()
-        .h(34.0)
+        .h(58.0)
         .px(20.0)
-        .gap(12.0)
+        .gap(16.0)
         .center_y()
         .fill(surface_bg)
-        .child(
-            text(if s.sync.progress_text.is_empty() {
-                t("Pronto", "Ready").into()
-            } else {
-                s.sync.progress_text.clone()
-            })
-            .font(k.ty.caption())
-            .color(k.c.text_muted),
-        )
+        .child(state)
         .child(chips)
         .child(el().grow(1.0))
+        .child(items)
+        .child(divider())
+        .child(size)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1070,7 +1195,7 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option
     let back = row()
         .key("sync-opt-back")
         .role("button")
-        .label(t("Voltar", "Back"))
+        .label(t!("common.back"))
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.border_focus)
         .w_full()
@@ -1085,7 +1210,7 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option
         .hover_fill(k.alpha(k.c.text_base, 0.05))
         .on_press(|s: &mut State| s.dialog = None)
         .child(icon(&icons::BACK, 16.0).color(k.c.icon_muted))
-        .child(text(t("Voltar", "Back")).font(k.ty.text_small).color(k.c.text_muted));
+        .child(text(t!("common.back")).font(k.ty.text_small).color(k.c.text_muted));
     let nav = col()
         .key("sync-opt-sidebar")
         .w(220.0)
@@ -1097,7 +1222,7 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option
         .fill(opt_nav_fill(k))
         .border_sides([0.0, 1.0, 0.0, 0.0], crate::ui::opt_line(k))
         .child(back)
-        .child(text(t("Modo", "Mode")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).mt(12.0).mb(4.0).ml(10.0))
+        .child(text(t!("sync_ui.mode")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).mt(12.0).mb(4.0).ml(10.0))
         .child(modes);
 
     // Right: the mode, what it does, its four rules and the comparison's options.
@@ -1155,39 +1280,36 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option
         .collect();
 
     let rules_card = opt_card(k, "sync-rules-card")
-        .child(rule("sync-rule-left-only", t("O elemento existe somente no lado esquerdo", "Item exists only on the left side"), OptionsDropdown::LeftOnly, left_only, &mut menus))
+        .child(rule("sync-rule-left-only", t!("sync_ui.item_exists_only_on_the"), OptionsDropdown::LeftOnly, left_only, &mut menus))
         .child(opt_divider(k))
-        .child(rule("sync-rule-right-only", t("O elemento existe somente no lado direito", "Item exists only on the right side"), OptionsDropdown::RightOnly, right_only, &mut menus))
+        .child(rule("sync-rule-right-only", t!("sync_ui.item_exists_only_on_the_right_side"), OptionsDropdown::RightOnly, right_only, &mut menus))
         .child(opt_divider(k))
-        .child(rule("sync-rule-left-newer", t("O arquivo do lado esquerdo é mais novo", "Left file is newer"), OptionsDropdown::LeftNewer, left_newer, &mut menus))
+        .child(rule("sync-rule-left-newer", t!("sync_ui.left_file_is_newer"), OptionsDropdown::LeftNewer, left_newer, &mut menus))
         .child(opt_divider(k))
-        .child(rule("sync-rule-right-newer", t("O arquivo do lado direito é mais novo", "Right file is newer"), OptionsDropdown::RightNewer, right_newer, &mut menus));
+        .child(rule("sync-rule-right-newer", t!("sync_ui.right_file_is_newer"), OptionsDropdown::RightNewer, right_newer, &mut menus));
     // Only Personalizado's rules can change: the other modes say so under theirs.
-    let rules_note = (!is_custom).then(|| t("Para mudar as regras, escolha Personalizado.", "To change the rules, choose Custom."));
+    let rules_note = (!is_custom).then(|| t!("sync_ui.to_change_the_rules_choose_custom"));
 
     let filter_active = draft.filter.active_count();
     let filter_desc = if filter_active > 0 {
-        tr!("{filter_active} regra(s) ativa(s): por nome, data ou tamanho.", "{filter_active} rule(s) on: by name, date or size.")
+        tr!("sync_ui.filter_active_rule_s_on_by", filter_active)
     } else {
-        t("Deixa de fora arquivos por nome, data ou tamanho.", "Leaves files out by name, date or size.").into()
+        t!("sync_ui.leaves_files_out_by_name_date").into()
     };
     let options_card = opt_card(k, "sync-options-card")
         .child(opt_control_row(
             k,
             "sync-opt-filter",
-            t("Filtro", "Filter"),
+            t!("sync_ui.filter"),
             &filter_desc,
-            Button::new(t("Editar…", "Edit…")).variant(ButtonVariant::Neutral).on_press(sync::open_filter).build(k).cursor(Cursor::Pointer).key("sync-filter-edit"),
+            Button::new(t!("sync_ui.edit")).variant(ButtonVariant::Neutral).on_press(sync::open_filter).build(k).cursor(Cursor::Pointer).key("sync-filter-edit"),
         ))
         .child(opt_divider(k))
         .child(opt_switch_row(
             k,
             "sync-opt-hash",
-            t("Comparar o conteúdo dos arquivos", "Compare the content of files"),
-            t(
-                "Quando for possível, verifica pelo conteúdo (hash) se os arquivos são os mesmos, mesmo que as datas sejam diferentes. É mais lento: lê os arquivos dos dois lados.",
-                "When possible, checks by content (hash) whether the files are the same, even when their dates differ. It is slower: it reads the files of both sides.",
-            ),
+            t!("sync_ui.compare_the_content_of_files"),
+            t!("sync_ui.when_possible_checks_by_content"),
             None,
             draft.compare_hash,
             |s: &mut State| {
@@ -1200,8 +1322,8 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option
     // What the mode does, scrolling when the window is too short for it, over a footer with OK
     // and Cancelar always in view, as in Opções.
     let page = opt_page_about(k, "sync-opt-page", draft.mode.label(), draft.mode.description())
-        .child(opt_group(k, Some(t("Regras", "Rules")), rules_card, rules_note))
-        .child(opt_group(k, Some(t("Opções", "Options")), options_card, None));
+        .child(opt_group(k, Some(t!("batch_rename.rules")), rules_card, rules_note))
+        .child(opt_group(k, Some(t!("common.options")), options_card, None));
     let settings = col().key("sync-opt-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(28.0).pt(22.0).pb(28.0).child(page));
     let footer = row()
         .key("sync-opt-footer")
@@ -1213,7 +1335,7 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option
         .justify_end()
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
         .child(
-            Button::new(t("OK", "OK"))
+            Button::new(t!("sync_ui.ok"))
                 .variant(ButtonVariant::Submit)
                 .on_press(|s: &mut State| {
                     if let Some(Dialog::SyncOptions(o)) = s.dialog.take() {
@@ -1224,7 +1346,7 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option
                 .build(k),
         )
         .child(
-            Button::new(t("Cancelar", "Cancel"))
+            Button::new(t!("common.cancel"))
                 .variant(ButtonVariant::Neutral)
                 .on_press(|s: &mut State| s.dialog = None)
                 .build(k),
@@ -1261,7 +1383,7 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option
     crate::ui::bare_modal(
         k,
         "sync-options",
-        t("Sincronizar - Opções", "Sync - Options"),
+        t!("sync_ui.sync_options"),
         840.0,
         body,
         |s: &mut State| match &mut s.dialog {
@@ -1331,8 +1453,8 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
             .w_full()
             .padding(16.0)
             .gap(12.0)
-            .child(column(t("Excluir arquivos com correspondência:", "Exclude files matching:"), exclude_area))
-            .child(column(t("Incluir somente arquivos que correspondam a:", "Include only files matching:"), include_area)),
+            .child(column(t!("sync_ui.exclude_files_matching"), exclude_area))
+            .child(column(t!("sync_ui.include_only_files_matching"), include_area)),
     );
 
     // A rule of the date or size filter: its switch and name on the left, what it takes on the
@@ -1415,23 +1537,23 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
         let mut controls = row()
             .gap(8.0)
             .center_y()
-            .child(menu(mode_key, t("Modo", "Mode"), mode_dd, 110.0, enabled, modes(mode_dd, mode, mode_key), menus))
+            .child(menu(mode_key, t!("sync_ui.mode"), mode_dd, 110.0, enabled, modes(mode_dd, mode, mode_key), menus))
             .child(value_input(edit, if by_date { 120.0 } else { 64.0 }, if by_date { "YYYY-MM-DD" } else { "7" }, enabled, field));
         if !by_date {
-            controls = controls.child(menu(unit_key, t("Unidade", "Unit"), unit_dd, 104.0, enabled, date_units(older, unit, unit_key), menus));
+            controls = controls.child(menu(unit_key, t!("rule_editor.unit"), unit_dd, 104.0, enabled, date_units(older, unit, unit_key), menus));
         }
         controls
     };
     let older_controls = date_controls(true, &mut menus);
     let newer_controls = date_controls(false, &mut menus);
     let date_card = opt_card(k, "flt-date-card")
-        .child(rule_row("flt-older", f.older_enabled, t("Excluir arquivos com mais de", "Exclude files older than"), |s| {
+        .child(rule_row("flt-older", f.older_enabled, t!("sync_ui.exclude_files_older_than"), |s| {
             if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
                 fd.older_enabled = !fd.older_enabled;
             }
         }, older_controls))
         .child(opt_divider(k))
-        .child(rule_row("flt-newer", f.newer_enabled, t("Excluir arquivos mais novos que", "Exclude files newer than"), |s| {
+        .child(rule_row("flt-newer", f.newer_enabled, t!("sync_ui.exclude_files_newer_than"), |s| {
             if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
                 fd.newer_enabled = !fd.newer_enabled;
             }
@@ -1459,20 +1581,20 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
         .gap(8.0)
         .center_y()
         .child(value_input(&f.smaller_val, 80.0, "100", f.smaller_enabled, |fd| &mut fd.smaller_val))
-        .child(menu("flt-smaller-unit", t("Unidade", "Unit"), FilterDropdown::SmallerUnit, 84.0, f.smaller_enabled, size_units(true, f.smaller_unit, "flt-smaller-unit"), &mut menus));
+        .child(menu("flt-smaller-unit", t!("rule_editor.unit"), FilterDropdown::SmallerUnit, 84.0, f.smaller_enabled, size_units(true, f.smaller_unit, "flt-smaller-unit"), &mut menus));
     let larger_controls = row()
         .gap(8.0)
         .center_y()
         .child(value_input(&f.larger_val, 80.0, "500", f.larger_enabled, |fd| &mut fd.larger_val))
-        .child(menu("flt-larger-unit", t("Unidade", "Unit"), FilterDropdown::LargerUnit, 84.0, f.larger_enabled, size_units(false, f.larger_unit, "flt-larger-unit"), &mut menus));
+        .child(menu("flt-larger-unit", t!("rule_editor.unit"), FilterDropdown::LargerUnit, 84.0, f.larger_enabled, size_units(false, f.larger_unit, "flt-larger-unit"), &mut menus));
     let size_card = opt_card(k, "flt-size-card")
-        .child(rule_row("flt-smaller", f.smaller_enabled, t("Excluir arquivos menores que", "Exclude files smaller than"), |s| {
+        .child(rule_row("flt-smaller", f.smaller_enabled, t!("sync_ui.exclude_files_smaller_than"), |s| {
             if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
                 fd.smaller_enabled = !fd.smaller_enabled;
             }
         }, smaller_controls))
         .child(opt_divider(k))
-        .child(rule_row("flt-larger", f.larger_enabled, t("Excluir arquivos maiores que", "Exclude files larger than"), |s| {
+        .child(rule_row("flt-larger", f.larger_enabled, t!("sync_ui.exclude_files_larger_than"), |s| {
             if let Some(Dialog::SyncFilter(fd)) = &mut s.dialog {
                 fd.larger_enabled = !fd.larger_enabled;
             }
@@ -1483,7 +1605,7 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
         .child(opt_switch_row(
             k,
             "flt-root-only",
-            t("Não sincronizar subpastas, somente a pasta raiz", "Do not synchronize subfolders, only the root folder"),
+            t!("sync_ui.do_not_synchronize_subfolders_only"),
             "",
             None,
             f.root_only,
@@ -1497,7 +1619,7 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
         .child(opt_switch_row(
             k,
             "flt-skip-filtered",
-            t("Não ler e comparar pastas já filtradas", "Do not read and compare already filtered folders"),
+            t!("sync_ui.do_not_read_and_compare"),
             "",
             None,
             f.skip_filtered_dirs,
@@ -1516,16 +1638,13 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
         .gap(20.0)
         .child(opt_group(
             k,
-            Some(t("Filtro de nome", "Name filter")),
+            Some(t!("sync_ui.name_filter")),
             name_card,
-            Some(t(
-                "Digite uma condição por linha — Exemplos: *.ini   */thumbs.db   /subfolder/*.txt",
-                "Enter one condition per line — Examples: *.ini   */thumbs.db   /subfolder/*.txt",
-            )),
+            Some(t!("sync_ui.enter_one_condition_per_line")),
         ))
-        .child(opt_group(k, Some(t("Filtro de data", "Date filter")), date_card, None))
-        .child(opt_group(k, Some(t("Filtro de tamanho", "Size filter")), size_card, None))
-        .child(opt_group(k, Some(t("Subpastas", "Subfolders")), folders_card, None));
+        .child(opt_group(k, Some(t!("sync_ui.date_filter")), date_card, None))
+        .child(opt_group(k, Some(t!("sync_ui.size_filter")), size_card, None))
+        .child(opt_group(k, Some(t!("sync_ui.subfolders")), folders_card, None));
 
     // Back to Sincronizar › Opções, with the filter taken (OK) or as it was (Cancelar, Esc, X).
     let back = |s: &mut State| match s.dialog.take() {
@@ -1554,8 +1673,8 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
     let foot = crate::ui::dialog_foot(
         rune::el(),
         vec![
-            Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(back).build(k).cursor(Cursor::Pointer),
-            Button::new(t("OK", "OK")).variant(ButtonVariant::Submit).on_press(ok).build(k).default_button().cursor(Cursor::Pointer),
+            Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(back).build(k).cursor(Cursor::Pointer),
+            Button::new(t!("sync_ui.ok")).variant(ButtonVariant::Submit).on_press(ok).build(k).default_button().cursor(Cursor::Pointer),
         ],
         k,
     )
@@ -1570,7 +1689,7 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
             .key("flt-body")
             .w_full()
             .h(crate::ui::dialog_body_height(window_h, FILTER_HEIGHT))
-            .child(crate::ui::dialog_head(k, t("Filtro", "Filter"), back))
+            .child(crate::ui::dialog_head(k, t!("sync_ui.filter"), back))
             .child(groups)
             .child(foot),
     );
@@ -1583,7 +1702,7 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
             }
         }));
     }
-    crate::ui::bare_modal(k, "sync-filter", t("Filtro", "Filter"), 680.0, body, back, layer);
+    crate::ui::bare_modal(k, "sync-filter", t!("sync_ui.filter"), 680.0, body, back, layer);
     // The menus of the choices above go over the dialog, so after it.
     layer.append(&mut menus);
 }
@@ -1603,228 +1722,96 @@ fn close_flt_dd(s: &mut State, dd: FilterDropdown) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Folder browser dialog (supports Local disks, Google Drive, and all connected Servers)
+// Procurar pasta: a window with a pane of the explorer
 
-pub fn browse_dialog(s: &State, k: &Kit, b: &BrowseDialog, layer: &mut Vec<El>) {
-    let sidebar_bg = if k.dark { k.alpha(k.c.white, 0.018) } else { k.alpha(k.c.black, 0.022) };
-    let mut places = col()
-        .key("sb-places")
-        .w(210.0)
-        .h_full()
-        .padding(8.0)
-        .gap(3.0)
-        .fill(sidebar_bg)
-        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak)
-        .scroll(ScrollSpec { stick_bottom: false });
+/// The title of Procurar pasta's window: the side of the pair it chooses the folder of.
+pub fn picker_title(s: &State) -> &'static str {
+    match s.sync.browse.as_ref().map(|b| b.side) {
+        Some(Side::Right) => t!("sync_ui.select_the_right_folder"),
+        _ => t!("sync_ui.select_the_left_folder"),
+    }
+}
 
-    let place_btn = |key: String, label: String, glyph: &'static rune::Icon, loc: SyncLocation| {
+/// Procurar pasta's window: a pane of the explorer ([`layout::PICKER_PANE`]), with its address
+/// bar, Voltar and Acima, its tree and its list, their menus, Nova pasta and Propriedades, the
+/// folders already read; under it the folder Selecionar esta pasta chooses (the one folder
+/// selected, else the one shown), and the buttons. The menus of its pane and the dialogs opened
+/// from it draw here, over it.
+pub fn picker_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
+    let Some(b) = s.sync.browse.as_deref().filter(|_| !s.is_placeholder) else { return el() };
+    let hover = crate::ui::hover_motion(s);
+    let k = crate::ui::window_kit(s, cx, hover);
+    cx.caption_color(k.c.text_base);
+    let title = row()
+        .gap(8.0)
+        .center_y()
+        .child(icon(&icons::TAB_SYNC, 15.0).color(k.c.text_accent))
+        .child(text(picker_title(s)).font(k.ty.text_small).color(k.c.text_base));
+    let titlebar = rune_kit::WindowTitlebar::from_insets(cx.chrome_insets()).key("picker-titlebar").leading_padding(12.0).fill(k.c.page).leading(title).build(&k);
+
+    let mut layer = Vec::new();
+    let menu = crate::ui::context(s, &k, true, &mut layer);
+    let tree_menu = crate::ui::tree_context(s, &k, true, &mut layer);
+    let address_menu = crate::ui::address_context(s, &k, true, &mut layer);
+    if s.dialog_in_picker {
+        let window_h = cx.layout_with("picker-window", |r| r[3]);
+        crate::ui::dialog(s, &k, window_h, false, &mut layer);
+    }
+    let pane = crate::ui::pane(s, &k, layout::PICKER_PANE, false, &mut layer);
+    crate::ui::notice_toast(s, &k, &mut layer);
+
+    // The folder chosen, and why it can't be when it can't.
+    let chosen = sync::browse_chosen(s);
+    let side = SyncLocation::from_location(&chosen).filter(|l| l.reachable(s));
+    let label = side.as_ref().map_or_else(|| crate::address::text(&chosen), SyncLocation::display_label);
+    let error = b.error.as_ref().filter(|(at, _)| *at == chosen).map(|(_, why)| why.clone());
+    let failed = error.is_some();
+    let note = error.or_else(|| side.is_none().then(|| t!("common.this_place_cant_be_synchronized").to_string()));
+    let mut what = col().key("picker-chosen").grow(1.0).min_w(0.0).gap(2.0).child(
         row()
-            .key(key)
-            .role("button")
-            .w_full()
-            .h(30.0)
-            .px(8.0)
             .gap(8.0)
             .center_y()
-            .radius(k.radius.sm)
-            .hover(k.c.hover)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State| sync::browse_navigate(s, loc.clone()))
-            .child(icon(glyph, 15.0))
-            .child(text(label).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0).grow(1.0))
-    };
-
-    // Local drives
-    places = places.child(
-        text(t("Este Computador", "This PC"))
-            .font(k.ty.caption())
-            .color(k.c.text_faint)
-            .px(8.0)
-            .py(4.0),
+            .min_w(0.0)
+            .child(text(t!("sync_ui.folder")).font(k.ty.text_small).color(k.c.text_muted))
+            .child(side_icon(s, &k, side.as_ref()))
+            .child(text(label.clone()).font(k.ty.text_small_medium).color(k.c.text_base).truncate().help_when_truncated(label).min_w(0.0).shrink()),
     );
-    for (idx, (drive_path, _)) in s.local_drives.iter().enumerate() {
-        places = places.child(place_btn(
-            format!("sb-disk-{idx}"),
-            drive_path.display().to_string(),
-            &icons::DISK,
-            SyncLocation::Local(drive_path.clone()),
-        ));
+    if let Some(note) = note {
+        let color = if failed { k.c.danger.fg } else { k.c.text_muted };
+        what = what.child(text(note.clone()).font(k.ty.caption()).color(color).truncate().help_when_truncated(note).min_w(0.0));
     }
-
-    // Connected Google Drive accounts
-    if !s.accounts.is_empty() {
-        places = places.child(
-            text("Google Drive")
-                .font(k.ty.caption())
-                .color(k.c.text_faint)
-                .px(8.0)
-                .pt(8.0)
-                .pb(4.0),
-        );
-        for (idx, acc) in s.accounts.iter().enumerate() {
-            places = places.child(place_btn(
-                format!("sb-gd-{idx}"),
-                acc.email.clone(),
-                &icons::CLOUD,
-                SyncLocation::Drive {
-                    email: acc.email.clone(),
-                    shared_drive_id: None,
-                    shared_drive_name: None,
-                    path: Vec::new(),
-                },
-            ));
-        }
-    }
-
-    // Connected Servers / Cloud accounts
-    if !s.servers.list.is_empty() {
-        places = places.child(
-            text(t("Contas e Servidores", "Accounts & Servers"))
-                .font(k.ty.caption())
-                .color(k.c.text_faint)
-                .px(8.0)
-                .pt(8.0)
-                .pb(4.0),
-        );
-        for (idx, sv) in s.servers.list.iter().enumerate() {
-            places = places.child(place_btn(
-                format!("sb-sv-{idx}"),
-                sv.name.clone(),
-                &icons::GLOBE,
-                SyncLocation::Server {
-                    server_id: sv.id.clone(),
-                    server_name: sv.name.clone(),
-                    path: Vec::new(),
-                },
-            ));
-        }
-    }
-
-    let path_bar = row()
+    let footer = row()
+        .key("picker-footer")
         .w_full()
-        .gap(6.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(8.0)
         .center_y()
+        .child(what)
         .child(
-            k.interactive(
-                row()
-                    .key("sb-up")
-                    .role("button")
-                    .size(30.0, 30.0)
-                    .center()
-                    .radius(k.radius.md)
-                    .hover(k.c.hover)
-                    .cursor(Cursor::Pointer)
-                    .child(icon(&icons::UP, 15.0).color(k.c.icon_muted)),
-            )
-            .on_press(sync::browse_up),
+            Button::new(t!("sync_ui.select_this_folder"))
+                .variant(ButtonVariant::Submit)
+                .disabled(side.is_none() || s.sync.is_busy())
+                .on_press(sync::browse_confirm)
+                .build(&k)
+                .key("picker-select"),
         )
-        .child(
-            TextInput::new(&b.path_input)
-                .width(None)
-                .placeholder(t("Digite um caminho local…", "Enter a local path…"))
-                .on_edit(|s: &mut State| match &mut s.dialog {
-                    Some(Dialog::SyncBrowse(bd)) => &mut bd.path_input,
-                    _ => &mut s.name_edit,
-                })
-                .on_submit(|s: &mut State, _: &mut Tx| sync::browse_go_typed(s))
-                .build(k)
-                .grow(1.0)
-                .min_w(0.0),
-        );
+        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(sync::browse_close).build(&k).key("picker-cancel"));
 
-    let list_body = if b.loading {
-        col()
-            .w_full()
-            .grow(1.0)
-            .center()
-            .child(text(t("Carregando pastas…", "Loading folders…")).font(k.ty.text_small).color(k.c.text_muted))
-    } else if let Some(err) = &b.error {
-        col()
-            .w_full()
-            .grow(1.0)
-            .center()
-            .padding(12.0)
-            .child(text(err.clone()).font(k.ty.text_small).color(k.c.danger.fg).wrap())
-    } else if b.entries.is_empty() {
-        col()
-            .w_full()
-            .grow(1.0)
-            .center()
-            .child(text(t("Nenhuma subpasta aqui.", "No subfolders here.")).font(k.ty.text_small).color(k.c.text_faint))
-    } else {
-        let mut list = col().key("sb-list").w_full().gap(2.0);
-        for (i, entry) in b.entries.iter().enumerate() {
-            let e_clone = entry.clone();
-            list = list.child(
-                row()
-                    .key(format!("sb-ent-{i}"))
-                    .role("button")
-                    .w_full()
-                    .h(28.0)
-                    .px(8.0)
-                    .gap(8.0)
-                    .center_y()
-                    .radius(k.radius.sm)
-                    .hover(k.c.hover)
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut State| sync::browse_enter(s, &e_clone))
-                    .child(icon(&icons::FOLDER, 15.0))
-                    .child(text(entry.name.clone()).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0).grow(1.0)),
-            );
-        }
-        list.scroll(ScrollSpec { stick_bottom: false }).w_full().grow(1.0).min_h(0.0)
-    };
-
-    let right = col()
-        .grow(1.0)
-        .min_w(0.0)
+    let root = col()
+        .key("picker-window")
+        .w_full()
         .h_full()
-        .padding(12.0)
-        .gap(10.0)
-        .child(path_bar)
-        .child(
-            el()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .padding(6.0)
-                .radius(k.radius.md)
-                .border(1.0, k.c.border_weak)
-                .child(list_body),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .justify_end()
-                .child(
-                    Button::new(t("Selecionar esta pasta", "Select this folder"))
-                        .variant(ButtonVariant::Submit)
-                        .disabled(b.current.is_none() && b.path_input.text.trim().is_empty())
-                        .on_press(sync::browse_confirm)
-                        .build(k),
-                )
-                .child(
-                    Button::new(t("Cancelar", "Cancel"))
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(|s: &mut State| s.dialog = None)
-                        .build(k),
-                ),
-        );
-
-    let title = match b.side {
-        Side::Left => t("Selecionar pasta (Esquerda)", "Select folder (Left)"),
-        Side::Right => t("Selecionar pasta (Direita)", "Select folder (Right)"),
-    };
-
-    let body = row().w_full().h(420.0).child(places).child(right);
-    Modal::new("sync-browse", title)
-        .open(true)
-        .child(body)
-        .width(680.0)
-        .fit()
-        .on_close(|s: &mut State| s.dialog = None)
-        .build(k, layer);
+        .fill(k.c.page)
+        .child(titlebar)
+        // A row, as the main window's panes sit in: the pane grows across it.
+        .child(row().key("picker-body").w_full().grow(1.0).min_h(0.0).px(8.0).pt(2.0).child(pane))
+        .child(footer)
+        .child(menu)
+        .child(tree_menu)
+        .child(address_menu)
+        .hover_motion_within(hover, hover);
+    rune_kit::root(root, layer)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1835,8 +1822,8 @@ pub fn save_dialog(_s: &State, k: &Kit, d: &SaveDialog, layer: &mut Vec<El>) {
     let mut extra = vec![
         TextInput::new(&d.name_edit)
             .width(None)
-            .label(t("Nome da sincronização", "Sync name"))
-            .placeholder(t("Ex.: Backup Documentos", "e.g. Documents Backup"))
+            .label(t!("sync_ui.sync_name_2"))
+            .placeholder(t!("sync_ui.e_g_documents_backup"))
             .on_edit(|s: &mut State| match &mut s.dialog {
                 Some(Dialog::SyncSave(sd)) => &mut sd.name_edit,
                 _ => &mut s.name_edit,
@@ -1848,14 +1835,14 @@ pub fn save_dialog(_s: &State, k: &Kit, d: &SaveDialog, layer: &mut Vec<El>) {
         extra.push(text(err.clone()).font(k.ty.text_xsmall).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
     }
     let buttons = vec![
-        Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer),
-        Button::new(t("Salvar", "Save")).variant(ButtonVariant::Submit).on_press(sync::commit_save).build(k).default_button().cursor(Cursor::Pointer),
+        Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer),
+        Button::new(t!("common.save")).variant(ButtonVariant::Submit).on_press(sync::commit_save).build(k).default_button().cursor(Cursor::Pointer),
     ];
     crate::ui::small_dialog(
         k,
         "sync-save",
-        t("Salvar sincronização", "Save sync"),
-        t("Dê um nome para encontrá-la depois na lista de sincronizações.", "Give it a name to find it later in the list of syncs."),
+        t!("sync_ui.save_sync"),
+        t!("sync_ui.give_it_a_name_to_find"),
         &icons::SYNC_SAVE,
         k.c.text_accent,
         extra,
@@ -2342,7 +2329,8 @@ mod tests {
             assert_eq!(s.sync.counts().planned(), 3_750);
             sync::toggle_row(s, 5);
             sync::toggle_row(s, 0);
-            assert_eq!(s.sync.counts(), sync::Counts { copy_right: 1_249, copy_left: 1_250, delete: 1_250, same: 1_250 });
+            let c = s.sync.counts();
+            assert_eq!((c.copy_right, c.copy_left, c.delete, c.same), (1_249, 1_250, 1_250, 1_250));
             s.sync.action_filter = ActionFilter::All;
             s.sync.status_filter = StatusFilter::Skipped;
         });

@@ -1,7 +1,9 @@
-//! The icons Windows Explorer shows: a file type's icon comes from the program set to open it
-//! (VLC's for `.mkv` when VLC plays them), plus the folder, drive and home folder icons. They're
-//! looked up on a worker thread through `SHGetFileInfoW`, kept one per type, and drawn as
-//! images; until one arrives, or where Windows has none (Google Docs), the app's own icon shows.
+//! The icons the system's file manager shows. On Windows, Explorer's: a file type's icon comes
+//! from the program set to open it (VLC's for `.mkv` when VLC plays them), plus the folder,
+//! drive and home folder icons, through `SHGetFileInfoW`. On Linux, the user's icon theme's
+//! (`freedesktop`); on macOS, Finder's (`macos`). They're looked up on worker threads, kept one
+//! per type, and drawn as images; until one arrives, or where the system has none (Google
+//! Docs), the app's own icon shows.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -12,13 +14,18 @@ use rune::{Image, ImageCache};
 use crate::Msg;
 use crate::model::{Entry, Location};
 
+mod freedesktop;
+#[cfg(target_os = "macos")]
+mod macos;
+
 /// What an icon is looked up by.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum IconKey {
     /// Any file with this extension, lowercased ("" for none).
     Ext(String),
     Folder,
-    /// Windows' official "Este Computador" / "This PC" stock icon (`SIID_DESKTOPPC`).
+    /// The computer: Windows' "Este Computador" / "This PC" stock icon (`SIID_DESKTOPPC`), the
+    /// icon theme's `computer`, AppKit's `NSImageNameComputer`.
     Computer,
     /// A drive, a special folder or a file whose icon is its own (`.exe`, `.lnk`, `.ico`).
     Path(PathBuf),
@@ -64,6 +71,17 @@ pub struct IconBitmaps {
     pub large: Option<Rgba>,
     pub jumbo: Option<Rgba>,
 }
+
+/// The pixel sizes Linux's and the Mac's icons are drawn at, for `small`, `large` and `jumbo`:
+/// twice Windows' 16 and 48 px, as Macs and many Linux screens draw two pixels a point, so the
+/// icons stay sharp there; a screen of one pixel a point shrinks them by half, which keeps them
+/// clean. (Windows' small list already comes at the screen's scale.)
+#[cfg_attr(windows, allow(dead_code))]
+const SMALL: u32 = 32;
+#[cfg_attr(windows, allow(dead_code))]
+const LARGE: u32 = 96;
+#[cfg_attr(windows, allow(dead_code))]
+const JUMBO: u32 = 256;
 
 struct StoredIcon {
     small: Image,
@@ -374,7 +392,17 @@ fn trim_small((w, h, px): Rgba) -> Rgba {
     (32, 32, cut)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn lookup(key: &IconKey, big: bool) -> Option<IconBitmaps> {
+    macos::lookup(key, big)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn lookup(key: &IconKey, big: bool) -> Option<IconBitmaps> {
+    freedesktop::lookup(key, big)
+}
+
+#[cfg(not(any(windows, unix)))]
 fn lookup(_: &IconKey, _: bool) -> Option<IconBitmaps> {
     None
 }
@@ -469,11 +497,6 @@ fn has_custom_folder_icon(path: &Path) -> bool {
     (meta.file_attributes() & READONLY_OR_SYSTEM) != 0 && path.join("desktop.ini").is_file()
 }
 
-#[cfg(not(windows))]
-fn has_custom_folder_icon(_: &Path) -> bool {
-    false
-}
-
 /// The icon keys a pane needs: one per type in its listing, plus each local folder, which may
 /// carry an icon of its own (Documentos, Downloads, Imagens, OneDrive…). Nothing here touches
 /// the disk: it runs on the UI thread, and the path thread checks the folders.
@@ -538,8 +561,10 @@ mod tests {
         let doc = Entry { mime: Some("application/vnd.google-apps.document".into()), ..file("Ata") };
         assert_eq!(key_for(&doc, &drive), None);
         // A program carries its own icon, so a local one is asked for by path; on Drive it can't be.
-        let local = Location::Local(r"C:\Apps".into());
-        assert_eq!(key_for(&file("setup.exe"), &local), Some(IconKey::Path(r"C:\Apps\setup.exe".into())));
+        // The folder as each system writes one: elsewhere a Windows path would join with `/`.
+        let (apps, setup) = if cfg!(windows) { (r"C:\Apps", r"C:\Apps\setup.exe") } else { ("/opt/apps", "/opt/apps/setup.exe") };
+        let local = Location::Local(apps.into());
+        assert_eq!(key_for(&file("setup.exe"), &local), Some(IconKey::Path(setup.into())));
         assert_eq!(key_for(&file("setup.exe"), &drive), Some(IconKey::Ext("exe".into())));
         let keys = keys_of(&[file("a.mp4"), file("b.MP4"), file("c.mkv")], &drive);
         assert_eq!(keys, vec![IconKey::Ext("mp4".into()), IconKey::Ext("mkv".into())]);

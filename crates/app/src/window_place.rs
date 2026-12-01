@@ -191,11 +191,12 @@ mod tests {
         assert_eq!(Saved::of(&rune::WindowPlacement { full_screen: true, content_size: (10, 10), ..Default::default() }, false), None);
     }
 
-    /// A window left where no monitor is now opens where the system puts it.
+    /// A window left where no monitor is now opens where the system puts it. Windows drops the
+    /// place before the window is made; elsewhere it opens there and `created` moves it.
     #[test]
     fn a_place_off_every_monitor_is_dropped() {
         let far = Saved { position: (-200_000, -200_000), size: (1200, 800), maximized: false };
-        assert!(options(Some(far)).is_none());
+        assert_eq!(options(Some(far)).is_none(), cfg!(windows));
         assert!(options(None).is_none());
     }
 

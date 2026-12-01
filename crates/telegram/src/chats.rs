@@ -38,11 +38,11 @@ const AGAIN: Duration = Duration::from_secs(300);
 
 /// The folder of chats at the top of the account, in the interface's language.
 pub fn folder_name() -> &'static str {
-    t("Conversas do Telegram", "Telegram chats")
+    t!("telegram.telegram_chats")
 }
 
 fn saved_name() -> &'static str {
-    t("Mensagens Salvas", "Saved Messages")
+    t!("telegram.saved_messages")
 }
 
 fn is_one_of(names: &[&str], name: &str) -> bool {
@@ -76,10 +76,7 @@ pub fn split_first(path: &str) -> Option<(&str, Vec<&str>)> {
 
 /// What anything that would change a chat answers.
 pub fn read_only() -> String {
-    t(
-        "As conversas do Telegram são só leitura: dá para abrir, baixar e copiar os arquivos para outro lugar, não mudar nada nelas.",
-        "Telegram chats are read-only: their files can be opened, downloaded and copied elsewhere, but nothing in them can be changed.",
-    )
+    t!("telegram.telegram_chats_are_read_only")
     .into()
 }
 
@@ -229,12 +226,12 @@ pub fn file_name(media: Media, given: &str, music: Option<(&str, &str)>, mime: &
         return if performer.trim().is_empty() { format!("{title}.{ext}") } else { format!("{performer} - {title}.{ext}") };
     }
     let what = match media {
-        Media::Document => t("Arquivo", "File"),
-        Media::Photo => t("Foto", "Photo"),
-        Media::Video => t("Vídeo", "Video"),
-        Media::Round => t("Vídeo redondo", "Round video"),
-        Media::Voice => t("Áudio", "Voice"),
-        Media::Music => t("Música", "Music"),
+        Media::Document => t!("common.file"),
+        Media::Photo => t!("telegram.photo"),
+        Media::Video => t!("telegram.video"),
+        Media::Round => t!("telegram.round_video"),
+        Media::Voice => t!("telegram.voice"),
+        Media::Music => t!("telegram.music"),
     };
     let when = Local.timestamp_opt(date, 0).earliest().map_or_else(|| date.to_string(), |d| d.format("%Y-%m-%d %H.%M.%S").to_string());
     format!("{what} {when}.{ext}")
@@ -406,7 +403,7 @@ impl Chats {
                 if c.at.kind == Kind::Saved {
                     continue;
                 }
-                let base = if c.name.trim().is_empty() { t("Conta excluída", "Deleted account").to_string() } else { shown_name(&c.name) };
+                let base = if c.name.trim().is_empty() { t!("common.deleted_account").to_string() } else { shown_name(&c.name) };
                 let mut name = base.clone();
                 let mut n = 1;
                 while !taken.insert(name.to_lowercase()) {
@@ -531,19 +528,15 @@ impl Chats {
 
 /// What the first listing of chats answers when Telegram asks it to wait.
 pub(crate) fn wait_until(until: i64) -> String {
-    tr!(
-        "O Telegram pediu para esperar até {} antes de listar as conversas.",
-        "Telegram asked to wait until {} before listing the chats.",
-        Local.timestamp_opt(until, 0).earliest().map_or_else(String::new, |d| d.format("%H:%M:%S").to_string())
-    )
+    tr!("telegram.telegram_asked_to_wait_until", time = Local.timestamp_opt(until, 0).earliest().map_or_else(String::new, |d| d.format("%H:%M:%S").to_string()))
 }
 
 pub(crate) fn not_folder(segs: &[&str]) -> String {
-    tr!("{} não é uma pasta.", "{} isn't a folder.", shown(segs))
+    tr!("telegram.shown_isnt_a_folder", shown = shown(segs))
 }
 
 pub(crate) fn is_folder(segs: &[&str]) -> String {
-    tr!("{} é uma pasta.", "{} is a folder.", shown(segs))
+    tr!("telegram.shown_is_a_folder", shown = shown(segs))
 }
 
 fn shown(segs: &[&str]) -> String {
@@ -556,7 +549,7 @@ fn shown(segs: &[&str]) -> String {
 }
 
 pub(crate) fn missing(segs: &[&str]) -> String {
-    tr!("{} não existe no Telegram.", "{} doesn't exist on Telegram.", shown(segs))
+    tr!("telegram.shown_doesnt_exist_on_telegram", shown = shown(segs))
 }
 
 #[cfg(test)]

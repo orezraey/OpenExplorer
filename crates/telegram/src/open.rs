@@ -29,7 +29,7 @@ pub fn reach_id(user_id: i64) -> Result<Arc<Account>> {
         return Ok(open);
     }
     let stored = STORE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.get(user_id));
-    let stored = stored.ok_or_else(|| openexplorer_i18n::t("Esta conta do Telegram não está mais na lista. Conecte de novo.", "This Telegram account isn't in the list anymore. Connect it again.").to_string())?;
+    let stored = stored.ok_or_else(|| openexplorer_i18n::t!("telegram.this_telegram_account_isnt_in").to_string())?;
     reach(&stored)
 }
 /// One lock per account, so two panes reaching it at once open it once.
@@ -46,12 +46,7 @@ pub fn cached(user_id: i64) -> Option<Arc<Account>> {
 
 fn channel_of(a: &StoredAccount) -> Result<PeerRef> {
     let id = PeerId::channel(a.channel_id).ok_or_else(|| {
-        openexplorer_i18n::tr!(
-            "A lista de contas do Telegram tem um canal inválido ({}) para {}. Remova a conta e conecte de novo.",
-            "The Telegram accounts' list has an invalid channel ({}) for {}. Remove the account and connect it again.",
-            a.channel_id,
-            a.name
-        )
+        openexplorer_i18n::tr!("telegram.the_telegram_accounts_list_has", channel_id = a.channel_id, name = a.name)
     })?;
     Ok(PeerRef { id, auth: PeerAuth::from_hash(a.channel_hash) })
 }

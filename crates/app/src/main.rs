@@ -79,7 +79,7 @@ use openexplorer_gdrive::{ClientConfig, Drive, DriveFile, Quota, oauth};
 use openexplorer_i18n::{t, tr};
 use rune::{AppSpec, DragItem, Key, KeyEvent, LiveRegion, Mods, Tx, Waker};
 
-use layout::MAX_PANES;
+use layout::{MAX_PANES, PICKER_PANE};
 use model::{Entry, Location, MockDrive, Pane, SortCol, Space};
 
 const ROW_H: f32 = 22.0;
@@ -108,6 +108,12 @@ enum Msg {
     DriveNames(Vec<(PathBuf, String)>),
     /// A file operation finished: reload the panes showing `reload`, and say how it went.
     Done { reload: Vec<Location>, result: Result<String, String> },
+    /// A Drive job moved, copied or replaced one item, as Google just answered: the panes
+    /// showing those folders, and the listings kept of them, take it at once (see [`placed`]).
+    Placed(Box<actions::Placed>),
+    /// A Drive job's folders, every change of which the panes took as it happened (see
+    /// [`placed`]): the [`Msg::Done`] that follows doesn't read them again.
+    Settled(Vec<Location>),
     /// Something Propriedades number `id` was waiting for.
     Prop { id: u64, update: actions::PropUpdate },
     /// Windows' icon for a file type, a folder or a drive.
@@ -156,7 +162,8 @@ enum Msg {
     /// Built-in updater check, download progress or completion.
     Update(updater::Answer),
     /// Shared drive id -> name map learned when listing or searching a Drive account.
-    SharedDrives { email: String, names: HashMap<String, String> },
+    /// An account's shared drives by id: their names, and what its role lets it do there.
+    SharedDrives { email: String, names: HashMap<String, String>, roles: HashMap<String, openexplorer_gdrive::DriveCapabilities> },
     /// Partial account failures during a multi-account Google Drive search.
     DriveSearchWarnings { pane: usize, request: u64, warnings: Vec<(String, String)> },
 }
@@ -196,6 +203,9 @@ struct State {
     drive_search_warnings: [Vec<(String, String)>; MAX_PANES],
     /// Cached shared drive `id -> name` per connected Google Drive account.
     shared_drive_names: HashMap<String, HashMap<String, String>>,
+    /// What each account's role lets it do in each of its shared drives, for copies and moves
+    /// between accounts done on Google's side (see `actions::drive_acting`).
+    shared_drive_roles: HashMap<String, HashMap<String, openexplorer_gdrive::DriveCapabilities>>,
     /// Number of columns per pane in icon-grid view modes (updated from viewport width).
     grid_cols: [usize; MAX_PANES],
     /// Number of rows per column in multi-column List view mode (updated from viewport height).
@@ -222,6 +232,16 @@ struct State {
     /// Where each pane's file list viewport is and how far it's scrolled, for the rectangle
     /// selection and the menu the keyboard opens.
     views: [lasso::Viewport; MAX_PANES],
+    /// Folders whose panes already show a Drive job's every change ([`Msg::Settled`]), until
+    /// that job's [`Msg::Done`].
+    settled: Vec<Location>,
+    /// Folders a pane was still reading when a Drive job's change arrived ([`Msg::Placed`]):
+    /// that reading may predate the change, so the next [`Msg::Done`] reads them again.
+    relist: Vec<Location>,
+    /// Where each pane is in the window, in points: a drag of Drive or server items, which
+    /// Rune's drop routing doesn't see, is let go over the one it lands in.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pane_rects: [[f32; 4]; MAX_PANES],
     /// Smooth Ctrl+wheel / pinch zoom state for each pane's file list.
     zoom: [anim::ZoomState; MAX_PANES],
     /// Gliding keyboard selection highlight for each pane.
@@ -401,6 +421,20 @@ struct State {
     rule_editor_closes: u32,
     rule_editor_synced_font: Option<settings::TextFont>,
     rule_editor_synced_render: Option<settings::TextRender>,
+    /// Sincronizar's Procurar pasta window, which shows pane [`layout::PICKER_PANE`].
+    picker_win: Option<rune::AppHandle<State>>,
+    picker_dirty: bool,
+    picker_shown: bool,
+    picker_place_on_open: bool,
+    picker_closes: u32,
+    picker_synced_font: Option<settings::TextFont>,
+    picker_synced_render: Option<settings::TextRender>,
+    /// The title Procurar pasta's window was given, which names the side it chooses for.
+    picker_title: Option<&'static str>,
+    /// The main window's active pane, given back when Procurar pasta's stops being the active one.
+    main_active: usize,
+    /// `dialog` was opened from Procurar pasta's window, which draws it.
+    dialog_in_picker: bool,
     is_placeholder: bool,
     /// Built-in updater state (latest release, download progress, staged file).
     updater: updater::UpdateState,
@@ -408,6 +442,31 @@ struct State {
 
 /// Receipt or error passed via `--update-receipt` / `--update-error` on relaunch after an update.
 static STARTUP_UPDATE_NOTICE: std::sync::Mutex<Option<Result<String, String>>> = std::sync::Mutex::new(None);
+
+/// A release's body as GitHub serves it, for the `update-available` scene: part of 0.7.0's
+/// changelog, then the list GitHub adds, which the update window leaves out.
+const SCENE_RELEASE_BODY: &str = "Open Explorer 0.7.0 adds folder sync and batch rename, and drag and drop now works like Windows Explorer.
+
+### Before you update
+
+- On Windows, if your user name has letters like ã, é or ç, the automatic update from 0.6.0 or older fails. Download the 0.7.0 installer from this release's page and run it once; your settings and accounts stay. From then on, updates install on their own.
+
+### Folder sync
+
+- New Sync tab: compare two folders and make them match.
+- Each side can be a folder on your computer, in a cloud or on a server.
+- Mirror one side, sync both ways, or set your own rules.
+
+### Fixes
+
+- Switching folders no longer shows the old folder fading out over the new one.
+- Bug fixes and other minor improvements.
+
+## What's Changed
+* Merge folder synchronization by @orezraey in https://github.com/orezraey/OpenExplorer/pull/30
+
+**Full Changelog**: https://github.com/orezraey/OpenExplorer/compare/v0.6.0...v0.7.0
+";
 
 /// Whether the main window was created for Mica (Opções, Experimental): only then can Windows
 /// show it, and Opções says whether it did.
@@ -446,6 +505,35 @@ thread_local! {
     static PENDING_MAIN_FOCUS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static RULE_EDITOR_NATIVE: std::cell::RefCell<Option<rune::WindowHandle>> = const { std::cell::RefCell::new(None) };
     static RULE_EDITOR_LAST_SIZE: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+    static PICKER_NATIVE: std::cell::RefCell<Option<rune::WindowHandle>> = const { std::cell::RefCell::new(None) };
+    /// Procurar pasta's window size as last laid out, in points, kept as it closes.
+    static PICKER_LAST_SIZE: std::cell::Cell<Option<[f32; 2]>> = const { std::cell::Cell::new(None) };
+    /// Whether `State::dialog` was open as the turn started: one opened during a turn belongs to
+    /// that turn's window (see [`note_dialog_host`]).
+    static DIALOG_BEFORE_TURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn picker_window_created(window: &rune::WindowHandle) {
+    PICKER_NATIVE.with(|cell| *cell.borrow_mut() = Some(window.clone()));
+}
+
+fn picker_geometry_changed() {
+    let Some(p) = PICKER_NATIVE.with(|cell| cell.borrow().as_ref().and_then(rune::WindowHandle::placement)) else { return };
+    let size = if p.maximized || p.minimized {
+        p.restore.map(|(_, s)| s)
+    } else if p.full_screen {
+        None
+    } else {
+        Some(p.content_size)
+    };
+    if let Some((pw, ph)) = size
+        && pw > 0
+        && ph > 0
+        && p.scale > 0.0
+    {
+        let scale = p.scale as f32;
+        PICKER_LAST_SIZE.with(|c| c.set(Some([(pw as f32 / scale).round(), (ph as f32 / scale).round()])));
+    }
 }
 
 fn rule_editor_window_created(window: &rune::WindowHandle) {
@@ -487,6 +575,7 @@ impl State {
             search_scope: [model::DriveSearchScope::Here; MAX_PANES],
             drive_search_warnings: Default::default(),
             shared_drive_names: HashMap::new(),
+            shared_drive_roles: HashMap::new(),
             grid_cols: [1; MAX_PANES],
             list_rows: [1; MAX_PANES],
             accounts_filter: None,
@@ -501,6 +590,9 @@ impl State {
             renamed: Vec::new(),
             lasso: None,
             views: Default::default(),
+            settled: Vec::new(),
+            relist: Vec::new(),
+            pane_rects: Default::default(),
             zoom: Default::default(),
             kbd_sel: Default::default(),
             lasso_fade: None,
@@ -621,6 +713,16 @@ impl State {
             rule_editor_closes: 0,
             rule_editor_synced_font: None,
             rule_editor_synced_render: None,
+            picker_win: None,
+            picker_dirty: false,
+            picker_shown: false,
+            picker_place_on_open: false,
+            picker_closes: 0,
+            picker_synced_font: None,
+            picker_synced_render: None,
+            picker_title: None,
+            main_active: 0,
+            dialog_in_picker: false,
             is_placeholder: true,
             updater: updater::UpdateState::idle(),
         }
@@ -795,6 +897,117 @@ impl State {
             br.rules.tag_cat_open = false;
         }
     }
+
+    /// Shows Sincronizar's Procurar pasta window, its pane (a pane like the main window's) at
+    /// `loc` with no history behind it.
+    pub fn open_picker(&mut self, loc: Location) {
+        let p = PICKER_PANE;
+        if self.active != p {
+            self.main_active = self.active;
+        }
+        let pane = &mut self.panes[p];
+        pane.back.clear();
+        pane.forward.clear();
+        self.search[p] = rune::TextEdit::new("");
+        self.typed[p] = Default::default();
+        self.searched[p].clear();
+        switch(self, p, loc);
+        // The main window's pane stays the active one until the picker's window is in front
+        // (its `on_focus`): its toolbar and keys still act there.
+        self.active = self.main_active;
+        self.picker_dirty = true;
+        if let Some(w) = &self.picker_win {
+            if !self.picker_shown {
+                self.picker_place_on_open = true;
+            }
+            self.picker_shown = true;
+            w.open();
+            w.wake();
+        }
+    }
+
+    pub fn notify_picker(&mut self) {
+        self.picker_dirty = true;
+        if self.picker_shown
+            && let Some(w) = &self.picker_win
+        {
+            w.wake();
+        }
+    }
+
+    /// Closes Procurar pasta's window from the app (Selecionar, Cancelar).
+    pub fn close_picker(&mut self) {
+        self.picker_left();
+        if let Some(w) = &self.picker_win
+            && std::mem::take(&mut self.picker_shown)
+        {
+            self.picker_closes += 1;
+            w.close();
+        }
+    }
+
+    /// The picker window's `on_close`: its own close button, or a close [`State::close_picker`]
+    /// already handled.
+    fn picker_window_closed(&mut self) {
+        if self.picker_closes > 0 {
+            self.picker_closes -= 1;
+            return;
+        }
+        self.picker_shown = false;
+        self.picker_left();
+    }
+
+    /// What Procurar pasta leaves as it closes: nothing of its own that no window would draw
+    /// (its menus, a dialog opened there, a rename), its pane parked on Este Computador so no
+    /// account is watched for it, the main window's pane active again, and its size kept.
+    fn picker_left(&mut self) {
+        let p = PICKER_PANE;
+        self.sync.browse = None;
+        if self.menu.as_ref().is_some_and(|(mp, _)| *mp == p) {
+            self.menu = None;
+        }
+        if self.tree_menu.as_ref().is_some_and(|m| m.0 == p) {
+            self.tree_menu = None;
+        }
+        if self.address_menu.as_ref().is_some_and(|(ap, _)| *ap == p) {
+            self.address_menu = None;
+        }
+        if self.view_mode_menu == Some(p) {
+            self.view_mode_menu = None;
+        }
+        if self.search_scope_menu == Some(p) {
+            self.search_scope_menu = None;
+        }
+        if self.renaming.as_ref().is_some_and(|(rp, _)| *rp == p) {
+            self.renaming = None;
+        }
+        if std::mem::take(&mut self.dialog_in_picker) {
+            if matches!(self.dialog, Some(actions::Dialog::Properties(_))) {
+                actions::close_properties(self);
+            }
+            self.dialog = None;
+        }
+        self.address[p] = None;
+        // A search typed and not run yet (the keys' pause) would run on the hidden pane and
+        // make it the active one again: it goes, with what it searched.
+        self.search[p] = rune::TextEdit::new("");
+        self.typed[p] = Default::default();
+        self.searched[p].clear();
+        self.found_again[p] = 0.0;
+        // A listing still on its way is of the folder left: it no longer counts.
+        self.live[p].fetch_add(1, Ordering::Relaxed);
+        self.panes[p].go(Location::Computer);
+        if self.active == p {
+            self.active = self.main_active;
+        }
+        if let Some(size) = PICKER_LAST_SIZE.with(std::cell::Cell::take)
+            && self.layout.picker != size
+        {
+            self.layout.picker = size;
+            self.layout.save();
+        }
+        self.notify_main();
+    }
 }
 
 thread_local! {
@@ -811,6 +1024,41 @@ fn enter_turn(s: &mut State) {
             SPARE_PLACEHOLDER.with(|spare| *spare.borrow_mut() = Some(stand_in));
         }
     });
+}
+
+/// The main window's turns: [`enter_turn`], noting whether a dialog was open.
+fn enter_main_turn(s: &mut State) {
+    enter_turn(s);
+    DIALOG_BEFORE_TURN.with(|c| c.set(s.dialog.is_some()));
+}
+
+fn leave_main_turn(s: &mut State) {
+    note_dialog_host(s, false);
+    leave_turn(s);
+}
+
+/// Procurar pasta's turns, as the main window's.
+fn enter_picker_turn(s: &mut State) {
+    enter_turn(s);
+    DIALOG_BEFORE_TURN.with(|c| c.set(s.dialog.is_some()));
+}
+
+fn leave_picker_turn(s: &mut State) {
+    note_dialog_host(s, true);
+    leave_turn(s);
+}
+
+/// A dialog opened during a turn is drawn by that turn's window: Procurar pasta's for one its
+/// pane opened (Nova pasta, Propriedades…), the main window's for any other.
+fn note_dialog_host(s: &mut State, picker: bool) {
+    if s.is_placeholder {
+        return;
+    }
+    if s.dialog.is_none() {
+        s.dialog_in_picker = false;
+    } else if !DIALOG_BEFORE_TURN.with(std::cell::Cell::get) {
+        s.dialog_in_picker = picker;
+    }
 }
 
 fn leave_turn(s: &mut State) {
@@ -854,6 +1102,7 @@ fn init() -> State {
         search_scope: [model::DriveSearchScope::Here; MAX_PANES],
         drive_search_warnings: Default::default(),
         shared_drive_names: HashMap::new(),
+        shared_drive_roles: HashMap::new(),
         grid_cols: [1; MAX_PANES],
         list_rows: [1; MAX_PANES],
         accounts_filter: None,
@@ -868,6 +1117,9 @@ fn init() -> State {
         renamed: Vec::new(),
         lasso: None,
         views: Default::default(),
+        settled: Vec::new(),
+        relist: Vec::new(),
+        pane_rects: Default::default(),
         zoom: Default::default(),
         kbd_sel: Default::default(),
         lasso_fade: None,
@@ -964,6 +1216,16 @@ fn init() -> State {
         rule_editor_closes: 0,
         rule_editor_synced_font: None,
         rule_editor_synced_render: None,
+        picker_win: None,
+        picker_dirty: false,
+        picker_shown: false,
+        picker_place_on_open: false,
+        picker_closes: 0,
+        picker_synced_font: None,
+        picker_synced_render: None,
+        picker_title: None,
+        main_active: 0,
+        dialog_in_picker: false,
         is_placeholder: false,
         updater: updater::UpdateState::new(),
     };
@@ -972,7 +1234,7 @@ fn init() -> State {
             Ok(ver) => {
                 updater::clear_staged();
                 openexplorer_gdrive::log(&format!("atualização concluída: v{ver}"));
-                state.status = tr!("Open Explorer atualizado para a versão {ver}.", "Open Explorer updated to version {ver}.");
+                state.status = tr!("main.open_explorer_updated_to_version", version = ver);
             }
             Err(code) => {
                 openexplorer_gdrive::log(&format!("erro atualização: {code}"));
@@ -1341,7 +1603,7 @@ fn catch_panic<T>(doing: &str, f: impl FnOnce() -> Result<T, String>) -> Result<
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
         let what = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
         openexplorer_gdrive::log(&format!("pânico ao {doing}: {what}"));
-        Err(tr!("Erro interno ao {doing} ({what}). Detalhes no log.", "Internal error trying to {doing} ({what}). Details in the log."))
+        Err(tr!("main.internal_error_trying_to_doing", doing, what))
     })
 }
 
@@ -1408,6 +1670,10 @@ const FOUND_AGAIN: f64 = 1.5;
 /// The main window got or lost the focus.
 fn main_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     accounts::window_focus(s, focused, tx);
+    // Back from Procurar pasta: the toolbar and F5 act on the main window's pane again.
+    if focused && s.active == PICKER_PANE {
+        s.active = s.main_active;
+    }
     // A mount the system doesn't tell about (`subst`) shows once the user is back.
     if focused {
         s.main_dirty |= tree::read_drives(s);
@@ -1463,9 +1729,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // The 256 px icons only while a pane in view draws its icons past 64 pt: Large or Extra
     // large icons, or Medium ones zoomed by the system's text size.
-    let big = s.panes[..s.settings.pane_layout.count()].iter().any(|p| p.view_mode.tile_metrics().2 * ui::text_zoom() > 64.0);
+    let picker = s.picker_shown.then(|| &s.panes[PICKER_PANE]);
+    let big = s.panes[..s.settings.pane_layout.count()].iter().chain(picker).any(|p| p.view_mode.tile_metrics().2 * ui::text_zoom() > 64.0);
     s.icons.set_big(big);
-    let mut changed = std::mem::take(&mut s.main_dirty) | s.icons.settle();
+    let icons_came = s.icons.settle();
+    let mut changed = std::mem::take(&mut s.main_dirty) | icons_came;
+    // What came for Procurar pasta's window (its pane's listing, its tree's folders, icons) is
+    // taken in here: it's woken to draw it.
+    let mut for_picker = icons_came;
     // List scrolled sideways to columns its view didn't build.
     for view in &s.views {
         changed |= view.columns_stale.replace(false);
@@ -1523,7 +1794,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at(now + 1.0 / 60.0);
     }
     // A rectangle selection held past the list's edge scrolls it.
-    changed |= lasso::step(s, now, tx);
+    if s.lasso.as_ref().is_some_and(|l| l.pane != PICKER_PANE) {
+        changed |= lasso::step(s, now, tx);
+    }
     // A local pane searches the computer as its field is typed in, once the keys pause.
     for p in 0..MAX_PANES {
         if s.search[p].text != s.typed[p].0 {
@@ -1575,6 +1848,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= actions::quit_question_done(s);
     while let Ok(msg) = s.inbox.try_recv() {
         changed = true;
+        for_picker = true;
         match msg {
             Msg::Opened { email, drive } => keep_drive(s, email, drive),
             Msg::TreeKids { id, hidden, result } => tree::arrived(s, id, hidden, result),
@@ -1603,7 +1877,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     Ok(page) => p.append_entries(page),
                     // A later page, or the refresh of a cached listing, failed: keep what the pane
                     // shows and say so.
-                    Err(e) => fail(s, tr!("Não consegui terminar a listagem, mostrando o que chegou: {e}", "Couldn't finish the listing, showing what arrived: {e}")),
+                    Err(e) => fail(s, tr!("main.couldnt_finish_the_listing_showing", error = e)),
                 }
                 let p = &mut s.panes[pane];
                 p.loading = ok && more;
@@ -1636,6 +1910,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     s.cache.keep(k, listing);
                 }
             }
+            Msg::Placed(what) => placed(s, *what),
+            Msg::Settled(folders) => s.settled.extend(folders),
             Msg::Done { reload, result } => {
                 changed_here(s, &reload);
                 let ok = result.is_ok();
@@ -1658,10 +1934,15 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     }
                 }
                 for p in 0..MAX_PANES {
-                    if reload.contains(&s.panes[p].loc) {
+                    // A folder whose panes took every change as Google answered it isn't read
+                    // again, unless a listing of it was still coming in (it may predate them).
+                    let loc = &s.panes[p].loc;
+                    if reload.contains(loc) && (s.panes[p].loading || !s.settled.contains(loc)) || s.relist.contains(loc) {
                         load(s, p);
                     }
                 }
+                s.settled.retain(|l| !reload.contains(l));
+                s.relist.clear();
                 tabs::changed(s, &reload);
                 // A folder no pane shows (one changed from the tree's menu) is read again for
                 // the tree; a pane's listing tells the tree itself.
@@ -1718,9 +1999,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Msg::Link(answer) => sharing::link_answer(s, answer, tx),
             #[cfg(windows)]
             Msg::DragEnded { from, ids, ended } => drive_drag_ended(s, from, ids, ended),
-            Msg::SharedDrives { email, names } => {
+            Msg::SharedDrives { email, names, roles } => {
                 if s.accounts.iter().any(|a| a.email == email) {
                     s.shared_drive_names.insert(email.clone(), names);
+                    s.shared_drive_roles.insert(email.clone(), roles);
                     name_shared_drives(s, &email);
                 }
             }
@@ -1768,7 +2050,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 match result {
                     Ok((account, drive)) => {
                         openexplorer_gdrive::log(&format!("conta Google conectada: {}", account.email));
-                        s.status = tr!("Conta conectada: {}", "Account connected: {}", account.email);
+                        s.status = tr!("main.account_connected_email", email = account.email);
                         s.drives.insert(account.email.clone(), drive);
                         s.tree.account_added(&account.email);
                         let email = account.email.clone();
@@ -1828,11 +2110,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         Ok(None) => {
                             s.updater.check_error = None;
                             if manual {
-                                s.status = tr!(
-                                    "Você já está na versão mais recente (v{}).",
-                                    "You're already on the latest version (v{}).",
-                                    updater::VERSION
-                                );
+                                s.status = tr!("main.youre_already_on_the_latest", version = updater::VERSION);
                             }
                         }
                         Err(e) => {
@@ -1867,39 +2145,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(at) = accounts::next_ask(s) {
         tx.wake_at(at);
     }
-    for p in 0..MAX_PANES {
-        // The address field closes when the keyboard leaves it (a click elsewhere).
-        if s.address[p].as_ref().is_some_and(|a| !a.focused) {
-            s.address[p] = None;
-            changed = true;
-        }
-        // Mostrar na pasta: the item is selected and brought into view once its folder lists it.
-        let pane = &mut s.panes[p];
-        let Some((id, name)) = pane.reveal.clone() else { continue };
-        if let Some(i) = pane.index_of(&id) {
-            pane.reveal = None;
-            pane.selected = [id.clone()].into();
-            pane.cursor = Some(id.clone());
-            pane.anchor = Some(id.clone());
-            reveal(s, p, i, &id, tx);
-            changed = true;
-        } else if !pane.loading {
-            pane.reveal = None;
-            if pane.error.is_none() {
-                s.status = tr!("“{name}” não está mais nesta pasta.", "“{name}” is no longer in this folder.");
-                changed = true;
-            }
-        }
-    }
-    // Each tree brings the folder its pane shows into view, once that's in the tree.
-    for p in 0..MAX_PANES {
-        if tree::following(s, p) {
-            let lines = tree::lines(s, p);
-            if let Some(key) = tree::to_reveal(s, p, &lines) {
-                tx.scroll_into_view_in(ui::tree_key(p), format!("t:{key}"));
-                changed = true;
-            }
-        }
+    // Procurar pasta's pane scrolls in its own window (see `poll_picker_window`).
+    for p in (0..MAX_PANES).filter(|&p| p != PICKER_PANE) {
+        changed |= bring_into_view(s, p, tx);
     }
     changed |= dragged_away(s, now, tx);
     // A drag of files held near the edge of a list or tree scrolls it.
@@ -1914,7 +2162,112 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         actions::next_conflict(s);
         changed = true;
     }
+    if for_picker && s.picker_shown {
+        s.notify_picker();
+    }
     changed
+}
+
+/// What pane `p` brings into view once it shows it, in the window `tx` draws (the main
+/// window's, or Procurar pasta's for its pane): the item of Mostrar na pasta once its folder
+/// lists it, and the tree's node of the folder shown. Also closes the address field the
+/// keyboard left. Whether anything changed.
+fn bring_into_view(s: &mut State, p: usize, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    // The address field closes when the keyboard leaves it (a click elsewhere).
+    if s.address[p].as_ref().is_some_and(|a| !a.focused) {
+        s.address[p] = None;
+        changed = true;
+    }
+    // Mostrar na pasta: the item is selected and brought into view once its folder lists it.
+    let pane = &mut s.panes[p];
+    if let Some((id, name)) = pane.reveal.clone() {
+        if let Some(i) = pane.index_of(&id) {
+            pane.reveal = None;
+            pane.selected = [id.clone()].into();
+            pane.cursor = Some(id.clone());
+            pane.anchor = Some(id.clone());
+            reveal(s, p, i, &id, tx);
+            changed = true;
+        } else if !pane.loading {
+            pane.reveal = None;
+            if pane.error.is_none() {
+                s.status = tr!("main.name_is_no_longer_in", name);
+                changed = true;
+            }
+        }
+    }
+    // The tree brings the folder its pane shows into view, once that's in the tree.
+    if tree::following(s, p) {
+        let lines = tree::lines(s, p);
+        if let Some(key) = tree::to_reveal(s, p, &lines) {
+            tx.scroll_into_view_in(ui::tree_key(p), format!("t:{key}"));
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Sincronizar's Procurar pasta window: placed and sized as it opens, its pane's views kept in
+/// view as the main window's are, and drawn again when something came for it.
+fn poll_picker_window(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.is_placeholder {
+        return false;
+    }
+    if std::mem::take(&mut s.picker_place_on_open) {
+        let [w, h] = s.layout.picker;
+        tx.resize_window_instant((w.max(layout::BROWSE_MIN[0]), h.max(layout::BROWSE_MIN[1])));
+        tx.center_window();
+    }
+    let title = sync_ui::picker_title(s);
+    if s.picker_title != Some(title) {
+        s.picker_title = Some(title);
+        tx.set_title(title);
+    }
+    if s.picker_synced_font != Some(s.settings.font) {
+        s.picker_synced_font = Some(s.settings.font);
+        let (sans, mono) = s.settings.font.families();
+        tx.set_font_families(sans, mono);
+    }
+    if s.picker_synced_render != Some(s.settings.text_render) {
+        s.picker_synced_render = Some(s.settings.text_render);
+        tx.set_font_smoothing(s.settings.text_render.smoothing());
+    }
+    let mut changed = std::mem::take(&mut s.picker_dirty);
+    // What its actions say shows here too, and goes when its time is up.
+    changed |= notice(s, now, &mut |text, how| tx.announce(text, how));
+    if !s.status.is_empty() && now < s.status_until {
+        tx.wake_at(s.status_until);
+    }
+    changed |= bring_into_view(s, PICKER_PANE, tx);
+    if s.lasso.as_ref().is_some_and(|l| l.pane == PICKER_PANE) {
+        changed |= lasso::step(s, now, tx);
+    }
+    changed
+}
+
+/// Procurar pasta's keys the pane leaves: F5 lists its folder again, Esc closes the window.
+fn picker_window_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+    if s.is_placeholder || ev.mods != Mods::default() {
+        return false;
+    }
+    match ev.key {
+        Key::Function(5) => {
+            refresh(s, PICKER_PANE);
+            true
+        }
+        // A menu of the view mode or of the search's scope closes first.
+        Key::Escape if s.view_mode_menu.is_some() || s.search_scope_menu.is_some() => {
+            s.view_mode_menu = None;
+            s.search_scope_menu = None;
+            true
+        }
+        Key::Escape if s.dialog.is_none() && s.menu.is_none() && s.tree_menu.is_none() && s.address_menu.is_none() && s.renaming.is_none() => {
+            crate::sync::browse_close(s);
+            true
+        }
+        _ => false,
+    }
 }
 
 fn entry_of(f: DriveFile) -> Entry {
@@ -1924,13 +2277,13 @@ fn entry_of(f: DriveFile) -> Entry {
 /// Builds the column-4 origin metadata for a Google Drive search hit.
 pub(crate) fn make_drive_origin(email: &str, f: &DriveFile, sd_names: &HashMap<String, String>, include_account: bool) -> model::DriveOrigin {
     let (shared_drive, place) = if let Some(sd_id) = &f.drive_id {
-        let raw_name = sd_names.get(sd_id).cloned().unwrap_or_else(|| t("Drive compartilhado", "Shared drive").into());
+        let raw_name = sd_names.get(sd_id).cloned().unwrap_or_else(|| t!("main.shared_drive").into());
         let shown_name = model::shown(&raw_name);
         (Some((sd_id.clone(), raw_name)), shown_name)
     } else if f.owned_by_me == Some(true) {
-        (None, t("Meu Drive", "My Drive").into())
+        (None, t!("common.my_drive").into())
     } else {
-        (None, t("Compartilhados comigo", "Shared with me").into())
+        (None, t!("common.shared_with_me").into())
     };
     let label = if include_account { format!("{email} · {place}") } else { place };
     model::DriveOrigin {
@@ -1948,8 +2301,9 @@ fn learn_shared_drives(drive: &Arc<Drive>, email: &str, out: &Sender<Msg>, wake:
     let (drive, email, out, wake) = (drive.clone(), email.to_string(), out.clone(), wake.clone());
     std::thread::spawn(move || {
         if let Ok(list) = drive.shared_drives() {
+            let roles = list.iter().map(|d| (d.id.clone(), d.capabilities.clone())).collect();
             let names = list.into_iter().map(|d| (d.id, d.name)).collect();
-            let _ = out.send(Msg::SharedDrives { email, names });
+            let _ = out.send(Msg::SharedDrives { email, names, roles });
             if let Some(w) = wake {
                 w();
             }
@@ -2047,6 +2401,22 @@ fn keep_drive(s: &mut State, email: String, drive: Arc<Drive>) {
     }
 }
 
+/// [`drive_task`] with two accounts' Drives: `work` gets `a`'s, then `b`'s.
+fn drive_task_two<T>(
+    s: &State,
+    a: &str,
+    b: &str,
+    doing: &'static str,
+    work: impl FnOnce(&Drive, &Drive) -> Result<T, String> + Send + 'static,
+    done: impl FnOnce(Result<T, String>) -> Msg + Send + 'static,
+) {
+    let (first, second) = (AccountRef::of(s, a), AccountRef::of(s, b));
+    background(s, move |emit| {
+        let result = first.open(emit).and_then(|da| second.open(emit).and_then(|db| catch_panic(doing, || work(&da, &db))));
+        emit(done(result));
+    });
+}
+
 /// Runs `work` with `email`'s Drive on a background thread, then emits the message `done`
 /// makes of what it gave. `doing` names the work in the error a panic in it ends with ("ler a
 /// cota").
@@ -2066,13 +2436,13 @@ fn drive_task<T>(
 
 pub(crate) fn connect_with(s: &mut State, p: usize, cfg: ClientConfig, tx: &mut Tx) -> Result<(), String> {
     let pending = oauth::begin(&cfg)?;
-    tx.open_url(&pending.url).map_err(|e| tr!("Não consegui abrir o navegador: {e:?}", "Couldn't open the browser: {e:?}"))?;
+    tx.open_url(&pending.url).map_err(|e| tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)))?;
     s.logins += 1;
     let attempt = s.logins;
     s.login = Some(attempt);
-    s.status = t("Faça o login no navegador que abriu. Esperando o Google…", "Sign in in the browser that opened. Waiting for Google…").into();
+    s.status = t!("main.sign_in_in_the_browser").into();
     background(s, move |emit| {
-        let result = catch_panic(t("conectar", "connect"), || {
+        let result = catch_panic(t!("main.connect"), || {
             let tokens = pending.finish(&cfg)?;
             let client_id = cfg.client_id.clone();
             let drive = Drive::from_login(cfg, &tokens)?;
@@ -2093,6 +2463,7 @@ fn disconnect(s: &mut State, email: &str) {
     }
     s.drives.remove(email);
     s.shared_drive_names.remove(email);
+    s.shared_drive_roles.remove(email);
     s.quotas.remove(email);
     s.cache.forget(email);
     s.tree.forget(email);
@@ -2118,7 +2489,7 @@ fn disconnect(s: &mut State, email: &str) {
     if s.accounts.is_empty() {
         tabs::purge_locations(s, |l| matches!(l, Location::DriveSearch(_)), &Location::Mock(Vec::new()));
     }
-    s.status = tr!("Conta desconectada: {email}", "Account disconnected: {email}");
+    s.status = tr!("main.account_disconnected_email", email);
 }
 
 /// Asks Drive how much of `email`'s storage is used, on a background thread; the status bar
@@ -2129,7 +2500,7 @@ fn ask_quota(s: &mut State, email: &str) {
     }
     s.quotas.entry(email.to_string()).or_insert(None);
     let who = email.to_string();
-    drive_task(s, email, t("ler a cota", "read the storage quota"), |d| d.quota(), move |result| Msg::Quota { email: who, result });
+    drive_task(s, email, t!("common.read_the_storage_quota"), |d| d.quota(), move |result| Msg::Quota { email: who, result });
 }
 
 /// Ensures every connected cloud account has requested its storage quota at least once.
@@ -2271,6 +2642,75 @@ fn changed_here(s: &mut State, reload: &[Location]) {
     }
 }
 
+/// [`Msg::Placed`]: an item leaves the folder it was moved out of, or replaced in, and arrives
+/// where Google put it, in the panes showing those folders and in the listings kept of them, as
+/// soon as Google answered, without reading the folders again. A folder moving also changes
+/// the tree's folders there. A pane still reading that folder may get an answer from before
+/// the change: it's read again at the job's end (see [`State::relist`]).
+fn placed(s: &mut State, what: actions::Placed) {
+    let mut folders = Vec::new();
+    if let Some((loc, id)) = what.left {
+        let mut was_dir = false;
+        let at = places_showing(s, &loc);
+        for &p in &at {
+            let pane = &mut s.panes[p];
+            was_dir |= pane.entry(&id).is_some_and(|e| e.is_dir);
+            pane.entries.retain(|e| e.id != id);
+            pane.version += 1;
+            pane.prune_selection();
+        }
+        keep_placed(s, &loc, &at, |entries| entries.retain(|e| e.id != id));
+        if was_dir {
+            folders.push(loc);
+        }
+    }
+    if let Some((loc, entry)) = what.arrived {
+        let at = places_showing(s, &loc);
+        for &p in &at {
+            let pane = &mut s.panes[p];
+            pane.entries.retain(|e| e.id != entry.id);
+            pane.append_entries(vec![entry.clone()]);
+        }
+        keep_placed(s, &loc, &at, |entries| {
+            entries.retain(|e| e.id != entry.id);
+            entries.push(entry.clone());
+        });
+        if entry.is_dir {
+            folders.push(loc);
+        }
+    }
+    for loc in folders {
+        tree::reread(s, &loc);
+    }
+}
+
+/// The panes showing the folder `loc` names: that place, or for Drive, the same folder of the
+/// same account reached another way (as Drive names a moved item's folder, by its id alone).
+/// Those still reading it are noted, to be read again (see [`State::relist`]).
+fn places_showing(s: &mut State, loc: &Location) -> Vec<usize> {
+    let folder = actions::drive_folder(loc);
+    let at: Vec<usize> = (0..MAX_PANES).filter(|&p| s.panes[p].loc == *loc || (folder.is_some() && actions::drive_folder(&s.panes[p].loc) == folder)).collect();
+    for &p in &at {
+        if s.panes[p].loading && !s.relist.contains(&s.panes[p].loc) {
+            s.relist.push(s.panes[p].loc.clone());
+        }
+    }
+    at
+}
+
+/// The listings kept of `loc` and of the panes `at` showing its folder, if any, changed by
+/// `change`; known valid at no point in the change log, so they're read again on opening.
+fn keep_placed(s: &mut State, loc: &Location, at: &[usize], change: impl Fn(&mut Vec<Entry>)) {
+    let mut keys: Vec<cache::Key> = std::iter::once(loc).chain(at.iter().map(|&p| &s.panes[p].loc)).filter_map(cache::key).collect();
+    keys.dedup();
+    for k in keys {
+        let Some(listing) = s.cache.get(&k) else { continue };
+        let mut entries = (*listing.entries).clone();
+        change(&mut entries);
+        s.cache.put(k, Arc::new(entries), None);
+    }
+}
+
 /// For a Drive folder at `loc`: whether its cached listing may be kept on the change log's word
 /// (only on opening it, not `fresh`), and whether a fresh listing of it records where in the
 /// log it's valid (any [`watch::Provable`] folder).
@@ -2305,7 +2745,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
         if s.accounts.is_empty() {
             let pane = &mut s.panes[p];
             pane.loading = false;
-            pane.error = Some(t("Conecte pelo menos uma conta do Google Drive para pesquisar.", "Connect at least one Google Drive account to search.").into());
+            pane.error = Some(t!("main.connect_at_least_one_google").into());
             pane.entries.clear();
             pane.version += 1;
             return;
@@ -2341,7 +2781,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
                     let (live, seen, sent_first, warnings, succeeded) = (&live, &seen, &sent_first, &warnings, &succeeded);
                     scope.spawn(move || {
                         let emit = |msg: Msg| send(&out, &wake, msg);
-                        let drive = match catch_panic(t("abrir conta", "open account"), || account.open(&emit)) {
+                        let drive = match catch_panic(t!("main.open_account"), || account.open(&emit)) {
                             Ok(d) => d,
                             Err(e) => {
                                 warnings.lock().unwrap().push((email, e));
@@ -2355,7 +2795,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
                             learn_shared_drives(&drive, &email, &out, &wake);
                         }
                         let sd_names = cached_sd.unwrap_or_default();
-                        let res = catch_panic(t("pesquisar", "search"), || {
+                        let res = catch_panic(t!("common.search_task"), || {
                             drive.search_with_workers(text, &openexplorer_gdrive::search::Within::Everything, per_account_workers, |files, _more| {
                                 if !asked && files.iter().any(|f| f.drive_id.as_ref().is_some_and(|id| !sd_names.contains_key(id))) {
                                     asked = true;
@@ -2420,7 +2860,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
             let live = s.live[p].clone();
             background(s, move |emit| {
                 let alive = || live.load(Ordering::Relaxed) == request;                let mut first = true;
-                let result = catch_panic(t("pesquisar", "search"), || {
+                let result = catch_panic(t!("common.search_task"), || {
                     finder::search_elsewhere(&f, show_hidden, &alive, &mut |entries, more| {                        emit(Msg::Listed { pane: p, request, part: Part::Page { first, more }, result: Ok(entries), at: None });                        first = false;
                     })
                 });
@@ -2447,7 +2887,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
         pane.error = None;
         pane.free = None;
         background(s, move |emit| {
-            let result = catch_panic(t("listar", "list"), || model::read_local(&dir, show_hidden).map_err(|e| format!("{}: {e}", dir.display())));
+            let result = catch_panic(t!("common.list"), || model::read_local(&dir, show_hidden).map_err(|e| format!("{}: {e}", dir.display())));
             emit(Msg::Listed { pane: p, request, part: Part::WHOLE, result, at: None });
         });
         return;
@@ -2512,7 +2952,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
         let started = now_secs();
         let mut token = None;
         if let Some(check) = &check {
-            let verdict = catch_panic(t("ler as mudanças do Drive", "read the changes in Drive"), || {
+            let verdict = catch_panic(t!("common.read_the_changes_in_drive"), || {
                 Ok(watch::verdict(cached.as_ref(), check, started, |token, pages| drive.changes_within(token, pages), || drive.root_id()))
             });
             match (verdict, cached.take()) {
@@ -2550,7 +2990,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
             live.load(Ordering::Relaxed) == request
         };
         // A panic here (a bad value from Drive, say) must not leave the pane loading forever.
-        let result = catch_panic(t("listar", "list"), || match (&space, folder.as_deref()) {
+        let result = catch_panic(t!("common.list"), || match (&space, folder.as_deref()) {
             (Space::MyDrive, f) => drive.list(f.unwrap_or("root"), None, &mut page),
             (Space::Shared { id, .. }, f) => drive.list(f.unwrap_or(id), Some(id), &mut page),
             (Space::Trash, Some(f)) => drive.list_trashed(f, &mut page),
@@ -2585,10 +3025,11 @@ fn list(s: &mut State, p: usize, fresh: bool) {
             // The shared drives show as folders.
             (Space::SharedDrives, _) => drive.shared_drives().map(|list| {
                 let map: HashMap<String, String> = list.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
-                emit(Msg::SharedDrives { email: email.clone(), names: map });
+                let roles = list.iter().map(|d| (d.id.clone(), d.capabilities.clone())).collect();
+                emit(Msg::SharedDrives { email: email.clone(), names: map, roles });
                 list.into_iter()
                     .map(|d| Entry {
-                        name: if d.hidden { tr!("{} (oculto)", "{} (hidden)", d.name) } else { d.name },
+                        name: if d.hidden { tr!("main.name_hidden", name = d.name) } else { d.name },
                         id: d.id,
                         is_dir: true,
                         size: None,
@@ -2845,6 +3286,10 @@ fn click(s: &mut State, p: usize, id: &str, mods: Mods) {
 }
 
 fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Procurar pasta's pane has no tabs to open or close.
+    if p == PICKER_PANE && (ev.is_command('t') || ev.is_command('w')) {
+        return true;
+    }
     if ev.is_command('t') {
         tabs::open_picker(s, p);
         return true;
@@ -3048,6 +3493,8 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.focus(ui::tree_key(p), true);
             return true;
         }
+        // Procurar pasta has no other pane: Tab goes on to its buttons.
+        Key::Tab if p == PICKER_PANE => return false,
         Key::Tab => {
             let count = s.settings.pane_layout.count();
             if count > 1 {
@@ -3290,20 +3737,43 @@ fn start_drive_drag(s: &State, p: usize, ids: Vec<String>) {
     );
 }
 
-/// A drag of Drive items ended: let go over the other pane, they're copied there as the
-/// arrows between the panes copy; let go over another app, that app is pulling them.
+/// A drag of Drive or server items ended: let go over another pane in the same place (see
+/// [`actions::moves_in_place`]), they move there as Recortar + Colar would; anywhere else, or
+/// with Ctrl, they're copied, as the arrows between the panes copy. Let go over another app,
+/// that app is pulling them.
 #[cfg(windows)]
 fn drive_drag_ended(s: &mut State, from: usize, ids: Vec<String>, ended: dragout::Ended) {
     match ended {
-        dragout::Ended::InApp(to) if to != from => {
+        dragout::Ended::InApp { at, copy } => {
+            // Procurar pasta's window has a pane of its own; let go there, the point is in that
+            // window, not over the main window's panes.
+            if from == PICKER_PANE {
+                return;
+            }
+            let Some(to) = pane_at(s, at).filter(|&to| to != from) else { return };
             let pane = &mut s.panes[from];
             pane.selected = ids.into_iter().collect();
             s.active = to;
-            actions::copy_across(s, from, to);
+            if !copy && actions::moves_in_place(s, &s.panes[from].loc, &s.panes[to].loc) {
+                actions::move_across(s, from, to)
+            } else {
+                actions::copy_across(s, from, to)
+            }
         }
-        dragout::Ended::Outside => s.status = t("Baixando para onde os itens foram soltos: o Windows mostra o andamento.", "Downloading to where the items were dropped: Windows shows the progress.").into(),
-        _ => {}
+        dragout::Ended::Outside => s.status = t!("main.downloading_to_where_the_items").into(),
+        dragout::Ended::Cancelled => {}
     }
+}
+
+/// The shown pane at `at` (main window points) showing a folder, if any: a hidden pane keeps
+/// the place it last had, and a pane on the "+" picker shows no folder (the one behind it
+/// takes no drop).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pane_at(s: &State, (x, y): (f32, f32)) -> Option<usize> {
+    (0..s.settings.pane_layout.count()).find(|&p| {
+        let [left, top, w, h] = s.pane_rects[p];
+        x >= left && x < left + w && y >= top && y < top + h
+    }).filter(|&p| !s.tabs[p].is_picker())
 }
 
 fn found_scene(s: &mut State, installed: bool) {
@@ -3363,20 +3833,20 @@ pub(crate) fn drop_plan(s: &State, p: usize, files: &[PathBuf], mods: Mods, offe
     }
     match &s.panes[p].loc {
         Location::Found(_) | Location::DriveSearch(_) | Location::Server { find: Some(_), .. } => {
-            DropPlan::Refuse(Some(t("Os resultados da pesquisa não são uma pasta", "Search results aren't a folder")))
+            DropPlan::Refuse(Some(t!("main.search_results_arent_a_folder")))
         }
-        Location::Local(dir) if network::is_server(dir) => DropPlan::Refuse(Some(t("Solte numa das pastas compartilhadas", "Drop in one of the shared folders"))),
-        Location::Computer => DropPlan::Refuse(Some(t("Solte numa pasta de um dos discos", "Drop in a folder on one of the disks"))),
+        Location::Local(dir) if network::is_server(dir) => DropPlan::Refuse(Some(t!("main.drop_in_one_of_the"))),
+        Location::Computer => DropPlan::Refuse(Some(t!("main.drop_in_a_folder_on"))),
         Location::Server { .. } | Location::Drive { .. } if files.iter().all(|f| f.starts_with(&s.temp)) => {
-            DropPlan::Refuse(Some(t("Itens do drive simulado não são enviados", "Items of the simulated drive aren't uploaded")))
+            DropPlan::Refuse(Some(t!("main.items_of_the_simulated_drive")))
         }
         // Drive's views (Recentes, Com estrela, Lixeira, the shared drives' list) aren't folders.
         Location::Drive { .. } if actions::drive_folder(&s.panes[p].loc).is_none() => {
-            DropPlan::Refuse(Some(t("Abra uma pasta do Drive para enviar para ela", "Open a Drive folder to upload to it")))
+            DropPlan::Refuse(Some(t!("main.open_a_drive_folder_to")))
         }
         Location::Server { .. } | Location::Drive { .. } => DropPlan::Upload { remove: moving },
         Location::Local(dir) if files.iter().any(|f| dir.starts_with(f)) => {
-            DropPlan::Refuse(Some(t("Uma pasta não vai para dentro dela mesma", "A folder can't go into itself")))
+            DropPlan::Refuse(Some(t!("main.a_folder_cant_go_into")))
         }
         Location::Local(dir) if files.iter().all(|f| f.parent() == Some(dir.as_path())) => DropPlan::Refuse(None),
         Location::Local(_) if moving => DropPlan::Move,
@@ -3436,7 +3906,7 @@ fn dragged_away(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if paths.iter().any(|f| !f.exists()) {
         s.drag_left = None;
         load(s, p);
-        s.status = t("Arrastar terminou: movido.", "Drag ended: moved.").into();
+        s.status = t!("common.drag_ended_moved").into();
         return true;
     }
     if now >= until {
@@ -3455,9 +3925,9 @@ pub(crate) fn drop_feedback(s: &State, p: usize, info: &rune::DropInfo<'_>) -> r
     match drop_plan(s, p, info.paths(), info.mods(), info.allowed()) {
         DropPlan::Refuse(None) => DropFeedback::none(),
         DropPlan::Refuse(Some(why)) => DropFeedback::none().description(DropDescription::none(why)),
-        DropPlan::Copy => DropFeedback::copy().description(to(Kind::Copy, t("Copiar para %1", "Copy to %1"))),
-        DropPlan::Upload { remove: false } => DropFeedback::copy().description(to(Kind::Copy, t("Enviar para %1", "Upload to %1"))),
-        DropPlan::Move | DropPlan::Upload { remove: true } => DropFeedback::move_files().description(to(Kind::Move, t("Mover para %1", "Move to %1"))),
+        DropPlan::Copy => DropFeedback::copy().description(to(Kind::Copy, t!("main.drop_copy_to"))),
+        DropPlan::Upload { remove: false } => DropFeedback::copy().description(to(Kind::Copy, t!("main.drop_upload_to"))),
+        DropPlan::Move | DropPlan::Upload { remove: true } => DropFeedback::move_files().description(to(Kind::Move, t!("main.drop_move_to"))),
     }
 }
 
@@ -3474,7 +3944,7 @@ fn drop_place_name(s: &State, p: usize) -> String {
             (None, other) => other.label().to_string(),
         },
         Location::Server { server, path, .. } => path.last().cloned().unwrap_or_else(|| server.name.clone()),
-        Location::Mock(segs) => segs.last().cloned().unwrap_or_else(|| t("Meu Drive", "My Drive").into()),
+        Location::Mock(segs) => segs.last().cloned().unwrap_or_else(|| t!("common.my_drive").into()),
         _ => s.panes[p].title(),
     }
 }
@@ -3502,15 +3972,15 @@ fn dropped(s: &mut State, p: usize, files: &[PathBuf], op: Option<rune::DragOper
     let (mut done, mut skipped) = (0, 0);
     match &loc {
         Location::Found(_) | Location::DriveSearch(_) | Location::Server { find: Some(_), .. } => {
-            s.status = t("Os resultados da pesquisa não são uma pasta: solte os arquivos numa pasta.", "Search results aren't a folder: drop the files in a folder.").into();
+            s.status = t!("main.search_results_arent_a_folder_drop_the").into();
             return;
         }
         Location::Local(dir) if network::is_server(dir) => {
-            s.status = t("Aqui estão as pastas compartilhadas do computador: solte os arquivos numa delas.", "These are the computer's shared folders: drop the files in one of them.").into();
+            s.status = t!("main.these_are_the_computers_shared").into();
             return;
         }
         Location::Computer => {
-            s.status = t("Aqui estão os discos do computador: solte os arquivos numa pasta de um deles.", "These are the computer's disks: drop the files in a folder on one of them.").into();
+            s.status = t!("main.these_are_the_computers_disks").into();
             return;
         }
         Location::Server { .. } => {
@@ -3533,7 +4003,7 @@ fn dropped(s: &mut State, p: usize, files: &[PathBuf], op: Option<rune::DragOper
             let left_out = files.len() - real.len();
             actions::upload(s, real, &loc, moving, reload);
             if left_out > 0 {
-                s.status = tr!("Itens do drive simulado não são enviados ({left_out}).", "Items of the simulated drive aren't uploaded ({left_out}).");
+                s.status = tr!("main.items_of_the_simulated_drive_arent_uploaded", left_out);
             }
             return;
         }
@@ -3569,13 +4039,13 @@ fn dropped(s: &mut State, p: usize, files: &[PathBuf], op: Option<rune::DragOper
             }
         }
     }
-    s.status = tr!("Enviados (simulado): {done} · ignorados (já existem): {skipped}", "Uploaded (simulated): {done} · skipped (already there): {skipped}");
+    s.status = tr!("main.uploaded_simulated_done_skipped_already", done, skipped);
     load(s, p);
 }
 
 /// Files dropped on a server or Drive folder that are only the simulated drive's placeholders.
 fn nothing_to_upload() -> String {
-    t("Nada para enviar: arraste arquivos ou pastas do computador.", "Nothing to upload: drag files or folders from the computer.").into()
+    t!("main.nothing_to_upload_drag_files").into()
 }
 
 /// The conflict dialog over a Drive-to-local download of a video file, matching the Air Explorer layout.
@@ -3682,74 +4152,75 @@ fn view_sample() -> Vec<Entry> {
     ]
 }
 
-/// Rune's own labels in Portuguese while the interface is; English keeps Rune's. macOS writes
-/// its menu items in title case ("Selecionar Tudo", "Ocultar Outros"), Windows and Linux in
-/// sentence case ("Selecionar tudo"): each gets its system's.
+/// Rune's own labels in the interface's language; English keeps Rune's. macOS writes its menu
+/// items in title case ("Selecionar Tudo", "Ocultar Outros"), Windows and Linux in sentence case
+/// ("Selecionar tudo"): each gets its system's, macOS from the `_mac` keys.
 fn rune_labels(label: rune::Label<'_>) -> Option<String> {
     rune_labels_on(label, cfg!(target_os = "macos"))
 }
 
 fn rune_labels_on(label: rune::Label<'_>, mac: bool) -> Option<String> {
+    use openexplorer_i18n::{Key, key, text, tn};
     use rune::Label as L;
-    if openexplorer_i18n::english() {
+    if openexplorer_i18n::source() {
         return None;
     }
-    let pick = |sentence: &str, title: &str| if mac { title.to_string() } else { sentence.to_string() };
+    let word = |key: Key| text(key).to_string();
+    let pick = |sentence: Key, title: Key| text(if mac { title } else { sentence }).to_string();
     Some(match label {
-        L::Cut => "Recortar".into(),
-        L::Copy => "Copiar".into(),
-        L::Paste => "Colar".into(),
-        L::SelectAll => pick("Selecionar tudo", "Selecionar Tudo"),
-        L::Undo => "Desfazer".into(),
-        L::Redo => "Refazer".into(),
-        L::LearnSpelling => pick("Aprender ortografia", "Aprender Ortografia"),
-        L::NoGuesses => pick("Nenhuma sugestão", "Nenhuma Sugestão"),
-        L::Spellcheck => pick("Verificação ortográfica", "Verificação Ortográfica"),
-        L::SpellcheckLanguages => pick("Idiomas da verificação ortográfica", "Idiomas da Verificação Ortográfica"),
-        L::Minimize => "Minimizar".into(),
-        L::Maximize => "Maximizar".into(),
-        L::Restore => "Restaurar".into(),
-        L::Zoom => "Zoom".into(),
-        L::Close => "Fechar".into(),
-        L::BringAllToFront => pick("Trazer todas para a frente", "Trazer Todas para a Frente"),
-        L::StartDictation => pick("Iniciar ditado…", "Iniciar Ditado…"),
-        L::EmojiAndSymbols => pick("Emoji e símbolos", "Emoji e Símbolos"),
-        L::About(app) => format!("Sobre o {app}"),
-        L::Services => "Serviços".into(),
-        L::Hide(app) => format!("Ocultar {app}"),
-        L::HideOthers => pick("Ocultar outros", "Ocultar Outros"),
-        L::ShowAll => pick("Mostrar tudo", "Mostrar Tudo"),
-        L::Quit(app) => format!("Encerrar {app}"),
-        L::MoreNestedLines(1) => "mais 1 linha aninhada".into(),
-        L::MoreNestedLines(n) => format!("mais {n} linhas aninhadas"),
-        L::OpenLink => pick("Abrir link", "Abrir Link"),
-        L::CopyLink => pick("Copiar link", "Copiar Link"),
-        L::SaveImageAs => pick("Salvar imagem como…", "Salvar Imagem Como…"),
-        L::CopyImage => pick("Copiar imagem", "Copiar Imagem"),
-        L::CopyImageAddress => pick("Copiar endereço da imagem", "Copiar Endereço da Imagem"),
+        L::Cut => word(key!("rune.cut")),
+        L::Copy => word(key!("rune.copy")),
+        L::Paste => word(key!("rune.paste")),
+        L::SelectAll => pick(key!("rune.select_all"), key!("rune.select_all_mac")),
+        L::Undo => word(key!("rune.undo")),
+        L::Redo => word(key!("rune.redo")),
+        L::LearnSpelling => pick(key!("rune.learn_spelling"), key!("rune.learn_spelling_mac")),
+        L::NoGuesses => pick(key!("rune.no_guesses"), key!("rune.no_guesses_mac")),
+        L::Spellcheck => pick(key!("rune.spellcheck"), key!("rune.spellcheck_mac")),
+        L::SpellcheckLanguages => pick(key!("rune.spellcheck_languages"), key!("rune.spellcheck_languages_mac")),
+        L::Minimize => word(key!("rune.minimize")),
+        L::Maximize => word(key!("rune.maximize")),
+        L::Restore => word(key!("rune.restore")),
+        L::Zoom => word(key!("rune.zoom")),
+        L::Close => word(key!("rune.close")),
+        L::BringAllToFront => pick(key!("rune.bring_all_to_front"), key!("rune.bring_all_to_front_mac")),
+        L::StartDictation => pick(key!("rune.start_dictation"), key!("rune.start_dictation_mac")),
+        L::EmojiAndSymbols => pick(key!("rune.emoji_and_symbols"), key!("rune.emoji_and_symbols_mac")),
+        L::About(app) => tr!("rune.about_app", app),
+        L::Services => word(key!("rune.services")),
+        L::Hide(app) => tr!("rune.hide_app", app),
+        L::HideOthers => pick(key!("rune.hide_others"), key!("rune.hide_others_mac")),
+        L::ShowAll => pick(key!("rune.show_all"), key!("rune.show_all_mac")),
+        L::Quit(app) => tr!("rune.quit_app", app),
+        L::MoreNestedLines(n) => tn!("rune.more_nested_lines", n),
+        L::OpenLink => pick(key!("rune.open_link"), key!("rune.open_link_mac")),
+        L::CopyLink => pick(key!("rune.copy_link"), key!("rune.copy_link_mac")),
+        L::SaveImageAs => pick(key!("rune.save_image_as"), key!("rune.save_image_as_mac")),
+        L::CopyImage => pick(key!("rune.copy_image"), key!("rune.copy_image_mac")),
+        L::CopyImageAddress => pick(key!("rune.copy_image_address"), key!("rune.copy_image_address_mac")),
         // Keycap words in shortcuts. Ctrl, Shift, Alt, Tab, Esc, Delete, Home, Page Up and the
         // like are printed so on Brazilian keyboards too, and stay as Rune has them.
-        L::Key("Space") => "Espaço".into(),
-        L::Key("Return") => "Enter".into(),
-        L::Key("Left") => "←".into(),
-        L::Key("Right") => "→".into(),
-        L::Key("Up") => "↑".into(),
-        L::Key("Down") => "↓".into(),
+        L::Key("Space") => word(key!("rune.key_space")),
+        L::Key("Return") => word(key!("rune.key_return")),
+        L::Key("Left") => word(key!("rune.key_left")),
+        L::Key("Right") => word(key!("rune.key_right")),
+        L::Key("Up") => word(key!("rune.key_up")),
+        L::Key("Down") => word(key!("rune.key_down")),
         // Names screen readers read for rune-kit's controls (a text field's clear button, a
         // drawn menu, a spinner).
-        L::Clear => "Limpar".into(),
-        L::CloseTab => pick("Fechar aba", "Fechar Aba"),
-        L::Working => "Em andamento".into(),
-        L::NeedsAttention => "Precisa de atenção".into(),
-        L::Unread => "Não lido".into(),
-        L::Failed => "Falhou".into(),
-        L::Loading => "Carregando".into(),
-        L::Search(None) => "Pesquisar".into(),
-        L::Search(Some(what)) => format!("Pesquisar em {what}"),
-        L::ZoomIn => "Ampliar".into(),
-        L::ZoomOut => "Reduzir".into(),
-        L::ZoomToFit => pick("Ajustar à janela", "Ajustar à Janela"),
-        L::ContextMenu => pick("Menu de contexto", "Menu de Contexto"),
+        L::Clear => word(key!("rune.clear")),
+        L::CloseTab => pick(key!("rune.close_tab"), key!("rune.close_tab_mac")),
+        L::Working => word(key!("rune.working")),
+        L::NeedsAttention => word(key!("rune.needs_attention")),
+        L::Unread => word(key!("rune.unread")),
+        L::Failed => word(key!("rune.failed")),
+        L::Loading => word(key!("rune.loading")),
+        L::Search(None) => word(key!("rune.search")),
+        L::Search(Some(what)) => tr!("rune.search_in", what),
+        L::ZoomIn => word(key!("rune.zoom_in")),
+        L::ZoomOut => word(key!("rune.zoom_out")),
+        L::ZoomToFit => pick(key!("rune.zoom_to_fit"), key!("rune.zoom_to_fit_mac")),
+        L::ContextMenu => pick(key!("rune.context_menu"), key!("rune.context_menu_mac")),
         // A dictionary's or a menu's own name, other keycap words, and labels Rune adds later:
         // as Rune has them.
         _ => return None,
@@ -3780,8 +4251,9 @@ fn main() {
         *STARTUP_UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(notice);
     }
     let initial = settings::Settings::load();
-    // Rune's own words (a text field's menu, the window buttons' names for screen readers) in
-    // the app's language.
+    // The interface's language before anything is written in it; Rune's own words (a text
+    // field's menu, the window buttons' names for screen readers) in it too.
+    initial.language.apply();
     rune::set_labels(rune_labels);
     if !rune::is_headless() {
         // Linux: fontconfig's font list is built on a thread of its own now, not the first
@@ -3859,6 +4331,12 @@ fn main() {
             // Opções open on each sidebar tab.
             ("options", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))))),
             ("options-animations", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Animations, &s.settings))))),
+            // With the language list open.
+            ("options-language", |s| {
+                let mut v = settings::OptionsView::open(settings::OptionsTab::General, &s.settings);
+                v.language_open = true;
+                s.dialog = Some(actions::Dialog::Options(Box::new(v)));
+            }),
             ("options-search", |s| {
                 let mut view = settings::OptionsView::open(settings::OptionsTab::Animations, &s.settings);
                 view.search = rune::TextEdit::new("zebra");
@@ -3934,11 +4412,7 @@ fn main() {
             ("options-cache-error", |s| {
                 cache_scene(s, |p| {
                     p.usage = Some(caches::Usage { drive: 0, mega: 48_211_968, dropbox: 0, b2: 0, onedrive: 0, telegram: 0 });
-                    p.error = Some(tr!(
-                        "Não foi possível apagar {}: O arquivo já está sendo usado por outro processo. (os error 32). Feche o que estiver usando o arquivo e tente de novo.",
-                        "Couldn't delete {}: The process cannot access the file because it is being used by another process. (os error 32). Close whatever is using the file and try again.",
-                        r"C:\Users\voce\AppData\Local\OpenExplorer\mega\3f9a0c1b.tree"
-                    ));
+                    p.error = Some(tr!("main.couldnt_delete_path_the_process", path = r"C:\Users\voce\AppData\Local\OpenExplorer\mega\3f9a0c1b.tree"));
                 })
             }),
             ("options-logs", |s| {
@@ -4182,7 +4656,7 @@ fn main() {
                 s.updater.release = Some(updater::Release {
                     version: "0.5.0".into(),
                     url: "https://github.com/orezraey/OpenExplorer/releases/tag/v0.5.0".into(),
-                    notes: "- Atualização integrada no aplicativo\n- Melhorias de desempenho na listagem".into(),
+                    notes: updater::release_notes(SCENE_RELEASE_BODY),
                     asset_name: "OpenExplorer-0.5.0-windows-x64-setup.exe".into(),
                     download_url: "https://example.invalid/setup.exe".into(),
                     size: 18_400_000,
@@ -4385,7 +4859,7 @@ fn main() {
                 let mut f = servers::Form::for_provider(servers::Provider::B2);
                 f.user = rune::TextEdit::new("0051a2b3c4d5e6f0000000001");
                 f.password = rune::TextEdit::new("K005abcdefghijklmnopqrstuvwxyz0").secure();
-                f.error = Some(openexplorer_i18n::t("O ID da chave ou a chave de aplicação estão errados (ou a chave foi apagada).", "The key ID or the application key is wrong (or the key was deleted).").into());
+                f.error = Some(openexplorer_i18n::t!("common.the_key_id_or_the").into());
                 s.open_account_form(f);
             }),
             // Connecting a Telegram account: its first step, its code, its password.
@@ -4400,7 +4874,7 @@ fn main() {
                 let mut f = servers::Form::for_provider(servers::Provider::Telegram);
                 f.user = rune::TextEdit::new("+55 11 99999-8888");
                 f.telegram = telegram::Stage::Code;
-                f.error = Some(openexplorer_i18n::t("O código não confere.", "The code doesn't match.").into());
+                f.error = Some(openexplorer_i18n::t!("common.the_code_doesnt_match").into());
                 s.open_account_form(f);
             }),
             ("telegram-password", |s| {
@@ -4413,7 +4887,7 @@ fn main() {
             ("onedrive-add", |s| {
                 let mut f = servers::Form::for_provider(servers::Provider::OneDrive);
                 f.custom_oauth = true;
-                f.error = Some(t("Cliente OAuth do OneDrive não configurado.", "OneDrive OAuth client not set up.").into());
+                f.error = Some(t!("main.onedrive_oauth_client_not_set").into());
                 s.open_account_form(f);
             }),
         ],
@@ -4448,7 +4922,7 @@ fn main() {
         .titlebar(rune::Titlebar::new(34.0))
         .font_smoothing(initial.text_render.smoothing())
         .args(rune_args(cli.args.into_iter()))
-        .turn_scope(enter_turn, leave_turn)
+        .turn_scope(enter_main_turn, leave_main_turn)
         // B2 folders and Telegram accounts on screen look for changes only while the window is in
         // front.
         .on_focus(|s, focused, tx| {
@@ -4593,6 +5067,36 @@ fn main() {
         }
     });
     let (rule_editor_handle, _) = main_app.window(rune::windows::WindowSpec::from_app("rule-editor", rule_editor_app));
+    // Sincronizar's Procurar pasta: a pane of the explorer in a window of its own.
+    let picker_app = rune::App::new(AppSpec::<State> {
+        min_size: Some((layout::BROWSE_MIN[0], layout::BROWSE_MIN[1])),
+        families: initial.font.families(),
+        poll: Some(poll_picker_window),
+        on_key: Some(picker_window_key),
+        ..AppSpec::new(t!("sync_ui.select_folder"), (layout::BROWSE[0], layout::BROWSE[1]), State::placeholder, sync_ui::picker_window_view)
+    })
+    .windowless()
+    .titlebar(rune::Titlebar::new(36.0))
+    .font_smoothing(initial.text_render.smoothing())
+    .turn_scope(enter_picker_turn, leave_picker_turn)
+    .on_window(picker_window_created)
+    .on_window_geometry(|_, _, _| {
+        picker_geometry_changed();
+        false
+    })
+    .on_focus(|s, focused, _| {
+        // Its pane is the active one while the window is in front.
+        if focused && !s.is_placeholder && s.picker_shown && s.active != PICKER_PANE {
+            s.main_active = s.active;
+            s.active = PICKER_PANE;
+        }
+    })
+    .on_close(|s, _| {
+        if !s.is_placeholder {
+            s.picker_window_closed();
+        }
+    });
+    let (picker_handle, _) = main_app.window(rune::windows::WindowSpec::from_app("sync-picker", picker_app));
     let main_handle = main_app.handle();
     main_app
         .init(move || {
@@ -4600,6 +5104,7 @@ fn main() {
             s.account_win = Some(account_handle);
             s.batch_rename_win = Some(batch_rename_handle);
             s.rule_editor_win = Some(rule_editor_handle);
+            s.picker_win = Some(picker_handle);
             s.main_win = Some(main_handle.clone());
             s.tray = tray::start(main_handle);
             s
@@ -4670,6 +5175,14 @@ fn rune_args(given: impl Iterator<Item = String>) -> Vec<String> {
     args
 }
 
+/// A path from the top of the disk, for tests that run on every system: `"Fotos/2024"` is
+/// `C:\Fotos\2024` on Windows and `/Fotos/2024` elsewhere; `""` is the top itself.
+#[cfg(test)]
+pub(crate) fn test_path(steps: &str) -> PathBuf {
+    let top = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+    steps.split('/').filter(|s| !s.is_empty()).fold(top, |path, step| path.join(step))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4700,25 +5213,33 @@ mod tests {
     #[test]
     fn this_pc_lists_the_disks() {
         let mut s = init();
-        let disk = |l: &str| PathBuf::from(format!("{l}:\\"));
+        // The disks as each system has them: by letter on Windows; elsewhere `/` and the
+        // folders others are mounted in.
+        let disk = |l: &str| match l {
+            _ if cfg!(windows) => PathBuf::from(format!("{l}:\\")),
+            "C" => PathBuf::from("/"),
+            _ => PathBuf::from(format!("/mnt/{}", l.to_lowercase())),
+        };
+        let id = |l: &str| disk(l).display().to_string();
+        let ids = |l: &[&str]| l.iter().map(|l| id(l)).collect::<Vec<_>>();
         s.local_drives = vec![(disk("C"), model::DriveKind::Fixed), (disk("W"), model::DriveKind::Fixed), (disk("X"), model::DriveKind::Network)];
         let alt = r"AltMount (\\server) (X:)";
         s.drive_names = [(disk("X"), alt.to_string())].into();
         navigate(&mut s, 0, Location::Computer);
         let rows = |s: &State| s.panes[0].entries.iter().map(|e| (e.id.clone(), e.name.clone())).collect::<Vec<_>>();
-        let c = model::DriveKind::Fixed.label("C:");
-        assert_eq!(rows(&s), [("C:\\".into(), c), ("W:\\".into(), model::DriveKind::Fixed.label("W:")), ("X:\\".into(), alt.into())]);
+        let (c, w) = if cfg!(windows) { ("Disco local (C:)", "Disco local (W:)") } else { ("Disco local (/)", "w") };
+        assert_eq!(rows(&s), [(id("C"), c.into()), (id("W"), w.into()), (id("X"), alt.into())]);
         // The names come: the rows take them, still by letter.
         tree::drive_names(&mut s, vec![(disk("C"), "Disco Local (C:)".into()), (disk("W"), "Zeta (W:)".into()), (disk("X"), alt.into())]);
         assert_eq!(rows(&s).into_iter().map(|(_, n)| n).collect::<Vec<_>>(), ["Disco Local (C:)", "Zeta (W:)", alt]);
         // Nothing to change on the disks themselves.
         assert!(!actions::editable(&Location::Computer) && !actions::items_editable(&Location::Computer));
-        s.panes[0].selected = ["C:\\".to_string()].into();
+        s.panes[0].selected = [id("C")].into();
         actions::ask_delete(&mut s, 0);
         assert!(s.dialog.is_none());
         // A disk mounted joins the list.
         tree::drives_changed(&mut s, vec![(disk("C"), model::DriveKind::Fixed), (disk("E"), model::DriveKind::Removable), (disk("W"), model::DriveKind::Fixed), (disk("X"), model::DriveKind::Network)]);
-        assert_eq!(rows(&s).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), ["C:\\", "E:\\", "W:\\", "X:\\"]);
+        assert_eq!(rows(&s).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), ids(&["C", "E", "W", "X"]));
         // One names job at a time: asked while one runs, it runs again after.
         assert!(s.names_asking);
         tree::read_drive_names(&mut s);
@@ -4729,21 +5250,21 @@ mod tests {
         assert!(s.names_asking && !s.names_again);
         // A letter taken by another disk loses the old disk's name.
         tree::drives_changed(&mut s, vec![(disk("C"), model::DriveKind::Fixed), (disk("E"), model::DriveKind::Removable), (disk("W"), model::DriveKind::Fixed), (disk("X"), model::DriveKind::Removable)]);
-        assert_eq!(rows(&s)[3].1, model::DriveKind::Removable.label("X:"));
+        assert_eq!(rows(&s)[3].1, if cfg!(windows) { "Unidade removível (X:)" } else { "x" });
         // A tab left on Este Computador lists the disks as they are when it comes back.
         tabs::open_new_tab(&mut s, 0, Location::Mock(Vec::new()));
         tree::drives_changed(&mut s, vec![(disk("C"), model::DriveKind::Fixed), (disk("W"), model::DriveKind::Fixed)]);
         tabs::select_tab(&mut s, 0, 0);
         assert_eq!(s.panes[0].loc, Location::Computer);
-        assert_eq!(rows(&s).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), ["C:\\", "W:\\"]);
+        assert_eq!(rows(&s).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), ids(&["C", "W"]));
         // A disk opens at its root; Up comes back to it.
-        let w = s.panes[0].entries.iter().find(|e| e.id == "W:\\").cloned().unwrap();
+        let w = s.panes[0].entries.iter().find(|e| e.id == id("W")).cloned().unwrap();
         assert_eq!(folder_in(&Location::Computer, &w), Location::Local(disk("W")));
         navigate(&mut s, 0, Location::Local(disk("W")));
         go_up(&mut s, 0);
         assert_eq!(s.panes[0].loc, Location::Computer);
-        assert_eq!(s.panes[0].cursor.as_deref(), Some("W:\\"));
-        assert!(s.panes[0].selected.contains("W:\\"));
+        assert_eq!(s.panes[0].cursor, Some(id("W")));
+        assert!(s.panes[0].selected.contains(&id("W")));
         // A search from here looks through the whole computer.
         s.search[0] = rune::TextEdit::new("notas");
         actions::search_computer(&mut s, 0);
@@ -4752,6 +5273,12 @@ mod tests {
         s.search[0] = rune::TextEdit::new("");
         actions::search_computer(&mut s, 0);
         assert_eq!(s.panes[0].loc, Location::Computer);
+        // The × in the field does the same.
+        s.search[0] = rune::TextEdit::new("notas");
+        actions::search_computer(&mut s, 0);
+        actions::clear_search(&mut s, 0);
+        assert_eq!(s.panes[0].loc, Location::Computer);
+        assert!(s.search[0].text.is_empty());
         // A volume mounted in a folder (/media/ana/PEN) goes up to Este Computador too.
         let pen = disk("C").join("media").join("PEN");
         tree::drives_changed(&mut s, vec![(disk("C"), model::DriveKind::Fixed), (pen.clone(), model::DriveKind::Removable)]);
@@ -4872,6 +5399,35 @@ mod tests {
         // Words printed on the keys themselves stay.
         assert_eq!(rune_labels(rune::Label::Key("Ctrl")), None);
         assert_eq!(rune_labels(rune::Label::Key("Page Up")), None);
+    }
+
+    /// Opções lists the languages in a drop-down that opens over the dialog: Automático, then
+    /// each language in its own words, the current one checked. (Choosing one saves settings.json,
+    /// so it isn't pressed here.)
+    #[test]
+    fn options_list_the_languages() {
+        let mut s = init();
+        let view = settings::OptionsView::open(settings::OptionsTab::General, &s.settings);
+        s.dialog = Some(actions::Dialog::Options(Box::new(view)));
+        let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(false, 1.0));
+        rt.frame(0.016);
+        let place = |rt: &rune::Runtime<State>, key: &str| rt.elements().iter().position(|e| !e.exiting && e.key.as_deref() == Some(key));
+        assert!(place(&rt, "language-menu").is_none());
+        let r = rt.elements()[place(&rt, "language-trigger").expect("the language field")].rect;
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        let all = rt.elements();
+        let menu = place(&rt, "language-menu").expect("the open list");
+        let offers: Vec<&str> = all.iter().filter(|e| e.parent.and_then(|option| all[option].parent) == Some(menu)).filter_map(|e| e.text.as_deref()).collect();
+        assert_eq!(offers, ["Automático", "English", "Português"]);
+        // Each option is found by its label, so no two languages may share one.
+        let labels: Vec<&str> = settings::Language::all().map(settings::Language::label).collect();
+        assert!(labels.iter().enumerate().all(|(i, l)| !labels[..i].contains(l)), "{labels:?}");
     }
 
     /// The address field's menu keeps Rune's items and puts Colar e ir right after Colar,
@@ -5016,6 +5572,12 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         let at = rt.find(&pane_key(1)).expect("the right pane is drawn");
+        // A drag of Drive items, which this routing doesn't see, finds the same pane there.
+        let left = rt.find(&pane_key(0)).expect("the left pane is drawn");
+        let mut hit = None;
+        rt.update(|s, _| hit = Some((pane_at(s, at), pane_at(s, left))));
+        assert_eq!(hit, Some((Some(1), Some(0))));
+        rt.frame(1.0 / 60.0);
         let offer = |rt: &rune::Runtime<State>| {
             let f = rt.drop_feedback();
             (f.and_then(|f| f.operation()), f.and_then(|f| f.drop_description()).map(|d| (d.message().to_string(), d.insert_text().to_string())))
@@ -5097,6 +5659,57 @@ mod tests {
         assert!(!a.join("nota.txt").exists(), "a move takes the original");
         let [t] = s.transfers.as_slice() else { panic!("one transfer: {}", s.transfers.len()) };
         assert_eq!(t.op, transfers::Op::Move);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A drag of Drive or server items let go over another pane lands in the pane under it, and
+    /// nowhere over a pane the layout doesn't show, the "+" picker or Procurar pasta's window.
+    /// Two folders on disk aren't one place to it (see `actions::moves_in_place`): a copy.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_drag_lands_in_the_pane_under_it() {
+        let root = std::env::temp_dir().join(format!("openexplorer-drive-drag-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("nota.txt"), "oi").unwrap();
+        let mut s = init();
+        s.settings.pane_layout = settings::PaneLayout::One;
+        s.panes[0] = Pane::new(Location::Local(a.clone()));
+        s.panes[1] = Pane::new(Location::Local(b.clone()));
+        for p in &mut s.panes {
+            p.load_now(&s.mock, s.settings.show_hidden);
+        }
+        s.pane_rects[0] = [0.0, 0.0, 800.0, 1000.0];
+        s.pane_rects[1] = [800.0, 0.0, 800.0, 1000.0];
+        let over_right = |copy| dragout::Ended::InApp { at: (1200.0, 500.0), copy };
+        let ended_well = |s: &State| loop {
+            if let Msg::Undo(undo::Answer::Did { result, .. }) = s.inbox.recv_timeout(std::time::Duration::from_secs(10)).expect("the transfer answers") {
+                break result.is_ok();
+            }
+        };
+
+        // One pane shown: the right one's old place takes nothing.
+        drive_drag_ended(&mut s, 0, vec!["nota.txt".into()], over_right(false));
+        assert!(s.transfers.is_empty() && a.join("nota.txt").exists());
+
+        // Nor a pane on the "+" picker, nor a drag in Procurar pasta's window.
+        s.settings.pane_layout = settings::PaneLayout::Two;
+        tabs::open_picker(&mut s, 1);
+        drive_drag_ended(&mut s, 0, vec!["nota.txt".into()], over_right(false));
+        tabs::cancel_picker(&mut s, 1);
+        s.panes[PICKER_PANE] = Pane::new(Location::Local(a.clone()));
+        s.panes[PICKER_PANE].load_now(&s.mock, s.settings.show_hidden);
+        drive_drag_ended(&mut s, PICKER_PANE, vec!["nota.txt".into()], over_right(false));
+        assert!(s.transfers.is_empty() && a.join("nota.txt").exists());
+        assert_eq!(s.panes[1].loc, Location::Local(b.clone()), "back from the picker");
+
+        drive_drag_ended(&mut s, 0, vec!["nota.txt".into()], over_right(false));
+        assert!(ended_well(&s), "the copy ends well");
+        assert!(b.join("nota.txt").exists() && a.join("nota.txt").exists(), "copied");
+        assert_eq!(s.active, 1);
+        let ops: Vec<_> = s.transfers.iter().map(|t| t.op).collect();
+        assert_eq!(ops, [transfers::Op::Copy]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -5557,6 +6170,82 @@ mod tests {
         assert!(!s.panes[1].loading);
     }
 
+    /// Each item a Drive job moved shows in its new folder as soon as Google answered: it leaves
+    /// the pane it came from and arrives, in order, in the one it went to, the kept listings
+    /// with them. The job's end then reads neither folder again, unless the panes missed a
+    /// change (a merge) or a listing of the folder was still coming in.
+    #[test]
+    fn a_drive_move_shows_as_google_answers_each_item() {
+        let mut s = init();
+        s.cache = cache::Cache::memory_only();
+        let file = |id: &str, name: &str| Entry { id: id.into(), name: name.into(), is_dir: false, size: Some(1), modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        let folder = |id: &str| Location::Drive { email: "t@t".into(), space: Space::MyDrive, path: vec![(id.into(), id.into())] };
+        let (left, right) = (folder("a"), folder("b"));
+        for (p, loc, items) in [(0, &left, vec![file("1", "nota.txt"), file("2", "foto.jpg")]), (1, &right, vec![file("3", "zebra.txt")])] {
+            s.panes[p].go(loc.clone());
+            s.panes[p].set_entries(Ok(items.clone()));
+            s.cache.put(cache::key(loc).unwrap(), Arc::new(items), None);
+        }
+        s.panes[1].selected.insert("3".into());
+        s.panes[0].selected = ["1".to_string(), "2".to_string()].into();
+        let names = |s: &State, p: usize| s.panes[p].entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        let kept = |s: &State, loc: &Location| {
+            let mut ids: Vec<String> = s.cache.get(&cache::key(loc).unwrap()).unwrap().entries.iter().map(|e| e.id.clone()).collect();
+            ids.sort();
+            ids
+        };
+
+        // "nota.txt" moved, as Google has it now (renamed on the way, say).
+        let there = Entry { name: "nota (2).txt".into(), ..file("1", "nota.txt") };
+        s.outbox.send(Msg::Placed(Box::new(actions::Placed { left: Some((left.clone(), "1".into())), arrived: Some((right.clone(), there)) }))).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert_eq!(names(&s, 0), ["foto.jpg"]);
+        assert_eq!(names(&s, 1), ["nota (2).txt", "zebra.txt"], "in the pane's order");
+        assert_eq!(s.panes[0].selected, ["2".to_string()].into(), "what left isn't selected");
+        assert_eq!((kept(&s, &left), kept(&s, &right)), (vec!["2".to_string()], vec!["1".to_string(), "3".to_string()]));
+        // One that replaced "zebra.txt": that one left.
+        s.outbox.send(Msg::Placed(Box::new(actions::Placed { left: Some((right.clone(), "3".into())), arrived: None }))).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert_eq!(names(&s, 1), ["nota (2).txt"]);
+
+        // The job ends with every change taken: neither folder is read again.
+        s.outbox.send(Msg::Settled(vec![right.clone(), left.clone()])).unwrap();
+        s.outbox.send(Msg::Done { reload: vec![right.clone(), left.clone()], result: Ok("Movido: 1 item.".into()) }).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(!s.panes[0].loading && !s.panes[1].loading, "not read again");
+        assert!(s.settled.is_empty(), "settled for that job only");
+        assert_eq!(names(&s, 1), ["nota (2).txt"]);
+        // A job whose changes the panes didn't all take, or a folder still listing, is read again.
+        s.panes[0].loading = true;
+        s.outbox.send(Msg::Settled(vec![right.clone(), left.clone()])).unwrap();
+        s.outbox.send(Msg::Done { reload: vec![right.clone(), left.clone()], result: Ok(String::new()) }).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(s.panes[0].loading && !s.panes[1].loading);
+        s.outbox.send(Msg::Done { reload: vec![right.clone()], result: Ok(String::new()) }).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(s.panes[1].loading, "read again");
+
+        // Moved out of search results, the item leaves the folder Drive named, by its id alone,
+        // in the pane that shows it there.
+        s.panes[0].loading = false;
+        let named = Location::Drive { email: "t@t".into(), space: Space::MyDrive, path: vec![("a".into(), String::new())] };
+        s.outbox.send(Msg::Placed(Box::new(actions::Placed { left: Some((named, "2".into())), arrived: None }))).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(names(&s, 0).is_empty() && kept(&s, &left).is_empty());
+        // A pane still reading a folder when an item arrives there: the job's end reads it
+        // again, settled or not, since that reading may predate the item.
+        s.panes[1].loading = true;
+        s.live[1].store(9, Ordering::Relaxed);
+        s.outbox.send(Msg::Placed(Box::new(actions::Placed { left: None, arrived: Some((right.clone(), file("4", "nova.txt"))) }))).unwrap();
+        s.outbox.send(Msg::Listed { pane: 1, request: 9, part: Part::WHOLE, result: Ok(vec![file("1", "nota (2).txt")]), at: None }).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(!s.panes[1].loading && names(&s, 1) == ["nota (2).txt"], "the older listing landed over it");
+        s.outbox.send(Msg::Settled(vec![right.clone()])).unwrap();
+        s.outbox.send(Msg::Done { reload: vec![right.clone()], result: Ok(String::new()) }).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(s.panes[1].loading && s.relist.is_empty(), "read again");
+    }
+
     /// A fresh listing's last page keeps where in the change log it's valid; a cached listing
     /// the log proved unchanged ends the loading without touching what the pane shows, and an
     /// answer for a folder left since is dropped.
@@ -5995,5 +6684,303 @@ mod tests {
             address::folder_location("a@b".into(), "f1", place(Top::SharedWithMe, &[("s2", "Streaming")])),
             Location::Drive { email: "a@b".into(), space: Space::SharedWithMe, path: vec![("s2".into(), "Streaming".into()), ("f1".into(), "Temp 3".into())] }
         );
+    }
+    /// Sincronizar's Procurar pasta is a pane of the explorer in a window of its own: it opens
+    /// where it's asked, the one folder selected in its list is the one chosen, its tree's menu
+    /// and a dialog opened from it draw in its window, Selecionar sets the pair, and closing
+    /// parks the pane on Este Computador and gives the main window its active pane back.
+    #[test]
+    fn procurar_pasta_is_a_pane_in_its_own_window() {
+        let root = std::env::temp_dir().join("openexplorer-picker-ui");
+        let _ = std::fs::remove_dir_all(&root);
+        let disco = root.join("Disco");
+        let dados = disco.join("Dados");
+        std::fs::create_dir_all(dados.join("2024")).unwrap();
+        for i in 0..10 {
+            std::fs::create_dir_all(dados.join(format!("Pasta {i}"))).unwrap();
+        }
+        let mut s = init();
+        s.cache = cache::Cache::memory_only();
+        s.places = places::Places { desktop: None, desktop_also: Vec::new(), documents: None, pictures: None, user: Vec::new(), wsl: Vec::new() };
+        s.local_drives = vec![(disco.clone(), model::DriveKind::Fixed)];
+        s.main_tab = MainTab::Sync;
+        s.active = 1;
+        s.sync.pairs[0].left = Some(sync::SyncLocation::Local(dados.clone()));
+        let pair = s.sync.pairs[0].id;
+        sync::open_browse_at(&mut s, pair, sync::Side::Left, Location::Local(dados.clone()));
+        // The main window's pane stays active until the picker's window comes to the front.
+        assert_eq!((s.panes[PICKER_PANE].loc.clone(), s.active, s.main_active), (Location::Local(dados.clone()), 1, 1));
+        let mut rt = rune::Runtime::new(s, sync_ui::picker_window_view, (900.0, 640.0), rune::Env::new(false, 1.0));
+        let mut now = 0.0;
+        let mut frames = |rt: &mut rune::Runtime<State>| {
+            for _ in 0..3 {
+                now += 1.0 / 60.0;
+                let at = now;
+                rt.update_if(|s, tx| poll(s, at, tx) | poll_picker_window(s, at, tx));
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        // The folder and the tree's way down to it are read on threads.
+        let row = format!("t:{}", tree::NodeId::Local(dados.clone()).key());
+        for _ in 0..300 {
+            frames(&mut rt);
+            if rt.find(&row_key("2024")).is_some() && rt.find(&row).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let at = |rt: &rune::Runtime<State>, key: &str| rt.find(key).unwrap_or_else(|| panic!("{key} not shown"));
+        // A frame between each step, as a hand gives: a menu takes a press only once hovered.
+        let click = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = at(rt, key);
+            rt.pointer_move(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_down(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        let read = |rt: &mut rune::Runtime<State>, f: &mut dyn FnMut(&mut State)| rt.update(|s, _| f(s));
+        assert!(rt.find("picker-select").is_some() && rt.find("pane-tabs-4").is_none());
+        // The pane fills the window across, between the title and the buttons.
+        let rect = |rt: &rune::Runtime<State>, key: &str| rt.presented(key).unwrap_or_else(|| panic!("{key} not drawn")).0;
+        let (pane, footer) = (rect(&rt, "pane-4"), rect(&rt, "picker-footer"));
+        assert!(pane[2] > 850.0 && pane[1] + pane[3] <= footer[1] + 0.5 && footer[1] + footer[3] <= 640.5, "{pane:?} {footer:?}");
+        assert!(rt.elements_at(pane[0] + pane[2] / 2.0, pane[1] + pane[3] / 2.0).iter().any(|e| e.key() == Some("pane-4")), "the pane takes clicks");
+        // A tree row's highlight reaches across the tree.
+        let (tree, computer) = (rect(&rt, "tree-scroll-4"), rect(&rt, "t:computer"));
+        assert!(computer[2] >= tree[2] - crate::scrollbars::GUTTER - 0.5, "{computer:?} in {tree:?}");
+
+        // With nothing selected the folder shown is chosen; a folder selected in the list (as
+        // the explorer selects) is.
+        read(&mut rt, &mut |s| assert_eq!(sync::browse_chosen(s), Location::Local(dados.clone())));
+        read(&mut rt, &mut |s| s.panes[PICKER_PANE].selected = ["2024".to_string()].into());
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert_eq!(sync::browse_chosen(s), Location::Local(dados.join("2024"))));
+
+        // The tree's menu draws in this window; Propriedades from it too (the window whose turn
+        // opened a dialog draws it).
+        // On its name, at the tree's left: a long row reaches past the tree's right edge.
+        let [x, y, _, h] = rt.presented(&row).unwrap().0;
+        let (x, y) = (x + 40.0, y + h / 2.0);
+        rt.pointer_move(x, y);
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert!(s.tree_menu.as_ref().is_some_and(|m| m.0 == PICKER_PANE)));
+        click(&mut rt, "tree-menu-properties");
+        read(&mut rt, &mut |s| note_dialog_host(s, true));
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert!(matches!(&s.dialog, Some(actions::Dialog::Properties(_))) && s.dialog_in_picker));
+        assert!(rt.find("props-dialog").is_some(), "Propriedades draws in Procurar pasta's window");
+        read(&mut rt, &mut |s| {
+            actions::close_properties(s);
+            note_dialog_host(s, false);
+            assert!(!s.dialog_in_picker);
+        });
+
+        // Selecionar sets the pair's side and closes; the pane parks, the main pane is active again.
+        read(&mut rt, &mut |s| s.panes[PICKER_PANE].selected = ["2024".to_string()].into());
+        frames(&mut rt);
+        click(&mut rt, "picker-select");
+        frames(&mut rt);
+        read(&mut rt, &mut |s| {
+            assert_eq!(s.sync.pairs[0].left, Some(sync::SyncLocation::Local(dados.join("2024"))));
+            assert!(s.sync.browse.is_none());
+            assert_eq!((s.panes[PICKER_PANE].loc.clone(), s.active), (Location::Computer, 1));
+        });
+
+        // Open again: every control of its pane works there as in the main window's.
+        read(&mut rt, &mut |s| sync::open_browse_at(s, pair, sync::Side::Left, Location::Local(dados.join("2024"))));
+        for _ in 0..300 {
+            frames(&mut rt);
+            if rt.find("picker-select").is_some() && rt.find("pane-new-folder-4").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        read(&mut rt, &mut |s| assert_eq!(s.panes[PICKER_PANE].loc, Location::Local(dados.join("2024"))));
+        let mode = |rt: &mut rune::Runtime<State>| {
+            let mut m = model::ViewMode::Details;
+            rt.update(|s, _| m = s.panes[PICKER_PANE].view_mode);
+            m
+        };
+        let before = mode(&mut rt);
+        click(&mut rt, "view-mode-cycle-4");
+        frames(&mut rt);
+        assert_ne!(mode(&mut rt), before, "the view mode changes");
+        click(&mut rt, "view-mode-cycle-4");
+        click(&mut rt, "toggle-tree-4");
+        frames(&mut rt);
+        click(&mut rt, "toggle-tree-4");
+        frames(&mut rt);
+        click(&mut rt, "up");
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert_eq!(s.panes[PICKER_PANE].loc, Location::Local(dados.clone())));
+        click(&mut rt, "back");
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert_eq!(s.panes[PICKER_PANE].loc, Location::Local(dados.join("2024"))));
+        click(&mut rt, "reload");
+        frames(&mut rt);
+        // Nova pasta opens its dialog for the pane's folder, drawn in this window.
+        click(&mut rt, "pane-new-folder-4");
+        read(&mut rt, &mut |s| note_dialog_host(s, true));
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert!(matches!(&s.dialog, Some(actions::Dialog::NewFolder { pane, loc, .. }) if *pane == PICKER_PANE && *loc == Location::Local(dados.join("2024")))));
+        assert!(rt.find("name-dialog").is_some());
+        read(&mut rt, &mut |s| {
+            s.dialog = None;
+            note_dialog_host(s, false);
+        });
+        // The address to type in, and a search of the folder.
+        read(&mut rt, &mut |s| actions::edit_address(s, PICKER_PANE));
+        frames(&mut rt);
+        read(&mut rt, &mut |s| {
+            assert!(s.address[PICKER_PANE].is_some());
+            s.address[PICKER_PANE] = None;
+            s.search[PICKER_PANE] = rune::TextEdit::new("Pasta");
+        });
+        for _ in 0..20 {
+            frames(&mut rt);
+        }
+        read(&mut rt, &mut |s| assert!(matches!(s.panes[PICKER_PANE].loc, Location::Found(_)), "{:?}", s.panes[PICKER_PANE].loc));
+        // Cancelar leaves the pair as it was.
+        click(&mut rt, "picker-cancel");
+        frames(&mut rt);
+        read(&mut rt, &mut |s| {
+            assert!(s.sync.browse.is_none() && s.active == 1);
+            assert_eq!(s.sync.pairs[0].left, Some(sync::SyncLocation::Local(dados.join("2024"))));
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A tree's rows are as wide as the tree shows, so a highlight reaches across it, at any
+    /// scale and tree width, without making a sideways scroll bar where every name fits.
+    #[test]
+    fn tree_rows_fill_the_tree_without_a_sideways_bar() {
+        // The last: a name too long for the tree makes the bar, so the check can fail.
+        for (scale, width, name) in [(1.0, 400.0, "C:"), (1.25, 233.3, "C:"), (1.5, 301.7, "C:"), (1.0, 140.0, "Um disco de nome bem comprido demais (C:)")] {
+            let mut s = init();
+            s.places = places::Places { desktop: None, desktop_also: Vec::new(), documents: None, pictures: None, user: Vec::new(), wsl: Vec::new() };
+            s.accounts.clear();
+            s.servers.list.clear();
+            s.local_drives = vec![(PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" }), model::DriveKind::Fixed)];
+            s.drive_names = [(s.local_drives[0].0.clone(), name.to_string())].into();
+            s.layout.tree[0] = width;
+            let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, scale));
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+            let view = rt.presented("tree-scroll-0").unwrap().0;
+            let row = rt.presented("t:computer").unwrap().0;
+            assert!(row[2] >= view[2] - crate::scrollbars::GUTTER - 1.5, "scale {scale}: row {row:?} in {view:?}");
+            let bar = rt.presented("bars-tree-scroll-0/h-gutter").is_some();
+            assert_eq!(bar, name.len() > 2, "scale {scale}, {width} wide: a sideways bar only for a name that doesn't fit");
+        }
+    }
+
+    /// Procurar pasta's tree leaves out the simulated drive, which can't be synchronized; the
+    /// panes' trees keep it.
+    #[test]
+    fn procurar_pasta_tree_leaves_out_the_simulated_drive() {
+        let s = init();
+        let tests = |p: usize| tree::lines(&s, p).iter().any(|l| matches!(l, tree::Line::Heading(h) if *h == t!("tree.tests")));
+        assert!(tests(0) && !tests(PICKER_PANE));
+    }
+    /// Sincronizar's folder field takes a path pasted in it and Enter, as Air Explorer's; the
+    /// toolbar and the foot fit the window, the foot telling the items and the size.
+    #[test]
+    fn a_path_pasted_in_sincronizar_sets_the_side() {
+        let root = std::env::temp_dir().join("openexplorer-sync-paste");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Fotos")).unwrap();
+        let mut s = init();
+        s.main_tab = MainTab::Sync;
+        let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        let frames = |rt: &mut rune::Runtime<State>| {
+            for _ in 0..4 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        frames(&mut rt);
+        let (x, y) = rt.find("sync-path-1-l").expect("the left folder field");
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x, y);
+        frames(&mut rt);
+        rt.paste(format!("\"{}\"", root.join("Fotos").display()));
+        frames(&mut rt);
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        frames(&mut rt);
+        rt.update(|s, _| assert_eq!(s.sync.pairs[0].left, Some(sync::SyncLocation::Local(root.join("Fotos")))));
+        // The search ends the toolbar inside the window, and the foot shows the items and the
+        // size whole, at 1280 and at the window's narrowest.
+        let rect = |rt: &rune::Runtime<State>, key: &str| rt.presented(key).unwrap_or_else(|| panic!("{key} not drawn")).0;
+        for (w, h) in [(1280.0, 800.0), (900.0, 700.0)] {
+            rt.set_viewport((w, h), 1.0);
+            frames(&mut rt);
+            let (bar, search) = (rect(&rt, "sync-toolbar"), rect(&rt, "sync-search"));
+            assert!(search[0] + search[2] <= bar[0] + bar[2] + 0.5 && bar[0] + bar[2] <= w, "{search:?} in {bar:?} at {w}");
+            let head = rect(&rt, "sync-header");
+            assert!(head[0] + head[2] <= w, "{head:?} at {w}");
+            for key in ["sync-footer-items", "sync-footer-size"] {
+                let r = rect(&rt, key);
+                assert!(r[2] >= 120.0 && r[0] + r[2] <= w, "{key} {r:?} at {w}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    /// Procurar's menu starts from Este Computador or an account connected, named as Air
+    /// Explorer names them ("name - service"); picking one opens Procurar pasta's window there.
+    #[test]
+    fn procurar_menu_starts_from_the_computer_or_an_account() {
+        let mut s = init();
+        s.accounts = vec![StoredAccount { email: "ana@gmail.com".into(), name: "Ana Souza".into(), client_id: String::new() }];
+        let od = onedrive::server_of(&openexplorer_onedrive::StoredAccount { id: "b!x".into(), email: "ana@outlook.com".into(), name: "Ana".into(), business: false });
+        s.servers.list = vec![od.clone()];
+        let starts = sync::browse_starts(&s);
+        let labels: Vec<&str> = starts.iter().map(|(label, ..)| label.as_str()).collect();
+        assert_eq!(labels, ["Este Computador", "Ana Souza - Google Drive", &format!("{} - OneDrive", od.name)]);
+        assert_eq!((starts[0].1.clone(), starts[0].3.clone()), (Some(sysicons::IconKey::Computer), Location::Computer), "Windows' own icon for it");
+        assert_eq!(starts[1].3, Location::drive("ana@gmail.com", Space::MyDrive));
+        assert_eq!(starts[2].3, servers::folder(&od, Vec::new()));
+        // From the menu, as clicked.
+        s.main_tab = MainTab::Sync;
+        let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        let click = |rt: &mut rune::Runtime<State>, key: &str| {
+            for _ in 0..3 {
+                rt.frame(1.0 / 60.0);
+            }
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} not shown"));
+            rt.pointer_move(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_down(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        click(&mut rt, "sync-browse-btn-1-r");
+        click(&mut rt, "sb-start-1-r-0");
+        rt.update(|s, _| {
+            assert!(s.sync.browse.as_ref().is_some_and(|b| b.side == sync::Side::Right));
+            assert_eq!(s.panes[PICKER_PANE].loc, Location::Computer);
+        });
+    }
+    /// Closing Procurar pasta drops a search typed in its pane and not run yet (the keys' pause):
+    /// it would else run on the hidden pane and make it the active one again.
+    #[test]
+    fn closing_the_picker_drops_its_pending_search() {
+        let mut s = init();
+        s.active = 1;
+        let pair = s.sync.pairs[0].id;
+        sync::open_browse_at(&mut s, pair, sync::Side::Left, Location::Computer);
+        s.search[PICKER_PANE] = rune::TextEdit::new("relatorio");
+        let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        rt.update_if(|s, tx| poll(s, 10.0, tx));
+        rt.update(|s, _| sync::browse_close(s));
+        rt.update_if(|s, tx| poll(s, 11.0, tx));
+        rt.update(|s, _| assert_eq!((s.panes[PICKER_PANE].loc.clone(), s.active), (Location::Computer, 1)));
     }
 }

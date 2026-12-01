@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.7.2 - 2026-11-30
+
+Open Explorer 0.7.2 moves or copies what you drag between panes by where it goes, and copies between two Google Drive accounts.
+
+### Before you update
+
+- On Windows, if you're on 0.6.0 or older and your user name has letters like ã, é or ç, the automatic update fails. Download the 0.7.2 installer from this release's page and run it once; your settings and accounts stay.
+
+### Drag and drop
+
+- Dragging between panes moves within one place and copies between places. One place is one drive on your computer, one cloud account or one server.
+- Files on your computer work as before: the same drive moves, another drive or a cloud copies.
+- On Windows, items dragged from a Google Drive, cloud or server pane now move within the same account. Before, they were always copied.
+- Between two Google Drive accounts, a drag moves when one of them can move items in both folders, such as a shared drive both accounts are in. Otherwise it copies, and the original stays where it was.
+- Hold Ctrl to copy instead.
+- Items dragged from a Google Drive, cloud or server pane land in the pane under the pointer, with one, two or four panes, and over its tabs too.
+
+### Google Drive between accounts
+
+- Copy and Paste, Cut and Paste, and the arrows between the panes now work between two Google Drive accounts.
+- When one of the accounts can reach both folders, Google copies or moves the items itself, without downloading them.
+- Otherwise the app downloads the items from one account and uploads them to the other.
+- Google Docs, Sheets and Slides copied that way arrive as Word, Excel and PowerPoint files, and Cut leaves their originals where they are.
+- Items from several accounts pasted into one folder go one account after another, so a name already taken is asked about instead of used twice.
+
+### Fixes
+
+- Copying search results from several Google Drive accounts to a server no longer lets a file write over another one with the same name.
+
+## 0.7.1 - 2026-11-30
+
+Open Explorer 0.7.1 gets ready for more languages, gives Sync a folder picker window of its own, and shows your system's icons on Linux and macOS.
+
+### Before you update
+
+- On Windows, if you're on 0.6.0 or older and your user name has letters like ã, é or ç, the automatic update fails. Download the 0.7.1 installer from this release's page and run it once; your settings and accounts stay.
+
+### Languages
+
+- Options lists the languages in a drop-down, ready for the ones coming next.
+- On Automatic, the app follows your system's languages: Portuguese for Portuguese from any country, English otherwise.
+- Counts read right in each language, such as "1 item" and "2 items".
+- Dates, decimal points and digit grouping follow the language.
+- Text field menus and the window's buttons follow the language too.
+
+### Sync
+
+- Browse opens a window of its own with a full explorer pane: address bar, tree, list, New folder and Properties. Move and resize it; it keeps its size.
+- Browse starts from This PC or from any account or server you connected.
+- Type or paste a folder's full path in either side's field. A path that isn't a folder is marked, and Compare waits until you fix it.
+- The toolbar groups its buttons and wraps on a narrow window.
+- The footer shows what Sync is doing, then the items and the bytes to copy, each with its progress.
+- A comparison lists the left side first, then what only the right side has.
+
+### Icons
+
+- On Linux, files, folders, drives, This PC and your user folders show your icon theme's icons.
+- On macOS, they show the system's icons, as Finder does.
+- The title bar shows the app icon.
+- The Windows installer shows the app icon instead of Inno Setup's pictures.
+- Shared drives show the same folder icon as My Drive.
+
+### Other improvements
+
+- The update window shows the release notes formatted, with headings, bullets and links.
+- The toolbar ends with Options; the app name stays in the title bar.
+- A Google Drive folder you opened before shows its subfolders in the tree at once.
+
+### Fixes
+
+- Koofr's and Onlime's logos show in their own colors.
+- Only web links in the release notes open.
+- A tree row's highlight now reaches the tree's edge.
+
 ## 0.7.0 - 2026-11-30
 
 Open Explorer 0.7.0 adds folder sync and batch rename, and drag and drop now works like Windows Explorer.

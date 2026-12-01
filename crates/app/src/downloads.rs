@@ -506,7 +506,7 @@ fn works_in(
     st: &Row,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Work>, String> {
-    std::fs::create_dir_all(dir).map_err(|e| openexplorer_i18n::tr!("Não consegui criar a pasta \"{}\": {e}", "Couldn't create the folder \"{}\": {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| openexplorer_i18n::tr!("downloads.couldnt_create_the_folder_dir", dir = dir.display(), error = e))?;
     let mut work = Vec::new();
     for f in children {
         if !f.is_dir && google(&f) && export_format(&f.mime).is_none() {
@@ -546,7 +546,7 @@ fn works_in(
             } else {
                 names.claim(dir, &f)
             };
-            std::fs::create_dir_all(&to).map_err(|e| openexplorer_i18n::tr!("Não consegui criar a pasta \"{}\": {e}", "Couldn't create the folder \"{}\": {e}", to.display()))?;
+            std::fs::create_dir_all(&to).map_err(|e| openexplorer_i18n::tr!("downloads.couldnt_create_the_folder_to", to = to.display(), error = e))?;
             let id = f.target.clone().unwrap_or_else(|| f.id.clone());
             work.push(Work::Folder { row, id, dir: to, src_place: child_place(src_place, &f.name) });
         } else if f.mime != FOLDER_MIME {

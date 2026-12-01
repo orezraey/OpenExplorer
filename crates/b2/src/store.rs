@@ -35,10 +35,10 @@ impl Store {
 
     fn write(&self, list: &[StoredAccount]) -> Result<()> {
         if let Some(dir) = self.file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| tr!("Não consegui criar {}: {e}", "Couldn't create {}: {e}", dir.display()))?;
+            std::fs::create_dir_all(dir).map_err(|e| tr!("common.couldnt_create_dir_error", dir = dir.display(), error = e))?;
         }
         let text = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-        std::fs::write(&self.file, text).map_err(|e| tr!("Não consegui salvar a lista de contas do B2: {e}", "Couldn't save the list of B2 accounts: {e}"))
+        std::fs::write(&self.file, text).map_err(|e| tr!("b2.couldnt_save_the_list_of", error = e))
     }
 
     /// Adds key `key_id` (once), or gives it its new name.
@@ -59,18 +59,18 @@ impl Store {
 }
 
 fn entry(key_id: &str) -> Result<keyring::Entry> {
-    keyring::Entry::new(SERVICE, key_id).map_err(|e| tr!("Cofre de credenciais indisponível: {e}", "Credential store unavailable: {e}"))
+    keyring::Entry::new(SERVICE, key_id).map_err(|e| tr!("common.credential_store_unavailable_error", error = e))
 }
 
 /// The application key kept for `key_id`.
 pub fn secret(key_id: &str) -> Result<String> {
     entry(key_id)?.get_password().map_err(|_| {
-        t("A chave de aplicação desta conta B2 não está no cofre do sistema. Remova a conta e conecte de novo.", "This B2 account's application key isn't in the system's credential store. Remove the account and connect it again.").to_string()
+        t!("b2.this_b2_accounts_application_key").to_string()
     })
 }
 
 pub fn set_secret(key_id: &str, key: &str) -> Result<()> {
-    entry(key_id)?.set_password(key).map_err(|e| tr!("Não consegui guardar a chave no cofre do sistema: {e}", "Couldn't keep the key in the system's credential store: {e}"))
+    entry(key_id)?.set_password(key).map_err(|e| tr!("common.couldnt_keep_the_key_in", error = e))
 }
 
 pub fn forget_secret(key_id: &str) {

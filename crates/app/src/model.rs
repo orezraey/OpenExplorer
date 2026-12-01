@@ -105,16 +105,16 @@ impl Entry {
     /// The Tipo column: "Pasta de arquivos", "Arquivo JPG", "Documento Google"...
     pub fn kind_label(&self) -> String {
         if self.is_dir {
-            return if self.target.is_some() { t("Atalho de pasta", "Folder shortcut").into() } else { t("Pasta de arquivos", "File folder").into() };
+            return if self.target.is_some() { t!("model.folder_shortcut").into() } else { t!("model.file_folder").into() };
         }
         let google = match self.mime.as_deref() {
-            Some("application/vnd.google-apps.document") => Some(t("Documento Google", "Google Doc")),
-            Some("application/vnd.google-apps.spreadsheet") => Some(t("Planilha Google", "Google Sheet")),
-            Some("application/vnd.google-apps.presentation") => Some(t("Apresentação Google", "Google Slides")),
-            Some("application/vnd.google-apps.form") => Some(t("Formulário Google", "Google Form")),
-            Some("application/vnd.google-apps.drawing") => Some(t("Desenho Google", "Google Drawing")),
-            Some("application/vnd.google-apps.shortcut") => Some(t("Atalho", "Shortcut")),
-            Some(m) if m.starts_with("application/vnd.google-apps.") => Some(t("Arquivo Google", "Google file")),
+            Some("application/vnd.google-apps.document") => Some(t!("model.google_doc")),
+            Some("application/vnd.google-apps.spreadsheet") => Some(t!("model.google_sheet")),
+            Some("application/vnd.google-apps.presentation") => Some(t!("model.google_slides")),
+            Some("application/vnd.google-apps.form") => Some(t!("model.google_form")),
+            Some("application/vnd.google-apps.drawing") => Some(t!("model.google_drawing")),
+            Some("application/vnd.google-apps.shortcut") => Some(t!("model.shortcut")),
+            Some(m) if m.starts_with("application/vnd.google-apps.") => Some(t!("model.google_file")),
             _ => None,
         };
         if let Some(g) = google {
@@ -123,9 +123,9 @@ impl Entry {
         match self.ext() {
             Some(ext) => {
                 let ext = ext.to_ascii_uppercase();
-                tr!("Arquivo {ext}", "{ext} File")
+                tr!("model.ext_file", ext)
             }
-            None => t("Arquivo", "File").into(),
+            None => t!("common.file").into(),
         }
     }
 }
@@ -222,14 +222,14 @@ impl Space {
     /// Its name in the tree and the path bar.
     pub fn label(&self) -> &str {
         match self {
-            Space::MyDrive => t("Meu Drive", "My Drive"),
-            Space::SharedDrives => t("Drives compartilhados", "Shared drives"),
+            Space::MyDrive => t!("common.my_drive"),
+            Space::SharedDrives => t!("model.shared_drives"),
             Space::Shared { name, .. } => name,
-            Space::SharedWithMe => t("Compartilhados comigo", "Shared with me"),
-            Space::Starred => t("Com estrela", "Starred"),
-            Space::Recent => t("Recentes", "Recent"),
-            Space::Trash => t("Lixeira", "Trash"),
-            Space::Search(_) => t("Pesquisa", "Search"),
+            Space::SharedWithMe => t!("common.shared_with_me"),
+            Space::Starred => t!("common.starred"),
+            Space::Recent => t!("common.recent"),
+            Space::Trash => t!("common.trash"),
+            Space::Search(_) => t!("common.search"),
         }
     }
 }
@@ -265,6 +265,12 @@ impl Location {
     pub fn is_drive_search(&self) -> bool {
         matches!(self, Location::DriveSearch(_))
             || matches!(self, Location::Drive { space: Space::Search(_), path, .. } if path.is_empty())
+    }
+
+    /// Whether this is Google Drive search results or a folder opened from them, whose path
+    /// still starts at the search: clearing the search goes a step back from either.
+    pub fn in_drive_search(&self) -> bool {
+        matches!(self, Location::DriveSearch(_) | Location::Drive { space: Space::Search(_), .. })
     }
 
     pub fn home() -> Location {
@@ -315,11 +321,11 @@ impl ViewMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            ViewMode::ExtraLargeIcons => t("Ícones extra grandes", "Extra large icons"),
-            ViewMode::LargeIcons => t("Ícones grandes", "Large icons"),
-            ViewMode::MediumIcons => t("Ícones médios", "Medium icons"),
-            ViewMode::List => t("Lista", "List"),
-            ViewMode::Details => t("Detalhes", "Details"),
+            ViewMode::ExtraLargeIcons => t!("model.extra_large_icons"),
+            ViewMode::LargeIcons => t!("model.large_icons"),
+            ViewMode::MediumIcons => t!("model.medium_icons"),
+            ViewMode::List => t!("model.list"),
+            ViewMode::Details => t!("common.details"),
         }
     }
 
@@ -582,22 +588,22 @@ impl Pane {
     pub fn title(&self) -> String {
         match &self.loc {
             Location::Local(p) => p.display().to_string(),
-            Location::Computer => t("Este Computador", "This PC").into(),
-            Location::Found(f) => tr!("“{}” em {}", "“{}” in {}", f.text, f.place),
-            Location::Mock(segs) => tr!("Meu Drive/{}", "My Drive/{}", segs.join("/")),
+            Location::Computer => t!("common.this_pc").into(),
+            Location::Found(f) => tr!("common.text_in_place", text = f.text, place = f.place),
+            Location::Mock(segs) => tr!("model.my_drive_path", path = segs.join("/")),
             Location::Drive { space, path, .. } => {
                 let mut parts: Vec<&str> = match space {
-                    Space::Shared { name, .. } => vec![t("Drives compartilhados", "Shared drives"), name],
+                    Space::Shared { name, .. } => vec![t!("model.shared_drives"), name],
                     other => vec![other.label()],
                 };
                 parts.extend(path.iter().map(|(_, n)| n.as_str()));
                 parts.join("/")
             }
-            Location::DriveSearch(q) => tr!("“{}” em todas as contas", "“{}” in all accounts", q.text),
+            Location::DriveSearch(q) => tr!("model.text_in_all_accounts", text = q.text),
             Location::Server { server, path, find } => {
                 let place = std::iter::once(server.name.as_str()).chain(path.iter().map(String::as_str)).collect::<Vec<_>>().join("/");
                 match find {
-                    Some(text) => tr!("“{text}” em {place}", "“{text}” in {place}"),
+                    Some(text) => tr!("common.text_in_place", text, place),
                     None => place,
                 }
             }
@@ -753,23 +759,26 @@ pub fn format_size(b: u64) -> String {
 /// A date in full, as Windows' Properties shows it: "sexta-feira, 10 de fevereiro de 2023 20:19:35".
 pub fn format_long(t: SystemTime) -> String {
     use chrono::{Datelike, Timelike};
-    const DAYS: [&str; 7] = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"];
-    const MONTHS: [&str; 12] = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
-    const DAYS_EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-    const MONTHS_EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    use openexplorer_i18n::{Key, key, text};
+    const DAYS: [Key; 7] = [key!("date.monday"), key!("date.tuesday"), key!("date.wednesday"), key!("date.thursday"), key!("date.friday"), key!("date.saturday"), key!("date.sunday")];
+    const MONTHS: [Key; 12] = [
+        key!("date.january"),
+        key!("date.february"),
+        key!("date.march"),
+        key!("date.april"),
+        key!("date.may"),
+        key!("date.june"),
+        key!("date.july"),
+        key!("date.august"),
+        key!("date.september"),
+        key!("date.october"),
+        key!("date.november"),
+        key!("date.december"),
+    ];
     let d = chrono::DateTime::<chrono::Local>::from(t);
     let (day, month) = (d.weekday().num_days_from_monday() as usize, d.month0() as usize);
-    tr!(
-        "{0}, {1} de {2} de {3} {4:02}:{5:02}:{6:02}",
-        "{0}, {1} {2} {3} {4:02}:{5:02}:{6:02}",
-        openexplorer_i18n::t(DAYS[day], DAYS_EN[day]),
-        d.day(),
-        openexplorer_i18n::t(MONTHS[month], MONTHS_EN[month]),
-        d.year(),
-        d.hour(),
-        d.minute(),
-        d.second()
-    )
+    let time = format!("{:02}:{:02}:{:02}", d.hour(), d.minute(), d.second());
+    tr!("date.long", weekday = text(DAYS[day]), day = d.day(), month = text(MONTHS[month]), year = d.year(), time)
 }
 
 /// A size as "1,45 GB (1.553.451.055 bytes)", or just "512 bytes".
@@ -863,7 +872,7 @@ pub struct Crumb {
 /// The clickable path of a location: `C:\ › Users › Ana`, `ana@gmail.com › Meu Drive › Fotos`.
 pub fn crumbs(loc: &Location) -> Vec<Crumb> {
     match loc {
-        Location::Computer => vec![Crumb { label: t("Este Computador", "This PC").into(), to: Location::Computer }],
+        Location::Computer => vec![Crumb { label: t!("common.this_pc").into(), to: Location::Computer }],
         Location::Local(dir) if let Some((server, share)) = crate::network::unc(dir) => {
             use crate::network::{is_wsl, server_path, share_path};
             let label = if is_wsl(&server) { "Linux".to_string() } else { format!(r"\\{server}") };
@@ -905,19 +914,19 @@ pub fn crumbs(loc: &Location) -> Vec<Crumb> {
         // The folder searched, then the search.
         Location::Found(f) => {
             let mut out = f.within.as_ref().map(|w| crumbs(&Location::Local(w.clone()))).unwrap_or_default();
-            out.push(Crumb { label: tr!("“{}” em {}", "“{}” in {}", f.text, f.place), to: loc.clone() });
+            out.push(Crumb { label: tr!("common.text_in_place", text = f.text, place = f.place), to: loc.clone() });
             out
         }
-        Location::Mock(segs) => std::iter::once(Crumb { label: t("Drive simulado", "Simulated drive").into(), to: Location::Mock(Vec::new()) })
+        Location::Mock(segs) => std::iter::once(Crumb { label: t!("common.simulated_drive").into(), to: Location::Mock(Vec::new()) })
             .chain((0..segs.len()).map(|i| Crumb { label: segs[i].clone(), to: Location::Mock(segs[..=i].to_vec()) }))
             .collect(),
         Location::Drive { email, space, path } => {
             let mut out = vec![Crumb { label: email.clone(), to: Location::drive(email.clone(), Space::MyDrive) }];
             if let Space::Shared { .. } = space {
-                out.push(Crumb { label: t("Drives compartilhados", "Shared drives").into(), to: Location::drive(email.clone(), Space::SharedDrives) });
+                out.push(Crumb { label: t!("model.shared_drives").into(), to: Location::drive(email.clone(), Space::SharedDrives) });
             }
             let label = match space {
-                Space::Search(q) => tr!("“{}” em {}", "“{}” in {}", q.text, q.place),
+                Space::Search(q) => tr!("common.text_in_place", text = q.text, place = q.place),
                 _ => shown(space.label()),
             };
             out.push(Crumb { label, to: Location::drive(email.clone(), space.clone()) });
@@ -927,7 +936,7 @@ pub fn crumbs(loc: &Location) -> Vec<Crumb> {
             out
         }
         Location::DriveSearch(q) => vec![Crumb {
-            label: tr!("“{}” em todas as contas", "“{}” in all accounts", q.text),
+            label: tr!("model.text_in_all_accounts", text = q.text),
             to: loc.clone(),
         }],
         Location::Server { server, path, find } => {
@@ -938,7 +947,7 @@ pub fn crumbs(loc: &Location) -> Vec<Crumb> {
             }
             if let Some(text) = find {
                 let place = path.last().unwrap_or(&server.name);
-                out.push(Crumb { label: tr!("“{text}” em {place}", "“{text}” in {place}"), to: loc.clone() });
+                out.push(Crumb { label: tr!("common.text_in_place", text, place), to: loc.clone() });
             }
             out
         }
@@ -958,11 +967,11 @@ pub enum DriveKind {
 impl DriveKind {
     pub fn label(self, letter: &str) -> String {
         match self {
-            DriveKind::Fixed => tr!("Disco local ({letter})", "Local Disk ({letter})"),
-            DriveKind::Removable => tr!("Unidade removível ({letter})", "Removable Disk ({letter})"),
-            DriveKind::Network => tr!("Unidade de rede ({letter})", "Network Drive ({letter})"),
-            DriveKind::Optical => tr!("Unidade de DVD ({letter})", "DVD Drive ({letter})"),
-            DriveKind::Other => tr!("Unidade ({letter})", "Drive ({letter})"),
+            DriveKind::Fixed => tr!("model.local_disk_letter", letter),
+            DriveKind::Removable => tr!("model.removable_disk_letter", letter),
+            DriveKind::Network => tr!("model.network_drive_letter", letter),
+            DriveKind::Optical => tr!("model.dvd_drive_letter", letter),
+            DriveKind::Other => tr!("model.drive_letter", letter),
         }
     }
 }

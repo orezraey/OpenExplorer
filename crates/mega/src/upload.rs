@@ -36,10 +36,10 @@ impl Account {
         self.writable(&parent)?;
         let old: Vec<Node> = self.lock().tree.children(&parent.handle).into_iter().map(|(_, n)| n).filter(|n| n.name == name).cloned().collect();
         if old.iter().any(|n| n.kind != Kind::File) {
-            return Err(tr!("Já existe uma pasta “{name}” aí.", "There's already a folder “{name}” there."));
+            return Err(tr!("mega.theres_already_a_folder_name", name));
         }
         let answer = self.api.run(json!({"a": "u", "s": len, "ssl": 2}))?;
-        let url = answer.get("p").and_then(Value::as_str).ok_or(t("O MEGA não deu o endereço para enviar.", "MEGA didn't give the address to upload to."))?.to_string();
+        let url = answer.get("p").and_then(Value::as_str).ok_or(t!("mega.mega_didnt_give_the_address"))?.to_string();
         let (key, nonce) = (random::<16>(), random::<8>());
         let mut mac = Mac::new(&key, &nonce);
         let agent = crate::api::transfers();
@@ -103,12 +103,12 @@ impl Account {
             return Err(CANCELLED.into());
         }
         let token = token.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let token = token.ok_or(t("O MEGA não confirmou o envio.", "MEGA didn't confirm the upload."))?;
+        let token = token.ok_or(t!("mega.mega_didnt_confirm_the_upload"))?;
         let merged = merge_file_key(&key, &nonce, &mac.finish());
         let mut attrs = Map::new();
         attrs.insert("n".into(), name.clone().into());
         let node = json!({"h": token, "t": 0, "a": encrypt_attrs(&key, &attrs), "k": self.wrap(&merged)});
-        let made = self.put_nodes(&parent.handle, vec![node], &[merged.to_vec()])?.pop().ok_or_else(|| tr!("O MEGA não criou “{name}”.", "MEGA didn't create “{name}”."))?;
+        let made = self.put_nodes(&parent.handle, vec![node], &[merged.to_vec()])?.pop().ok_or_else(|| tr!("mega.mega_didnt_create_name", name))?;
         // The file it replaces goes where a delete would send it (inside a share, for good).
         for n in old {
             if let Err(e) = self.discard(&n) {
@@ -144,8 +144,8 @@ fn post(agent: &ureq::Agent, url: &str, offset: u64, buf: &[u8], name: &str) -> 
     let answer = loop {
         match agent.post(format!("{url}/{offset}")).send(buf) {
             Ok(mut r) if r.status().as_u16() == 200 => break r.body_mut().read_to_string().unwrap_or_default(),
-            Ok(r) if tries >= RETRIES => return Err(tr!("O MEGA respondeu HTTP {} ao receber “{name}”.", "MEGA answered HTTP {} receiving “{name}”.", r.status().as_u16())),
-            Err(e) if tries >= RETRIES => return Err(tr!("Sem conexão com o MEGA: {e}", "No connection to MEGA: {e}")),
+            Ok(r) if tries >= RETRIES => return Err(tr!("mega.mega_answered_http_status_receiving", status = r.status().as_u16(), name)),
+            Err(e) if tries >= RETRIES => return Err(tr!("mega.no_connection_to_mega_error", error = e)),
             _ => {
                 tries += 1;
                 std::thread::sleep(Duration::from_secs(2));
@@ -166,10 +166,10 @@ fn read_full(src: &mut dyn Read, buf: &mut [u8]) -> Result<()> {
     let mut at = 0;
     while at < buf.len() {
         match src.read(&mut buf[at..]) {
-            Ok(0) => return Err(t("O arquivo ficou menor durante o envio.", "The file got smaller during the upload.").into()),
+            Ok(0) => return Err(t!("mega.the_file_got_smaller_during").into()),
             Ok(n) => at += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(tr!("Não consegui ler o arquivo: {e}", "Couldn't read the file: {e}")),
+            Err(e) => return Err(tr!("common.couldnt_read_the_file_error", error = e)),
         }
     }
     Ok(())

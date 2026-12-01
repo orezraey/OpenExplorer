@@ -225,7 +225,7 @@ impl Account {
             return Ok(());
         }
         let v = self.api.rpc("files/list_folder/get_latest_cursor", &json!({"path": "", "recursive": true, "include_deleted": false})).map_err(String::from)?;
-        let cursor = v.get("cursor").and_then(Value::as_str).ok_or(t("O Dropbox não mandou o cursor das mudanças.", "Dropbox didn't send the changes' cursor."))?;
+        let cursor = v.get("cursor").and_then(Value::as_str).ok_or(t!("dropbox.dropbox_didnt_send_the_changes"))?;
         self.lists().log = Some(cursor.to_string());
         *self.caught_up.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         Ok(())
@@ -314,7 +314,7 @@ impl Account {
     /// Every item of folder `path`, read whole (`list_folder` and its pages).
     fn read_folder(&self, path: &str) -> Result<Vec<Entry>> {
         self.read_whole(path).map_err(|f| {
-            if f.is("not_found") { tr!("A pasta “{}” não está mais no Dropbox.", "The folder “{}” is no longer on Dropbox.", last(&api_path(path))) } else { about(path, f) }
+            if f.is("not_found") { tr!("dropbox.the_folder_name_is_no", name = last(&api_path(path))) } else { about(path, f) }
         })
     }
 
@@ -396,7 +396,7 @@ impl Account {
     // Changes the panes make
 
     pub(crate) fn metadata_of(v: &Value) -> Result<Entry> {
-        entry(v.get("metadata").unwrap_or(v)).ok_or_else(|| t("O Dropbox respondeu sem os dados do item.", "Dropbox answered without the item's details.").into())
+        entry(v.get("metadata").unwrap_or(v)).ok_or_else(|| t!("dropbox.dropbox_answered_without_the_items").into())
     }
 
     // -----------------------------------------------------------------------------------------
@@ -588,7 +588,7 @@ impl Account {
         if some || v.get("has_more").and_then(Value::as_bool).unwrap_or(false) {
             // What's kept said otherwise: read whole next time.
             self.forget(path);
-            return Err(tr!("A pasta “{}” não está vazia.", "The folder “{}” isn't empty.", last(&api_path(path))));
+            return Err(tr!("dropbox.the_folder_name_isnt_empty", name = last(&api_path(path))));
         }
         self.delete(path)
     }
@@ -616,7 +616,7 @@ impl Account {
                                 let summary = r.get("failure").map(failure_summary).unwrap_or_default();
                                 Err(format!("“{}”: {}", last(&api_path(p)), crate::api::route_text(&summary)))
                             }
-                            None => Err(tr!("“{}”: o Dropbox não disse se excluiu.", "“{}”: Dropbox didn't say whether it was deleted.", last(&api_path(p)))),
+                            None => Err(tr!("dropbox.name_dropbox_didnt_say_whether", name = last(&api_path(p)))),
                         })
                         .collect()
                 }
@@ -671,13 +671,13 @@ impl Account {
                 Some("complete") => return Ok(v),
                 Some("async_job_id") | Some("in_progress") => {}
                 Some("failed") => return Err(Fail::Other(crate::api::route_text(&v.get("failed").map(failure_summary).unwrap_or_default()))),
-                _ => return Err(Fail::Other(t("O Dropbox respondeu ao lote de um jeito inesperado.", "Dropbox answered the batch in an unexpected way.").into())),
+                _ => return Err(Fail::Other(t!("dropbox.dropbox_answered_the_batch_in").into())),
             }
             if let Some(job) = v.get("async_job_id").and_then(Value::as_str) {
                 id = job.to_string();
             }
             if started.elapsed() > Duration::from_secs(600) {
-                return Err(Fail::Other(t("O lote no Dropbox não terminou em 10 minutos.", "The batch on Dropbox didn't end within 10 minutes.").into()));
+                return Err(Fail::Other(t!("dropbox.the_batch_on_dropbox_didnt").into()));
             }
             std::thread::sleep(pause);
             pause = (pause * 2).min(Duration::from_secs(2));
@@ -738,10 +738,10 @@ impl Account {
     /// Makes a shared link anyone who has it can open (or the one that's there).
     pub fn create_link(&self, path: &str) -> Result<String> {
         match self.api.rpc("sharing/create_shared_link_with_settings", &json!({"path": api_path(path), "settings": {"audience": "public", "access": "viewer"}})) {
-            Ok(v) => v.get("url").and_then(Value::as_str).map(str::to_string).ok_or_else(|| t("O Dropbox não mandou o link.", "Dropbox didn't send the link.").into()),
+            Ok(v) => v.get("url").and_then(Value::as_str).map(str::to_string).ok_or_else(|| t!("dropbox.dropbox_didnt_send_the_link").into()),
             Err(f) if f.is("shared_link_already_exists") => match f {
                 Fail::Route { error, .. } if error.pointer("/shared_link_already_exists/metadata/url").is_some() => Ok(error.pointer("/shared_link_already_exists/metadata/url").and_then(Value::as_str).unwrap_or("").to_string()),
-                _ => self.link_of(path)?.ok_or_else(|| t("O Dropbox diz que o link já existe, mas não o mostrou.", "Dropbox says the link exists but didn't show it.").into()),
+                _ => self.link_of(path)?.ok_or_else(|| t!("dropbox.dropbox_says_the_link_exists").into()),
             },
             Err(f) => Err(about(path, f)),
         }
@@ -931,7 +931,7 @@ pub fn adopt(email: &str, account: Arc<Account>) {
 /// Opens the account a login just got `tokens` for and keeps its refresh token in the
 /// credential store.
 pub fn connect(cfg: &AppConfig, tokens: &crate::oauth::Tokens) -> Result<Arc<Account>> {
-    let refresh = tokens.refresh_token.as_deref().ok_or(t("O Dropbox não mandou um token de renovação.", "Dropbox didn't send a refresh token."))?;
+    let refresh = tokens.refresh_token.as_deref().ok_or(t!("dropbox.dropbox_didnt_send_a_refresh"))?;
     let api = Api::logged_in(Hosts::default(), &cfg.app_key, refresh, &tokens.access_token, tokens.expires_in);
     // Opened first: its e-mail names the file and the credential.
     let probe = Account::open(api, None)?;

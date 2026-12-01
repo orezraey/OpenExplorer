@@ -28,14 +28,14 @@ impl Account {
 
     pub fn download_node(&self, n: &Node, out: &mut dyn Write, progress: Progress) -> Result<()> {
         if n.kind != Kind::File || n.key.len() < 32 {
-            return Err(tr!("“{}” é uma pasta, não um arquivo.", "“{}” is a folder, not a file.", n.name));
+            return Err(tr!("mega.name_is_a_folder_not", name = n.name));
         }
         let (key, nonce, mac) = split_file_key(&n.key);
         let answer = self.api.run(json!({"a": "g", "g": 1, "ssl": 2, "n": n.handle}))?;
         if let Some(code) = answer.get("e").and_then(Value::as_i64).filter(|c| *c < 0) {
             return Err(crate::api::error_text(code));
         }
-        let url = answer.get("g").and_then(Value::as_str).ok_or(t("O MEGA não deu o endereço do arquivo.", "MEGA didn't give the file's address."))?.to_string();
+        let url = answer.get("g").and_then(Value::as_str).ok_or(t!("mega.mega_didnt_give_the_files"))?.to_string();
         let size = answer.get("s").and_then(Value::as_u64).unwrap_or(n.size);
         let agent = crate::api::transfers();
         let mut check = Mac::new(&key, &nonce);
@@ -55,7 +55,7 @@ impl Account {
                         }
                         let want = buf.len().min((size - done) as usize);
                         let got = match body.read(&mut buf[..want]) {
-                            Ok(0) => break Some(t("a conexão terminou antes do fim", "the connection ended early").to_string()),
+                            Ok(0) => break Some(t!("common.the_connection_ended_early").to_string()),
                             Ok(k) => k,
                             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                             Err(e) => break Some(e.to_string()),
@@ -63,19 +63,19 @@ impl Account {
                         let chunk = &mut buf[..got];
                         ctr.apply(chunk);
                         check.update(chunk);
-                        out.write_all(chunk).map_err(|e| tr!("Não consegui gravar o arquivo: {e}", "Couldn't write the file: {e}"))?;
+                        out.write_all(chunk).map_err(|e| tr!("common.couldnt_write_the_file_error", error = e))?;
                         done += got as u64;
                         if !progress(done) {
                             return Err(CANCELLED.into());
                         }
                     }
                 }
-                Ok(resp) => return Err(tr!("O MEGA respondeu HTTP {} ao baixar “{}”.", "MEGA answered HTTP {} downloading “{}”.", resp.status().as_u16(), n.name)),
+                Ok(resp) => return Err(tr!("mega.mega_answered_http_status_downloading", status = resp.status().as_u16(), name = n.name)),
                 Err(e) => Some(e.to_string()),
             };
             if let Some(why) = why {
                 if resumes >= RESUMES {
-                    return Err(tr!("O download de “{}” parou: {why}", "The download of “{}” stopped: {why}", n.name));
+                    return Err(tr!("mega.the_download_of_name_stopped", name = n.name, why));
                 }
                 resumes += 1;
                 crate::api::log(&format!("MEGA download {} parou em {done} de {size}: {why}; retomando", n.handle));
@@ -84,7 +84,7 @@ impl Account {
         }
         // An empty file has nothing to check, and clients disagree on its MAC.
         if size > 0 && check.finish() != mac {
-            return Err(tr!("“{}” chegou corrompido (a verificação do MEGA não confere).", "“{}” arrived corrupted (MEGA's check doesn't match).", n.name));
+            return Err(tr!("mega.name_arrived_corrupted_megas_check", name = n.name));
         }
         Ok(())
     }

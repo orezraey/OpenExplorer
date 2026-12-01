@@ -43,10 +43,10 @@ impl Store {
 
     fn write(&self, list: &[StoredAccount]) -> Result<()> {
         if let Some(dir) = self.file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| tr!("Não consegui criar {}: {e}", "Couldn't create {}: {e}", dir.display()))?;
+            std::fs::create_dir_all(dir).map_err(|e| tr!("common.couldnt_create_dir_error", dir = dir.display(), error = e))?;
         }
         let text = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-        std::fs::write(&self.file, text).map_err(|e| tr!("Não consegui salvar a lista de contas do Dropbox: {e}", "Couldn't save the list of Dropbox accounts: {e}"))
+        std::fs::write(&self.file, text).map_err(|e| tr!("dropbox.couldnt_save_the_list_of", error = e))
     }
 
     /// Adds `account`, or updates the one with its e-mail.
@@ -69,16 +69,16 @@ impl Store {
 }
 
 fn entry(email: &str) -> Result<keyring::Entry> {
-    keyring::Entry::new(SERVICE, &normal_email(email)).map_err(|e| tr!("Cofre de credenciais indisponível: {e}", "Credential store unavailable: {e}"))
+    keyring::Entry::new(SERVICE, &normal_email(email)).map_err(|e| tr!("common.credential_store_unavailable_error", error = e))
 }
 
 /// The refresh token kept for `email`.
 pub fn refresh_token(email: &str) -> Result<String> {
-    entry(email)?.get_password().map_err(|_| t("O acesso desta conta do Dropbox não está no cofre do sistema. Remova a conta e conecte de novo.", "This Dropbox account's access isn't in the system's credential store. Remove the account and connect it again.").to_string())
+    entry(email)?.get_password().map_err(|_| t!("dropbox.this_dropbox_accounts_access_isnt").to_string())
 }
 
 pub fn set_refresh_token(email: &str, token: &str) -> Result<()> {
-    entry(email)?.set_password(token).map_err(|e| tr!("Não consegui guardar o acesso no cofre do sistema: {e}", "Couldn't keep the access in the system's credential store: {e}"))
+    entry(email)?.set_password(token).map_err(|e| tr!("common.couldnt_keep_the_access_in", error = e))
 }
 
 pub fn forget_refresh_token(email: &str) {

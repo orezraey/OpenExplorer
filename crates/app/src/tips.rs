@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use openexplorer_i18n::t;
+use openexplorer_i18n::{t, tr};
 use rune::{Cursor, El, Tx, col, icon, row, text};
 use rune_kit::{Kit, Placement};
 
@@ -251,7 +251,7 @@ fn copy(s: &mut State, tx: &mut Tx, slot: Slot, key: &'static str, code: String)
         if let Some(Some(t)) = slot(s).map(|t| t.as_mut()) {
             t.copied = None;
         }
-        s.status = t("Não foi possível copiar: outro programa está usando a área de transferência. Tente de novo.", "Couldn't copy: another program is using the clipboard. Try again.").into();
+        s.status = t!("actions.couldnt_copy_another_program_is").into();
     });
 }
 
@@ -296,7 +296,7 @@ pub fn tip(k: &Kit, open: Option<&Tip>, slot: Slot, key: &'static str, body: Bod
             row()
                 .key(format!("tip-{key}-close"))
                 .role("button")
-                .label(t("Fechar", "Close"))
+                .label(t!("common.close"))
                 .focusable(true)
                 .focus_ring(2.0, 1.0, k.c.border_focus)
                 .size(20.0, 20.0)
@@ -327,8 +327,8 @@ pub fn tip(k: &Kit, open: Option<&Tip>, slot: Slot, key: &'static str, body: Bod
                         row()
                             .key(format!("tip-{key}-code-{i}-{j}"))
                             .role("button")
-                            .label(openexplorer_i18n::tr!("Copiar {code}", "Copy {code}"))
-                            .help(if done { t("Copiado", "Copied") } else { t("Clique para copiar", "Click to copy") })
+                            .label(tr!("tips.copy_code", code))
+                            .help(if done { t!("transfers.copied") } else { t!("tips.click_to_copy") })
                             .focusable(true)
                             .focus_ring(2.0, 1.0, k.c.border_focus)
                             .h(20.0)
@@ -372,7 +372,7 @@ pub fn tip(k: &Kit, open: Option<&Tip>, slot: Slot, key: &'static str, body: Bod
                 .cursor(Cursor::Pointer)
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     if let Err(e) = tx.open_url(&url) {
-                        crate::fail(s, openexplorer_i18n::tr!("Não consegui abrir o navegador: {e:?}", "Couldn't open the browser: {e:?}"));
+                        crate::fail(s, tr!("tips.couldnt_open_the_browser", error = format!("{e:?}")));
                     }
                 })
                 .child(text(label).font(k.ty.text_xsmall_medium).color(k.c.text_accent))

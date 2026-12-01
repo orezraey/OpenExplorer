@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use openexplorer_gdrive::{Details, Drive, DriveFile, Revision, Sharing};
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use rune::{TextEdit, Tx};
 
 use crate::accounts;
@@ -76,8 +76,6 @@ pub enum Dialog {
     SyncOptions(Box<crate::sync::OptionsDialog>),
     /// Sincronizar - Filtro: name/date/size/subfolder filters.
     SyncFilter(Box<crate::sync::FilterDialog>),
-    /// Sincronizar - Procurar pasta (local or cloud/server).
-    SyncBrowse(Box<crate::sync::BrowseDialog>),
     /// Sincronizar - Salvar perfil de sincronização.
     SyncSave(Box<crate::sync::SaveDialog>),
     /// Built-in update dialog (release info, download progress, restart to update).
@@ -313,6 +311,13 @@ pub fn editable(loc: &Location) -> bool {
     }
 }
 
+/// Whether the items `loc` lists can be taken out of where they are (Recortar, or a drag that
+/// moves them): from a folder that takes changes, or from Google Drive search results, whose
+/// folders Drive tells as each item moves (see `drive_within`).
+pub fn cuttable(loc: &Location) -> bool {
+    editable(loc) || loc.is_drive_search()
+}
+
 /// Whether the items `loc` lists can be renamed, copied, starred or sent to the trash: also in
 /// Compartilhados comigo, Com estrela and Recentes, which list real files; not the shared drives
 /// themselves, nor what's already in Lixeira.
@@ -338,33 +343,23 @@ fn why_not(loc: &Location) -> String {
     }
     match loc {
         Location::Drive { space: Space::SharedDrives, .. } => {
-            t("Drives compartilhados lista os drives: abra um deles para trabalhar nas pastas.", "Shared drives lists the drives: open one of them to work in its folders.").into()
+            t!("actions.shared_drives_lists_the_drives").into()
         }
         Location::Drive { space: Space::Trash, path, .. } if path.is_empty() => {
-            t("A Lixeira não recebe itens: use Restaurar ou Excluir permanentemente.", "The Trash doesn't take items: use Restore or Delete forever.").into()
+            t!("actions.the_trash_doesnt_take_items").into()
         }
         Location::Drive { space: Space::Trash, .. } => {
-            t("Esta pasta está na lixeira: restaure-a para mexer no que tem dentro.", "This folder is in the trash: restore it to work with what's inside.").into()
+            t!("actions.this_folder_is_in_the").into()
         }
         Location::Drive { space: Space::Search(_), path, .. } if path.is_empty() => not_a_folder(),
-        Location::Drive { space, path, .. } if path.is_empty() => tr!(
-            "{} é uma lista do Google Drive, não uma pasta: abra uma pasta para colar, criar pastas ou recortar.",
-            "{} is a Google Drive list, not a folder: open a folder to paste, create folders or cut.",
-            space.label()
-        ),
-        Location::Mock(_) => t(
-            "O drive simulado só serve para testar a interface; abra o disco local ou o Google Drive.",
-            "The simulated drive is only for testing the interface; open the local disk or Google Drive.",
-        )
+        Location::Drive { space, path, .. } if path.is_empty() => tr!("actions.label_is_a_google_drive", label = space.label()),
+        Location::Mock(_) => t!("actions.the_simulated_drive_is_only")
         .into(),
         Location::Found(_) | Location::DriveSearch(_) | Location::Server { find: Some(_), .. } => not_a_folder(),
-        Location::Computer => t("Aqui estão os discos do computador: abra um deles para mexer no que tem dentro.", "These are the computer's disks: open one of them to work with what's inside.").into(),
-        Location::Local(dir) if crate::network::is_server(dir) => t(
-            "Aqui estão as pastas compartilhadas do computador: abra uma delas para mexer no que tem dentro.",
-            "These are the computer's shared folders: open one of them to work with what's inside.",
-        )
+        Location::Computer => t!("actions.these_are_the_computers_disks").into(),
+        Location::Local(dir) if crate::network::is_server(dir) => t!("actions.these_are_the_computers_shared")
         .into(),
-        _ => t("Não dá para fazer isso aqui.", "This can't be done here.").into(),
+        _ => t!("actions.this_cant_be_done_here").into(),
     }
 }
 
@@ -377,23 +372,18 @@ fn holds_a_share(loc: &Location, items: &[Entry]) -> bool {
 
 /// Search results don't take what was asked.
 fn not_a_folder() -> String {
-    t(
-        "Os resultados da pesquisa não são uma pasta: abra uma pasta para colar, criar pastas ou recortar.",
-        "Search results aren't a folder: open a folder to paste, create folders or cut.",
-    )
+    t!("actions.search_results_arent_a_folder")
     .into()
 }
 
 /// What goes to Drive needs a folder there.
 fn open_drive_folder() -> String {
-    t("Abra uma pasta do Drive (ou um drive compartilhado) para enviar para ela.", "Open a Drive folder (or a shared drive) to upload to it.").into()
+    t!("actions.open_a_drive_folder_or").into()
 }
 
-const SHARE_STAYS: &str = "Pastas compartilhadas e distribuições não podem ser excluídas nem renomeadas daqui: abra uma delas para mexer no que tem dentro.";
-
-/// [`SHARE_STAYS`] in the interface's language.
+/// Why a shared folder or a WSL distribution stays as it is.
 fn share_stays() -> &'static str {
-    t(SHARE_STAYS, "Shared folders and distributions can't be deleted or renamed from here: open one of them to work with what's inside.")
+    t!("actions.share_stays")
 }
 
 fn not_here(s: &mut State, p: usize) {
@@ -426,16 +416,16 @@ fn leave_deleted(s: &mut State, loc: &Location, items: &[Entry]) {
 
 /// Runs `work` on a background thread with the account's [`Drive`], then reloads `reload`.
 fn drive_job(s: &State, email: &str, reload: Vec<Location>, work: impl FnOnce(&Drive) -> Result<String, String> + Send + 'static) {
-    drive_task(s, email, t("operar no Drive", "work in Drive"), work, move |result| Msg::Done { reload, result });
+    drive_task(s, email, t!("common.work_in_drive"), work, move |result| Msg::Done { reload, result });
 }
 
 fn local_job(s: &State, reload: Vec<Location>, work: impl FnOnce() -> Result<String, String> + Send + 'static) {
-    background(s, move |emit| emit(Msg::Done { reload, result: crate::catch_panic(t("operar no disco", "work on the disk"), work) }));
+    background(s, move |emit| emit(Msg::Done { reload, result: crate::catch_panic(t!("common.work_on_the_disk"), work) }));
 }
 
 /// How many items, in words: "1 item", "3 itens".
 pub(crate) fn count(n: usize) -> String {
-    if n == 1 { "1 item".into() } else { tr!("{n} itens", "{n} items") }
+    tn!("common.items", n)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -456,7 +446,7 @@ pub fn open(s: &mut State, p: usize, _: &mut Tx) {
     let items = selected(s, p);
     let [item] = items.as_slice() else {
         if !items.is_empty() {
-            s.status = t("Selecione um item só para abrir.", "Select just one item to open.").into();
+            s.status = t!("actions.select_just_one_item_to").into();
         }
         return;
     };
@@ -482,7 +472,7 @@ pub fn open_file(s: &mut State, p: usize, item: &Entry) {
         Location::Drive { .. } | Location::DriveSearch(_) if item.mime.as_deref().is_some_and(|m| m.starts_with("application/vnd.google-apps.")) => {
             // ShellExecute opens a URL in the default browser.
             if let Err(e) = ops::open(std::path::Path::new(&format!("https://drive.google.com/open?id={}", item.id))) {
-                crate::fail(s, tr!("Não consegui abrir o navegador: {e}", "Couldn't open the browser: {e}"));
+                crate::fail(s, tr!("common.couldnt_open_the_browser_error", error = e));
             }
         }
         Location::Drive { .. } | Location::DriveSearch(_) => {
@@ -498,7 +488,7 @@ pub fn open_file(s: &mut State, p: usize, item: &Entry) {
                 return;
             }
             if let Err(e) = std::fs::create_dir_all(&dir) {
-                crate::fail(s, tr!("Não consegui criar a pasta temporária: {e}", "Couldn't create the temporary folder: {e}"));
+                crate::fail(s, tr!("common.couldnt_create_the_temporary_folder", error = e));
                 return;
             }
             // An older copy goes, so the new one takes its name.
@@ -525,7 +515,7 @@ pub fn show_in_folder(s: &mut State, p: usize, _: &mut Tx) {
         Location::Found(_) => {
             let path = PathBuf::from(&item.id);
             let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-                s.status = tr!("“{}” é a raiz de um disco: não fica em pasta nenhuma.", "“{}” is the root of a disk: it isn't in any folder.", item.name);
+                s.status = tr!("actions.name_is_the_root_of", name = item.name);
                 return;
             };
             let name = name.to_string_lossy().into_owned();
@@ -533,10 +523,10 @@ pub fn show_in_folder(s: &mut State, p: usize, _: &mut Tx) {
         }
         Location::Drive { .. } | Location::DriveSearch(_) if shows_results(&loc) => {
             let Some(email) = item_account(&loc, item).map(str::to_string) else { return };
-            s.status = tr!("Procurando a pasta de “{}”…", "Looking for the folder of “{}”…", shown(&item.name));
+            s.status = tr!("actions.looking_for_the_folder_of", shown = shown(&item.name));
             let (account, item) = (email.clone(), (item.id.clone(), item.name.clone()));
             let find = move |d: &Drive| d.place(&item.0).map(|place| Reached { loc: address::place_location(account, place), reveal: Some(item) });
-            reach(s, p, &email, t("achar a pasta", "find the folder"), find);
+            reach(s, p, &email, t!("actions.find_the_folder"), find);
         }
         Location::Server { server, .. } => {
             let mut segs = crate::servers::segs_of(&loc, item);
@@ -565,7 +555,7 @@ pub fn open_found_folder(s: &mut State, p: usize, e: &Entry) {
     let loc = s.panes[p].loc.clone();
     let Some((email, id)) = found_folder(&loc, e) else { return };
     let under_search = crate::folder_in(&loc, e);
-    s.status = tr!("Abrindo “{}”…", "Opening “{}”…", shown(&e.name));
+    s.status = tr!("actions.opening_shown", shown = shown(&e.name));
     // The pane stays on the results meanwhile: a folder opened since, or still being looked
     // up, gives way to this one, whichever answer comes first.
     s.panes[p].moves += 1;
@@ -577,7 +567,7 @@ pub fn open_found_folder(s: &mut State, p: usize, e: &Entry) {
             Ok(Reached { loc: under_search, reveal: None })
         }
     };
-    reach(s, p, &email, t("abrir a pasta", "open the folder"), find);
+    reach(s, p, &email, t!("actions.open_the_folder"), find);
 }
 
 /// Takes pane `p` to `to` as a step Voltar undoes, selecting what `to` reveals once it's
@@ -625,7 +615,7 @@ pub fn go_to_address(s: &mut State, p: usize, typed: &str) -> bool {
             }
             Err(e) if e.is_empty() => {
                 s.open_account_form(crate::servers::Form::of_address(&a));
-                s.status = t("Esse servidor ainda não foi adicionado: confira os dados e clique em Salvar.", "This server hasn't been added yet: check the details and click Save.").into();
+                s.status = t!("actions.this_server_hasnt_been_added").into();
             }
             // The field stays, to fix what was typed.
             Err(e) => {
@@ -658,7 +648,7 @@ pub fn go_to_address(s: &mut State, p: usize, typed: &str) -> bool {
         }
         Target::Local(path) => {
             let moves = s.panes[p].moves;
-            background(s, move |emit| emit(Msg::Reached { pane: p, moves, result: crate::catch_panic(t("abrir o endereço", "open the address"), || address::reach_local(&path)) }));
+            background(s, move |emit| emit(Msg::Reached { pane: p, moves, result: crate::catch_panic(t!("actions.open_the_address"), || address::reach_local(&path)) }));
         }
         Target::Drive { email, way } => {
             // Through folders this session has listed, at once; else Drive looks each step up.
@@ -670,7 +660,7 @@ pub fn go_to_address(s: &mut State, p: usize, typed: &str) -> bool {
                 return true;
             }
             let account = email.clone();
-            reach(s, p, &email, t("abrir o endereço", "open the address"), move |d| address::reach_drive(d, account, way));
+            reach(s, p, &email, t!("actions.open_the_address"), move |d| address::reach_drive(d, account, way));
         }
     }
     true
@@ -685,10 +675,7 @@ pub fn copy_and_say(s: &mut State, tx: &mut Tx, text: impl Into<String>, said: i
         Ok(()) | Err(rune::CopyError::Superseded) => {}
         Err(e) => {
             openexplorer_gdrive::log(&format!("copiar para a área de transferência: {e:?}"));
-            s.status = t(
-                "Não foi possível copiar: outro programa está usando a área de transferência. Tente de novo.",
-                "Couldn't copy: another program is using the clipboard. Try again.",
-            )
+            s.status = t!("actions.couldnt_copy_another_program_is")
             .into();
         }
     });
@@ -697,13 +684,13 @@ pub fn copy_and_say(s: &mut State, tx: &mut Tx, text: impl Into<String>, said: i
 /// Copiar endereço: what the bar shows, as text.
 pub fn copy_address(s: &mut State, p: usize, tx: &mut Tx) {
     let text = address::text(&s.panes[p].loc);
-    copy_and_say(s, tx, text, t("Endereço copiado.", "Address copied."));
+    copy_and_say(s, tx, text, t!("actions.address_copied"));
 }
 
 /// Copiar link do Drive: the drive.google.com link of the place pane `p` shows.
 pub fn copy_drive_link(s: &mut State, p: usize, tx: &mut Tx) {
     if let Some(link) = address::drive_link(&s.panes[p].loc) {
-        copy_and_say(s, tx, link, t("Link do Drive copiado.", "Drive link copied."));
+        copy_and_say(s, tx, link, t!("actions.drive_link_copied"));
     }
 }
 
@@ -726,22 +713,23 @@ pub fn pick_up(s: &mut State, p: usize, mode: ClipMode) {
         return;
     }
     let loc = s.panes[p].loc.clone();
-    // A cut needs the folder the items leave; a copy only the items.
-    let ok = if mode == ClipMode::Cut { editable(&loc) } else { items_editable(&loc) };
+    // A cut needs the folder the items leave, or Drive to tell it; a copy only the items.
+    let ok = if mode == ClipMode::Cut { cuttable(&loc) } else { items_editable(&loc) };
     if !ok {
         return not_here(s, p);
     }
     let n = count(items.len());
     s.status = if mode == ClipMode::Cut {
-        tr!("Recortado: {n} — use Colar (Ctrl+V) na pasta de destino.", "Cut: {n} — use Paste (Ctrl+V) in the destination folder.")
+        tr!("actions.cut_items_use_paste_ctrl", items = n)
     } else {
-        tr!("Copiado: {n} — use Colar (Ctrl+V) na pasta de destino.", "Copied: {n} — use Paste (Ctrl+V) in the destination folder.")
+        tr!("actions.copied_items_use_paste_ctrl", items = n)
     };
     s.clip = Some(Clip { mode, from: loc, items, picked_at: s.now });
 }
 
-/// Whether items of `from` can be copied or moved into `to` as it is: same disk, same Drive
-/// account, from the computer up to a Drive folder, or from a Drive folder down to the computer.
+/// Whether items of `from` can be copied or moved into `to` as it is: same disk, a Drive folder
+/// of any account, from the computer up to a Drive folder, or from a Drive folder down to the
+/// computer.
 fn fits(from: &Location, to: &Location) -> bool {
     match (from, to) {
         (Location::Local(_) | Location::Found(_), Location::Local(_)) => true,
@@ -749,8 +737,9 @@ fn fits(from: &Location, to: &Location) -> bool {
         // Downloads only need the items, so any listing of them will do (Com estrela...),
         // except the shared drives list and Lixeira.
         (Location::Drive { .. } | Location::DriveSearch(_), Location::Local(_)) => items_editable(from),
-        (Location::Drive { email: a, .. }, Location::Drive { email: b, .. }) => a == b && drive_folder(to).is_some(),
-        (Location::DriveSearch(_), Location::Drive { .. }) => drive_folder(to).is_some(),
+        // Another account's folder too: on Google's side when one account sees both, else the
+        // app carries the files across (see `drive_acting`).
+        (Location::Drive { .. } | Location::DriveSearch(_), Location::Drive { .. }) => drive_folder(to).is_some(),
         (Location::Local(_) | Location::Found(_), Location::Server { .. }) => crate::servers::target(to).is_some(),
         (Location::Server { .. }, Location::Local(dst)) => !crate::network::is_server(dst),
         // Between servers, within one, and between a server and Drive: through the app.
@@ -761,16 +750,9 @@ fn fits(from: &Location, to: &Location) -> bool {
     }
 }
 
-/// Whether `clip`'s picked-up items can paste into `to` (checks per-item account when coming
-/// from a multi-account Drive search).
+/// Whether `clip`'s picked-up items can paste into `to`.
 pub(crate) fn clip_fits(clip: &Clip, to: &Location) -> bool {
-    if !fits(&clip.from, to) {
-        return false;
-    }
-    if let (Location::DriveSearch(_), Location::Drive { email: dst_email, .. }) = (&clip.from, to) {
-        return !clip.items.is_empty() && clip.items.iter().all(|e| item_account(&clip.from, e) == Some(dst_email.as_str()));
-    }
-    true
+    fits(&clip.from, to)
 }
 
 /// Whether Colar can paste the clip into pane `p`.
@@ -783,17 +765,46 @@ pub fn can_paste(s: &State, p: usize) -> bool {
 pub fn copy_across(s: &mut State, from: usize, to: usize) {
     let items = selected(s, from);
     if items.is_empty() {
-        s.status = t("Selecione no outro painel o que copiar.", "Select what to copy in the other pane.").into();
+        s.status = t!("actions.select_what_to_copy_in").into();
         return;
     }
     let loc = s.panes[from].loc.clone();
     if !items_editable(&loc) {
         return match loc {
             Location::Mock(_) => not_here(s, from),
-            _ => s.status = t("Não dá para copiar daqui.", "Can't copy from here.").into(),
+            _ => s.status = t!("actions.cant_copy_from_here").into(),
         };
     }
     transfer(s, ClipMode::Copy, loc, items, to);
+}
+
+/// Whether a drag of Drive or server items from `from` into `to` moves them: only within one
+/// place, which moves them by itself (Google Drive folders an account sees both of, one server
+/// or cloud account). Between places the app carries the bytes, and they're copied: the
+/// originals stay.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn moves_in_place(s: &State, from: &Location, to: &Location) -> bool {
+    match (from, to) {
+        (Location::Drive { email, .. }, Location::Drive { .. }) => drive_acting(s, from, email, to, true).is_some(),
+        (Location::Server { server: a, .. }, Location::Server { server: b, .. }) => a.id == b.id,
+        _ => false,
+    }
+}
+
+/// A drag of pane `from`'s selection let go over pane `to` in the same place: moves it there,
+/// as Recortar here and Colar there would, without touching what was picked up. Where
+/// Recortar can't take the items (Drive's views), they're copied.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn move_across(s: &mut State, from: usize, to: usize) {
+    let loc = s.panes[from].loc.clone();
+    if !cuttable(&loc) {
+        return copy_across(s, from, to);
+    }
+    let items = selected(s, from);
+    if items.is_empty() {
+        return;
+    }
+    transfer(s, ClipMode::Cut, loc, items, to);
 }
 
 pub fn paste(s: &mut State, p: usize) {
@@ -831,19 +842,10 @@ fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>,
     if (matches!(to, Location::Drive { .. }) && drive_folder(&to).is_none()) || (matches!(to, Location::Server { .. }) && !editable(&to)) {
         return not_here(s, p);
     }
-    let same_drive_account = match (&from, &to) {
-        (Location::DriveSearch(_), Location::Drive { email: dst_email, .. }) => {
-            !items.is_empty() && items.iter().all(|e| item_account(&from, e) == Some(dst_email.as_str()))
-        }
-        _ => true,
-    };
-    if !fits(&from, &to) || !same_drive_account {
+    if !fits(&from, &to) {
         s.status = match (&from, &to) {
             (Location::Local(_) | Location::Found(_), Location::Drive { .. }) => open_drive_folder(),
-            (Location::Drive { .. } | Location::DriveSearch(_), Location::Drive { .. }) if drive_folder(&to).is_some() => {
-                t("Colar entre contas diferentes do Google Drive ainda não é possível.", "Pasting between different Google Drive accounts isn't possible yet.").into()
-            }
-            _ => t("Não dá para colar aqui.", "Can't paste here.").into(),
+            _ => t!("actions.cant_paste_here").into(),
         };
         return;
     }
@@ -878,133 +880,286 @@ fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>,
         (Location::Server { .. }, Location::Server { .. }) => crate::relay::between_servers(s, &from, items, &to, mode == ClipMode::Cut, reload),
         (Location::Server { .. }, Location::Drive { .. }) => crate::relay::server_to_drive(s, &from, items, &to, mode == ClipMode::Cut, reload),
         (Location::Drive { .. } | Location::DriveSearch(_), Location::Server { .. }) => crate::relay::drive_to_server(s, &from, items, &to, mode == ClipMode::Cut, reload),
-        _ => {
-            // Copied out of a view (Com estrela...) or search, the items have no one folder they come from.
-            let src = drive_folder(&from).map(|(_, id)| id).unwrap_or_default();
-            let Some((email, dst)) = drive_folder(&to) else { return };
-            let ends = items.iter().map(|e| (End::drive_item(&from, e), End::drive(&to, None)));
-            let batch = transfers::queue(&mut s.transfers, s.waker.clone(), op, ends);
-            // Drive copies on its side: a file's bar fills when it's done; a folder's size isn't
-            // known.
-            for (p, e) in batch.rows().iter().zip(&items) {
-                if let (false, Some(size)) = (e.is_dir, e.size) {
-                    p.size(size);
+        // Each account's items: on Google's side by an account that sees both folders, else
+        // carried across by the app. One account after another, so each sees the names the
+        // ones before took.
+        (Location::Drive { .. } | Location::DriveSearch(_), Location::Drive { .. }) => {
+            let groups = group_by_account(&from, items);
+            let turns = Turn::queue(groups.len());
+            for ((src, group), turn) in groups.into_iter().zip(turns) {
+                match drive_acting(s, &from, &src, &to, mode == ClipMode::Cut) {
+                    Some(who) => drive_within(s, mode, &from, group, &to, &who, reload.clone(), turn),
+                    None => crate::relay::drive_to_drive(s, &src, &from, group, &to, mode == ClipMode::Cut, reload.clone(), turn),
                 }
             }
-            let may_have_more = items.len() > 1 || items.iter().any(|e| e.is_dir);
-            let resolver = (src != dst).then(|| make_resolver(s, op, may_have_more, &batch));
-            let src_place = End::drive(&from, None).text;
-            let dst_place = End::drive(&to, None).text;
-            let who = email.clone();
-            undo::drive_job(s, &email, reload, move |n| transfer_words(op, n), move |d, rec| {
-                let mut existing: std::collections::HashMap<String, DriveFile> = std::collections::HashMap::new();
-                let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
-                if src != dst {
-                    d.list(&dst, None, |page, _| {
-                        for f in page {
-                            taken.insert(f.name.clone());
-                            existing.entry(f.name.clone()).or_insert(f);
-                        }
-                        true
-                    })?;
-                }
-                batch.run(|i, p| {
-                    let e = &items[i];
-                    // Shortcuts are copied as shortcuts, not followed into their target.
-                    let file = DriveFile { is_dir: e.is_dir && e.target.is_none(), target: None, ..drive_file(e) };
-                    let copy = |name: &str| {
-                        let made = d.copy(&file, &dst, name)?;
-                        rec.add([Step::DriveTrash { email: who.clone(), id: made.id, name: made.name, empty: false }]);
-                        Ok(())
-                    };
-                    // Picked up from a view or a search (Com estrela, Recentes, the results of
-                    // one account or of all): the item's folder isn't known here, so Drive says
-                    // where it is now, and a cut moves it from there.
-                    let src = if mode == ClipMode::Cut && src.is_empty() {
-                        let Some(from) = d.status(&e.id)?.parents.into_iter().next() else {
-                            return Err(t(
-                                "Este item não está numa pasta desta conta (foi compartilhado com ela): use Copiar.",
-                                "This item isn't in a folder of this account (it was shared with it): use Copy.",
-                            )
-                            .into());
-                        };
-                        from
-                    } else {
-                        src.clone()
-                    };
-                    if src == dst {
-                        return match mode {
-                            ClipMode::Copy => copy(&tr!("Cópia de {}", "Copy of {}", e.name)),
-                            ClipMode::Cut => Ok(()),
-                        };
-                    }
-                    let Some(ex) = existing.get(&e.name).cloned() else {
-                        taken.insert(e.name.clone());
-                        return match mode {
-                            ClipMode::Copy => copy(&e.name),
-                            ClipMode::Cut => {
-                                d.move_to(&e.id, &src, &dst)?;
-                                rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: e.name.clone(), from: dst.clone(), to: src.clone() }]);
-                                Ok(())
-                            }
-                        };
-                    };
-                    if file.is_dir && ex.is_dir {
-                        let res = resolver.as_ref().expect("resolver when src != dst");
-                        let mut kept = false;
-                        merge_drive_into(d, &who, &file.id, &ex.id, mode == ClipMode::Cut, &src_place, &dst_place, res, rec, &|| p.cancelled(), &mut kept)?;
-                        if mode == ClipMode::Cut && !kept {
-                            d.trash(&file.id)?;
-                            rec.add([Step::DriveRestore { email: who.clone(), id: file.id.clone(), name: file.name.clone(), empty: false }]);
-                        }
-                        return Ok(());
-                    }
-                    let res = resolver.as_ref().expect("resolver when src != dst");
-                    let free = conflict::numbered_name(&e.name, file.is_dir, |n| taken.contains(n));
-                    let decision = res.resolve(
-                        conflict::FileInfo::entry(e, src_place.clone()),
-                        conflict::FileInfo::drive(&ex, dst_place.clone()),
-                        free.clone(),
-                        || p.cancelled(),
-                    );
-                    match decision {
-                        conflict::Decision::Cancel => Err(ops::CANCELLED.into()),
-                        conflict::Decision::Skip => {
-                            p.skip();
-                            Ok(())
-                        }
-                        conflict::Decision::Replace if !file.is_dir && !ex.is_dir => {
-                            match mode {
-                                ClipMode::Copy => {
-                                    copy(&e.name)?;
-                                }
-                                ClipMode::Cut => {
-                                    d.move_to(&e.id, &src, &dst)?;
-                                    rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: e.name.clone(), from: dst.clone(), to: src.clone() }]);
-                                }
-                            }
-                            d.trash(&ex.id)?;
-                            rec.add([Step::DriveRestore { email: who.clone(), id: ex.id, name: ex.name, empty: false }]);
-                            Ok(())
-                        }
-                        conflict::Decision::KeepBoth | conflict::Decision::Replace => {
-                            let free = conflict::numbered_name(&e.name, file.is_dir, |n| taken.contains(n));
-                            taken.insert(free.clone());
-                            match mode {
-                                ClipMode::Copy => copy(&free),
-                                ClipMode::Cut => {
-                                    d.move_to(&e.id, &src, &dst)?;
-                                    d.rename(&e.id, &free)?;
-                                    rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: free, from: dst.clone(), to: src.clone() }]);
-                                    Ok(())
-                                }
-                            }
-                        }
-                    }
-                })
-            });
+        }
+        _ => {}
+    }
+}
+
+/// One of several jobs that write into one folder, each of which reads what's there first:
+/// run one after another, each sees the names the ones before it took, and asks about them
+/// rather than taking them too.
+pub(crate) struct Turn {
+    /// Which jobs are over, by their place in the queue.
+    over: Arc<(std::sync::Mutex<Vec<bool>>, std::sync::Condvar)>,
+    mine: usize,
+}
+
+impl Turn {
+    /// The turns of `n` jobs, in order.
+    pub(crate) fn queue(n: usize) -> Vec<Turn> {
+        let over = Arc::new((std::sync::Mutex::new(vec![false; n]), std::sync::Condvar::new()));
+        (0..n).map(|mine| Turn { over: over.clone(), mine }).collect()
+    }
+
+    /// Waits until every job before this one is over (it ran, failed, or never started).
+    pub(crate) fn wait(&self) {
+        let (over, changed) = &*self.over;
+        let mut done = over.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !done[..self.mine].iter().all(|&d| d) {
+            done = changed.wait(done).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
+}
+
+/// The job is over however it ended, dropped without running included: the next may go.
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let (over, changed) = &*self.over;
+        over.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[self.mine] = true;
+        changed.notify_all();
+    }
+}
+
+/// The Google account that can copy (or with `moving`, move) the items of account `src` that
+/// `from` lists into the Drive folder `to` shows, on Google's side: the account of both, or one
+/// whose role in the other's shared drive allows it, as the shared drives it lists say. A copy
+/// needs to read where the items are (any role) and to add where they go (a contributor's or
+/// more); a move, to add and to take items out on both sides (a content manager's or a
+/// manager's). `None` when no account can: the app carries the files across (see
+/// [`crate::relay::drive_to_drive`]), and a drag copies them.
+pub(crate) fn drive_acting(s: &State, from: &Location, src: &str, to: &Location, moving: bool) -> Option<String> {
+    let (dst, _) = drive_folder(to)?;
+    if src == dst {
+        return Some(dst);
+    }
+    let shared = |loc: &Location| match loc {
+        Location::Drive { space: Space::Shared { id, .. }, .. } => Some(id.clone()),
+        _ => None,
+    };
+    let (in_from, in_to) = (shared(from), shared(to));
+    let role = |email: &str, id: &str| s.shared_drive_roles.get(email).and_then(|drives| drives.get(id));
+    let moves = |email: &str, id: &str| role(email, id).is_some_and(|r| r.can_add_children && r.can_trash_children);
+    // Each side is the account's own (its My Drive, or what it lists), or a shared drive its
+    // role there allows it in.
+    let can = |email: &str| {
+        let out = match &in_from {
+            Some(id) if moving => moves(email, id),
+            Some(id) => role(email, id).is_some(),
+            None => email == src,
+        };
+        let into = match &in_to {
+            Some(id) if moving => moves(email, id),
+            Some(id) => role(email, id).is_some_and(|r| r.can_add_children),
+            None => email == dst,
+        };
+        out && into
+    };
+    [src, dst.as_str()].into_iter().find(|email| can(email)).map(str::to_string)
+}
+
+/// Copies or moves `items` of `from` into the Drive folder `to` shows, on Google's side, as
+/// account `who`, which sees both, once the jobs before it in `turn` are over.
+#[allow(clippy::too_many_arguments)]
+fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry>, to: &Location, who: &str, reload: Vec<Location>, turn: Turn) {
+    let op = if mode == ClipMode::Cut { Op::Move } else { Op::Copy };
+    let (from, to) = (from.clone(), to.clone());
+    // Copied out of a view (Com estrela...) or search, the items have no one folder they come from.
+    let src = drive_folder(&from).map(|(_, id)| id).unwrap_or_default();
+    let Some((_, dst)) = drive_folder(&to) else { return };
+    let email = who.to_string();
+    let ends = items.iter().map(|e| (End::drive_item(&from, e), End::drive(&to, None)));
+    let batch = transfers::queue(&mut s.transfers, s.waker.clone(), op, ends);
+    // Drive copies on its side: a file's bar fills when it's done; a folder's size isn't
+    // known.
+    for (p, e) in batch.rows().iter().zip(&items) {
+        if let (false, Some(size)) = (e.is_dir, e.size) {
+            p.size(size);
+        }
+    }
+    let may_have_more = items.len() > 1 || items.iter().any(|e| e.is_dir);
+    let resolver = (src != dst).then(|| make_resolver(s, op, may_have_more, &batch));
+    let src_place = End::drive(&from, None).text;
+    let dst_place = End::drive(&to, None).text;
+    let who = email.clone();
+    // As Google answers each call, the panes showing the two folders take what it did at once
+    // (see `crate::placed`), rather than when the whole job is over and both are read again.
+    let (out, wake) = (s.outbox.clone(), s.waker.clone());
+    let tell = move |msg: Msg| {
+        let _ = out.send(msg);
+        if let Some(w) = &wake {
+            w();
+        }
+    };
+    // A move leaves a folder; from a view or a search, nothing listed there changes.
+    let left_from = drive_folder(&from).is_some().then(|| from.clone());
+    let into = to.clone();
+    let place = move |left: Option<(Location, String)>, arrived: Option<DriveFile>| {
+        tell(Msg::Placed(Box::new(Placed { left, arrived: arrived.map(|f| (into.clone(), crate::entry_of(f))) })));
+    };
+    // The folders the panes keep up with as Google answers; search results the items left are
+    // searched again at the end, where they may or may not still match.
+    let folders: Vec<Location> = std::iter::once(to.clone()).chain(left_from.clone()).collect();
+    let (out, wake) = (s.outbox.clone(), s.waker.clone());
+    undo::drive_job(s, &email, reload, move |n| transfer_words(op, n), move |d, rec| {
+        // Held until the job is over, which lets the next one go.
+        let turn = turn;
+        turn.wait();
+        // Whether the panes took every change as it happened: a folder merged into another, or
+        // an item that failed partway, leaves them to be read again at the end.
+        let all_told = std::sync::atomic::AtomicBool::new(true);
+        let arrived = |f: DriveFile| place(None, Some(f));
+        let moved = |left: Option<Location>, id: &str, f: DriveFile| place(left.map(|l| (l, id.to_string())), Some(f));
+        let replaced = |id: &str| place(Some((folders[0].clone(), id.to_string())), None);
+        let mut existing: std::collections::HashMap<String, DriveFile> = std::collections::HashMap::new();
+        let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+        if src != dst {
+            d.list(&dst, None, |page, _| {
+                for f in page {
+                    taken.insert(f.name.clone());
+                    existing.entry(f.name.clone()).or_insert(f);
+                }
+                true
+            })?;
+        }
+        let mut each = |i: usize, p: &ops::Progress| -> Result<(), String> {
+            let e = &items[i];
+            // Shortcuts are copied as shortcuts, not followed into their target.
+            let file = DriveFile { is_dir: e.is_dir && e.target.is_none(), target: None, ..drive_file(e) };
+            let copy = |name: &str| {
+                let made = d.copy(&file, &dst, name)?;
+                rec.add([Step::DriveTrash { email: who.clone(), id: made.id.clone(), name: made.name.clone(), empty: false }]);
+                arrived(made);
+                Ok(())
+            };
+            // Picked up from a view or a search (Com estrela, Recentes, the results of
+            // one account or of all): the item's folder isn't known here, so Drive says
+            // where it is now, and a cut moves it from there.
+            let src = if mode == ClipMode::Cut && src.is_empty() {
+                let Some(from) = d.status(&e.id)?.parents.into_iter().next() else {
+                    return Err(t!("actions.this_item_isnt_in_a")
+                    .into());
+                };
+                from
+            } else {
+                src.clone()
+            };
+            // The folder a move takes it out of: the one the pane shows, or else the one Drive
+            // said it's in, which a pane may show (`crate::placed` finds panes by their folder).
+            let left = left_from.clone().or_else(|| {
+                let email = item_account(&from, e).unwrap_or(&who).to_string();
+                (mode == ClipMode::Cut).then(|| Location::Drive { email, space: Space::MyDrive, path: vec![(src.clone(), String::new())] })
+            });
+            if src == dst {
+                return match mode {
+                    ClipMode::Copy => copy(&tr!("actions.copy_of_name", name = e.name)),
+                    ClipMode::Cut => Ok(()),
+                };
+            }
+            let Some(ex) = existing.get(&e.name).cloned() else {
+                taken.insert(e.name.clone());
+                return match mode {
+                    ClipMode::Copy => copy(&e.name),
+                    ClipMode::Cut => {
+                        let there = d.move_to(&e.id, &src, &dst)?;
+                        rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: e.name.clone(), from: dst.clone(), to: src.clone() }]);
+                        moved(left.clone(), &e.id, there);
+                        Ok(())
+                    }
+                };
+            };
+            if file.is_dir && ex.is_dir {
+                // What a merge changes is inside the folders: the panes read them at the end.
+                all_told.store(false, Ordering::Relaxed);
+                let res = resolver.as_ref().expect("resolver when src != dst");
+                let mut kept = false;
+                merge_drive_into(d, &who, &file.id, &ex.id, mode == ClipMode::Cut, &src_place, &dst_place, res, rec, &|| p.cancelled(), &mut kept)?;
+                if mode == ClipMode::Cut && !kept {
+                    d.trash(&file.id)?;
+                    rec.add([Step::DriveRestore { email: who.clone(), id: file.id.clone(), name: file.name.clone(), empty: false }]);
+                }
+                return Ok(());
+            }
+            let res = resolver.as_ref().expect("resolver when src != dst");
+            let free = conflict::numbered_name(&e.name, file.is_dir, |n| taken.contains(n));
+            let decision = res.resolve(
+                conflict::FileInfo::entry(e, src_place.clone()),
+                conflict::FileInfo::drive(&ex, dst_place.clone()),
+                free.clone(),
+                || p.cancelled(),
+            );
+            match decision {
+                conflict::Decision::Cancel => Err(ops::CANCELLED.into()),
+                conflict::Decision::Skip => {
+                    p.skip();
+                    Ok(())
+                }
+                conflict::Decision::Replace if !file.is_dir && !ex.is_dir => {
+                    match mode {
+                        ClipMode::Copy => {
+                            copy(&e.name)?;
+                        }
+                        ClipMode::Cut => {
+                            let there = d.move_to(&e.id, &src, &dst)?;
+                            rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: e.name.clone(), from: dst.clone(), to: src.clone() }]);
+                            moved(left.clone(), &e.id, there);
+                        }
+                    }
+                    d.trash(&ex.id)?;
+                    replaced(&ex.id);
+                    rec.add([Step::DriveRestore { email: who.clone(), id: ex.id, name: ex.name, empty: false }]);
+                    Ok(())
+                }
+                conflict::Decision::KeepBoth | conflict::Decision::Replace => {
+                    let free = conflict::numbered_name(&e.name, file.is_dir, |n| taken.contains(n));
+                    taken.insert(free.clone());
+                    match mode {
+                        ClipMode::Copy => copy(&free),
+                        ClipMode::Cut => {
+                            d.move_to(&e.id, &src, &dst)?;
+                            let there = d.rename(&e.id, &free)?;
+                            rec.add([Step::DriveMove { email: who.clone(), id: e.id.clone(), name: free, from: dst.clone(), to: src.clone() }]);
+                            moved(left.clone(), &e.id, there);
+                            Ok(())
+                        }
+                    }
+                }
+            }
+        };
+        let done = batch.run(|i, p| {
+            let result = each(i, p);
+            if result.is_err() {
+                all_told.store(false, Ordering::Relaxed);
+            }
+            result
+        });
+        if all_told.load(Ordering::Relaxed) {
+            let _ = out.send(Msg::Settled(folders));
+            if let Some(w) = &wake {
+                w();
+            }
+        }
+        done
+    });
+}
+
+/// One item a Drive job moved, copied or replaced, as Google answered (see `crate::placed`).
+pub(crate) struct Placed {
+    /// The folder it left, and its id: moved out, or replaced by one that arrived.
+    pub left: Option<(Location, String)>,
+    /// The folder it arrived in, and the item as Google now has it there.
+    pub arrived: Option<(Location, Entry)>,
 }
 
 /// Copies or moves `sources` into the folder `dst` on a background thread, a row each in the
@@ -1041,8 +1196,8 @@ pub fn local_transfer(s: &mut State, op: Op, sources: Vec<PathBuf>, dst: PathBuf
 /// Desfazer's words for a copy or a move of `n` items.
 fn transfer_words(op: Op, n: usize) -> String {
     match op {
-        Op::Move => tr!("mover {}", "move {}", count(n)),
-        _ => tr!("copiar {}", "copy {}", count(n)),
+        Op::Move => tr!("actions.move_items", items = count(n)),
+        _ => tr!("actions.copy_items", items = count(n)),
     }
 }
 
@@ -1284,7 +1439,7 @@ pub enum Then {
 pub fn download(s: &mut State, from: &Location, items: Vec<Entry>, dst: PathBuf, then: Then, reload: Vec<Location>) {
     let groups = group_by_account(from, items);
     if groups.is_empty() {
-        s.status = t("Não dá para baixar daqui.", "Can't download from here.").into();
+        s.status = t!("actions.cant_download_from_here").into();
         return;
     }
     let to = End::local(&dst);
@@ -1338,7 +1493,9 @@ pub fn download(s: &mut State, from: &Location, items: Vec<Entry>, dst: PathBuf,
 
 /// Pesquisar: the words in pane `p`'s search field, where the pane is: a folder with what's
 /// under it, a whole shared drive, My Drive; from Drive's views, everything; or the explicit
-/// scope chosen in `s.search_scope[p]`.
+/// scope chosen in `s.search_scope[p]`. Emptied over Drive's results, the field takes the pane
+/// out of them (see [`leave_drive_results`]); in a folder opened from them, back to them (see
+/// [`back_to_drive_results`]).
 pub fn search(s: &mut State, p: usize) {
     let words = s.search[p].text.clone();
     s.history.add_search(&words);
@@ -1350,6 +1507,11 @@ pub fn search(s: &mut State, p: usize) {
     }
     let text = words.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
+        if s.panes[p].loc.is_drive_search() {
+            leave_drive_results(s, p);
+        } else if s.panes[p].loc.in_drive_search() {
+            back_to_drive_results(s, p);
+        }
         return;
     }
     let to = match (&s.panes[p].loc, s.search_scope[p]) {
@@ -1370,6 +1532,73 @@ pub fn search(s: &mut State, p: usize) {
     };
     if let Some(to) = to {
         crate::navigate(s, p, to);
+    }
+}
+
+/// The × in pane `p`'s search field: empties it and leaves the results it led to, as Enter on
+/// an emptied field does.
+pub fn clear_search(s: &mut State, p: usize) {
+    s.search[p] = TextEdit::new("");
+    s.history.search[p].reset();
+    search(s, p);
+}
+
+/// Out of Drive's results in pane `p`, back to where the searching started: the last place in
+/// Voltar that isn't results, past every search and scope change made from there, which go to
+/// Avançar as Voltar would put them. With no such place (a tab that opened on the results), the
+/// shared drive searched or the account's My Drive; from a search of every account, the first
+/// account's (Este Computador with none left). The results left stay in Avançar.
+fn leave_drive_results(s: &mut State, p: usize) {
+    use openexplorer_gdrive::search::Within;
+    let pane = &mut s.panes[p];
+    // The results passed on the way; with no other place behind them, all of Voltar.
+    let passed = match pane.back.iter().rposition(|l| !l.is_drive_search()) {
+        Some(i) => pane.back.split_off(i + 1),
+        None => std::mem::take(&mut pane.back),
+    };
+    pane.forward.push(pane.loc.clone());
+    pane.forward.extend(passed.into_iter().rev());
+    let to = pane.back.pop().unwrap_or_else(|| match &pane.loc {
+        Location::Drive { email, space: Space::Search(q), .. } => match &q.within {
+            Within::SharedDrive(id) => Location::drive(email.clone(), Space::Shared { id: id.clone(), name: crate::model::typed(&q.place) }),
+            _ => Location::drive(email.clone(), Space::MyDrive),
+        },
+        _ => s.accounts.first().map_or(Location::Computer, |a| Location::drive(a.email.clone(), Space::MyDrive)),
+    });
+    crate::switch(s, p, to);
+}
+
+/// From a folder opened among Drive's results in pane `p` (however deep), a step out of the
+/// search, as Explorer goes: back to the results, their words in the field again. The folders
+/// passed on the way go to Avançar, as Voltar would put them. With the results not behind it (a
+/// tab that opened on the folder), the results of the search the folder came from.
+fn back_to_drive_results(s: &mut State, p: usize) {
+    let pane = &mut s.panes[p];
+    let behind = match pane.back.iter().rposition(Location::is_drive_search) {
+        Some(i) => {
+            let passed = pane.back.split_off(i + 1);
+            pane.forward.push(pane.loc.clone());
+            pane.forward.extend(passed.into_iter().rev());
+            pane.back.pop()
+        }
+        None => None,
+    };
+    let to = match (behind, &pane.loc) {
+        (Some(results), _) => results,
+        (None, Location::Drive { email, space, .. }) => {
+            pane.forward.push(pane.loc.clone());
+            Location::drive(email.clone(), space.clone())
+        }
+        (None, _) => return,
+    };
+    let words = match &to {
+        Location::Drive { space: Space::Search(q), .. } => Some(q.text.clone()),
+        Location::DriveSearch(q) => Some(q.text.clone()),
+        _ => None,
+    };
+    crate::switch(s, p, to);
+    if let Some(words) = words {
+        s.search[p] = TextEdit::new(words);
     }
 }
 
@@ -1440,7 +1669,7 @@ pub fn install_finder(s: &mut State) {
         return;
     }
     s.installing_finder = true;
-    s.status = t("Instalando o serviço de pesquisa (o Windows pede permissão)…", "Installing the search service (Windows asks for permission)…").into();
+    s.status = t!("actions.installing_the_search_service_windows").into();
     let reload: Vec<Location> = s.panes.iter().map(|p| p.loc.clone()).filter(|l| matches!(l, Location::Found(_))).collect();
     crate::background(s, move |emit| emit(crate::Msg::Installed { reload, result: crate::finder::install() }));
 }
@@ -1467,14 +1696,14 @@ pub(crate) fn search_scope(loc: &Location) -> Option<(openexplorer_gdrive::searc
         (Space::Shared { id, .. }, Some((f, name))) => (Within::Folder { id: f.clone(), shared_drive: Some(id.clone()) }, shown(name)),
         (Space::Shared { id, name }, None) => (Within::SharedDrive(id.clone()), shown(name)),
         (_, Some((f, name))) => (Within::Folder { id: f.clone(), shared_drive: None }, shown(name)),
-        (Space::MyDrive, None) => (Within::MyDrive, t("Meu Drive", "My Drive").into()),
+        (Space::MyDrive, None) => (Within::MyDrive, t!("common.my_drive").into()),
         _ => (Within::Everything, all_of_drive()),
     })
 }
 
 /// A search of the whole account, as its place reads: "“praia” em todo o Drive".
 pub(crate) fn all_of_drive() -> String {
-    t("todo o Drive", "all of Drive").into()
+    t!("actions.all_of_drive").into()
 }
 
 /// Pesquisar em todo o Drive (or the whole computer): the same words, everywhere.
@@ -1653,8 +1882,8 @@ pub fn pick_up_item(s: &mut State, parent: Location, item: Entry, mode: ClipMode
     let what = shown(&item.name);
     s.clip = Some(Clip { mode, from: parent, items: vec![item], picked_at: s.now });
     s.status = match mode {
-        ClipMode::Copy => tr!("Copiado: {what}.", "Copied: {what}."),
-        ClipMode::Cut => tr!("Recortado: {what}.", "Cut: {what}."),
+        ClipMode::Copy => tr!("actions.copied_what", what),
+        ClipMode::Cut => tr!("actions.cut_what", what),
     };
 }
 
@@ -1739,7 +1968,7 @@ pub fn delete(s: &mut State) {
                 for path in paths.iter().filter(|p| std::fs::symlink_metadata(p).is_err()) {
                     rec.add([Step::Unrecycle { path: path.clone(), since }]);
                 }
-                sent.map(|_| tr!("Movido para a Lixeira: {}.", "Moved to the Recycle Bin: {}.", count(n)))
+                sent.map(|_| tr!("actions.moved_to_the_recycle_bin", items = count(n)))
             });
         }
         Location::Drive { email, .. } => {
@@ -1750,7 +1979,7 @@ pub fn delete(s: &mut State) {
                     d.trash(&e.id)?;
                     rec.add([Step::DriveRestore { email: who.clone(), id: e.id, name: e.name, empty: false }]);
                 }
-                Ok(tr!("Movido para a lixeira do Google Drive: {}.", "Moved to the Google Drive trash: {}.", count(n)))
+                Ok(tr!("actions.moved_to_the_google_drive", items = count(n)))
             });
         }
         Location::DriveSearch(_) => {
@@ -1762,7 +1991,7 @@ pub fn delete(s: &mut State) {
                         d.trash(&e.id)?;
                         rec.add([Step::DriveRestore { email: who.clone(), id: e.id, name: e.name, empty: false }]);
                     }
-                    Ok(tr!("Movido para a lixeira do Google Drive: {}.", "Moved to the Google Drive trash: {}.", count(gn)))
+                    Ok(tr!("actions.moved_to_the_google_drive", items = count(gn)))
                 });
             }
         }
@@ -1773,17 +2002,17 @@ pub fn delete(s: &mut State) {
         }
         Location::Computer | Location::Mock(_) => return not_here(s, pane),
     }
-    s.status = tr!("Excluindo {}…", "Deleting {}…", count(n));
+    s.status = tr!("actions.deleting_items", items = count(n));
 }
 
 /// Desfazer's words for sending `n` items to the Recycle Bin.
 fn to_the_trash(n: usize) -> String {
-    tr!("mover {} para a Lixeira", "move {} to the Recycle Bin", count(n))
+    tr!("actions.move_items_to_the_recycle", items = count(n))
 }
 
 /// Desfazer's words for sending `n` items to the Drive trash.
 fn to_the_drive_trash(n: usize) -> String {
-    tr!("mover {} para a Lixeira", "move {} to the Trash", count(n))
+    tr!("actions.move_items_to_the_trash", items = count(n))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1802,9 +2031,9 @@ pub fn restore(s: &mut State, p: usize) {
         for e in &items {
             d.restore(&e.id)?;
         }
-        Ok(tr!("Restaurado: {}.", "Restored: {}.", count(n)))
+        Ok(tr!("common.restored_items", items = count(n)))
     });
-    s.status = tr!("Restaurando {}…", "Restoring {}…", count(n));
+    s.status = tr!("common.restoring_items", items = count(n));
 }
 
 /// Excluir permanentemente: asks first, as it can't be undone.
@@ -1822,8 +2051,8 @@ pub fn purge(s: &mut State) {
     let n = items.len();
     if loc.is_local() {
         let paths: Vec<PathBuf> = items.iter().filter_map(|e| loc.local_path(e)).collect();
-        local_job(s, vec![loc.clone()], move || ops::delete_forever(&paths).map(|_| tr!("Excluído permanentemente: {}.", "Deleted forever: {}.", count(n))));
-        s.status = tr!("Excluindo permanentemente {}…", "Deleting forever {}…", count(n));
+        local_job(s, vec![loc.clone()], move || ops::delete_forever(&paths).map(|_| tr!("common.deleted_forever_items", items = count(n))));
+        s.status = tr!("actions.deleting_forever_items", items = count(n));
         return;
     }
     if let Location::Server { .. } = &loc {
@@ -1831,18 +2060,18 @@ pub fn purge(s: &mut State) {
         if let Err(items) = accounts::purge(s, &loc, items) {
             crate::servers::delete(s, &loc, items, vec![loc.clone()]);
         }
-        s.status = tr!("Excluindo permanentemente {}…", "Deleting forever {}…", count(n));
+        s.status = tr!("actions.deleting_forever_items", items = count(n));
         return;
     }
     let Some(email) = account(&loc) else { return };
     drive_job(s, email, account_panes_and(s, email, &loc), move |d| {
         for (i, e) in items.iter().enumerate() {
             // Say how far it got: what went before an error is gone for good.
-            d.delete_forever(&e.id).map_err(|err| if i == 0 { err } else { tr!("{err} (já excluídos para sempre: {})", "{err} (already deleted forever: {})", count(i)) })?;
+            d.delete_forever(&e.id).map_err(|err| if i == 0 { err } else { tr!("actions.error_already_deleted_forever_items", error = err, items = count(i)) })?;
         }
-        Ok(tr!("Excluído permanentemente: {}.", "Deleted forever: {}.", count(n)))
+        Ok(tr!("common.deleted_forever_items", items = count(n)))
     });
-    s.status = tr!("Excluindo permanentemente {}…", "Deleting forever {}…", count(n));
+    s.status = tr!("actions.deleting_forever_items", items = count(n));
 }
 
 /// Esvaziar lixeira: asks first, as it can't be undone.
@@ -1864,8 +2093,8 @@ pub fn empty_trash(s: &mut State) {
     if accounts::empty_bin(s, &email) {
         return;
     }
-    drive_job(s, &email, account_panes(s, &email), |d| d.empty_trash().map(|_| t("Lixeira esvaziada.", "Trash emptied.").into()));
-    s.status = t("Esvaziando a lixeira…", "Emptying the trash…").into();
+    drive_job(s, &email, account_panes(s, &email), |d| d.empty_trash().map(|_| t!("actions.trash_emptied").into()));
+    s.status = t!("actions.emptying_the_trash").into();
 }
 
 /// Whether the star item adds stars: unless every selected item has one already.
@@ -1892,7 +2121,7 @@ pub fn star(s: &mut State, p: usize) {
                 d.set_starred(&e.id, on)?;
             }
             let n = count(n);
-            Ok(if on { tr!("Estrela adicionada: {n}.", "Star added: {n}.") } else { tr!("Estrela removida: {n}.", "Star removed: {n}.") })
+            Ok(if on { tr!("actions.star_added_items", items = n) } else { tr!("actions.star_removed_items", items = n) })
         });
     }
 }
@@ -1947,9 +2176,9 @@ fn stem_len(name: &str, is_dir: bool) -> usize {
 pub(crate) fn name_problem(loc: &Location, name: &str) -> Option<String> {
     match loc {
         Location::Local(_) | Location::Found(_) => ops::invalid_name(name),
-        Location::Server { .. } if name.contains('/') => Some(t("O nome não pode ter /.", "The name can't have /.").into()),
-        Location::Server { .. } if matches!(name.trim(), "." | "..") => Some(t("Esse nome não pode ser usado.", "That name can't be used.").into()),
-        _ if name.trim().is_empty() => Some(t("O nome não pode ficar vazio.", "The name can't be empty.").into()),
+        Location::Server { .. } if name.contains('/') => Some(t!("common.the_name_cant_have").into()),
+        Location::Server { .. } if matches!(name.trim(), "." | "..") => Some(t!("common.that_name_cant_be_used").into()),
+        _ if name.trim().is_empty() => Some(t!("common.the_name_cant_be_empty").into()),
         _ => None,
     }
 }
@@ -1980,7 +2209,7 @@ pub fn ask_new_folder(s: &mut State, p: usize, _: &mut Tx) {
 }
 
 fn new_folder_dialog(s: &mut State, p: usize, loc: Location) {
-    let name = t("Nova pasta", "New folder");
+    let name = t!("common.new_folder");
     let mut edit = TextEdit::new(name);
     edit.set_selection(0, name.len());
     s.name_edit = edit;
@@ -2039,49 +2268,49 @@ pub fn apply_name_in(s: &mut State, pane: usize, loc: Location, item: Option<Ent
     match (&loc, item) {
         (Location::Local(_) | Location::Found(_), Some(item)) => {
             let Some(from) = loc.local_path(&item) else { return };
-            let what = tr!("renomear “{}” para “{name}”", "rename “{}” to “{name}”", item.name);
+            let what = tr!("common.rename_name_to_new_name", name = item.name, new_name = name);
             undo::local_job(s, vec![loc.clone()], move |_| what, move |rec| {
                 let to = ops::rename(&from, &name)?;
                 rec.add([Step::Move { from: to, to: from }]);
-                Ok(tr!("Renomeado para \"{name}\".", "Renamed to \"{name}\"."))
+                Ok(tr!("common.renamed_to_name", name))
             });
         }
         (Location::Local(dir), None) => {
             let dir = dir.clone();
-            let what = tr!("criar a pasta “{name}”", "create the folder “{name}”");
+            let what = tr!("common.create_the_folder_name", name);
             undo::local_job(s, vec![loc.clone()], move |_| what, move |rec| {
                 let path = ops::new_folder(&dir, &name)?;
                 rec.add([Step::RemoveDir { path }]);
-                Ok(tr!("Pasta \"{name}\" criada.", "Folder \"{name}\" created."))
+                Ok(tr!("common.folder_name_created", name))
             });
         }
         (Location::Drive { email, .. }, Some(item)) => {
-            let what = tr!("renomear “{}” para “{shown_name}”", "rename “{}” to “{shown_name}”", shown(&item.name));
+            let what = tr!("actions.rename_shown_to_shown_name", shown = shown(&item.name), shown_name);
             let who = email.clone();
             undo::drive_job(s, email, account_panes_and(s, email, &loc), move |_| what, move |d, rec| {
                 let file = d.rename(&item.id, &name)?;
                 rec.add([Step::DriveRename { email: who, id: item.id, from: file.name, to: item.name }]);
-                Ok(tr!("Renomeado para \"{shown_name}\".", "Renamed to \"{shown_name}\"."))
+                Ok(tr!("actions.renamed_to_shown_name", shown_name))
             });
         }
         (Location::DriveSearch(_), Some(item)) => {
             let Some(email) = item_account(&loc, &item).map(str::to_string) else { return };
-            let what = tr!("renomear “{}” para “{shown_name}”", "rename “{}” to “{shown_name}”", shown(&item.name));
+            let what = tr!("actions.rename_shown_to_shown_name", shown = shown(&item.name), shown_name);
             let who = email.clone();
             undo::drive_job(s, &email, account_panes_and(s, &email, &loc), move |_| what, move |d, rec| {
                 let file = d.rename(&item.id, &name)?;
                 rec.add([Step::DriveRename { email: who, id: item.id, from: file.name, to: item.name }]);
-                Ok(tr!("Renomeado para \"{shown_name}\".", "Renamed to \"{shown_name}\"."))
+                Ok(tr!("actions.renamed_to_shown_name", shown_name))
             });
         }
         (Location::Drive { .. }, None) => {
             let Some((email, folder)) = drive_folder(&loc) else { return not_here(s, pane) };
-            let what = tr!("criar a pasta “{shown_name}”", "create the folder “{shown_name}”");
+            let what = tr!("actions.create_the_folder_shown_name", shown_name);
             let who = email.clone();
             undo::drive_job(s, &email, vec![loc.clone()], move |_| what, move |d, rec| {
                 let made = d.create_folder(&name, &folder)?;
                 rec.add([Step::DriveTrash { email: who, id: made.id, name: made.name, empty: true }]);
-                Ok(tr!("Pasta \"{shown_name}\" criada.", "Folder \"{shown_name}\" created."))
+                Ok(tr!("actions.folder_shown_name_created", shown_name))
             });
         }
         (Location::Server { find: None, .. }, None) => crate::servers::name(s, &loc, None, name),
@@ -2176,7 +2405,7 @@ fn props_mut(s: &mut State) -> Option<&mut Props> {
 /// it ends that same task with the error (the hash row stops saying "Calculando…"), through
 /// `failed`.
 fn props_job(s: &State, id: u64, failed: fn(String) -> PropUpdate, work: impl FnOnce() -> PropUpdate + Send + 'static) {
-    background(s, move |emit| emit(Msg::Prop { id, update: crate::catch_panic(t("ler as propriedades", "read the properties"), || Ok(work())).unwrap_or_else(failed) }));
+    background(s, move |emit| emit(Msg::Prop { id, update: crate::catch_panic(t!("actions.read_the_properties"), || Ok(work())).unwrap_or_else(failed) }));
 }
 
 pub fn properties(s: &mut State, p: usize) {
@@ -2224,14 +2453,14 @@ pub fn properties_of(s: &mut State, p: usize, loc: Location, items: Vec<Entry>) 
         && let Some(email) = item_account(&loc, item)
     {
         let (details_id, sharing_id) = (item.id.clone(), item.id.clone());
-        drive_task(s, email, t("ler as propriedades", "read the properties"), move |d| d.details(&details_id), move |r| Msg::Prop { id, update: PropUpdate::Details(r) });
-        drive_task(s, email, t("ler as propriedades", "read the properties"), move |d| d.sharing(&sharing_id), move |r| Msg::Prop { id, update: PropUpdate::Sharing(r) });
+        drive_task(s, email, t!("actions.read_the_properties"), move |d| d.details(&details_id), move |r| Msg::Prop { id, update: PropUpdate::Details(r) });
+        drive_task(s, email, t!("actions.read_the_properties"), move |d| d.sharing(&sharing_id), move |r| Msg::Prop { id, update: PropUpdate::Sharing(r) });
     }
     if let [item] = items.as_slice() {
         s.name_edit = name_field(item);
     }
     let first = items[0].kind_label();
-    let kind = if items.iter().all(|e| e.kind_label() == first) { first } else { t("Vários tipos", "Various types").into() };
+    let kind = if items.iter().all(|e| e.kind_label() == first) { first } else { t!("actions.various_types").into() };
     let listed_bytes = items.iter().filter_map(|e| e.size).sum();
     s.dialog = Some(Dialog::Properties(Box::new(Props {
         pane: p,
@@ -2281,7 +2510,7 @@ pub fn props_tab(s: &mut State, tab: PropTab) {
     let item_id = item.id.clone();
     let Some(email) = item_account(&p.loc, item).map(str::to_string) else { return };
     let email = email.as_str();
-    drive_task(s, email, t("ler as versões", "read the versions"), move |d| d.revisions(&item_id), move |r| Msg::Prop { id, update: PropUpdate::Revisions(r) });
+    drive_task(s, email, t!("actions.read_the_versions"), move |d| d.revisions(&item_id), move |r| Msg::Prop { id, update: PropUpdate::Revisions(r) });
 }
 
 /// Works out a local file's MD5 on request: reading a large file takes a while.
@@ -2559,33 +2788,37 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         ask_empty_trash(&mut s, 1);
         assert!(s.dialog.is_none());
 
-        // On the network and in WSL there's no Lixeira: a folder's items, and a search's
-        // results there, are deleted for good after asking; on the computer's disks they go to
-        // the Lixeira.
-        let found = |text: &str, at: &str| Location::Found(Box::new(crate::finder::found(text, Some(at.into()))));
-        for (loc, id, purge) in [
-            (Location::Local(r"\\nas\Fotos".into()), "a.jpg", true),
-            (found("a", r"\\wsl.localhost\Ubuntu\home"), r"\\wsl.localhost\Ubuntu\home\a.txt", true),
-            (Location::Local(r"C:\Fotos".into()), "a.jpg", false),
-            (found("a", r"C:\Fotos"), r"C:\Fotos\a.jpg", false),
-        ] {
+        // On the computer's disks a folder's items, and a search's results there, go to the
+        // Lixeira; on the network and in WSL (Windows' own) there's none: they are deleted for
+        // good after asking.
+        let found = |text: &str, at: PathBuf| Location::Found(Box::new(crate::finder::found(text, Some(at))));
+        let fotos = crate::test_path("Fotos");
+        let mut cases = vec![(Location::Local(fotos.clone()), "a.jpg".to_string(), false), (found("a", fotos.clone()), fotos.join("a.jpg").display().to_string(), false)];
+        if cfg!(windows) {
+            cases.extend([
+                (Location::Local(r"\\nas\Fotos".into()), "a.jpg".to_string(), true),
+                (found("a", r"\\wsl.localhost\Ubuntu\home".into()), r"\\wsl.localhost\Ubuntu\home\a.txt".to_string(), true),
+            ]);
+        }
+        for (loc, id, purge) in cases {
             s.dialog = None;
             s.panes[0].go(loc);
-            s.panes[0].set_entries(Ok(vec![e(id)]));
-            s.panes[0].selected = [id.to_string()].into();
+            s.panes[0].set_entries(Ok(vec![e(&id)]));
+            s.panes[0].selected = [id.clone()].into();
             ask_delete(&mut s, 0);
             assert_eq!(matches!(s.dialog, Some(Dialog::Purge { .. })), purge, "{id}");
             assert_eq!(matches!(s.dialog, Some(Dialog::Delete { .. })), !purge, "{id}");
         }
         // A shared folder or a distribution found by a search of its computer or of Linux is
         // neither deleted nor renamed.
+        #[cfg(windows)]
         for (within, id) in [(r"\\nas", r"\\nas\Fotos"), (r"\\wsl.localhost", r"\\wsl.localhost\Ubuntu")] {
             s.dialog = None;
-            s.panes[0].go(found("x", within));
+            s.panes[0].go(found("x", within.into()));
             s.panes[0].set_entries(Ok(vec![Entry { is_dir: true, ..e(id) }]));
             s.panes[0].selected = [id.to_string()].into();
             ask_delete(&mut s, 0);
-            assert!(s.dialog.is_none() && s.status == SHARE_STAYS, "{id}");
+            assert!(s.dialog.is_none() && s.status == share_stays(), "{id}");
             ask_rename(&mut s, 0, &mut Tx::default());
             assert!(s.renaming.is_none(), "{id}");
         }
@@ -2598,11 +2831,12 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         let mut s = crate::init();
         s.cache = crate::cache::Cache::memory_only();
         s.settings.skip_recycle_bin = false;
-        let here = Location::Local(r"C:\A".into());
+        let local = |p: &str| Location::Local(crate::test_path(p));
+        let here = local("A");
         s.panes[0].go(here.clone());
-        let fotos = Location::Local(r"C:\B\Fotos".into());
+        let fotos = local("B/Fotos");
         let (parent, item) = parent_and_entry(&fotos).unwrap();
-        assert_eq!(parent, Location::Local(r"C:\B".into()));
+        assert_eq!(parent, local("B"));
         // Propriedades shows, and renames in, the folder's own place.
         properties_of(&mut s, 0, parent.clone(), vec![item.clone()]);
         assert!(matches!(&s.dialog, Some(Dialog::Properties(p)) if p.loc == parent));
@@ -2617,14 +2851,15 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         assert_eq!(s.panes[0].loc, here);
         s.dialog = None;
         // A pane in the folder being deleted goes up to the folder it was in.
-        s.panes[1].go(Location::Local(r"C:\B\Fotos\2024".into()));
+        s.panes[1].go(local("B/Fotos/2024"));
         leave_deleted(&mut s, &parent, std::slice::from_ref(&item));
         assert_eq!(s.panes[1].loc, parent);
         assert_eq!(s.panes[0].loc, here);
         // Windows' folders for the user are special; their subfolders aren't.
-        s.places.user.push((r"C:\Users\ana\Documents".into(), "Documentos".into()));
-        assert!(s.places.is_special(std::path::Path::new(r"C:\Users\ana\Documents")));
-        assert!(!s.places.is_special(std::path::Path::new(r"C:\Users\ana\Documents\Notas")));
+        let documents = crate::test_path("Users/ana/Documents");
+        s.places.user.push((documents.clone(), "Documentos".into()));
+        assert!(s.places.is_special(&documents));
+        assert!(!s.places.is_special(&documents.join("Notas")));
     }
 
     #[test]
@@ -2700,6 +2935,126 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         assert_eq!(std::fs::read_to_string(b.join("nota.txt")).unwrap(), "oi");
         assert!(a.join("nota.txt").exists(), "a copy leaves the original");
         assert!(matches!(&s.clip, Some(Clip { mode: ClipMode::Cut, .. })), "what Recortar picked up stays");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A drag moves only within one place: Google Drive folders one account sees both of, one
+    /// server or cloud account. Between accounts that each see only their own, services or the
+    /// computer, the originals stay.
+    #[test]
+    fn drags_move_only_within_one_place() {
+        let mut s = crate::init();
+        let server = |s: openexplorer_remote::Server| Location::Server { server: Box::new(s), path: vec!["Fotos".into()], find: None };
+        let (mega_a, mega_b) = (server(openexplorer_remote::Server::mega("a@b")), server(openexplorer_remote::Server::mega("c@d")));
+        let dropbox_a = server(openexplorer_remote::Server::dropbox("a@b"));
+        let in_account = |email: &str, space: Space| Location::Drive { email: email.into(), space, path: vec![("x".into(), "x".into())] };
+        let filmes = || Space::Shared { id: "0AA".into(), name: "Filmes".into() };
+        let series = || Space::Shared { id: "0BB".into(), name: "Séries".into() };
+        let (mine, theirs) = (in_account("a@b", Space::MyDrive), in_account("c@d", Space::MyDrive));
+
+        assert!(moves_in_place(&s, &mine, &drive(Space::MyDrive, &["y"])));
+        assert!(moves_in_place(&s, &mine, &in_account("a@b", filmes())), "My Drive and a shared drive of one account");
+        assert!(!moves_in_place(&s, &mine, &theirs), "each account's own: carried across, a copy");
+        // Both accounts in one shared drive: Google moves it, as an account whose role there
+        // lets it move items (a viewer's doesn't), else it's a copy.
+        use openexplorer_gdrive::DriveCapabilities as Role;
+        let (viewer, contributor) = (Role::default(), Role { can_add_children: true, ..Role::default() });
+        let manager = Role { can_add_children: true, can_trash_children: true };
+        let (a_filmes, c_filmes) = (in_account("a@b", filmes()), in_account("c@d", filmes()));
+        assert!(!moves_in_place(&s, &a_filmes, &c_filmes), "no role known: a copy");
+        s.shared_drive_roles.insert("a@b".into(), [("0AA".to_string(), viewer.clone())].into());
+        s.shared_drive_roles.insert("c@d".into(), [("0AA".to_string(), manager.clone())].into());
+        assert_eq!(drive_acting(&s, &a_filmes, "a@b", &c_filmes, true).as_deref(), Some("c@d"), "a@b only views Filmes");
+        s.shared_drive_roles.insert("a@b".into(), [("0AA".to_string(), manager.clone()), ("0BB".to_string(), manager.clone())].into());
+        assert_eq!(drive_acting(&s, &a_filmes, "a@b", &c_filmes, true).as_deref(), Some("a@b"));
+        // One account that may move items in the other's shared drive: that account moves them.
+        assert_eq!(drive_acting(&s, &mine, "a@b", &in_account("c@d", series()), true).as_deref(), Some("a@b"));
+        assert_eq!(drive_acting(&s, &in_account("c@d", series()), "c@d", &mine, true).as_deref(), Some("a@b"));
+        assert_eq!(drive_acting(&s, &theirs, "c@d", &in_account("a@b", series()), true).as_deref(), None, "c@d isn't in Séries");
+        // A copy needs less: to read where the items are, and to add where they go.
+        s.shared_drive_roles.insert("a@b".into(), [("0AA".to_string(), viewer), ("0BB".to_string(), contributor)].into());
+        assert_eq!(drive_acting(&s, &mine, "a@b", &in_account("c@d", series()), false).as_deref(), Some("a@b"), "a contributor adds");
+        assert_eq!(drive_acting(&s, &mine, "a@b", &in_account("c@d", series()), true), None, "but takes nothing out");
+        assert_eq!(drive_acting(&s, &c_filmes, "c@d", &mine, false).as_deref(), Some("a@b"), "a viewer reads");
+        assert_eq!(drive_acting(&s, &mine, "a@b", &c_filmes, false), None, "a viewer adds nothing, and c@d can't read My Drive");
+        assert_eq!(drive_acting(&s, &theirs, "c@d", &a_filmes, false).as_deref(), Some("c@d"), "c@d, a manager there, adds it");
+        s.shared_drive_roles.insert("a@b".into(), [("0AA".to_string(), manager.clone()), ("0BB".to_string(), manager)].into());
+        assert!(moves_in_place(&s, &a_filmes, &in_account("c@d", series())), "a@b may move in both shared drives");
+        let novelas = Space::Shared { id: "0CC".into(), name: "Novelas".into() };
+        assert!(!moves_in_place(&s, &in_account("c@d", novelas), &mine), "a@b isn't in Novelas");
+
+        // Search results move too: Drive tells each item's folder as it moves. A view doesn't.
+        let found = Location::Drive {
+            email: "a@b".into(),
+            space: Space::Search(Box::new(crate::model::Search { text: "nota".into(), within: openexplorer_gdrive::search::Within::Everything, place: all_of_drive() })),
+            path: Vec::new(),
+        };
+        assert!(moves_in_place(&s, &found, &mine) && cuttable(&found) && !editable(&found));
+        assert!(cuttable(&Location::DriveSearch(Box::new(crate::model::DriveSearch { text: "nota".into() }))));
+        assert!(!cuttable(&Location::drive("a@b", Space::Starred)), "Starred lists, it holds nothing");
+        assert!(cuttable(&mine));
+
+        assert!(moves_in_place(&s, &mega_a, &server(openexplorer_remote::Server::mega("a@b"))));
+        assert!(!moves_in_place(&s, &mega_a, &mega_b), "another MEGA account");
+        assert!(!moves_in_place(&s, &mega_a, &dropbox_a), "another service");
+        assert!(!moves_in_place(&s, &mine, &mega_a));
+        assert!(!moves_in_place(&s, &mega_a, &mine));
+        assert!(!moves_in_place(&s, &mine, &Location::Local("C:\\".into())));
+        assert!(!moves_in_place(&s, &mega_a, &Location::Local("C:\\".into())));
+    }
+
+    /// Jobs into one folder go one after another, in their order, whatever order their threads
+    /// start in; one dropped without running lets the next go.
+    #[test]
+    fn jobs_into_one_folder_take_turns() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut turns = Turn::queue(4).into_iter();
+        let (first, second, third, fourth) = (turns.next().unwrap(), turns.next().unwrap(), turns.next().unwrap(), turns.next().unwrap());
+        let job = |turn: Turn, n: usize| {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                turn.wait();
+                log.lock().unwrap().push(n);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            })
+        };
+        let last = job(fourth, 4);
+        let later = job(second, 2);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(log.lock().unwrap().is_empty(), "waiting for the first");
+        let early = job(first, 1);
+        drop(third);
+        for t in [last, later, early] {
+            t.join().unwrap();
+        }
+        assert_eq!(*log.lock().unwrap(), [1, 2, 4]);
+    }
+
+    #[test]
+    fn a_drag_across_moves_the_selection_and_keeps_the_clip() {
+        let root = std::env::temp_dir().join(format!("openexplorer-move-across-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("nota.txt"), "oi").unwrap();
+        let mut s = crate::init();
+        s.panes[0] = crate::model::Pane::new(Location::Local(a.clone()));
+        s.panes[1] = crate::model::Pane::new(Location::Local(b.clone()));
+        for p in &mut s.panes {
+            p.load_now(&s.mock, s.settings.show_hidden);
+        }
+        s.clip = Some(Clip { mode: ClipMode::Copy, from: Location::Local(b.clone()), items: Vec::new(), picked_at: 0.0 });
+
+        s.panes[0].selected.insert("nota.txt".into());
+        move_across(&mut s, 0, 1);
+        let done = s.inbox.recv_timeout(std::time::Duration::from_secs(10)).expect("the move answers");
+        let Msg::Undo(undo::Answer::Did { result: Ok(_), record: Some(record), .. }) = done else { panic!("the move ends well, kept for Desfazer") };
+        assert_eq!(record.what, "mover 1 item");
+        let [t] = s.transfers.as_slice() else { panic!("one transfer: {}", s.transfers.len()) };
+        assert_eq!((t.op, &t.from, &t.to), (Op::Move, &End::local(&a.join("nota.txt")), &End::local(&b)));
+        assert_eq!(std::fs::read_to_string(b.join("nota.txt")).unwrap(), "oi");
+        assert!(!a.join("nota.txt").exists(), "a move takes the original");
+        assert!(matches!(&s.clip, Some(Clip { mode: ClipMode::Copy, .. })), "what Copiar picked up stays");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2795,6 +3150,120 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         let clip_a = Clip { mode: ClipMode::Copy, from: global.clone(), items: vec![item_a], picked_at: 0.0 };
         assert!(clip_fits(&clip_a, &Location::Local("C:\\".into())));
         assert!(clip_fits(&clip_a, &Location::drive("a@b", Space::MyDrive)));
-        assert!(!clip_fits(&clip_a, &Location::drive("c@d", Space::MyDrive)));
+        // Another account's folder takes it too: Google copies on its side when one account
+        // sees both, else the app carries the files across.
+        assert!(clip_fits(&clip_a, &Location::drive("c@d", Space::MyDrive)));
+        assert!(!clip_fits(&clip_a, &Location::drive("c@d", Space::Trash)));
+    }
+
+    /// Enter on an emptied field over Drive's results goes back to where the searching started,
+    /// past every search and scope change made from there, which Avançar brings back. A folder
+    /// stays put; a folder opened from the results goes back to them first. With nothing behind
+    /// the results, the account's My Drive or the shared drive searched, or Este Computador with
+    /// no account left.
+    #[test]
+    fn an_emptied_field_leaves_drive_results() {
+        use crate::model::{DriveSearch, DriveSearchScope};
+        use openexplorer_gdrive::search::Within;
+        use openexplorer_gdrive::store::StoredAccount;
+
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        s.accounts = vec![
+            StoredAccount { email: "a@b".into(), name: "A".into(), client_id: String::new() },
+            StoredAccount { email: "c@d".into(), name: "C".into(), client_id: String::new() },
+        ];
+        let run = |s: &mut State, words: &str| {
+            s.search[0] = TextEdit::new(words);
+            search(s, 0);
+        };
+        let folder = drive(Space::MyDrive, &["f1"]);
+        s.panes[0].go(folder.clone());
+        run(&mut s, "  ");
+        assert_eq!(s.panes[0].loc, folder);
+        assert!(s.panes[0].back.is_empty());
+        // One search, then the field emptied.
+        run(&mut s, "a");
+        assert!(s.panes[0].loc.is_drive_search());
+        run(&mut s, "");
+        assert_eq!(s.panes[0].loc, folder);
+        // Two searches and a scope change: back to the folder, not to the earlier results.
+        run(&mut s, "a");
+        let first = s.panes[0].loc.clone();
+        run(&mut s, "b");
+        let second = s.panes[0].loc.clone();
+        set_search_scope(&mut s, 0, DriveSearchScope::AllAccounts, &mut Tx::default());
+        let all = s.panes[0].loc.clone();
+        assert_eq!(all, Location::DriveSearch(Box::new(DriveSearch { text: "b".into() })));
+        run(&mut s, " ");
+        assert_eq!(s.panes[0].loc, folder);
+        assert!(s.panes[0].back.is_empty());
+        for next in [&first, &second, &all] {
+            crate::go_forward(&mut s, 0);
+            assert_eq!(&s.panes[0].loc, next);
+        }
+        // From a folder opened among the results, two deep, a step out as Explorer goes: back to
+        // the results, their words in the field again, the folders in Avançar; then the folder.
+        let Location::Drive { email, space, .. } = first else { unreachable!() };
+        let inside = Location::Drive { email: email.clone(), space: space.clone(), path: vec![("f9".into(), "Nove".into())] };
+        let deeper = Location::Drive { email, space, path: vec![("f9".into(), "Nove".into()), ("f10".into(), "Dez".into())] };
+        crate::navigate(&mut s, 0, inside.clone());
+        crate::navigate(&mut s, 0, deeper.clone());
+        assert!(deeper.in_drive_search() && !deeper.is_drive_search());
+        run(&mut s, "");
+        assert_eq!((s.panes[0].loc.clone(), s.search[0].text.as_str()), (all.clone(), "b"));
+        assert_eq!(s.panes[0].forward, vec![deeper.clone(), inside.clone()]);
+        run(&mut s, "");
+        assert_eq!(s.panes[0].loc, folder);
+        // A tab that opened on such a folder: the results of the search it came from.
+        s.panes[0].back.clear();
+        s.panes[0].forward.clear();
+        s.panes[0].go(inside.clone());
+        clear_search(&mut s, 0);
+        let Location::Drive { space: Space::Search(q), path, .. } = s.panes[0].loc.clone() else { panic!("results") };
+        assert!(path.is_empty() && q.text == "a" && s.search[0].text == "a");
+        assert_eq!(s.panes[0].forward, vec![inside]);
+        // A tab that opened on the results has nothing behind them.
+        let results = |within: Within, place: &str| Location::Drive {
+            email: "a@b".into(),
+            space: Space::Search(Box::new(crate::model::Search { text: "x".into(), within, place: place.into() })),
+            path: Vec::new(),
+        };
+        for (from, to) in [
+            (results(Within::Folder { id: "f1".into(), shared_drive: None }, "f1"), Location::drive("a@b", Space::MyDrive)),
+            (results(Within::SharedDrive("0AA".into()), "Equipe"), Location::drive("a@b", Space::Shared { id: "0AA".into(), name: "Equipe".into() })),
+            (Location::DriveSearch(Box::new(DriveSearch { text: "x".into() })), Location::drive("a@b", Space::MyDrive)),
+        ] {
+            s.panes[0].back.clear();
+            s.panes[0].forward.clear();
+            s.panes[0].go(from.clone());
+            run(&mut s, "");
+            assert_eq!(s.panes[0].loc, to);
+            assert_eq!(s.panes[0].forward, vec![from]);
+        }
+        // Only results behind: past all of them to My Drive, not to the earlier ones.
+        let earlier = results(Within::MyDrive, "Meu Drive");
+        let later = results(Within::Everything, "todo o Drive");
+        s.panes[0].back = vec![earlier.clone()];
+        s.panes[0].forward.clear();
+        s.panes[0].go(later.clone());
+        run(&mut s, "");
+        assert_eq!(s.panes[0].loc, Location::drive("a@b", Space::MyDrive));
+        assert!(s.panes[0].back.is_empty());
+        assert_eq!(s.panes[0].forward, vec![later, earlier]);
+        // Every account's results with no account left: Este Computador.
+        let accounts = std::mem::take(&mut s.accounts);
+        s.panes[0].back.clear();
+        s.panes[0].go(Location::DriveSearch(Box::new(DriveSearch { text: "x".into() })));
+        run(&mut s, "");
+        assert_eq!(s.panes[0].loc, Location::Computer);
+        s.accounts = accounts;
+        // The × in the field: emptied, and out of the results as with Enter.
+        s.panes[0].back.clear();
+        s.panes[0].go(folder.clone());
+        run(&mut s, "a");
+        clear_search(&mut s, 0);
+        assert_eq!(s.panes[0].loc, folder);
+        assert!(s.search[0].text.is_empty());
     }
 }

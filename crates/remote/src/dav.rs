@@ -106,32 +106,32 @@ impl Dav {
             }
             return Ok(res);
         }
-        Err(tr!("{} redirecionou para outro endereço.", "{} redirected to another address.", self.host))
+        Err(tr!("remote.host_redirected_to_another_address", host = self.host))
     }
 
     fn failed(&self, e: ureq::Error) -> String {
         match e {
             ureq::Error::Io(e) => crate::unreachable(&self.host, &e),
-            ureq::Error::HostNotFound => tr!("Não encontrei o servidor {}.", "Couldn't find the server {}.", self.host),
-            ureq::Error::ConnectionFailed => tr!("{} recusou a conexão: o servidor não está rodando nessa porta.", "{} refused the connection: the server isn't running on that port.", self.host),
-            ureq::Error::Timeout(_) => tr!("{} não respondeu a tempo.", "{} didn't answer in time.", self.host),
-            ureq::Error::Tls(m) => tr!("Erro de TLS com {}: {m}", "TLS error with {}: {m}", self.host),
-            ureq::Error::Rustls(e) => tr!("Erro de TLS com {}: {e}", "TLS error with {}: {e}", self.host),
-            e => tr!("Erro com {}: {e}", "Error with {}: {e}", self.host),
+            ureq::Error::HostNotFound => tr!("remote.couldnt_find_the_server_host", host = self.host),
+            ureq::Error::ConnectionFailed => tr!("remote.host_refused_the_connection_the", host = self.host),
+            ureq::Error::Timeout(_) => tr!("remote.host_didnt_answer_in_time", host = self.host),
+            ureq::Error::Tls(m) => tr!("remote.tls_error_with_host_message", host = self.host, message = m),
+            ureq::Error::Rustls(e) => tr!("remote.tls_error_with_host_error", host = self.host, error = e),
+            e => tr!("remote.error_with_host_error", host = self.host, error = e),
         }
     }
 
     /// The message for an answer that isn't a success.
     fn refused(&self, status: u16) -> String {
         match status {
-            401 => tr!("{} recusou o usuário ou a senha.", "{} refused the user name or password.", self.host),
-            403 => t("O servidor negou a permissão.", "The server denied permission.").into(),
-            404 | 409 => t("Não existe no servidor.", "It doesn't exist on the server.").into(),
-            405 => t("O servidor não permite isso aqui (ou o item já existe).", "The server doesn't allow that here (or the item already exists).").into(),
-            412 => t("Já existe um item com esse nome.", "There's already an item with that name.").into(),
-            423 => t("O item está bloqueado no servidor.", "The item is locked on the server.").into(),
-            507 => t("O servidor está sem espaço.", "The server is out of space.").into(),
-            s => tr!("O servidor respondeu {s}.", "The server answered {s}."),
+            401 => tr!("remote.host_refused_the_user_name", host = self.host),
+            403 => t!("remote.the_server_denied_permission").into(),
+            404 | 409 => t!("remote.it_doesnt_exist_on_the").into(),
+            405 => t!("remote.the_server_doesnt_allow_that").into(),
+            412 => t!("remote.theres_already_an_item_with").into(),
+            423 => t!("remote.the_item_is_locked_on").into(),
+            507 => t!("remote.the_server_is_out_of").into(),
+            s => tr!("remote.the_server_answered_status", status = s),
         }
     }
 
@@ -142,7 +142,7 @@ impl Dav {
             404 => return Ok(None),
             s => return Err(self.refused(s)),
         }
-        let text = res.into_body().read_to_string().map_err(|e| tr!("A resposta do servidor não chegou inteira: {e}", "The server's answer didn't arrive whole: {e}"))?;
+        let text = res.into_body().read_to_string().map_err(|e| tr!("remote.the_servers_answer_didnt_arrive", error = e))?;
         Ok(Some(parse_multistatus(&text)))
     }
 
@@ -239,7 +239,7 @@ fn same(a: &str, b: &str) -> bool {
 
 impl Conn for Dav {
     fn list(&mut self, dir: &str) -> Result<Vec<Item>> {
-        let all = self.propfind(dir, "1", true)?.ok_or_else(|| t("Não existe no servidor.", "It doesn't exist on the server.").to_string())?;
+        let all = self.propfind(dir, "1", true)?.ok_or_else(|| t!("remote.it_doesnt_exist_on_the").to_string())?;
         // The answer starts with the folder itself.
         Ok(all.into_iter().filter(|(p, _)| !same(p, dir) && !p.is_empty()).map(|(_, i)| i).collect())
     }
@@ -261,7 +261,7 @@ impl Conn for Dav {
     fn mkdir(&mut self, path: &str) -> Result<()> {
         let res = self.call("MKCOL", &self.url(path, true), &[], "")?;
         if res.status().as_u16() == 405 {
-            return Err(t("Já existe um item com esse nome.", "There's already an item with that name.").into());
+            return Err(t!("remote.theres_already_an_item_with").into());
         }
         self.ok(res)
     }
@@ -313,7 +313,7 @@ impl Conn for Dav {
     /// PROPPATCH of the date with a success and leave it as it was). Nothing in the answer says
     /// whether it was kept, so the first file sent is read back, and the rest go by that.
     fn upload_file_dated(&mut self, path: &str, local: &std::path::Path, modified: SystemTime, progress: Progress) -> Result<Option<bool>> {
-        let mut file = std::fs::File::open(local).map_err(|e| tr!("Não consegui abrir {}: {e}", "Couldn't open {}: {e}", local.display()))?;
+        let mut file = std::fs::File::open(local).map_err(|e| tr!("common.couldnt_open_local_error", local = local.display(), error = e))?;
         let len = file.metadata().map(|m| m.len()).unwrap_or(0);
         self.put(path, &mut file, len, Some(modified), progress)?;
         // An answer that doesn't come says nothing of the server: asked again of the next file.

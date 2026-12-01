@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use rune::{Anim, Color, Cursor, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog as Modal, MenuItem, ScrollBar, TextInput, context_menu};
 
@@ -112,7 +112,7 @@ pub(crate) fn number_field(
         row()
             .key(format!("{key}-{suffix}"))
             .role("button")
-            .label(if delta < 0 { t("Diminuir", "Decrease") } else { t("Aumentar", "Increase") })
+            .label(if delta < 0 { t!("ui.decrease") } else { t!("ui.increase") })
             .w(22.0)
             .h_full()
             .center()
@@ -249,10 +249,7 @@ fn table_col_grip(
 ) -> El {
     el().key(key)
         .role("separator")
-        .label(t(
-            "Arraste para mudar a largura da coluna; clique duas vezes para voltar ao padrão",
-            "Drag to change column width; double-click to reset default",
-        ))
+        .label(t!("rules_ui.drag_to_change_column_width"))
         .absolute(edge - 4.0, 0.0)
         .w(8.0)
         .h(height)
@@ -296,10 +293,10 @@ pub fn rules_workspace(
         .w_full()
         .gap(6.0)
         .center_y()
-        .child(text(tr!("Regras · {}", "Rules · {}", rs.rules.len())).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
+        .child(text(tr!("rules_ui.rules_count", number = rs.rules.len())).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
         .child(el().grow(1.0))
         .child(
-            rune_kit::Button::new(t("Predefinições", "Presets"))
+            rune_kit::Button::new(t!("rules_ui.presets"))
                 .icon(&icons::BOOKMARK)
                 .variant(rune_kit::ButtonVariant::Neutral)
                 .on_press(|s: &mut State| {
@@ -312,7 +309,7 @@ pub fn rules_workspace(
                 .key("btn-rule-presets"),
         )
         .child(
-            rune_kit::Button::new(t("Adicionar regra", "Add rule"))
+            rune_kit::Button::new(t!("rules_ui.add_rule_2"))
                 .icon(&icons::PLUS)
                 .variant(rune_kit::ButtonVariant::Submit)
                 .on_press(|s: &mut State| s.open_rule_editor(None))
@@ -354,7 +351,7 @@ pub fn rules_workspace(
                 .px(8.0)
                 .center_y()
                 .border_sides([0.0, 1.0, 0.0, 0.0], panel_border)
-                .child(text(t("Regra", "Rule")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
+                .child(text(t!("common.rule")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
         )
         .child(
             row()
@@ -363,7 +360,7 @@ pub fn rules_workspace(
                 .px(8.0)
                 .center_y()
                 .border_sides([0.0, 1.0, 0.0, 0.0], panel_border)
-                .child(text(t("Instrução", "Instruction")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
+                .child(text(t!("common.instruction")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
         )
         .child(el().grow(1.0).min_w(78.0));
 
@@ -400,7 +397,7 @@ pub fn rules_workspace(
                     b.rules.stack_menu = Some((None, at));
                 }
             })
-            .child(text(t("Clique aqui para adicionar regra", "Click here to add a rule")).font(k.ty.body_medium).color(k.c.text_muted))
+            .child(text(t!("rules_ui.click_here_to_add_a")).font(k.ty.body_medium).color(k.c.text_muted))
     } else {
         let mut list = col().key("rules-stack-list").w_full();
         for (i, rule) in rs.rules.iter().enumerate() {
@@ -529,12 +526,12 @@ pub fn rules_workspace(
                         .center_y()
                         // Seen on the row under the pointer and on the chosen one.
                         .opacity(if shown { 1.0 } else { 0.0 })
-                        .child(icon_btn(k, format!("rule-up-{i}"), &icons::UP, t("Mover para cima", "Move up"), i > 0, false, step(-1)))
-                        .child(icon_btn(k, format!("rule-dn-{i}"), &icons::DOWN, t("Mover para baixo", "Move down"), i < last, false, step(1)))
-                        .child(icon_btn(k, format!("rule-edit-{i}"), &icons::M_RENAME, t("Editar", "Edit"), true, false, move |s: &mut State| {
+                        .child(icon_btn(k, format!("rule-up-{i}"), &icons::UP, t!("rules_ui.move_up_2"), i > 0, false, step(-1)))
+                        .child(icon_btn(k, format!("rule-dn-{i}"), &icons::DOWN, t!("rules_ui.move_down_2"), i < last, false, step(1)))
+                        .child(icon_btn(k, format!("rule-edit-{i}"), &icons::M_RENAME, t!("rules_ui.edit"), true, false, move |s: &mut State| {
                             s.open_rule_editor(Some(i));
                         }))
-                        .child(icon_btn(k, format!("rule-del-{i}"), &icons::M_DELETE, t("Remover", "Remove"), true, true, move |s: &mut State| {
+                        .child(icon_btn(k, format!("rule-del-{i}"), &icons::M_DELETE, t!("common.remove"), true, true, move |s: &mut State| {
                             if let Some(b) = &mut s.batch_rename
                                 && i < b.rules.rules.len()
                             {
@@ -599,7 +596,7 @@ pub fn rules_workspace(
         },
         "btn-rules-export",
         "btn-rules-clear",
-        t("Limpar regras", "Clear rules"),
+        t!("rules_ui.clear_rules"),
         !rs.rules.is_empty(),
         |s| {
             if let Some(b) = &mut s.batch_rename {
@@ -666,10 +663,10 @@ pub(crate) fn shared_util_bar(
         .gap(8.0)
         .center_y()
         .gap(2.0)
-        .child(text(tr!("Arquivos · {}", "Files · {}", item_count)).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
+        .child(text(tr!("rules_ui.files_item_count_2", item_count)).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
         .child(el().grow(1.0))
-        .child(icon_btn(k, analyze_key.to_string(), &icons::SCAN_SEARCH, t("Analisar", "Analyze"), can_analyze, false, on_analyze))
-        .child(icon_btn(k, export_key.to_string(), &icons::M_COPY, t("Copiar prévia", "Copy preview"), item_count > 0, false, copy_preview_to_clipboard))
+        .child(icon_btn(k, analyze_key.to_string(), &icons::SCAN_SEARCH, t!("rules_ui.analyze"), can_analyze, false, on_analyze))
+        .child(icon_btn(k, export_key.to_string(), &icons::M_COPY, t!("rules_ui.copy_preview"), item_count > 0, false, copy_preview_to_clipboard))
         .child(icon_btn(k, clear_key.to_string(), &icons::ERASER, clear_label, can_clear, false, on_clear))
 }
 
@@ -707,7 +704,7 @@ pub(crate) fn shared_preview_panel(
                         b.checked.iter_mut().for_each(|c| *c = next);
                     }
                 }))
-                .child(text(t("Estado", "State")).font(k.ty.caption()).color(k.c.text_muted).truncate()),
+                .child(text(t!("rules_ui.state")).font(k.ty.caption()).color(k.c.text_muted).truncate()),
         )
         .child(
             row()
@@ -716,7 +713,7 @@ pub(crate) fn shared_preview_panel(
                 .px(8.0)
                 .center_y()
                 .border_sides([0.0, 1.0, 0.0, 0.0], panel_border)
-                .child(text(t("Nome", "Name")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
+                .child(text(t!("common.name")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
         )
         .child(
             row()
@@ -725,7 +722,7 @@ pub(crate) fn shared_preview_panel(
                 .px(8.0)
                 .center_y()
                 .border_sides([0.0, 1.0, 0.0, 0.0], panel_border)
-                .child(text(t("Novo Nome", "New Name")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
+                .child(text(t!("rules_ui.new_name")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).truncate()),
         )
         .child(
             row()
@@ -734,7 +731,7 @@ pub(crate) fn shared_preview_panel(
                 .px(8.0)
                 .center_y()
                 .border_sides([0.0, 1.0, 0.0, 0.0], panel_border)
-                .child(text(t("Erro", "Status")).font(k.ty.caption()).color(k.c.text_muted).truncate()),
+                .child(text(t!("rules_ui.status")).font(k.ty.caption()).color(k.c.text_muted).truncate()),
         )
         .child(el().grow(1.0));
 
@@ -821,7 +818,7 @@ const PREVIEW_ROW_H: f32 = 28.0;
 /// it. `item` is where the item sits in the batch and its id; `divider` draws the line under it.
 #[allow(clippy::too_many_arguments)]
 fn preview_row(k: &rune_kit::Kit, rp: &RowPreview, item: (usize, &str), on: bool, divider: bool, has_regex_err: bool, pcols: [f32; 4], panel_border: Color, accent_bg: Color) -> El {
-    let row_err: Option<&str> = rp.error.as_deref().or_else(|| if on && has_regex_err { Some(t("Regex inválida", "Invalid regex")) } else { None });
+    let row_err: Option<&str> = rp.error.as_deref().or_else(|| if on && has_regex_err { Some(t!("rules_ui.invalid_regex")) } else { None });
     let has_err = row_err.is_some();
     let is_changed = on && rp.changed;
     let arrow_col = if has_err {
@@ -882,25 +879,25 @@ pub(crate) fn shared_footer(k: &rune_kit::Kit, br: &BatchRename, preview: &Previ
     let total = br.items.len();
     let total_bytes: u64 = br.items.iter().filter_map(|e| e.size).sum();
     let count_text = if total_bytes > 0 {
-        tr!("{} itens ({})", "{} items ({})", total, format_bytes(total_bytes))
+        tn!("rules_ui.item_total_size", total, size = format_bytes(total_bytes))
     } else {
-        tr!("{} itens", "{} items", total)
+        tn!("rules_ui.item_total", total)
     };
     let submit_label = if preview.changed_count > 0 && can_submit {
-        tr!("Renomear ({})", "Rename ({})", preview.changed_count)
+        tr!("rules_ui.rename_changed_count", changed_count = preview.changed_count)
     } else {
-        t("Renomear", "Rename").into()
+        t!("common.rename").into()
     };
 
     let warn_text: Option<String> = if let Some(err) = extra_error {
         Some(err.to_string())
     } else if preview.waiting {
-        Some(t("Calculando meta tags…", "Computing meta tags…").into())
+        Some(t!("rules_ui.computing_meta_tags").into())
     } else if preview.error_count > 0 {
         Some(if preview.error_count == 1 {
-            t("1 item com conflito ou nome inválido", "1 item has a conflict or invalid name").into()
+            t!("rules_ui.1_item_has_a_conflict").into()
         } else {
-            tr!("{} itens com conflito ou nome inválido", "{} items have conflicts or invalid names", preview.error_count)
+            tn!("rules_ui.items_with_conflicts", preview.error_count)
         })
     } else {
         None
@@ -922,7 +919,7 @@ pub(crate) fn shared_footer(k: &rune_kit::Kit, br: &BatchRename, preview: &Previ
         .gap(8.0)
         .center_y()
         .child(status_row)
-        .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close_window).build(k).cursor(Cursor::Pointer))
+        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close_window).build(k).cursor(Cursor::Pointer))
         .child(
             Button::new(submit_label)
                 .variant(ButtonVariant::Submit)
@@ -1037,9 +1034,9 @@ pub(crate) fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target
 
     let search_in = TextInput::new(&rs.tag_search)
         .width(None)
-        .label(t("Filtrar tags", "Filter tags"))
+        .label(t!("rules_ui.filter_tags"))
         .leading_icon(&icons::SEARCH)
-        .placeholder(t("Filtrar Meta Tags…", "Filter Meta Tags…"))
+        .placeholder(t!("rules_ui.filter_meta_tags"))
         .on_edit(|s: &mut State| match &mut s.batch_rename {
             Some(b) => &mut b.rules.tag_search,
             None => &mut s.name_edit,
@@ -1104,7 +1101,7 @@ pub(crate) fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target
         .child(el().grow(1.0))
         .child(
             text(if active_tag.is_some_and(|t| t.file_only) {
-                t("Observação: funciona apenas para arquivos locais, não pastas.", "Note: works for local files only, not folders.")
+                t!("rules_ui.note_works_for_local_files")
             } else {
                 ""
             })
@@ -1128,9 +1125,9 @@ pub(crate) fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target
         .pt(4.0)
         .gap(8.0)
         .justify_end()
-        .child(Button::new(t("Voltar", "Back")).variant(ButtonVariant::Neutral).on_press(back_to_editor).build(k).cursor(Cursor::Pointer))
+        .child(Button::new(t!("common.back")).variant(ButtonVariant::Neutral).on_press(back_to_editor).build(k).cursor(Cursor::Pointer))
         .child(
-            Button::new(t("Inserir", "Insert"))
+            Button::new(t!("common.insert"))
                 .variant(ButtonVariant::Submit)
                 .disabled(active_tag.is_none())
                 .on_press(move |s: &mut State| {
@@ -1154,7 +1151,7 @@ pub(crate) fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target
         .child(row().w_full().gap(10.0).child(left_list).child(desc_box))
         .child(actions);
 
-    Modal::new("rules-meta-tags", t("Meta Tags", "Meta Tags"))
+    Modal::new("rules-meta-tags", t!("rules_ui.meta_tags"))
         .open(true)
         .child(body)
         .width(560.0)
@@ -1213,7 +1210,7 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
     let builtins = rules_rename::builtin_presets();
     let mut list = col().w_full().pr(12.0).gap(4.0);
 
-    list = list.child(text(t("Predefinições prontas:", "Built-in presets:")).font(k.ty.caption()).color(k.c.text_muted));
+    list = list.child(text(t!("rules_ui.built_in_presets")).font(k.ty.caption()).color(k.c.text_muted));
     for (idx, p) in builtins.into_iter().enumerate() {
         let rules = p.rules.clone();
         list = list.child(
@@ -1228,9 +1225,9 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
                 .fill(k.c.bg_base)
                 .border(1.0, panel_border)
                 .child(text(p.name).font(k.ty.text_xsmall_medium).color(k.c.text_base).grow(1.0).truncate())
-                .child(text(tr!("{} regra(s)", "{} rule(s)", rules.len())).font(k.ty.caption()).color(k.c.text_faint))
+                .child(text(tn!("rules_ui.rule_count", rules.len())).font(k.ty.caption()).color(k.c.text_faint))
                 .child(
-                    Button::new(t("Carregar", "Load"))
+                    Button::new(t!("rules_ui.load"))
                         .variant(ButtonVariant::Neutral)
                         .on_press(move |s: &mut State| {
                             if let Some(b) = &mut s.batch_rename {
@@ -1246,7 +1243,7 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
     }
 
     if !rs.presets.is_empty() {
-        list = list.child(text(t("Salvas por você:", "Saved presets:")).font(k.ty.caption()).color(k.c.text_muted).pt(6.0));
+        list = list.child(text(t!("rules_ui.saved_presets")).font(k.ty.caption()).color(k.c.text_muted).pt(6.0));
         for (idx, p) in rs.presets.iter().enumerate() {
             let rules = p.rules.clone();
             list = list.child(
@@ -1262,7 +1259,7 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
                     .border(1.0, panel_border)
                     .child(text(p.name.clone()).font(k.ty.text_xsmall_medium).color(k.c.text_base).grow(1.0).truncate())
                     .child(
-                        Button::new(t("Carregar", "Load"))
+                        Button::new(t!("rules_ui.load"))
                             .variant(ButtonVariant::Neutral)
                             .on_press(move |s: &mut State| {
                                 if let Some(b) = &mut s.batch_rename {
@@ -1299,8 +1296,8 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
         .child(
             TextInput::new(&rs.preset_name)
                 .width(None)
-                .label(t("Nome da predefinição", "Preset name"))
-                .placeholder(t("Nome para salvar as regras atuais…", "Name to save current rules…"))
+                .label(t!("rules_ui.preset_name"))
+                .placeholder(t!("rules_ui.name_to_save_current_rules"))
                 .on_edit(|s: &mut State| match &mut s.batch_rename {
                     Some(b) => &mut b.rules.preset_name,
                     None => &mut s.name_edit,
@@ -1310,7 +1307,7 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
                 .w(0.0),
         )
         .child(
-            Button::new(t("Salvar atual", "Save current"))
+            Button::new(t!("rules_ui.save_current"))
                 .variant(ButtonVariant::Submit)
                 .disabled(rs.rules.is_empty() || rs.preset_name.text.trim().is_empty())
                 .on_press(|s: &mut State| {
@@ -1334,9 +1331,9 @@ fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
         .gap(10.0)
         .child(col().w_full().max_h(260.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list).scroll_bar_styled(ui::bar_style(k)))
         .child(save_row)
-        .child(row().w_full().justify_end().child(Button::new(t("Fechar", "Close")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer)));
+        .child(row().w_full().justify_end().child(Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer)));
 
-    Modal::new("rules-presets-modal", t("Predefinições de Regras", "Rule Presets"))
+    Modal::new("rules-presets-modal", t!("rules_ui.rule_presets"))
         .open(true)
         .child(body)
         .width(500.0)
@@ -1362,8 +1359,8 @@ pub(crate) fn render_steps_analyze_modal(
 ) {
     let sample_in = field_box(
         k,
-        t("Texto de entrada", "Sample input"),
-        t("Digite um nome de arquivo para testar…", "Type a filename to test…"),
+        t!("rules_ui.sample_input"),
+        t!("rules_ui.type_a_filename_to_test"),
         None,
         false,
         edit,
@@ -1406,11 +1403,11 @@ pub(crate) fn render_steps_analyze_modal(
             col()
                 .w_full()
                 .gap(4.0)
-                .child(text(t("Texto de entrada:", "Sample input:")).font(k.ty.caption()).color(k.c.text_muted))
+                .child(text(t!("rules_ui.sample_input_label")).font(k.ty.caption()).color(k.c.text_muted))
                 .child(sample_in),
         )
         .child(col().w_full().max_h(260.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(steps_col).scroll_bar_styled(ui::bar_style(k)))
-        .child(row().w_full().justify_end().child(Button::new(t("Fechar", "Close")).variant(ButtonVariant::Neutral).on_press(on_close).build(k).cursor(Cursor::Pointer)));
+        .child(row().w_full().justify_end().child(Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(on_close).build(k).cursor(Cursor::Pointer)));
 
     Modal::new(modal_key, title)
         .open(true)
@@ -1431,7 +1428,7 @@ fn render_analyze_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color
     render_steps_analyze_modal(
         k,
         "rules-analyze-modal",
-        t("Analisar Regras", "Analyze Rules"),
+        t!("rules_ui.analyze_rules"),
         &rs.analyze_input,
         |s| match &mut s.batch_rename {
             Some(b) => &mut b.rules.analyze_input,
@@ -1468,31 +1465,31 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
 
     context_menu("rules-stack-menu", anchor, Some(at))
         .min_width(245.0)
-        .item(act(t("Adicionar Regra", "Add Rule"), Some(&icons::PLUS), "Ins", true, Box::new(|s| {
+        .item(act(t!("rules_ui.add_rule"), Some(&icons::PLUS), "Ins", true, Box::new(|s| {
             s.open_rule_editor(None);
         })))
-        .item(act(t("Adicionar regra (acima)", "Add rule (above)"), Some(&icons::PLUS), "", target.is_some(), Box::new(move |s| {
+        .item(act(t!("rules_ui.add_rule_above"), Some(&icons::PLUS), "", target.is_some(), Box::new(move |s| {
             if let Some(i) = target {
                 s.open_rule_editor_at(None, Some(i));
             }
         })))
-        .item(act(t("Adicionar regra (abaixo)", "Add rule (below)"), Some(&icons::PLUS), "", target.is_some(), Box::new(move |s| {
+        .item(act(t!("rules_ui.add_rule_below"), Some(&icons::PLUS), "", target.is_some(), Box::new(move |s| {
             if let Some(i) = target {
                 s.open_rule_editor_at(None, Some(i + 1));
             }
         })))
-        .item(act(t("Editar Regra", "Edit Rule"), Some(&icons::M_RENAME), "Enter", target.is_some(), Box::new(move |s| {
+        .item(act(t!("rules_ui.edit_rule"), Some(&icons::M_RENAME), "Enter", target.is_some(), Box::new(move |s| {
             if let Some(i) = target {
                 s.open_rule_editor(Some(i));
             }
         })))
-        .item(act(t("Duplicar Regra", "Duplicate Rule"), Some(&icons::M_COPY), "Shift+Ins", target.is_some(), Box::new(move |s| {
+        .item(act(t!("rules_ui.duplicate_rule"), Some(&icons::M_COPY), "Shift+Ins", target.is_some(), Box::new(move |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.selected = target;
                 b.rules.duplicate_selected();
             }
         })))
-        .item(act(t("Remover Regra", "Remove Rule"), Some(&icons::M_DELETE), "Del", target.is_some(), Box::new(move |s| {
+        .item(act(t!("rules_ui.remove_rule"), Some(&icons::M_DELETE), "Del", target.is_some(), Box::new(move |s| {
             if let Some(b) = &mut s.batch_rename {
                 if !b.rules.all_selected {
                     b.rules.selected = target;
@@ -1500,32 +1497,32 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
                 b.rules.remove_selected();
             }
         })))
-        .item(act(t("Remover Todas as Regras", "Remove All Rules"), Some(&icons::M_EMPTY_TRASH), "Shift+Del", has_rules, Box::new(|s| {
+        .item(act(t!("rules_ui.remove_all_rules"), Some(&icons::M_EMPTY_TRASH), "Shift+Del", has_rules, Box::new(|s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.clear_all();
             }
         })))
         .separator()
-        .item(act(t("Mover Para Cima", "Move Up"), Some(&icons::UP), "Ctrl+Acima", can_up, Box::new(move |s| {
+        .item(act(t!("rules_ui.move_up"), Some(&icons::UP), "Ctrl+Acima", can_up, Box::new(move |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.selected = target;
                 b.rules.move_selected(-1);
             }
         })))
-        .item(act(t("Mover Para Baixo", "Move Down"), Some(&icons::CHEVRON_DOWN), "Ctrl+Abaixo", can_dn, Box::new(move |s| {
+        .item(act(t!("rules_ui.move_down"), Some(&icons::CHEVRON_DOWN), "Ctrl+Abaixo", can_dn, Box::new(move |s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.selected = target;
                 b.rules.move_selected(1);
             }
         })))
         .separator()
-        .item(act(t("Selecionar Tudo", "Select All"), None, "Ctrl+A", has_rules, Box::new(|s| {
+        .item(act(t!("rules_ui.select_all"), None, "Ctrl+A", has_rules, Box::new(|s| {
             if let Some(b) = &mut s.batch_rename {
                 b.rules.select_all();
             }
         })))
         .item(
-            MenuItem::new(t("Marcar Todos", "Mark All"))
+            MenuItem::new(t!("rules_ui.mark_all"))
                 .checked(true)
                 .shortcut("Shift+M")
                 .disabled(!has_rules)
@@ -1537,7 +1534,7 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
                 }),
         )
         .item(
-            MenuItem::new(t("Desmarcar Todos", "Unmark All"))
+            MenuItem::new(t!("rules_ui.unmark_all"))
                 .checked(false)
                 .shortcut("Shift+U")
                 .disabled(!has_rules)
@@ -1549,7 +1546,7 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
                 }),
         )
         .separator()
-        .item(act(t("Exportar para Área de Transferência", "Export to Clipboard"), Some(&icons::M_COPY), "", has_rules, Box::new(|s| {
+        .item(act(t!("rules_ui.export_to_clipboard"), Some(&icons::M_COPY), "", has_rules, Box::new(|s| {
             if let Some(b) = &s.batch_rename {
                 let txt = b.rules.export_rules_text();
                 if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -1557,7 +1554,7 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
                 }
             }
         })))
-        .item(act(t("Comentário...", "Comment..."), Some(&icons::M_PROPERTIES), "Shift+Enter", target.is_some(), Box::new(move |s| {
+        .item(act(t!("rules_ui.comment_menu"), Some(&icons::M_PROPERTIES), "Shift+Enter", target.is_some(), Box::new(move |s| {
             if let Some(b) = &mut s.batch_rename
                 && let Some(i) = target
             {
@@ -1579,7 +1576,7 @@ fn render_comment_modal(k: &rune_kit::Kit, br: &BatchRename, idx: usize, layer: 
         .px(16.0)
         .pb(16.0)
         .gap(12.0)
-        .child(text_box(k, t("Comentário", "Comment"), t("Nota opcional sobre esta regra…", "Optional note about this rule…"), &rs.comment_edit, |s| {
+        .child(text_box(k, t!("rules_ui.comment"), t!("rules_ui.optional_note_about_this_rule"), &rs.comment_edit, |s| {
             match &mut s.batch_rename {
                 Some(b) => &mut b.rules.comment_edit,
                 None => &mut s.name_edit,
@@ -1590,9 +1587,9 @@ fn render_comment_modal(k: &rune_kit::Kit, br: &BatchRename, idx: usize, layer: 
                 .w_full()
                 .gap(8.0)
                 .justify_end()
-                .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer))
+                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer))
                 .child(
-                    Button::new(t("Salvar", "Save"))
+                    Button::new(t!("common.save"))
                         .variant(ButtonVariant::Submit)
                         .on_press(move |s: &mut State| {
                             if let Some(b) = &mut s.batch_rename {
@@ -1608,7 +1605,7 @@ fn render_comment_modal(k: &rune_kit::Kit, br: &BatchRename, idx: usize, layer: 
                 ),
         );
 
-    Modal::new("rules-comment-modal", t("Comentário da Regra", "Rule Comment"))
+    Modal::new("rules-comment-modal", t!("rules_ui.rule_comment"))
         .open(true)
         .child(body)
         .width(420.0)

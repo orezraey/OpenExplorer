@@ -40,14 +40,11 @@ impl Account {
         }
         self.can_share(n)?;
         if n.kind != Kind::File {
-            return Err(t(
-                "Links de pasta são criados no site do MEGA (a chave da pasta fica guardada só pelos apps do MEGA). Depois de criado lá, o Open Explorer copia e remove o link.",
-                "Folder links are made on the MEGA website (the folder's key is kept only by MEGA's own apps). Once made there, Open Explorer copies and removes the link.",
-            )
+            return Err(t!("mega.folder_links_are_made_on")
             .into());
         }
         let ph = self.api.run(json!({"a": "l", "n": n.handle}))?;
-        let ph = ph.as_str().ok_or(t("O MEGA não deu o link.", "MEGA didn't give the link."))?.to_string();
+        let ph = ph.as_str().ok_or(t!("mega.mega_didnt_give_the_link"))?.to_string();
         self.lock().tree.set_link(&n.handle, Some(ph.clone()));
         Ok(link_url(Kind::File, &ph, &n.key))
     }
@@ -56,7 +53,7 @@ impl Account {
     pub fn remove_link(&self, n: &Node) -> Result<()> {
         let has = self.lock().tree.get(&n.handle).is_some_and(|x| x.link.is_some());
         if !has {
-            return Err(tr!("“{}” não tem link público.", "“{}” has no public link.", n.name));
+            return Err(tr!("mega.name_has_no_public_link", name = n.name));
         }
         self.can_share(n)?;
         self.api.run(json!({"a": "l", "n": n.handle, "d": 1}))?;
@@ -72,13 +69,13 @@ impl Account {
     fn can_share(&self, n: &Node) -> Result<()> {
         let inner = self.lock();
         if inner.tree.in_rubbish(&n.handle) {
-            return Err(t("Restaure o item da Lixeira antes de compartilhar.", "Restore the item from the Rubbish Bin before sharing it.").into());
+            return Err(t!("mega.restore_the_item_from_the").into());
         }
         if n.owner != inner.keys.user || inner.tree.top_of(&n.handle).is_some_and(|t| t.inshare.is_some()) {
-            return Err(t("Só o dono pode criar ou remover links deste item.", "Only the owner can make or remove links for this item.").into());
+            return Err(t!("mega.only_the_owner_can_make").into());
         }
         if !matches!(n.kind, Kind::File | Kind::Folder) {
-            return Err(t("Essa pasta do MEGA não pode ter link.", "That MEGA folder can't have a link.").into());
+            return Err(t!("mega.that_mega_folder_cant_have").into());
         }
         Ok(())
     }

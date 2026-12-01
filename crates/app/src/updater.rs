@@ -385,31 +385,25 @@ pub fn asset_name_for(version: &str, kind: &InstallKind) -> String {
 // Each system's block ends the function where it is the only one compiled.
 #[allow(clippy::needless_return)]
 pub fn detect_install() -> Result<InstallKind, String> {
-    let exe = std::env::current_exe().map_err(|e| tr!("Não foi possível localizar o executável: {}", "Could not locate executable: {}", e))?;
+    let exe = std::env::current_exe().map_err(|e| tr!("updater.could_not_locate_executable_error", error = e))?;
     let exe = exe.canonicalize().unwrap_or(exe);
 
     // Development builds under Cargo's `target/` directory should never overwrite themselves.
     if is_dev_build(&exe) {
-        return Err(t(
-            "Esta cópia está rodando a partir de uma compilação de desenvolvimento (target/). Baixe uma release oficial no GitHub para testar a atualização automática.",
-            "This copy is running from a development build (target/). Download an official release from GitHub to use self-updates.",
-        )
+        return Err(t!("updater.this_copy_is_running_from")
         .into());
     }
 
     #[cfg(windows)]
     {
-        let dir = exe.parent().ok_or_else(|| t("Pasta do executável indisponível.", "Executable folder unavailable.").to_string())?;
+        let dir = exe.parent().ok_or_else(|| t!("updater.executable_folder_unavailable").to_string())?;
         if dir.join("unins000.exe").is_file() {
             return Ok(InstallKind::WindowsInstalled { install_dir: dir.to_path_buf() });
         }
         if is_dir_writable(dir) {
             return Ok(InstallKind::WindowsPortable { exe_path: exe });
         }
-        return Err(t(
-            "Esta cópia está em uma pasta sem permissão de escrita e sem o instalador do Open Explorer.",
-            "This copy is in a read-only folder without the Open Explorer installer.",
-        )
+        return Err(t!("updater.this_copy_is_in_a")
         .into());
     }
 
@@ -428,29 +422,20 @@ pub fn detect_install() -> Result<InstallKind, String> {
             {
                 return Ok(InstallKind::MacAppBundle { app_dir: app_dir.to_path_buf() });
             }
-            return Err(t(
-                "Mova o Open Explorer.app para uma pasta com permissão de escrita (como /Applications) para atualizar automaticamente.",
-                "Move Open Explorer.app to a writable folder (such as /Applications) to update automatically.",
-            )
+            return Err(t!("updater.move_open_explorer_app_to")
             .into());
         }
-        return Err(t(
-            "Esta cópia não está rodando dentro de um pacote Open Explorer.app.",
-            "This copy is not running inside an Open Explorer.app bundle.",
-        )
+        return Err(t!("updater.this_copy_is_not_running")
         .into());
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let dir = exe.parent().ok_or_else(|| t("Pasta do executável indisponível.", "Executable folder unavailable.").to_string())?;
+        let dir = exe.parent().ok_or_else(|| t!("updater.executable_folder_unavailable").to_string())?;
         if is_dir_writable(dir) {
             return Ok(InstallKind::LinuxBinary { exe_path: exe });
         }
-        return Err(t(
-            "O executável está em uma pasta gerenciada pelo sistema sem permissão de escrita. Atualize pelo gerenciador de pacotes ou baixe a nova versão no GitHub.",
-            "The executable is in a system-managed read-only folder. Update it via your package manager or download the new release from GitHub.",
-        )
+        return Err(t!("updater.the_executable_is_in_a")
         .into());
     }
 }
@@ -529,12 +514,12 @@ pub fn check_latest(kind: Option<&InstallKind>) -> Result<Option<Release>, Strin
         .header("User-Agent", &format!("OpenExplorer/{VERSION}"))
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| tr!("Não foi possível verificar atualizações: {}", "Could not check for updates: {}", e))?;
+        .map_err(|e| tr!("updater.could_not_check_for_updates", error = e))?;
 
     let gh: GhRelease = resp
         .body_mut()
         .read_json()
-        .map_err(|e| tr!("Resposta inválida do GitHub: {}", "Invalid response from GitHub: {}", e))?;
+        .map_err(|e| tr!("updater.invalid_response_from_github_error", error = e))?;
 
     if gh.draft || gh.prerelease {
         return Ok(None);
@@ -564,23 +549,32 @@ pub fn check_latest(kind: Option<&InstallKind>) -> Result<Option<Release>, Strin
     // If a publisher signing key is compiled in, refuse any release whose signed checksums.txt
     // does not list our target asset.
     if PUBLISHER_KEY.is_some() && !download_url.is_empty() && sha256.is_none() {
-        return Err(t(
-            "A atualização foi recusada porque o arquivo não consta no checksums.txt assinado.",
-            "Update refused because the file is missing from the signed checksums.txt.",
-        )
+        return Err(t!("updater.update_refused_because_the_file")
         .into());
     }
 
     Ok(Some(Release {
         version,
         url: gh.html_url,
-        notes: gh.body.trim().to_string(),
+        notes: release_notes(&gh.body),
         asset_name,
         download_url,
         size,
         sha256,
         signed,
     }))
+}
+
+/// The release's notes as the update window shows them: this version's part of CHANGELOG.md,
+/// without the list of pull requests GitHub adds after it (`## What's Changed`, `## New
+/// Contributors`, `**Full Changelog**: …`). The changelog's own sections are `###`: the release
+/// workflow cuts CHANGELOG.md at each `## ` line, so the first one in the body is GitHub's.
+pub fn release_notes(body: &str) -> String {
+    let ours = body.lines().take_while(|line| {
+        let line = line.trim_start();
+        !line.starts_with("## ") && !line.starts_with("**Full Changelog**")
+    });
+    ours.collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
 fn default_platform_asset(version: &str) -> String {
@@ -604,10 +598,7 @@ fn fallback_platform_asset<'a>(assets: &'a [GhAsset], version: &str, preferred: 
 fn fetch_verified_checksums(agent: &ureq::Agent, assets: &[GhAsset]) -> Result<(HashMap<String, String>, Option<Signed>), String> {
     let Some(sums_asset) = assets.iter().find(|a| a.name == "checksums.txt") else {
         if PUBLISHER_KEY.is_some() {
-            return Err(t(
-                "Esta release não contém o arquivo checksums.txt assinado.",
-                "This release does not include a signed checksums.txt file.",
-            )
+            return Err(t!("updater.this_release_does_not_include")
             .into());
         }
         return Ok((HashMap::new(), None));
@@ -617,26 +608,26 @@ fn fetch_verified_checksums(agent: &ureq::Agent, assets: &[GhAsset]) -> Result<(
         .get(&sums_asset.browser_download_url)
         .header("User-Agent", &format!("OpenExplorer/{VERSION}"))
         .call()
-        .map_err(|e| tr!("Falha ao baixar checksums.txt: {}", "Failed to download checksums.txt: {}", e))?
+        .map_err(|e| tr!("updater.failed_to_download_checksums_txt", error = e))?
         .body_mut()
         .read_to_vec()
-        .map_err(|e| tr!("Falha ao ler checksums.txt: {}", "Failed to read checksums.txt: {}", e))?;
+        .map_err(|e| tr!("updater.failed_to_read_checksums_txt", error = e))?;
 
     if let Some(pubkey_hex) = PUBLISHER_KEY {
         let sig_asset = assets
             .iter()
             .find(|a| a.name == "checksums.txt.sig")
-            .ok_or_else(|| t("Esta release não contém a assinatura checksums.txt.sig.", "This release is missing checksums.txt.sig.").to_string())?;
+            .ok_or_else(|| t!("updater.this_release_is_missing_checksums").to_string())?;
         let sig = agent
             .get(&sig_asset.browser_download_url)
             .header("User-Agent", &format!("OpenExplorer/{VERSION}"))
             .call()
-            .map_err(|e| tr!("Falha ao baixar assinatura: {}", "Failed to download signature: {}", e))?
+            .map_err(|e| tr!("updater.failed_to_download_signature_error", error = e))?
             .body_mut()
             .read_to_vec()
-            .map_err(|e| tr!("Falha ao ler assinatura: {}", "Failed to read signature: {}", e))?;
+            .map_err(|e| tr!("updater.failed_to_read_signature_error", error = e))?;
         verify_signature(pubkey_hex, &body, &sig)?;
-        let text = String::from_utf8(body).map_err(|_| t("checksums.txt inválido.", "Invalid checksums.txt.").to_string())?;
+        let text = String::from_utf8(body).map_err(|_| t!("updater.invalid_checksums_txt").to_string())?;
         let signature = if sig.len() == 64 { hex::encode(&sig) } else { String::from_utf8_lossy(&sig).trim().to_string() };
         return Ok((parse_checksums(&text), Some(Signed { checksums: text, signature })));
     }
@@ -650,7 +641,7 @@ fn fetch_verified_checksums(agent: &ureq::Agent, assets: &[GhAsset]) -> Result<(
 /// SHA-256. `staged.json` is in the user's folder, so this, not the file, is what trusts it.
 pub fn verify_staged(staged: &Staged) -> Result<(), String> {
     let Some(key) = PUBLISHER_KEY else { return Ok(()) };
-    let refused = || t("A atualização salva não confere com a assinatura da release.", "The saved update doesn't match the release's signature.").to_string();
+    let refused = || t!("updater.the_saved_update_doesnt_match").to_string();
     verify_signature(key, staged.signed.checksums.as_bytes(), staged.signed.signature.as_bytes()).map_err(|_| refused())?;
     let name = staged.file_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if name != asset_name_for(&staged.version, &staged.install_kind) {
@@ -702,10 +693,7 @@ pub fn verify_signature(pubkey_hex: &str, message: &[u8], sig_bytes: &[u8]) -> R
     }
     let key = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &pubkey);
     key.verify(message, &raw_sig).map_err(|_| {
-        t(
-            "A assinatura criptográfica da atualização é inválida.",
-            "The cryptographic signature of the update is invalid.",
-        )
+        t!("updater.the_cryptographic_signature_of_the")
         .to_string()
     })
 }
@@ -713,14 +701,11 @@ pub fn verify_signature(pubkey_hex: &str, message: &[u8], sig_bytes: &[u8]) -> R
 /// Downloads `release` into `updates_dir()`, verifying SHA-256 and writing `staged.json`.
 pub fn download_release(release: &Release, kind: &InstallKind, mut on_progress: impl FnMut(u64, u64)) -> Result<Staged, String> {
     if release.download_url.is_empty() {
-        return Err(t(
-            "Nenhum arquivo compatível foi encontrado nesta release.",
-            "No compatible file was found in this release.",
-        )
+        return Err(t!("updater.no_compatible_file_was_found")
         .into());
     }
     let dir = updates_dir();
-    fs::create_dir_all(&dir).map_err(|e| tr!("Não foi possível criar pasta de atualizações: {}", "Could not create updates folder: {}", e))?;
+    fs::create_dir_all(&dir).map_err(|e| tr!("updater.could_not_create_updates_folder", error = e))?;
 
     let final_path = dir.join(&release.asset_name);
     let part_path = dir.join(format!("{}.part", release.asset_name));
@@ -730,7 +715,7 @@ pub fn download_release(release: &Release, kind: &InstallKind, mut on_progress: 
         .get(&release.download_url)
         .header("User-Agent", &format!("OpenExplorer/{VERSION}"))
         .call()
-        .map_err(|e| tr!("Falha ao baixar atualização: {}", "Failed to download update: {}", e))?;
+        .map_err(|e| tr!("updater.failed_to_download_update_error", error = e))?;
 
     let total = resp
         .headers()
@@ -739,7 +724,7 @@ pub fn download_release(release: &Release, kind: &InstallKind, mut on_progress: 
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(release.size);
 
-    let mut file = File::create(&part_path).map_err(|e| tr!("Não foi possível salvar arquivo: {}", "Could not save file: {}", e))?;
+    let mut file = File::create(&part_path).map_err(|e| tr!("updater.could_not_save_file_error", error = e))?;
     let mut reader = resp.body_mut().as_reader();
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -750,14 +735,14 @@ pub fn download_release(release: &Release, kind: &InstallKind, mut on_progress: 
     loop {
         let n = reader.read(&mut buf).map_err(|e| {
             let _ = fs::remove_file(&part_path);
-            tr!("Erro durante o download: {}", "Error during download: {}", e)
+            tr!("updater.error_during_download_error", error = e)
         })?;
         if n == 0 {
             break;
         }
         file.write_all(&buf[..n]).map_err(|e| {
             let _ = fs::remove_file(&part_path);
-            tr!("Erro ao gravar arquivo: {}", "Error writing file: {}", e)
+            tr!("updater.error_writing_file_error", error = e)
         })?;
         hasher.update(&buf[..n]);
         received += n as u64;
@@ -775,17 +760,14 @@ pub fn download_release(release: &Release, kind: &InstallKind, mut on_progress: 
         && !actual_sha.eq_ignore_ascii_case(expected)
     {
         let _ = fs::remove_file(&part_path);
-        return Err(t(
-            "O arquivo baixado falhou na verificação de integridade (SHA-256).",
-            "The downloaded file failed the integrity check (SHA-256).",
-        )
+        return Err(t!("updater.the_downloaded_file_failed_the")
         .into());
     }
 
     if final_path.exists() {
         let _ = fs::remove_file(&final_path);
     }
-    fs::rename(&part_path, &final_path).map_err(|e| tr!("Não foi possível finalizar o download: {}", "Could not finalize download: {}", e))?;
+    fs::rename(&part_path, &final_path).map_err(|e| tr!("updater.could_not_finalize_download_error", error = e))?;
 
     let staged = Staged {
         version: release.version.clone(),
@@ -821,12 +803,12 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 /// the running executable is unlocked.
 pub fn handoff(staged: &Staged) -> Result<(), String> {
     if !staged.file_path.is_file() {
-        return Err(t("O arquivo da atualização não está mais disponível.", "The update file is no longer available.").into());
+        return Err(t!("updater.the_update_file_is_no").into());
     }
     let actual = sha256_file(&staged.file_path)?;
     if !actual.eq_ignore_ascii_case(&staged.sha256) {
         clear_staged();
-        return Err(t("O arquivo salvo da atualização está corrompido.", "The saved update file is corrupted.").into());
+        return Err(t!("updater.the_saved_update_file_is").into());
     }
     if let Err(e) = verify_staged(staged) {
         clear_staged();
@@ -846,9 +828,10 @@ fn handoff_windows_installed(staged: &Staged, install_dir: &Path) -> Result<(), 
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    // A small temporary batch script waits for our PID to exit, runs Inno Setup silently
-    // (which handles UAC, stops/updates the OpenExplorerIndex service and warms the GPU cache),
-    // and relaunches Open Explorer with --update-receipt on success.
+    // A small temporary batch script waits for our PID to exit, runs Inno Setup with no window
+    // at all, not even its progress bar (it still handles UAC, stops/updates the
+    // OpenExplorerIndex service and warms the GPU cache), and relaunches Open Explorer with
+    // --update-receipt on success.
     let pid = std::process::id();
     let script_path = std::env::temp_dir().join(format!("openexplorer-update-{pid}.cmd"));
     fs::write(&script_path, installed_script(pid)).map_err(|e| e.to_string())?;
@@ -881,7 +864,7 @@ fn installed_script(pid: u32) -> String {
            timeout /t 1 /nobreak >NUL\r\n\
            goto wait\r\n\
          )\r\n\
-         \"%OE_SETUP%\" /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS\r\n\
+         \"%OE_SETUP%\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS\r\n\
          if errorlevel 1 (\r\n\
            start \"\" \"%OE_EXE%\" --update-error install-failed\r\n\
          ) else (\r\n\
@@ -1074,10 +1057,10 @@ fn handoff_macos(_staged: &Staged, _app_dir: &Path) -> Result<(), String> {
 /// the Windows script runs in the console's code page), in the app's language.
 pub fn error_text(code: &str) -> String {
     match code {
-        "install-failed" => t("A instalação da atualização foi cancelada ou falhou.", "The update's installation was canceled or failed.").into(),
-        "replace-failed" => t("Não foi possível substituir o Open Explorer pela nova versão.", "Open Explorer couldn't be replaced with the new version.").into(),
-        "copy-failed" => t("Não foi possível copiar a nova versão do Open Explorer.", "The new version of Open Explorer couldn't be copied.").into(),
-        other => tr!("A atualização falhou: {other}", "The update failed: {other}"),
+        "install-failed" => t!("updater.the_updates_installation_was_canceled").into(),
+        "replace-failed" => t!("updater.open_explorer_couldnt_be_replaced").into(),
+        "copy-failed" => t!("updater.the_new_version_of_open").into(),
+        other => tr!("updater.the_update_failed_reason", reason = other),
     }
 }
 
@@ -1162,12 +1145,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_notes_leave_out_the_list_github_adds() {
+        let body = "Open Explorer 0.7.0 adds folder sync.\r\n\r\n### Fixes\r\n\r\n- A fix.\r\n\r\n\
+                    ## What's Changed\r\n* Merge x by @someone in https://github.com/o/r/pull/1\r\n\r\n\
+                    **Full Changelog**: https://github.com/o/r/compare/v0.6.0...v0.7.0\r\n";
+        assert_eq!(release_notes(body), "Open Explorer 0.7.0 adds folder sync.\n\n### Fixes\n\n- A fix.");
+        // GitHub's link alone, when it found no pull requests.
+        assert_eq!(release_notes("- A fix.\n\n**Full Changelog**: https://x\n"), "- A fix.");
+        // Only GitHub's part: nothing to show.
+        assert_eq!(release_notes("## What's Changed\n* Merge x\n"), "");
+        assert_eq!(release_notes("  - Kept as it is.  \n"), "- Kept as it is.");
+    }
+
+    #[test]
     fn windows_update_scripts_are_ascii_and_take_paths_from_the_environment() {
         for script in [installed_script(1234), portable_script(1234)] {
             assert!(script.is_ascii(), "{script}");
             assert!(!script.contains(":\\"), "no path may be written into the script: {script}");
         }
-        assert!(installed_script(1234).contains("\"%OE_SETUP%\" /SILENT"));
+        // No installer window at all: /SILENT would still show its progress bar.
+        assert!(installed_script(1234).contains("\"%OE_SETUP%\" /VERYSILENT "));
         assert!(portable_script(1234).contains("copy /Y \"%OE_SRC%\" \"%OE_DST%\""));
     }
 
@@ -1199,7 +1196,7 @@ mod tests {
         let ran = fs::read_to_string(&marker).unwrap_or_default();
         let _ = fs::remove_dir_all(dir.parent().unwrap());
         assert!(status.success(), "{status:?}");
-        assert!(ran.contains("/SILENT /SUPPRESSMSGBOXES"), "{ran}");
+        assert!(ran.contains("/VERYSILENT /SUPPRESSMSGBOXES"), "{ran}");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
 use openexplorer_b2 as b2;
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use openexplorer_remote::{Protocol, Server};
 use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -54,7 +54,7 @@ pub fn at(loc: &Location) -> Option<(&Server, &[String])> {
 /// The top of a key, where only buckets are: nothing new goes there. `None` elsewhere.
 pub fn why_not(loc: &Location) -> Option<String> {
     match at(loc) {
-        Some((_, [])) => Some(t("O topo da conta B2 só lista os buckets: abra um deles. Buckets são criados no site da Backblaze.", "The B2 account's top only lists the buckets: open one of them. Buckets are made on the Backblaze website.").into()),
+        Some((_, [])) => Some(t!("b2.the_b2_accounts_top_only_lists_the").into()),
         _ => None,
     }
 }
@@ -122,7 +122,7 @@ fn sum_sizes(account: &b2::Account, dir: &str, emit: &dyn Fn(Msg)) {
     };
     let mut any = false;
     for b in buckets {
-        match catch_panic(t("somar o tamanho do bucket", "add up the bucket's size"), || account.sizes(&b)) {
+        match catch_panic(t!("b2.add_up_the_buckets_size"), || account.sizes(&b)) {
             Ok(_) => any = true,
             Err(e) => openexplorer_gdrive::log(&format!("B2: tamanho de {b}: {e}")),
         }
@@ -156,14 +156,8 @@ pub fn quota_bar(loc: &Location) -> Option<(String, Option<f64>, String)> {
     let dir = server.path(path);
     let (bucket, _) = bucket_of(&dir)?;
     let sums = b2::cached(&server.user)?.kept_sizes(bucket)?;
-    let label = tr!("{} no bucket", "{} in the bucket", crate::model::format_size(sums.current));
-    let help = tr!(
-        "{bucket}: {} arquivos, {} nos arquivos atuais; {} guardados contando as versões escondidas (o que a Backblaze cobra).",
-        "{bucket}: {} files, {} in the current files; {} stored counting hidden versions (what Backblaze bills).",
-        openexplorer_i18n::grouped(sums.files),
-        crate::model::format_size(sums.current),
-        crate::model::format_size(sums.stored)
-    );
+    let label = tr!("b2.size_in_the_bucket", size = crate::model::format_size(sums.current));
+    let help = tn!("b2.bucket_usage", sums.files, bucket, files = openexplorer_i18n::grouped(sums.files), current = crate::model::format_size(sums.current), stored = crate::model::format_size(sums.stored));
     Some((label, None, help))
 }
 
@@ -198,7 +192,7 @@ pub fn load(s: &mut State, p: usize, request: u64, _fresh: bool) {
         // Once the folder shows, the folders inside it are read ahead: expanding one in the tree
         // or opening it is then immediate.
         let ahead = || {
-            let _ = catch_panic(t("ler as pastas adiante", "read folders ahead"), || {
+            let _ = catch_panic(t!("common.read_folders_ahead"), || {
                 account.prefetch(&dir);
                 Ok(())
             });
@@ -209,7 +203,7 @@ pub fn load(s: &mut State, p: usize, request: u64, _fresh: bool) {
             e
         };
         let Some(kept) = account.cached(&dir) else {
-            let result = catch_panic(t("listar", "list"), || account.list_fresh(&dir).map(sized));
+            let result = catch_panic(t!("common.list"), || account.list_fresh(&dir).map(sized));
             let ok = result.is_ok();
             emit(listed(Part::WHOLE, result));
             if ok {
@@ -220,7 +214,7 @@ pub fn load(s: &mut State, p: usize, request: u64, _fresh: bool) {
         };
         emit(listed(Part::Cached, Ok(sized(kept.items.clone()))));
         drop(kept);
-        match catch_panic(t("listar", "list"), || account.reread(&dir).map(Some)) {
+        match catch_panic(t!("common.list"), || account.reread(&dir).map(Some)) {
             Ok(Some(b2::Fresh::Changed(items))) => emit(listed(Part::WHOLE, Ok(sized(items)))),
             Ok(_) => emit(Msg::B2(Answer::Same { pane: p, request })),
             // The kept listing stays on screen; the error is said.
@@ -249,7 +243,7 @@ fn search(s: &mut State, p: usize, request: u64, dir: String, key_id: String, te
             emit(Msg::Listed { pane: p, request, part: Part::Page { first, more }, result: Ok(entries), at: None });
             first = false;
         };
-        let result = catch_panic(t("pesquisar", "search"), || {
+        let result = catch_panic(t!("common.search_task"), || {
             let account = b2::reach(&key_id)?;
             let words = crate::finder::words(&text);
             let mut pager = crate::finder::Pager::new(&mut page);
@@ -397,7 +391,7 @@ fn poll(s: &State, p: usize) {
     background(s, move |emit| {
         // Only a key already open: opening one is the listing's job.
         let result = match b2::cached(&key_id) {
-            Some(a) => catch_panic(t("ver o que mudou no B2", "see what changed on B2"), || Ok(a.poll(&dir))),
+            Some(a) => catch_panic(t!("b2.see_what_changed_on_b2"), || Ok(a.poll(&dir))),
             None => Ok(b2::Polled::Same),
         };
         emit(Msg::B2(Answer::Polled { pane: p, request, loc: Box::new(loc), result }));
@@ -485,10 +479,10 @@ pub fn arrived(s: &mut State, a: Answer) {
 /// What the app does with each capability a key may lack, in the user's words.
 fn missing(allowed: &b2::Allowed) -> Vec<&'static str> {
     let wants: [(&str, &'static str); 4] = [
-        ("listFiles", t("listar arquivos (listFiles)", "list files (listFiles)")),
-        ("readFiles", t("baixar (readFiles)", "download (readFiles)")),
-        ("writeFiles", t("enviar, criar pastas, renomear e excluir (writeFiles)", "upload, make folders, rename and delete (writeFiles)")),
-        ("deleteFiles", t("excluir todas as versões (deleteFiles)", "delete every version (deleteFiles)")),
+        ("listFiles", t!("b2.list_files_listfiles")),
+        ("readFiles", t!("b2.download_readfiles")),
+        ("writeFiles", t!("b2.upload_make_folders_rename_and")),
+        ("deleteFiles", t!("b2.delete_every_version_deletefiles")),
     ];
     wants.into_iter().filter(|(cap, _)| !allowed.can(cap)).map(|(_, words)| words).collect()
 }
@@ -502,11 +496,11 @@ pub fn submit(s: &mut State) {
     let key_id = f.user.text.trim().to_string();
     let key = f.password.text.trim().to_string();
     if key_id.is_empty() {
-        f.error = Some(t("Digite o ID da chave (keyID).", "Enter the key ID (keyID).").into());
+        f.error = Some(t!("b2.enter_the_key_id_keyid").into());
         return;
     }
     if key.is_empty() {
-        f.error = Some(t("Digite a chave de aplicação (applicationKey).", "Enter the application key (applicationKey).").into());
+        f.error = Some(t!("b2.enter_the_application_key_applicationkey").into());
         return;
     }
     s.servers.attempts += 1;
@@ -514,7 +508,7 @@ pub fn submit(s: &mut State) {
     f.checking = Some(attempt);
     f.error = None;
     background(s, move |emit| {
-        let result = catch_panic(t("conectar ao B2", "connect to B2"), || {
+        let result = catch_panic(t!("b2.connect_to_b2"), || {
             let a = b2::connect(&key_id, &key)?;
             let lacks = a.api().known_auth().map(|auth| missing(&auth.allowed)).unwrap_or_default();
             Ok((a.key_id.clone(), a.label()?, lacks))
@@ -554,9 +548,9 @@ fn connected(s: &mut State, attempt: u64, result: Result<(String, String, Vec<&'
     let p = s.active;
     crate::navigate(s, p, top(&server));
     s.status = if lacks.is_empty() {
-        tr!("Conta B2 conectada: {name}", "B2 account connected: {name}")
+        tr!("b2.b2_account_connected_name", name)
     } else {
-        tr!("Conta B2 conectada: {name}. Esta chave não permite: {}.", "B2 account connected: {name}. This key doesn't allow: {}.", lacks.join("; "))
+        tr!("b2.b2_account_connected_name_this", name, missing = lacks.join("; "))
     };
 }
 
@@ -579,7 +573,7 @@ fn job(s: &State, server: &Server, reload: Vec<Location>, what: impl FnOnce(usiz
     let key_id = server.user.clone();
     background(s, move |emit| {
         let rec = Rec::default();
-        let result = catch_panic(t("operar no B2", "work on B2"), || b2::reach(&key_id).and_then(|a| work(&a, &rec)));
+        let result = catch_panic(t!("b2.work_on_b2"), || b2::reach(&key_id).and_then(|a| work(&a, &rec)));
         emit(crate::undo::did(&rec, what, reload, result));
     });
 }
@@ -588,19 +582,10 @@ fn job(s: &State, server: &Server, reload: Vec<Location>, what: impl FnOnce(usiz
 pub fn delete_note(loc: &Location) -> String {
     let kept = at(loc).and_then(|(server, path)| b2::cached(&server.user).and_then(|a| a.hidden_kept(&server.path(path))));
     match kept {
-        Some(Some(days)) => tr!(
-            "Os itens ficam escondidos no B2 e as regras deste bucket os apagam de vez em {days} dia(s); até lá, Desfazer os traz de volta. Para apagar já, use Excluir todas as versões.",
-            "The items are hidden on B2 and this bucket's rules delete them for good in {days} day(s); until then, Undo brings them back. To delete them now, use Delete every version."
-        ),
-        Some(None) => t(
-            "Os itens ficam escondidos no B2. Este bucket guarda as versões antigas para sempre, então elas continuam ocupando (e custando) espaço; Desfazer os traz de volta. Para liberar o espaço, use Excluir todas as versões.",
-            "The items are hidden on B2. This bucket keeps old versions forever, so they still take (and cost) space; Undo brings them back. To free the space, use Delete every version.",
-        )
+        Some(Some(days)) => tn!("b2.hidden_until_rules_delete", days),
+        Some(None) => t!("b2.the_items_are_hidden_on_b2_this")
         .into(),
-        None => t(
-            "Os itens ficam escondidos no B2, como versões antigas, pelo tempo que as regras do bucket mandarem; Desfazer os traz de volta.",
-            "The items are hidden on B2, as old versions, for as long as the bucket's rules say; Undo brings them back.",
-        )
+        None => t!("b2.the_items_are_hidden_on")
         .into(),
     }
 }
@@ -612,7 +597,7 @@ pub fn hide(s: &mut State, loc: &Location, items: Vec<Entry>) {
     let reload = panes_on(s, &server.id);
     let paths: Vec<(String, bool)> = items.iter().filter_map(|e| path_of(loc, e).map(|p| (p, e.is_dir))).collect();
     let at_server = server.clone();
-    job(s, &server, reload, |n| tr!("excluir {} do B2", "delete {} from B2", crate::actions::count(n)), move |a, rec| {
+    job(s, &server, reload, |n| tr!("b2.delete_items_from_b2", items = crate::actions::count(n)), move |a, rec| {
         hide_each(&paths, |path, is_dir| a.hide(path, is_dir), |path, is_dir, since| rec.add([Step::B2Unhide { server: at_server.clone(), path: path.to_string(), is_dir, since }]))
     });
 }
@@ -625,18 +610,18 @@ fn hide_each(paths: &[(String, bool)], hide: impl Fn(&str, bool) -> Result<i64, 
             Ok(since) => record(path, *is_dir, since),
             Err(stopped) => {
                 let e = stopped.error;
-                let e = if i == 0 { e } else { tr!("{e} (já excluídos: {i})", "{e} (already deleted: {i})") };
+                let e = if i == 0 { e } else { tr!("b2.error_already_deleted_done", error = e, done = i) };
                 if stopped.since.is_none() && i == 0 {
                     return Err(e);
                 }
                 if let Some(since) = stopped.since {
                     record(path, *is_dir, since);
                 }
-                return Err(tr!("{e} — Desfazer traz de volta o que já foi excluído.", "{e} — Undo brings back what was already deleted."));
+                return Err(tr!("b2.error_undo_brings_back_what", error = e));
             }
         }
     }
-    Ok(tr!("Excluído do B2 (escondido): {}.", "Deleted from B2 (hidden): {}.", crate::actions::count(paths.len())))
+    Ok(tr!("b2.deleted_from_b2_hidden_items", items = crate::actions::count(paths.len())))
 }
 
 /// Excluir todas as versões, from the menu: asks first.
@@ -648,10 +633,7 @@ pub fn ask_purge(s: &mut State, p: usize, _: &mut Tx) {
 }
 
 pub fn purge_note() -> &'static str {
-    t(
-        "Todas as versões destes itens serão apagadas para sempre do B2, inclusive as escondidas e os envios inacabados. Isso não pode ser desfeito.",
-        "Every version of these items will be deleted from B2 for good, hidden ones and unfinished uploads included. This can't be undone.",
-    )
+    t!("b2.every_version_of_these_items")
 }
 
 /// Excluir todas as versões, confirmed.
@@ -662,13 +644,13 @@ pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>) {
     let paths: Vec<(String, bool)> = items.iter().filter_map(|e| path_of(loc, e).map(|p| (p, e.is_dir))).collect();
     let key_id = server.user.clone();
     background(s, move |emit| {
-        let result = catch_panic(t("excluir do B2", "delete from B2"), || {
+        let result = catch_panic(t!("b2.delete_from_b2"), || {
             let a = b2::reach(&key_id)?;
             let mut versions = 0;
             for (i, (path, is_dir)) in paths.iter().enumerate() {
-                versions += a.purge(path, *is_dir).map_err(|e| if i == 0 { e } else { tr!("{e} (já excluídos para sempre: {i})", "{e} (already deleted for good: {i})") })?;
+                versions += a.purge(path, *is_dir).map_err(|e| if i == 0 { e } else { tr!("b2.error_already_deleted_for_good", error = e, done = i) })?;
             }
-            Ok(tr!("Excluído para sempre do B2: {} ({versions} versões).", "Deleted from B2 for good: {} ({versions} versions).", crate::actions::count(paths.len())))
+            Ok(tn!("b2.deleted_for_good_versions", versions, items = crate::actions::count(paths.len())))
         });
         emit(Msg::Done { reload, result });
     });
@@ -687,13 +669,13 @@ pub fn check(step: &Step) -> Result<(), String> {
     match step {
         Step::B2Unhide { server, path, is_dir, since } => {
             if b2::reach(&server.user)?.hidden_since(path, *is_dir, *since)?.is_empty() {
-                return Err(tr!("“{}” não está mais escondido no B2 (foi enviado de novo ou apagado de vez).", "“{}” is no longer hidden on B2 (it was uploaded again or deleted for good).", short(path)));
+                return Err(tr!("b2.short_is_no_longer_hidden", short = short(path)));
             }
             Ok(())
         }
         Step::B2Hide { server, path, .. } => match b2::reach(&server.user)?.stat(path)? {
             Some(_) => Ok(()),
-            None => Err(tr!("“{}” não está mais no B2.", "“{}” is no longer on B2.", short(path))),
+            None => Err(tr!("b2.short_is_no_longer_on", short = short(path))),
         },
         _ => Ok(()),
     }
@@ -713,12 +695,7 @@ pub fn run(step: &Step) -> Result<Step, String> {
                 // The step stays to be tried again whole, and its Desfazer brings back from one
                 // time on: what this try hid comes back first, or it would be left out of it.
                 Err(stopped) => match stopped.since.map(|since| a.unhide(path, *is_dir, since)) {
-                    Some(Err(back)) => Err(tr!(
-                        "{} (e parte de “{}” ficou escondida: {back})",
-                        "{} (and part of “{}” stayed hidden: {back})",
-                        stopped.error,
-                        short(path)
-                    )),
+                    Some(Err(back)) => Err(tr!("b2.error_and_part_of_short", error = stopped.error, short = short(path), back)),
                     _ => Err(stopped.error),
                 },
             }
@@ -771,7 +748,7 @@ fn list_unfinished(s: &mut State) {
     d.confirm_all = false;
     let (key_id, bucket) = (d.server.user.clone(), d.bucket.clone());
     background(s, move |emit| {
-        let result = catch_panic(t("ver os envios inacabados", "see the unfinished uploads"), || b2::reach(&key_id)?.unfinished_uploads(&bucket));
+        let result = catch_panic(t!("b2.see_the_unfinished_uploads"), || b2::reach(&key_id)?.unfinished_uploads(&bucket));
         emit(Msg::B2(Answer::Unfinished { key_id, bucket, result }));
     });
 }
@@ -800,14 +777,14 @@ fn cancel_uploads(s: &mut State, ids: Vec<String>) {
     d.busy = true;
     let (key_id, bucket) = (d.server.user.clone(), d.bucket.clone());
     background(s, move |emit| {
-        let result = catch_panic(t("cancelar os envios", "cancel the uploads"), || b2::reach(&key_id)?.cancel_unfinished(&ids));
+        let result = catch_panic(t!("b2.cancel_the_uploads"), || b2::reach(&key_id)?.cancel_unfinished(&ids));
         emit(Msg::B2(Answer::Cancelled { key_id, bucket, result }));
     });
 }
 
 fn uploads_cancelled(s: &mut State, key_id: &str, bucket: &str, result: Result<usize, String>) {
     match result {
-        Ok(n) => s.status = tr!("Envios inacabados cancelados no B2: {n}. As partes enviadas foram apagadas.", "Unfinished uploads cancelled on B2: {n}. The parts sent were deleted."),
+        Ok(n) => s.status = tr!("b2.unfinished_uploads_cancelled_on_b2", count = n),
         Err(e) => crate::fail(s, e),
     }
     if let Some(d) = unfinished_of(s, key_id, bucket) {
@@ -848,7 +825,7 @@ fn resume_upload(s: &mut State, id: &str) {
     s.upload_slots.set_limit(usize::from(s.settings.uploads));
     let slots = s.upload_slots.clone();
     background(s, move |emit| {
-        let result = catch_panic(t("retomar o envio", "resume the upload"), || {
+        let result = catch_panic(t!("b2.resume_the_upload"), || {
             batch.rows()[0].size(size);
             let _slot = slots.acquire_unless(|| batch.rows()[0].over());
             batch.run(|_, p| {
@@ -874,19 +851,19 @@ fn day_and_time(ms: i64) -> String {
 fn unfinished_detail(r: &b2::Unfinished) -> String {
     let sent = crate::model::format_size(r.sent);
     let started = day_and_time(r.started);
-    let parts = if r.parts == 1 { t("1 parte", "1 part").to_string() } else { tr!("{} partes", "{} parts", r.parts) };
+    let parts = tn!("b2.parts", r.parts);
     let mut out = match r.size {
-        Some(size) => tr!("{sent} de {} no B2 ({parts}) · começado em {started}", "{sent} of {} on B2 ({parts}) · started {started}", crate::model::format_size(size)),
-        None => tr!("{sent} no B2 ({parts}) · começado em {started}", "{sent} on B2 ({parts}) · started {started}"),
+        Some(size) => tr!("b2.sent_of_size_on_b2", sent, size = crate::model::format_size(size), parts, started),
+        None => tr!("b2.sent_on_b2_parts_started", sent, parts, started),
     };
     out.push_str(if r.sending {
-        t(" · enviando agora", " · being sent now")
+        t!("b2.being_sent_now")
     } else if r.local.is_some() {
-        t(" · deste computador, pode ser retomado", " · from this computer, can be resumed")
+        t!("b2.from_this_computer_can_be")
     } else if r.size.is_some() {
-        t(" · do Open Explorer em outro computador (ou o arquivo mudou)", " · from Open Explorer on another computer (or the file changed)")
+        t!("b2.from_open_explorer_on_another")
     } else {
-        t(" · de outro programa", " · from another program")
+        t!("b2.from_another_program")
     });
     out
 }
@@ -895,16 +872,13 @@ pub fn unfinished_dialog(k: &Kit, d: &Unfinished, layer: &mut Vec<El>) {
     let close = |s: &mut State| s.dialog = None;
     let small = |s: String| text(s).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
     let mut content = col().w_full().px(20.0).pt(6.0).pb(18.0).gap(12.0).child(small(
-        t(
-            "Envios grandes que pararam no meio. As partes já enviadas ficam no B2, ocupando (e custando) espaço, até o envio terminar ou ser cancelado. Cancelar apaga as partes; Retomar envia só o que falta. Um envio que outro computador esteja fazendo agora também aparece aqui: não o cancele.",
-            "Large uploads that stopped midway. The parts sent stay on B2, taking (and costing) space, until the upload finishes or is cancelled. Cancel deletes the parts; Resume sends only what's missing. An upload another computer is making right now shows here too: don't cancel it.",
-        )
+        t!("b2.large_uploads_that_stopped_midway")
         .into(),
     ));
     match d.rows.as_ref().map(|r| r.as_deref()) {
-        None => content = content.child(small(t("Perguntando ao B2…", "Asking B2…").into())),
+        None => content = content.child(small(t!("b2.asking_b2").into())),
         Some(Err(e)) => content = content.child(text(e.to_string()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0)),
-        Some(Ok([])) => content = content.child(small(t("Nenhum envio inacabado neste bucket.", "No unfinished uploads in this bucket.").into())),
+        Some(Ok([])) => content = content.child(small(t!("b2.no_unfinished_uploads_in_this").into())),
         Some(Ok(rows)) => {
             // One upload to a row of a card: its name and how far it got, then what can be done.
             let mut list = col().w_full();
@@ -930,9 +904,9 @@ pub fn unfinished_dialog(k: &Kit, d: &Unfinished, layer: &mut Vec<El>) {
                             .child(text(unfinished_detail(r)).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0)),
                     );
                 if r.local.is_some() && !r.sending {
-                    line = line.child(Button::new(t("Retomar", "Resume")).variant(ButtonVariant::Neutral).disabled(d.busy).on_press(move |s: &mut State| resume_upload(s, &again)).build(k).cursor(rune::Cursor::Pointer));
+                    line = line.child(Button::new(t!("b2.resume")).variant(ButtonVariant::Neutral).disabled(d.busy).on_press(move |s: &mut State| resume_upload(s, &again)).build(k).cursor(rune::Cursor::Pointer));
                 }
-                line = line.child(Button::new(t("Cancelar envio", "Cancel upload")).variant(ButtonVariant::Neutral).disabled(d.busy || r.sending).on_press(move |s: &mut State| cancel_uploads(s, vec![id.clone()])).build(k).cursor(rune::Cursor::Pointer));
+                line = line.child(Button::new(t!("b2.cancel_upload")).variant(ButtonVariant::Neutral).disabled(d.busy || r.sending).on_press(move |s: &mut State| cancel_uploads(s, vec![id.clone()])).build(k).cursor(rune::Cursor::Pointer));
                 list = list.child(line);
             }
             content = content.child(crate::ui::opt_card(k, "unfinished-card").child(col().key("unfinished-rows").w_full().max_h(320.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list)));
@@ -943,19 +917,19 @@ pub fn unfinished_dialog(k: &Kit, d: &Unfinished, layer: &mut Vec<El>) {
         _ => 0,
     };
     let all = if d.confirm_all {
-        tr!("Confirmar: cancelar {cancellable}", "Confirm: cancel {cancellable}")
+        tr!("b2.confirm_cancel_cancellable", cancellable)
     } else {
-        t("Cancelar todos", "Cancel all").to_string()
+        t!("b2.cancel_all").to_string()
     };
     let foot = crate::ui::dialog_foot(
-        Button::new(t("Atualizar", "Refresh")).icon(&crate::icons::REFRESH).variant(ButtonVariant::Neutral).disabled(d.busy).on_press(list_unfinished).build(k).cursor(rune::Cursor::Pointer),
+        Button::new(t!("common.refresh")).icon(&crate::icons::REFRESH).variant(ButtonVariant::Neutral).disabled(d.busy).on_press(list_unfinished).build(k).cursor(rune::Cursor::Pointer),
         vec![
             Button::new(all).variant(ButtonVariant::Danger).disabled(d.busy || cancellable == 0).on_press(cancel_all_uploads).build(k).cursor(rune::Cursor::Pointer),
-            Button::new(t("Fechar", "Close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer).default_button(),
+            Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer).default_button(),
         ],
         k,
     );
-    let title = tr!("Envios inacabados · {}", "Unfinished uploads · {}", d.bucket);
+    let title = tr!("b2.unfinished_uploads_bucket", bucket = d.bucket);
     crate::ui::page_dialog(k, "b2-unfinished", &title, 620.0, crate::ui::dialog_head(k, &title, close), content, foot, close, layer);
 }
 
@@ -1015,7 +989,7 @@ pub fn reach_address(servers: &[Server], a: &Address) -> Result<Location, String
 
 /// The step's banner line and badge.
 pub fn summary() -> (&'static str, &'static str) {
-    (t("Chave de aplicação · API nativa do B2", "Application key · B2 native API"), "B2")
+    (t!("b2.application_key_b2_native_api"), "B2")
 }
 
 /// The key ID and application key fields, what the key needs, and Conectar.
@@ -1028,14 +1002,14 @@ pub fn form(k: &Kit, f: &Form, banner: El, eye: El, close: fn(&mut State, &mut T
     }
     let id_input = rune_kit::TextInput::new(&f.user)
         .width(None)
-        .label(t("ID da chave (keyID)", "Key ID (keyID)"))
+        .label(t!("b2.key_id_keyid"))
         .placeholder("0051a2b3c4d5e6f0000000001")
         .on_edit(|s: &mut State| part(s, |f| &mut f.user))
         .on_submit(|s: &mut State, _: &mut Tx| submit(s))
         .build(k);
     let key_input = rune_kit::TextInput::new(&f.password)
         .width(None)
-        .label(t("Chave de aplicação (applicationKey)", "Application key (applicationKey)"))
+        .label(t!("b2.application_key_applicationkey"))
         .revealed(f.reveal_password)
         .trailing(eye)
         .on_edit(|s: &mut State| part(s, |f| &mut f.password))
@@ -1047,40 +1021,40 @@ pub fn form(k: &Kit, f: &Form, banner: El, eye: El, close: fn(&mut State, &mut T
         .child(banner)
         .child(acct_group(
             k,
-            t("Chave de aplicação", "Application key"),
+            t!("b2.application_key"),
             Some(crate::tips::tip(
                 k,
                 f.tip.as_ref(),
                 crate::ui::account_tip,
                 "b2-key",
-                crate::tips::Body::new(t("Criar uma chave", "Make a key"))
+                crate::tips::Body::new(t!("b2.make_a_key"))
                     .wide()
-                    .step(t("No site da Backblaze, abra Application Keys e crie uma chave.", "On the Backblaze website, open Application Keys and make a key."))
-                    .step(t("Dê acesso a todos os buckets ou só a um (e, se quiser, só a um prefixo).", "Give it all buckets or just one (and, if you like, just a prefix)."))
-                    .step(t("Para ver e baixar, marque:", "To see and download, tick:"))
+                    .step(t!("b2.on_the_backblaze_website_open_application"))
+                    .step(t!("b2.give_it_all_buckets_or_just"))
+                    .step(t!("b2.to_see_and_download_tick"))
                     .codes(["listBuckets", "listFiles", "readFiles"])
-                    .step(t("Para enviar, criar pastas, renomear e excluir, também:", "To upload, make folders, rename and delete, also:"))
+                    .step(t!("b2.to_upload_make_folders_rename_and"))
                     .codes(["writeFiles"])
-                    .step(t("Para Excluir todas as versões, também:", "For Delete every version, also:"))
+                    .step(t!("b2.for_delete_every_version_also"))
                     .codes(["deleteFiles"])
-                    .step(t("Copie o keyID e a applicationKey para cá. O site só mostra a applicationKey uma vez, ao criá-la.", "Copy the keyID and the applicationKey here. The website shows the applicationKey only once, when it's made."))
-                    .link(t("Abrir Application Keys", "Open Application Keys"), "https://secure.backblaze.com/app_keys.htm"),
+                    .step(t!("b2.copy_the_keyid_and_the_applicationkey"))
+                    .link(t!("b2.open_application_keys"), "https://secure.backblaze.com/app_keys.htm"),
                 layer,
             )),
             opt_card(k, "b2-card")
-                .child(acct_line(k, "b2-key-id", t("ID da chave", "Key ID"), id_input))
+                .child(acct_line(k, "b2-key-id", t!("b2.key_id"), id_input))
                 .child(opt_divider(k))
-                .child(acct_line(k, "b2-key", t("Chave", "Key"), key_input)),
+                .child(acct_line(k, "b2-key", t!("b2.key"), key_input)),
         ))
-        .child(acct_lock(k, t("A chave fica no cofre de credenciais do sistema.", "The key is kept in the system's credential store.")));
+        .child(acct_lock(k, t!("b2.the_key_is_kept_in_the")));
     let checking = f.checking.is_some();
     if let Some(e) = &f.error {
         inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
     }
     let connect = if checking {
-        Button::new(t("Conectando…", "Connecting…")).variant(ButtonVariant::Submit).disabled(true).build(k).cursor(rune::Cursor::Pointer)
+        Button::new(t!("common.connecting")).variant(ButtonVariant::Submit).disabled(true).build(k).cursor(rune::Cursor::Pointer)
     } else {
-        Button::new(t("Conectar", "Connect")).variant(ButtonVariant::Submit).on_press(submit).build(k).cursor(rune::Cursor::Pointer).default_button()
+        Button::new(t!("common.connect")).variant(ButtonVariant::Submit).on_press(submit).build(k).cursor(rune::Cursor::Pointer).default_button()
     };
     let actions = row()
         .key("actions")
@@ -1088,7 +1062,7 @@ pub fn form(k: &Kit, f: &Form, banner: El, eye: El, close: fn(&mut State, &mut T
         .gap(8.0)
         .center_y()
         .child(rune::el().grow(1.0))
-        .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
+        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
         .child(connect);
     (inner, actions)
 }

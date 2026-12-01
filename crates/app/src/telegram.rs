@@ -154,13 +154,13 @@ pub fn submit(s: &mut State) {
     let work: Box<dyn FnOnce() -> Result<Outcome, String> + Send> = match f.telegram.clone() {
         Stage::Start => {
             let Ok(api_id) = f.client_id.text.trim().parse::<i32>() else {
-                f.error = Some(t("O api_id é um número (em my.telegram.org › API development tools).", "The api_id is a number (on my.telegram.org › API development tools).").into());
+                f.error = Some(t!("telegram.the_api_id_is_a").into());
                 return;
             };
             let api_hash = f.client_secret.text.trim().to_string();
             let phone = f.user.text.trim().to_string();
             if phone.chars().filter(char::is_ascii_digit).count() < 6 {
-                f.error = Some(t("Digite o telefone da conta, com o código do país (+55 …).", "Enter the account's phone, with the country code (+1 …).").into());
+                f.error = Some(t!("telegram.enter_the_accounts_phone_with").into());
                 return;
             }
             Box::new(move || {
@@ -173,7 +173,7 @@ pub fn submit(s: &mut State) {
         Stage::Code => {
             let code = f.code.text.trim().to_string();
             if code.is_empty() {
-                f.error = Some(t("Digite o código que o Telegram mandou.", "Enter the code Telegram sent.").into());
+                f.error = Some(t!("telegram.enter_the_code_telegram_sent").into());
                 return;
             }
             Box::new(move || step(generation, |l| l.code(&code)))
@@ -181,7 +181,7 @@ pub fn submit(s: &mut State) {
         Stage::Password { .. } => {
             let password = f.password.text.clone();
             if password.is_empty() {
-                f.error = Some(t("Digite a senha da verificação em duas etapas.", "Enter the two-step verification password.").into());
+                f.error = Some(t!("telegram.enter_the_two_step_verification").into());
                 return;
             }
             Box::new(move || step(generation, |l| l.password(&password)))
@@ -191,14 +191,14 @@ pub fn submit(s: &mut State) {
     f.checking = Some(attempt);
     f.error = None;
     background(s, move |emit| {
-        let result = catch_panic(t("entrar no Telegram", "sign in to Telegram"), work);
+        let result = catch_panic(t!("telegram.sign_in_to_telegram"), work);
         emit(Msg::Telegram(Answer::Step { attempt, result }));
     });
 }
 
 /// A step of the login under way; the login stays for the next try or step unless it ended.
 fn step(generation: u64, run: impl FnOnce(&mut telegram::Login) -> Result<telegram::Step, String>) -> Result<Outcome, String> {
-    let mut login = pending().take().ok_or_else(|| t("O login expirou. Comece de novo.", "The login expired. Start again.").to_string())?;
+    let mut login = pending().take().ok_or_else(|| t!("telegram.the_login_expired_start_again").to_string())?;
     match run(&mut login) {
         Ok(telegram::Step::Done(_, stored)) => Ok(Outcome::Done(stored)),
         Ok(telegram::Step::Password { hint }) => {
@@ -265,7 +265,7 @@ fn connected(s: &mut State, stored: telegram::StoredAccount) {
     s.tree.server_opened(&server.id);
     let p = s.active;
     crate::navigate(s, p, folder(&server, Vec::new()));
-    s.status = tr!("Conta do Telegram conectada: {name}", "Telegram account connected: {name}");
+    s.status = tr!("telegram.telegram_account_connected_name", name);
 }
 
 /// Remover conta: the session ends on Telegram's side and leaves the credential store, the tree
@@ -282,10 +282,7 @@ pub fn remove(s: &mut State, server: &Server) -> bool {
 
 /// What the Excluir question says in a Telegram account.
 pub fn delete_note() -> &'static str {
-    t(
-        "O Telegram não tem lixeira: os itens saem do canal de armazenamento para sempre.",
-        "Telegram has no bin: the items leave the storage channel for good.",
-    )
+    t!("telegram.telegram_has_no_bin_the")
 }
 
 /// The folders inside `dir` as the account's tree holds them, with no request.
@@ -366,7 +363,7 @@ pub fn tick(s: &mut State, now: f64) {
         background(s, move |emit| {
             // Only an account already open: opening one is the listing's job.
             let result = match telegram::cached(id) {
-                Some(a) => catch_panic(t("ver o que mudou no Telegram", "see what changed on Telegram"), || a.refresh()),
+                Some(a) => catch_panic(t!("telegram.see_what_changed_on_telegram"), || a.refresh()),
                 None => Ok(false),
             };
             emit(Msg::Telegram(Answer::Polled { user_id: id, result }));
@@ -436,23 +433,20 @@ pub fn waiting_note(from: &str, to: &str) -> Option<String> {
     })?;
     let until = telegram::cached(id)?.waiting_until()?;
     let left = (until - telegram::account::now()).max(0) as f64;
-    Some(tr!("Aguardando o Telegram · {}", "Waiting for Telegram · {}", crate::transfers::hms(left)))
+    Some(tr!("telegram.waiting_for_telegram_time", time = crate::transfers::hms(left)))
 }
 
 // ---------------------------------------------------------------------------------------------
 // The dialog
 
 pub fn summary() -> (&'static str, &'static str) {
-    (t("Canal privado na sua conta · api_id seu, de my.telegram.org", "A private channel in your account · your own api_id from my.telegram.org"), "MTProto")
+    (t!("telegram.a_private_channel_in_your"), "MTProto")
 }
 
 /// The step of the login the window is at: its fields, what to do, and the button.
 /// What connecting a Telegram account does, behind the (i) of its banner.
 pub fn intro() -> &'static str {
-    t(
-        "O Open Explorer usa a API do Telegram para guardar arquivos num canal privado da sua conta, chamado \"Open Explorer\", que só você vê: cada pasta e cada arquivo é uma mensagem dele. Arquivos acima de 2 GB (4 GB com Premium) vão em partes, juntadas de volta ao baixar.",
-        "Open Explorer uses the Telegram API to keep files in a private channel of your account, named \"Open Explorer\", that only you see: each folder and each file is one of its messages. Files over 2 GB (4 GB with Premium) go in parts, joined again when downloaded.",
-    )
+    t!("telegram.open_explorer_uses_the_telegram")
 }
 
 pub fn form(k: &Kit, f: &Form, banner: El, eye: El, layer: &mut Vec<El>) -> (El, El) {
@@ -477,81 +471,74 @@ pub fn form(k: &Kit, f: &Form, banner: El, eye: El, layer: &mut Vec<El>) -> (El,
             let api_hash = rune_kit::TextInput::new(&f.client_secret)
                 .width(None)
                 .label("api_hash")
-                .placeholder(t("32 letras e números", "32 letters and digits"))
+                .placeholder(t!("telegram.32_letters_and_digits"))
                 .on_edit(|s: &mut State| part(s, |f| &mut f.client_secret))
                 .on_submit(|s: &mut State, _: &mut Tx| submit(s))
                 .build(k);
             let phone = rune_kit::TextInput::new(&f.user)
                 .width(None)
-                .label(t("Telefone da conta", "The account's phone"))
+                .label(t!("telegram.the_accounts_phone"))
                 .placeholder("+55 11 99999-8888")
                 .on_edit(|s: &mut State| part(s, |f| &mut f.user))
                 .on_submit(|s: &mut State, _: &mut Tx| submit(s))
                 .build(k);
-            let how = crate::tips::Body::new(t("Criar o seu app do Telegram", "Make your Telegram app"))
-                .step(t("Entre em my.telegram.org com o número da sua conta.", "Sign in at my.telegram.org with your account's number."))
-                .step(t("Abra API development tools.", "Open API development tools."))
-                .step(t("Crie um app: qualquer nome sem a palavra Telegram; plataforma Desktop.", "Create an app: any name without the word Telegram; platform Desktop."))
-                .step(t("Copie o api_id e o api_hash para cá. Cada pessoa usa o próprio.", "Copy the api_id and the api_hash here. Each person uses their own."))
-                .link(t("Abrir my.telegram.org", "Open my.telegram.org"), "https://my.telegram.org/apps");
+            let how = crate::tips::Body::new(t!("telegram.make_your_telegram_app"))
+                .step(t!("telegram.sign_in_at_my_telegram_org"))
+                .step(t!("telegram.open_api_development_tools"))
+                .step(t!("telegram.create_an_app_any_name_without"))
+                .step(t!("telegram.copy_the_api_id_and_the"))
+                .link(t!("telegram.open_my_telegram_org"), "https://my.telegram.org/apps");
             let tip = crate::tips::tip(k, f.tip.as_ref(), crate::ui::account_tip, "tg-app", how, layer);
             let app = opt_card(k, "telegram-app")
                 .child(acct_line(k, "tg-api-id", "api_id", api_id))
                 .child(opt_divider(k))
                 .child(acct_line(k, "tg-api-hash", "api_hash", api_hash));
-            let account = opt_card(k, "tg-account").child(acct_line(k, "tg-phone", t("Telefone", "Phone"), phone));
+            let account = opt_card(k, "tg-account").child(acct_line(k, "tg-phone", t!("telegram.phone"), phone));
             inner = inner
-                .child(acct_group(k, t("Seu app do Telegram", "Your Telegram app"), Some(tip), app))
-                .child(acct_group(k, t("Conta", "Account"), None, account));
-            t("Enviar código", "Send code")
+                .child(acct_group(k, t!("telegram.your_telegram_app"), Some(tip), app))
+                .child(acct_group(k, t!("ui.account"), None, account));
+            t!("telegram.send_code")
         }
         Stage::Code => {
             let code = rune_kit::TextInput::new(&f.code)
                 .width(None)
-                .label(t("Código", "Code"))
+                .label(t!("telegram.code"))
                 .placeholder("12345")
                 .on_edit(|s: &mut State| part(s, |f| &mut f.code))
                 .on_submit(|s: &mut State, _: &mut Tx| submit(s))
                 .build(k);
             inner = inner
-                .child(note(&tr!(
-                    "O Telegram mandou um código para {} — no app do Telegram, em outro aparelho conectado (ou por SMS).",
-                    "Telegram sent a code for {} — in the Telegram app, on another device that's signed in (or by SMS).",
-                    f.user.text.trim()
-                )))
-                .child(opt_card(k, "tg-code-card").child(acct_line(k, "tg-code", t("Código", "Code"), code)));
-            t("Entrar", "Sign in")
+                .child(note(&tr!("telegram.telegram_sent_a_code_for", trim = f.user.text.trim())))
+                .child(opt_card(k, "tg-code-card").child(acct_line(k, "tg-code", t!("telegram.code"), code)));
+            t!("telegram.sign_in")
         }
         Stage::Password { hint } => {
             let pw = rune_kit::TextInput::new(&f.password)
                 .width(None)
-                .label(t("Senha", "Password"))
+                .label(t!("common.password"))
                 .revealed(f.reveal_password)
                 .trailing(eye)
                 .on_edit(|s: &mut State| part(s, |f| &mut f.password))
                 .on_submit(|s: &mut State, _: &mut Tx| submit(s))
                 .build(k);
             let words = if hint.is_empty() {
-                t("Esta conta tem verificação em duas etapas: digite a senha dela.", "This account has two-step verification: enter its password.").to_string()
+                t!("telegram.this_account_has_two_step").to_string()
             } else {
-                tr!("Esta conta tem verificação em duas etapas: digite a senha dela (dica: {hint}).", "This account has two-step verification: enter its password (hint: {hint}).")
+                tr!("telegram.this_account_has_two_step_verification_enter", hint)
             };
-            inner = inner.child(note(&words)).child(opt_card(k, "tg-password-card").child(acct_line(k, "tg-password", t("Senha", "Password"), pw)));
-            t("Entrar", "Sign in")
+            inner = inner.child(note(&words)).child(opt_card(k, "tg-password-card").child(acct_line(k, "tg-password", t!("common.password"), pw)));
+            t!("telegram.sign_in")
         }
     };
     inner = inner.child(acct_lock(
         k,
-        t(
-            "A sessão fica no cofre de credenciais do Windows, nunca em arquivo; o api_hash e o código só saem daqui para o Telegram.",
-            "The session is kept in Windows' credential store, never in a file; the api_hash and the code leave here only for Telegram.",
-        ),
+        t!("telegram.the_session_is_kept_in_windows"),
     ));
     if let Some(e) = &f.error {
         inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
     }
     let go = if checking {
-        Button::new(t("Aguarde…", "Wait…")).variant(ButtonVariant::Submit).disabled(true).build(k).cursor(rune::Cursor::Pointer)
+        Button::new(t!("telegram.wait")).variant(ButtonVariant::Submit).disabled(true).build(k).cursor(rune::Cursor::Pointer)
     } else {
         Button::new(label).variant(ButtonVariant::Submit).on_press(submit).build(k).cursor(rune::Cursor::Pointer).default_button()
     };
@@ -559,7 +546,7 @@ pub fn form(k: &Kit, f: &Form, banner: El, eye: El, layer: &mut Vec<El>) -> (El,
     let back = if f.telegram == Stage::Start {
         rune::el()
     } else {
-        Button::new(t("Recomeçar", "Start over")).icon(&crate::icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(restart).build(k).cursor(rune::Cursor::Pointer)
+        Button::new(t!("telegram.start_over")).icon(&crate::icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(restart).build(k).cursor(rune::Cursor::Pointer)
     };
     let actions = row()
         .key("actions")
@@ -568,7 +555,7 @@ pub fn form(k: &Kit, f: &Form, banner: El, eye: El, layer: &mut Vec<El>) -> (El,
         .center_y()
         .child(back)
         .child(rune::el().grow(1.0))
-        .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(cancel).build(k).cursor(rune::Cursor::Pointer))
+        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(cancel).build(k).cursor(rune::Cursor::Pointer))
         .child(go);
     (inner, actions)
 }

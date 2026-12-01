@@ -3,7 +3,7 @@
 //! the right, its title and what it does over cards of rows (switches, numbers, menus, fields);
 //! Cancelar and Adicionar regra under it.
 
-use openexplorer_i18n::t;
+use openexplorer_i18n::{Key, key, t};
 use rune::{Anim, Color, Cursor, El, ScrollSpec, Spring, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, ScrollBar, TextArea, TextInput};
 
@@ -14,47 +14,47 @@ use crate::rules_rename::{
 };
 use crate::rules_ui::{icon_btn, number_field, pick_meta_tag, render_meta_tags_modal};
 use crate::rules_script::{self, SCRIPT_PRESETS};
-use crate::ui::{self, Dropdown, OptChoice, acct_line, opt_card, opt_divider, opt_group, opt_line, opt_nav_fill, opt_page_color};
+use crate::ui::{self, Dropdown, OptChoice, acct_line, fold, opt_card, opt_divider, opt_group, opt_line, opt_nav_fill, opt_page_color};
 use crate::{State, batch_rename::BatchRename};
 
 /// The rules down the left, in groups.
-const GROUPS: [((&str, &str), &[RuleKind]); 4] = [
+const GROUPS: [(Key, &[RuleKind]); 4] = [
     (
-        ("Texto", "Text"),
+        key!("rule_editor.text"),
         &[RuleKind::Insert, RuleKind::Delete, RuleKind::Remove, RuleKind::Replace, RuleKind::Strip, RuleKind::CleanUp, RuleKind::Case, RuleKind::Translit],
     ),
-    (("Partes do nome", "Parts of the name"), &[RuleKind::Rearrange, RuleKind::Extension, RuleKind::ReformatDate]),
-    (("Numeração", "Numbering"), &[RuleKind::Serialize, RuleKind::Random, RuleKind::Padding]),
-    (("Avançado", "Advanced"), &[RuleKind::Regex, RuleKind::PascalScript, RuleKind::UserInput, RuleKind::Mapping]),
+    (key!("rule_editor.group_parts_of_the_name"), &[RuleKind::Rearrange, RuleKind::Extension, RuleKind::ReformatDate]),
+    (key!("rule_editor.group_numbering"), &[RuleKind::Serialize, RuleKind::Random, RuleKind::Padding]),
+    (key!("rule_editor.group_advanced"), &[RuleKind::Regex, RuleKind::PascalScript, RuleKind::UserInput, RuleKind::Mapping]),
 ];
 
 /// What a rule does, under its title.
 fn about(kind: RuleKind) -> &'static str {
     match kind {
-        RuleKind::Insert => t("Insere um texto no nome: no começo, no fim ou numa posição.", "Inserts text into the name: at the start, at the end or at a position."),
-        RuleKind::Delete => t("Apaga um trecho do nome, de uma posição ou delimitador até outro.", "Deletes part of the name, from a position or delimiter to another."),
-        RuleKind::Remove => t("Remove um texto do nome.", "Removes text from the name."),
-        RuleKind::Replace => t("Troca um texto por outro.", "Replaces text with other text."),
-        RuleKind::Rearrange => t("Divide o nome em partes e monta de novo em outra ordem.", "Splits the name into parts and puts them back in another order."),
-        RuleKind::Extension => t("Troca ou corrige a extensão do arquivo.", "Changes or fixes the file's extension."),
-        RuleKind::Strip => t("Tira do nome os caracteres dos grupos ligados.", "Strips the characters of the groups turned on from the name."),
-        RuleKind::Case => t("Muda as letras do nome para maiúsculas ou minúsculas.", "Changes the name's letters to upper or lower case."),
-        RuleKind::Serialize => t("Numera os arquivos na ordem da lista.", "Numbers the files in the list's order."),
-        RuleKind::Random => t("Insere uma sequência aleatória de caracteres.", "Inserts a random string of characters."),
-        RuleKind::Padding => t("Completa números e textos até um comprimento.", "Pads numbers and text to a length."),
-        RuleKind::CleanUp => t("Arruma parênteses, separadores, espaços e acentos do nome.", "Tidies the name's brackets, separators, spaces and accents."),
-        RuleKind::Translit => t("Troca as letras de um alfabeto pelas de outro.", "Swaps one alphabet's letters for another's."),
-        RuleKind::ReformatDate => t("Encontra datas no nome e escreve em outro formato.", "Finds dates in the name and writes them in another format."),
-        RuleKind::Regex => t("Localiza e substitui usando expressões regulares.", "Finds and replaces with regular expressions."),
-        RuleKind::PascalScript => t("Renomeia com um script em Pascal.", "Renames with a Pascal script."),
-        RuleKind::UserInput => t("Usa uma lista de nomes, um por linha, na ordem dos arquivos.", "Uses a list of names, one per line, in the files' order."),
-        RuleKind::Mapping => t("Troca nomes por uma tabela: nome atual e novo nome.", "Swaps names from a table: current name and new name."),
+        RuleKind::Insert => t!("rule_editor.inserts_text_into_the_name_at"),
+        RuleKind::Delete => t!("rule_editor.deletes_part_of_the_name_from"),
+        RuleKind::Remove => t!("rule_editor.removes_text_from_the_name"),
+        RuleKind::Replace => t!("rule_editor.replaces_text_with_other_text"),
+        RuleKind::Rearrange => t!("rule_editor.splits_the_name_into_parts_and"),
+        RuleKind::Extension => t!("rule_editor.changes_or_fixes_the_files_extension"),
+        RuleKind::Strip => t!("rule_editor.strips_the_characters_of_the_groups"),
+        RuleKind::Case => t!("rule_editor.changes_the_names_letters_to_upper"),
+        RuleKind::Serialize => t!("rule_editor.numbers_the_files_in_the_lists"),
+        RuleKind::Random => t!("rule_editor.inserts_a_random_string_of_characters"),
+        RuleKind::Padding => t!("rule_editor.pads_numbers_and_text_to_a"),
+        RuleKind::CleanUp => t!("rule_editor.tidies_the_names_brackets_separators_spaces"),
+        RuleKind::Translit => t!("rule_editor.swaps_one_alphabets_letters_for_anothers"),
+        RuleKind::ReformatDate => t!("rule_editor.finds_dates_in_the_name_and"),
+        RuleKind::Regex => t!("rule_editor.finds_and_replaces_with_regular_expressions"),
+        RuleKind::PascalScript => t!("rule_editor.renames_with_a_pascal_script"),
+        RuleKind::UserInput => t!("rule_editor.uses_a_list_of_names_one"),
+        RuleKind::Mapping => t!("rule_editor.swaps_names_from_a_table_current"),
     }
 }
 
 /// The window's title: Editar regra while a rule is edited.
 pub fn editor_window_title(edit_index: Option<usize>) -> &'static str {
-    if edit_index.is_some() { t("Editar regra", "Edit rule") } else { t("Adicionar regra", "Add rule") }
+    if edit_index.is_some() { t!("rule_editor.edit_rule") } else { t!("rules_ui.add_rule_2") }
 }
 
 fn ed_mut(s: &mut State) -> &mut RuleEditorState {
@@ -77,23 +77,6 @@ macro_rules! flip {
             }
         }
     };
-}
-
-/// Lowercase without accents, for the search.
-fn fold(words: &str) -> String {
-    words
-        .to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'í' | 'ì' | 'î' | 'ï' => 'i',
-            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
-            'ú' | 'ù' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            c => c,
-        })
-        .collect()
 }
 
 fn toggle_menu(s: &mut State, key: &'static str) {
@@ -186,7 +169,7 @@ fn field_tagged(k: &Kit, label: &str, placeholder: &str, edit: &TextEdit, pick: 
         .gap(4.0)
         .center_y()
         .child(row().grow(1.0).w(0.0).min_w(0.0).child(field(k, label, placeholder, edit, pick)))
-        .child(icon_btn(k, format!("meta-btn-{target:?}"), &icons::TAG, t("Inserir meta tag", "Insert meta tag"), true, false, move |s: &mut State| pick_meta_tag(s, target)))
+        .child(icon_btn(k, format!("meta-btn-{target:?}"), &icons::TAG, t!("rule_editor.insert_meta_tag"), true, false, move |s: &mut State| pick_meta_tag(s, target)))
 }
 
 /// One of the editor's number fields, in its slot.
@@ -219,10 +202,10 @@ fn menu_line<T: Copy + PartialEq + 'static>(
 /// Where a number or text goes into the name, as Serializar and Aleatório offer it.
 fn where_opts() -> [(InsertWhere, &'static str); 4] {
     [
-        (InsertWhere::Prefix, t("Prefixo", "Prefix")),
-        (InsertWhere::Suffix, t("Sufixo", "Suffix")),
-        (InsertWhere::Position, t("Posição", "Position")),
-        (InsertWhere::ReplaceCurrent, t("Substituir o nome atual", "Replace the current name")),
+        (InsertWhere::Prefix, t!("rules_ui.prefix")),
+        (InsertWhere::Suffix, t!("rules_ui.suffix")),
+        (InsertWhere::Position, t!("rule_editor.position")),
+        (InsertWhere::ReplaceCurrent, t!("rule_editor.replace_the_current_name")),
     ]
 }
 
@@ -307,9 +290,9 @@ pub fn rule_editor_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
         .plain()
         .width(None)
         .height(28.0)
-        .label(t("Pesquisar regras", "Search rules"))
+        .label(t!("rule_editor.search_rules"))
         .leading_icon(&icons::SEARCH)
-        .placeholder(t("Pesquisar regras", "Search rules"))
+        .placeholder(t!("rule_editor.search_rules"))
         .on_edit(|s: &mut State| &mut ed_mut(s).search);
     if !ed.search.text.is_empty() {
         search = search.clear_button().on_action(|s: &mut State, _: &mut Tx| {
@@ -334,13 +317,13 @@ pub fn rule_editor_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
     // Clear of the scroll bar on the right, so the chosen rule's fill never runs under it.
     let mut list = col().key("rule-kinds-list").w_full().pl(6.0).pr(14.0).pb(10.0).gap(1.0);
     let mut any = false;
-    for ((pt, en), kinds) in GROUPS {
+    for (group, kinds) in GROUPS {
         let found: Vec<RuleKind> = kinds.iter().copied().filter(|kind| wanted.is_empty() || fold(kind.label()).contains(&wanted)).collect();
         if found.is_empty() {
             continue;
         }
         any = true;
-        list = list.child(row().w_full().px(10.0).pt(10.0).pb(3.0).child(text(t(pt, en)).font(k.ty.text_xsmall).color(k.c.text_muted)));
+        list = list.child(row().w_full().px(10.0).pt(10.0).pb(3.0).child(text(openexplorer_i18n::text(group)).font(k.ty.text_xsmall).color(k.c.text_muted)));
         for kind in found {
             let active = ed.kind == kind;
             list = list.child(
@@ -371,7 +354,7 @@ pub fn rule_editor_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
         }
     }
     if !any {
-        list = list.child(row().w_full().px(10.0).py(8.0).child(text(t("Nenhuma regra encontrada.", "No rule found.")).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0)));
+        list = list.child(row().w_full().px(10.0).py(8.0).child(text(t!("rule_editor.no_rule_found")).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0)));
     }
     let sidebar = col()
         .key("rule-sidebar")
@@ -398,9 +381,9 @@ pub fn rule_editor_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let page_bar = rune_kit::WindowTitlebar::from_insets(page_insets).key("rule-editor-titlebar").fill(opt_page_color(&k)).build(&k);
 
     let submit = if ed.edit_index.is_some() {
-        Button::new(t("Salvar regra", "Save rule"))
+        Button::new(t!("rule_editor.save_rule"))
     } else {
-        Button::new(t("Adicionar regra", "Add rule")).icon(&icons::PLUS)
+        Button::new(t!("rules_ui.add_rule_2")).icon(&icons::PLUS)
     };
     let footer = row()
         .key("rule-ed-actions")
@@ -411,7 +394,7 @@ pub fn rule_editor_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
         .center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], opt_line(&k))
         .child(el().grow(1.0))
-        .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(|s: &mut State| s.close_rule_editor()).build(&k).cursor(Cursor::Pointer))
+        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(|s: &mut State| s.close_rule_editor()).build(&k).cursor(Cursor::Pointer))
         .child(
             submit
                 .variant(ButtonVariant::Submit)
@@ -464,92 +447,92 @@ pub fn rule_editor_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
 // The rules' pages
 
 fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec<El>) -> Vec<El> {
-    let skip_ext = |key: &'static str, on: bool, toggle: fn(&mut State)| sw_line(k, key, t("Ignorar extensão", "Skip extension"), on, toggle);
-    let case_sensitive = t("Diferenciar maiúsculas e minúsculas", "Case sensitive");
-    let occurrences = [(Occurrences::All, t("Todas", "All")), (Occurrences::First, t("Primeira", "First")), (Occurrences::Last, t("Última", "Last"))];
+    let skip_ext = |key: &'static str, on: bool, toggle: fn(&mut State)| sw_line(k, key, t!("rules_ui.skip_extension"), on, toggle);
+    let case_sensitive = t!("rule_editor.case_sensitive");
+    let occurrences = [(Occurrences::All, t!("rules_meta.category_all")), (Occurrences::First, t!("rule_editor.first")), (Occurrences::Last, t!("rule_editor.last"))];
     match &ed.config {
         RuleConfig::Insert { where_mode, position, rtl, skip_ext: se, .. } => {
             let wm = *where_mode;
             let opts = [
-                (InsertWhere::Prefix, t("Prefixo", "Prefix")),
-                (InsertWhere::Suffix, t("Sufixo", "Suffix")),
-                (InsertWhere::Position, t("Posição", "Position")),
-                (InsertWhere::AfterText, t("Após o texto", "After text")),
-                (InsertWhere::BeforeText, t("Antes do texto", "Before text")),
-                (InsertWhere::ReplaceCurrent, t("Substituir o nome atual", "Replace the current name")),
+                (InsertWhere::Prefix, t!("rules_ui.prefix")),
+                (InsertWhere::Suffix, t!("rules_ui.suffix")),
+                (InsertWhere::Position, t!("rule_editor.position")),
+                (InsertWhere::AfterText, t!("rule_editor.after_text")),
+                (InsertWhere::BeforeText, t!("rule_editor.before_text")),
+                (InsertWhere::ReplaceCurrent, t!("rule_editor.replace_the_current_name")),
             ];
-            let mut where_rows = vec![menu_line(k, ed, "ins-where", t("Onde", "Where"), &opts, wm, |c, v| if let RuleConfig::Insert { where_mode, .. } = c { *where_mode = v }, menus)];
+            let mut where_rows = vec![menu_line(k, ed, "ins-where", t!("rule_editor.where"), &opts, wm, |c, v| if let RuleConfig::Insert { where_mode, .. } = c { *where_mode = v }, menus)];
             match wm {
                 InsertWhere::Position => {
-                    where_rows.push(line(k, "ins-pos", t("Posição", "Position"), number(k, "ins-pos-num", 0, *position as i64, 1, 999_999, &ed.nums[0], |s, v| {
+                    where_rows.push(line(k, "ins-pos", t!("rule_editor.position"), number(k, "ins-pos-num", 0, *position as i64, 1, 999_999, &ed.nums[0], |s, v| {
                         if let RuleConfig::Insert { position, .. } = cfg(s) { *position = v as usize; }
                     })));
-                    where_rows.push(sw_line(k, "ins-rtl", t("Da direita para a esquerda", "Right to left"), *rtl, flip!(Insert, rtl)));
+                    where_rows.push(sw_line(k, "ins-rtl", t!("rule_editor.right_to_left"), *rtl, flip!(Insert, rtl)));
                 }
-                InsertWhere::AfterText => where_rows.push(acct_line(k, "ins-after", t("Após o texto", "After text"), field(k, t("Após o texto", "After text"), "", &ed.edit_b, |e| &mut e.edit_b))),
-                InsertWhere::BeforeText => where_rows.push(acct_line(k, "ins-before", t("Antes do texto", "Before text"), field(k, t("Antes do texto", "Before text"), "", &ed.edit_c, |e| &mut e.edit_c))),
+                InsertWhere::AfterText => where_rows.push(acct_line(k, "ins-after", t!("rule_editor.after_text"), field(k, t!("rule_editor.after_text"), "", &ed.edit_b, |e| &mut e.edit_b))),
+                InsertWhere::BeforeText => where_rows.push(acct_line(k, "ins-before", t!("rule_editor.before_text"), field(k, t!("rule_editor.before_text"), "", &ed.edit_c, |e| &mut e.edit_c))),
                 _ => {}
             }
             where_rows.push(skip_ext("ins-skipext", *se, flip!(Insert, skip_ext)));
             vec![
-                group(k, t("Texto", "Text"), "card-ins-text", vec![acct_line(k, "ins-text", t("Inserir", "Insert"), field_tagged(k, t("Inserir", "Insert"), t("Texto ou :MetaTag:", "Text or :MetaTag:"), &ed.edit_a, |e| &mut e.edit_a, MetaTagTarget::InsertText))], None),
-                group(k, t("Onde inserir", "Where to insert"), "card-ins-where", where_rows, None),
+                group(k, t!("rule_editor.text"), "card-ins-text", vec![acct_line(k, "ins-text", t!("common.insert"), field_tagged(k, t!("common.insert"), t!("rules_ui.text_or_metatag"), &ed.edit_a, |e| &mut e.edit_a, MetaTagTarget::InsertText))], None),
+                group(k, t!("rule_editor.where_to_insert"), "card-ins-where", where_rows, None),
             ]
         }
         RuleConfig::Delete { from_mode, from_pos, until_mode, until_count, delete_current, skip_ext: se, rtl, keep_delimiters, .. } => {
-            let mut from = vec![menu_line(k, ed, "del-from", t("Começar em", "Start at"), &[(DeleteFrom::Position, t("Posição", "Position")), (DeleteFrom::Delimiter, t("Delimitador", "Delimiter"))], *from_mode, |c, v| if let RuleConfig::Delete { from_mode, .. } = c { *from_mode = v }, menus)];
+            let mut from = vec![menu_line(k, ed, "del-from", t!("rule_editor.start_at"), &[(DeleteFrom::Position, t!("rule_editor.position")), (DeleteFrom::Delimiter, t!("rules_ui.delimiter"))], *from_mode, |c, v| if let RuleConfig::Delete { from_mode, .. } = c { *from_mode = v }, menus)];
             match from_mode {
-                DeleteFrom::Position => from.push(line(k, "del-fpos", t("Posição", "Position"), number(k, "del-fp-n", 0, *from_pos as i64, 1, 999_999, &ed.nums[0], |s, v| {
+                DeleteFrom::Position => from.push(line(k, "del-fpos", t!("rule_editor.position"), number(k, "del-fp-n", 0, *from_pos as i64, 1, 999_999, &ed.nums[0], |s, v| {
                     if let RuleConfig::Delete { from_pos, .. } = cfg(s) { *from_pos = v as usize; }
                 }))),
-                DeleteFrom::Delimiter => from.push(acct_line(k, "del-fdel", t("Delimitador", "Delimiter"), field(k, t("Delimitador", "Delimiter"), "", &ed.edit_a, |e| &mut e.edit_a))),
+                DeleteFrom::Delimiter => from.push(acct_line(k, "del-fdel", t!("rules_ui.delimiter"), field(k, t!("rules_ui.delimiter"), "", &ed.edit_a, |e| &mut e.edit_a))),
             }
             let mut until = vec![menu_line(
                 k,
                 ed,
                 "del-until",
-                t("Terminar em", "End at"),
-                &[(DeleteUntil::Count, t("Uma quantidade", "A count")), (DeleteUntil::UntilEnd, t("O fim do nome", "The end of the name")), (DeleteUntil::Delimiter, t("Um delimitador", "A delimiter"))],
+                t!("rule_editor.end_at"),
+                &[(DeleteUntil::Count, t!("rule_editor.a_count")), (DeleteUntil::UntilEnd, t!("rule_editor.the_end_of_the_name")), (DeleteUntil::Delimiter, t!("rule_editor.a_delimiter"))],
                 *until_mode,
                 |c, v| if let RuleConfig::Delete { until_mode, .. } = c { *until_mode = v },
                 menus,
             )];
             match until_mode {
-                DeleteUntil::Count => until.push(line(k, "del-ucnt", t("Quantidade de caracteres", "Number of characters"), number(k, "del-uc-n", 1, *until_count as i64, 1, 999_999, &ed.nums[1], |s, v| {
+                DeleteUntil::Count => until.push(line(k, "del-ucnt", t!("rule_editor.number_of_characters"), number(k, "del-uc-n", 1, *until_count as i64, 1, 999_999, &ed.nums[1], |s, v| {
                     if let RuleConfig::Delete { until_count, .. } = cfg(s) { *until_count = v as usize; }
                 }))),
-                DeleteUntil::Delimiter => until.push(acct_line(k, "del-udel", t("Delimitador", "Delimiter"), field(k, t("Delimitador", "Delimiter"), "", &ed.edit_b, |e| &mut e.edit_b))),
+                DeleteUntil::Delimiter => until.push(acct_line(k, "del-udel", t!("rules_ui.delimiter"), field(k, t!("rules_ui.delimiter"), "", &ed.edit_b, |e| &mut e.edit_b))),
                 DeleteUntil::UntilEnd => {}
             }
             vec![
-                group(k, t("De", "From"), "card-del-from", from, None),
-                group(k, t("Até", "Until"), "card-del-until", until, None),
+                group(k, t!("rule_editor.from"), "card-del-from", from, None),
+                group(k, t!("rule_editor.until"), "card-del-until", until, None),
                 group(
                     k,
-                    t("Opções", "Options"),
+                    t!("common.options"),
                     "card-del-opts",
                     vec![
-                        sw_line(k, "del-cur", t("Excluir o nome atual inteiro", "Delete the whole current name"), *delete_current, flip!(Delete, delete_current)),
+                        sw_line(k, "del-cur", t!("rule_editor.delete_the_whole_current_name"), *delete_current, flip!(Delete, delete_current)),
                         skip_ext("del-se", *se, flip!(Delete, skip_ext)),
-                        sw_line(k, "del-rtl", t("Da direita para a esquerda", "Right to left"), *rtl, flip!(Delete, rtl)),
-                        sw_line(k, "del-kd", t("Manter os delimitadores", "Keep the delimiters"), *keep_delimiters, flip!(Delete, keep_delimiters)),
+                        sw_line(k, "del-rtl", t!("rule_editor.right_to_left"), *rtl, flip!(Delete, rtl)),
+                        sw_line(k, "del-kd", t!("rule_editor.keep_the_delimiters"), *keep_delimiters, flip!(Delete, keep_delimiters)),
                     ],
                     None,
                 ),
             ]
         }
         RuleConfig::Remove { occurrences: occ, case_sensitive: cs, whole_words, skip_ext: se, wildcards, .. } => vec![
-            group(k, t("Texto", "Text"), "card-rem-text", vec![acct_line(k, "rem-text", t("Remover", "Remove"), field_tagged(k, t("Remover", "Remove"), "", &ed.edit_a, |e| &mut e.edit_a, MetaTagTarget::RemoveText))], None),
+            group(k, t!("rule_editor.text"), "card-rem-text", vec![acct_line(k, "rem-text", t!("common.remove"), field_tagged(k, t!("common.remove"), "", &ed.edit_a, |e| &mut e.edit_a, MetaTagTarget::RemoveText))], None),
             group(
                 k,
-                t("Opções", "Options"),
+                t!("common.options"),
                 "card-rem-opts",
                 vec![
-                    menu_line(k, ed, "rem-occ", t("Ocorrências", "Occurrences"), &occurrences, *occ, |c, v| if let RuleConfig::Remove { occurrences, .. } = c { *occurrences = v }, menus),
+                    menu_line(k, ed, "rem-occ", t!("rule_editor.occurrences"), &occurrences, *occ, |c, v| if let RuleConfig::Remove { occurrences, .. } = c { *occurrences = v }, menus),
                     sw_line(k, "rem-cs", case_sensitive, *cs, flip!(Remove, case_sensitive)),
-                    sw_line(k, "rem-ww", t("Somente palavras inteiras", "Whole words only"), *whole_words, flip!(Remove, whole_words)),
+                    sw_line(k, "rem-ww", t!("rules_ui.whole_words_only"), *whole_words, flip!(Remove, whole_words)),
                     skip_ext("rem-se", *se, flip!(Remove, skip_ext)),
-                    sw_line(k, "rem-wc", t("Usar curingas ( ? * [ ] )", "Use wildcards ( ? * [ ] )"), *wildcards, flip!(Remove, wildcards)),
+                    sw_line(k, "rem-wc", t!("rule_editor.use_wildcards"), *wildcards, flip!(Remove, wildcards)),
                 ],
                 None,
             ),
@@ -557,46 +540,46 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
         RuleConfig::Replace { occurrences: occ, case_sensitive: cs, whole_words, skip_ext: se, wildcards, .. } => vec![
             group(
                 k,
-                t("Texto", "Text"),
+                t!("rule_editor.text"),
                 "card-rep-text",
                 vec![
-                    acct_line(k, "rep-find", t("Localizar", "Find"), field(k, t("Localizar", "Find"), "", &ed.edit_a, |e| &mut e.edit_a)),
-                    acct_line(k, "rep-with", t("Substituir por", "Replace with"), field_tagged(k, t("Substituir por", "Replace with"), "", &ed.edit_b, |e| &mut e.edit_b, MetaTagTarget::ReplaceWith)),
+                    acct_line(k, "rep-find", t!("rules_ui.find"), field(k, t!("rules_ui.find"), "", &ed.edit_a, |e| &mut e.edit_a)),
+                    acct_line(k, "rep-with", t!("batch_rename.replace_with"), field_tagged(k, t!("batch_rename.replace_with"), "", &ed.edit_b, |e| &mut e.edit_b, MetaTagTarget::ReplaceWith)),
                 ],
                 None,
             ),
             group(
                 k,
-                t("Opções", "Options"),
+                t!("common.options"),
                 "card-rep-opts",
                 vec![
-                    menu_line(k, ed, "rep-occ", t("Ocorrências", "Occurrences"), &occurrences, *occ, |c, v| if let RuleConfig::Replace { occurrences, .. } = c { *occurrences = v }, menus),
+                    menu_line(k, ed, "rep-occ", t!("rule_editor.occurrences"), &occurrences, *occ, |c, v| if let RuleConfig::Replace { occurrences, .. } = c { *occurrences = v }, menus),
                     sw_line(k, "rep-cs", case_sensitive, *cs, flip!(Replace, case_sensitive)),
-                    sw_line(k, "rep-ww", t("Somente palavras inteiras", "Whole words only"), *whole_words, flip!(Replace, whole_words)),
+                    sw_line(k, "rep-ww", t!("rules_ui.whole_words_only"), *whole_words, flip!(Replace, whole_words)),
                     skip_ext("rep-se", *se, flip!(Replace, skip_ext)),
-                    sw_line(k, "rep-wc", t("Usar curingas ( ? * [ ] ) e $n", "Use wildcards ( ? * [ ] ) and $n"), *wildcards, flip!(Replace, wildcards)),
+                    sw_line(k, "rep-wc", t!("rule_editor.use_wildcards_and_n"), *wildcards, flip!(Replace, wildcards)),
                 ],
                 None,
             ),
         ],
         RuleConfig::Rearrange { split_mode, skip_ext: se, rtl, .. } => {
             let (split_label, split_hint) = match split_mode {
-                RearrangeSplit::Delimiters => (t("Delimitadores", "Delimiters"), t("separe vários com |", "separate several with |")),
-                RearrangeSplit::Positions => (t("Posições", "Positions"), "4, 8"),
-                RearrangeSplit::ExactPattern => (t("Padrão", "Pattern"), " - "),
+                RearrangeSplit::Delimiters => (t!("rules_ui.delimiters"), t!("rule_editor.separate_several_with")),
+                RearrangeSplit::Positions => (t!("rule_editor.positions"), "4, 8"),
+                RearrangeSplit::ExactPattern => (t!("rule_editor.pattern"), " - "),
             };
             vec![
                 group(
                     k,
-                    t("Dividir", "Split"),
+                    t!("rule_editor.split"),
                     "card-rear-split",
                     vec![
                         menu_line(
                             k,
                             ed,
                             "rear-split",
-                            t("Dividir por", "Split by"),
-                            &[(RearrangeSplit::Delimiters, t("Delimitadores", "Delimiters")), (RearrangeSplit::Positions, t("Posições", "Positions")), (RearrangeSplit::ExactPattern, t("Padrão exato de delimitadores", "Exact pattern of delimiters"))],
+                            t!("rule_editor.split_by"),
+                            &[(RearrangeSplit::Delimiters, t!("rules_ui.delimiters")), (RearrangeSplit::Positions, t!("rule_editor.positions")), (RearrangeSplit::ExactPattern, t!("rules_ui.exact_pattern_of_delimiters"))],
                             *split_mode,
                             |c, v| if let RuleConfig::Rearrange { split_mode, .. } = c { *split_mode = v },
                             menus,
@@ -607,38 +590,35 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
                 ),
                 group(
                     k,
-                    t("Montar", "Rebuild"),
+                    t!("rule_editor.rebuild"),
                     "card-rear-build",
                     vec![
-                        acct_line(k, "rear-pattern", t("Novo padrão", "New pattern"), field_tagged(k, t("Novo padrão", "New pattern"), "$2 - $1", &ed.edit_b, |e| &mut e.edit_b, MetaTagTarget::RearrangePattern)),
+                        acct_line(k, "rear-pattern", t!("rules_ui.new_pattern"), field_tagged(k, t!("rules_ui.new_pattern"), "$2 - $1", &ed.edit_b, |e| &mut e.edit_b, MetaTagTarget::RearrangePattern)),
                         skip_ext("rear-se", *se, flip!(Rearrange, skip_ext)),
-                        sw_line(k, "rear-rtl", t("Da direita para a esquerda", "Right to left"), *rtl, flip!(Rearrange, rtl)),
+                        sw_line(k, "rear-rtl", t!("rule_editor.right_to_left"), *rtl, flip!(Rearrange, rtl)),
                     ],
-                    Some(t("Use $1..$N para as partes, $-1..$-N a partir do fim e $0 para o nome original.", "Use $1..$N for the parts, $-1..$-N from the end and $0 for the original name.")),
+                    Some(t!("rule_editor.use_1_n_for_the_parts")),
                 ),
             ]
         }
         RuleConfig::Extension { set_new, append_original, detect_binary, remove_duplicates, dup_case_sensitive, .. } => vec![
             group(
                 k,
-                t("Nova extensão", "New extension"),
+                t!("rule_editor.new_extension"),
                 "card-ext-new",
                 vec![
-                    sw_field_line(k, "ext-new", t("Trocar por", "Change to"), *set_new, flip!(Extension, set_new), field(k, t("Extensão", "Extension"), t("mp4 (sem ponto)", "mp4 (no dot)"), &ed.edit_a, |e| &mut e.edit_a)),
-                    sw_line(k, "ext-app", t("Acrescentar ao nome original", "Append to the original name"), *append_original, flip!(Extension, append_original)),
-                    sw_line(k, "ext-bin", t("Detectar pelo conteúdo (assinatura binária)", "Detect from the content (binary signature)"), *detect_binary, flip!(Extension, detect_binary)),
+                    sw_field_line(k, "ext-new", t!("rule_editor.change_to"), *set_new, flip!(Extension, set_new), field(k, t!("common.extension"), t!("rule_editor.mp4_no_dot"), &ed.edit_a, |e| &mut e.edit_a)),
+                    sw_line(k, "ext-app", t!("rule_editor.append_to_the_original_name"), *append_original, flip!(Extension, append_original)),
+                    sw_line(k, "ext-bin", t!("rule_editor.detect_from_the_content_binary_signature"), *detect_binary, flip!(Extension, detect_binary)),
                 ],
-                Some(t(
-                    "Alguns formatos têm a mesma assinatura (doc, ppt e xls; zip e docx). Arquivos não reconhecidos ficam como estão.",
-                    "Some formats share a signature (doc, ppt and xls; zip and docx). Files not recognized stay as they are.",
-                )),
+                Some(t!("rule_editor.some_formats_share_a_signature_doc")),
             ),
             group(
                 k,
-                t("Duplicadas", "Duplicates"),
+                t!("rule_editor.duplicates"),
                 "card-ext-dup",
                 vec![
-                    sw_line(k, "ext-rdup", t("Remover extensões duplicadas", "Remove duplicate extensions"), *remove_duplicates, flip!(Extension, remove_duplicates)),
+                    sw_line(k, "ext-rdup", t!("rules_ui.remove_duplicate_extensions"), *remove_duplicates, flip!(Extension, remove_duplicates)),
                     sw_line(k, "ext-dcs", case_sensitive, *dup_case_sensitive, flip!(Extension, dup_case_sensitive)),
                 ],
                 None,
@@ -647,34 +627,34 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
         RuleConfig::Strip { english, digits, symbols, brackets, custom, unicode_range, where_mode, invert, case_sensitive: cs, skip_ext: se, .. } => vec![
             group(
                 k,
-                t("Caracteres", "Characters"),
+                t!("rules_ui.characters"),
                 "card-stp-sets",
                 vec![
-                    sw_field_line(k, "stp-en", t("Inglês", "English"), *english, flip!(Strip, english), field(k, t("Inglês", "English"), "", &ed.edit_a, |e| &mut e.edit_a)),
-                    sw_field_line(k, "stp-dg", t("Dígitos", "Digits"), *digits, flip!(Strip, digits), field(k, t("Dígitos", "Digits"), "", &ed.edit_b, |e| &mut e.edit_b)),
-                    sw_field_line(k, "stp-sy", t("Símbolos", "Symbols"), *symbols, flip!(Strip, symbols), field(k, t("Símbolos", "Symbols"), "", &ed.edit_c, |e| &mut e.edit_c)),
-                    sw_field_line(k, "stp-bk", t("Colchetes", "Brackets"), *brackets, flip!(Strip, brackets), field(k, t("Colchetes", "Brackets"), "", &ed.edit_d, |e| &mut e.edit_d)),
-                    sw_field_line(k, "stp-cu", t("Definido pelo usuário", "User defined"), *custom, flip!(Strip, custom), field(k, t("Definido pelo usuário", "User defined"), "", &ed.edit_e, |e| &mut e.edit_e)),
-                    sw_field_line(k, "stp-ur", t("Intervalo unicode", "Unicode range"), *unicode_range, flip!(Strip, unicode_range), field(k, t("Intervalo unicode", "Unicode range"), "0400-04FF", &ed.edit_f, |e| &mut e.edit_f)),
+                    sw_field_line(k, "stp-en", t!("rule_editor.english"), *english, flip!(Strip, english), field(k, t!("rule_editor.english"), "", &ed.edit_a, |e| &mut e.edit_a)),
+                    sw_field_line(k, "stp-dg", t!("rule_editor.digits"), *digits, flip!(Strip, digits), field(k, t!("rule_editor.digits"), "", &ed.edit_b, |e| &mut e.edit_b)),
+                    sw_field_line(k, "stp-sy", t!("rules_ui.symbols"), *symbols, flip!(Strip, symbols), field(k, t!("rules_ui.symbols"), "", &ed.edit_c, |e| &mut e.edit_c)),
+                    sw_field_line(k, "stp-bk", t!("rule_editor.brackets"), *brackets, flip!(Strip, brackets), field(k, t!("rule_editor.brackets"), "", &ed.edit_d, |e| &mut e.edit_d)),
+                    sw_field_line(k, "stp-cu", t!("rule_editor.user_defined"), *custom, flip!(Strip, custom), field(k, t!("rule_editor.user_defined"), "", &ed.edit_e, |e| &mut e.edit_e)),
+                    sw_field_line(k, "stp-ur", t!("rule_editor.unicode_range"), *unicode_range, flip!(Strip, unicode_range), field(k, t!("rule_editor.unicode_range"), "0400-04FF", &ed.edit_f, |e| &mut e.edit_f)),
                 ],
                 None,
             ),
             group(
                 k,
-                t("Onde", "Where"),
+                t!("rule_editor.where"),
                 "card-stp-where",
                 vec![
                     menu_line(
                         k,
                         ed,
                         "stp-where",
-                        t("Retirar", "Strip"),
-                        &[(StripWhere::Everywhere, t("Em todo lugar", "Everywhere")), (StripWhere::Main, t("No início", "At the start")), (StripWhere::Right, t("No fim", "At the end")), (StripWhere::Everything, t("Nome inteiro", "Whole name"))],
+                        t!("rules_rename.strip"),
+                        &[(StripWhere::Everywhere, t!("rules_ui.everywhere")), (StripWhere::Main, t!("rule_editor.at_the_start")), (StripWhere::Right, t!("rule_editor.at_the_end")), (StripWhere::Everything, t!("rule_editor.whole_name"))],
                         *where_mode,
                         |c, v| if let RuleConfig::Strip { where_mode, .. } = c { *where_mode = v },
                         menus,
                     ),
-                    sw_line(k, "stp-inv", t("Retirar todos, menos os ligados", "Strip all but those turned on"), *invert, flip!(Strip, invert)),
+                    sw_line(k, "stp-inv", t!("rule_editor.strip_all_but_those_turned_on"), *invert, flip!(Strip, invert)),
                     sw_line(k, "stp-cs", case_sensitive, *cs, flip!(Strip, case_sensitive)),
                     skip_ext("stp-se", *se, flip!(Strip, skip_ext)),
                 ],
@@ -692,49 +672,49 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
             vec![
                 group(
                     k,
-                    t("Alterar", "Change"),
+                    t!("rule_editor.change"),
                     "card-cs-mode",
                     vec![
                         menu_line(
                             k,
                             ed,
                             "cs-mode",
-                            t("Para", "To"),
+                            t!("rule_editor.to"),
                             &[
-                                (CaseMode::TitleCase, t("Primeira Letra Da Palavra Em Maiúscula", "Capitalize Every Word")),
-                                (CaseMode::Lower, t("tudo em minúsculo", "all lower case")),
-                                (CaseMode::Upper, t("TUDO EM MAIÚSCULO", "ALL UPPER CASE")),
-                                (CaseMode::Invert, t("iNVERTER mAIÚSCULAS", "iNVERT cASE")),
-                                (CaseMode::FirstLetter, t("Primeira letra maiúscula", "First letter capital")),
-                                (CaseMode::Sentence, t("Iniciar sentença em maiúsculas", "Sentence case")),
-                                (CaseMode::None, t("(nenhum dos anteriores)", "(none of the above)")),
+                                (CaseMode::TitleCase, t!("common.capitalize_every_word")),
+                                (CaseMode::Lower, t!("common.all_lower_case")),
+                                (CaseMode::Upper, t!("common.all_upper_case")),
+                                (CaseMode::Invert, t!("rule_editor.invert_case")),
+                                (CaseMode::FirstLetter, t!("common.first_letter_capital")),
+                                (CaseMode::Sentence, t!("common.sentence_case")),
+                                (CaseMode::None, t!("rules_ui.none_of_the_above")),
                             ],
                             *mode,
                             |c, v| if let RuleConfig::Case { mode, .. } = c { *mode = v },
                             menus,
                         ),
-                        sw_line(k, "cs-pc", t("Preservar maiúsculas existentes", "Preserve existing case"), *preserve_case, flip!(Case, preserve_case)),
+                        sw_line(k, "cs-pc", t!("rule_editor.preserve_existing_case"), *preserve_case, flip!(Case, preserve_case)),
                         skip_ext("cs-se", *se, flip!(Case, skip_ext)),
                     ],
                     None,
                 ),
                 group(
                     k,
-                    t("Fragmentos", "Fragments"),
+                    t!("rules_ui.fragments"),
                     "card-cs-frag",
-                    vec![sw_field_line(k, "cs-ff", t("Forçar nestes", "Force these"), *force_fragments, flip!(Case, force_fragments), field(k, t("Fragmentos", "Fragments"), "CD, DVD, DJ", &ed.edit_a, |e| &mut e.edit_a))],
-                    Some(t("Os fragmentos, separados por vírgula, ficam exatamente como digitados.", "The fragments, separated by commas, keep exactly the case typed.")),
+                    vec![sw_field_line(k, "cs-ff", t!("rule_editor.force_these"), *force_fragments, flip!(Case, force_fragments), field(k, t!("rules_ui.fragments"), "CD, DVD, DJ", &ed.edit_a, |e| &mut e.edit_a))],
+                    Some(t!("rule_editor.the_fragments_separated_by_commas_keep")),
                 ),
                 group(
                     k,
-                    t("Extensão", "Extension"),
+                    t!("common.extension"),
                     "card-cs-ext",
                     vec![menu_line(
                         k,
                         ed,
                         "cs-ext",
-                        t("Extensão", "Extension"),
-                        &[(Ext::Keep, t("Como está", "As it is")), (Ext::Lower, t("Sempre em minúsculo", "Always lower case")), (Ext::Upper, t("Sempre em maiúsculo", "Always upper case"))],
+                        t!("common.extension"),
+                        &[(Ext::Keep, t!("rule_editor.as_it_is")), (Ext::Lower, t!("rule_editor.always_lower_case")), (Ext::Upper, t!("rule_editor.always_upper_case"))],
                         ext,
                         |c, v| {
                             if let RuleConfig::Case { ext_lower, ext_upper, .. } = c {
@@ -751,58 +731,58 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
         RuleConfig::Serialize { start, repeat, step, reset_every_on, reset_every, reset_folder_change, reset_name_change, pad_zeros, pad_length, num_system, where_mode, position, skip_ext: se, .. } => {
             let systems: Vec<(NumSystem, &'static str)> = NumSystem::ALL.iter().map(|&n| (n, n.label())).collect();
             let mut count = vec![
-                line(k, "ser-start", t("Índice inicial", "Start at"), number(k, "ser-st", 0, *start, -999_999, 999_999, &ed.nums[0], |s, v| {
+                line(k, "ser-start", t!("rule_editor.start_at_2"), number(k, "ser-st", 0, *start, -999_999, 999_999, &ed.nums[0], |s, v| {
                     if let RuleConfig::Serialize { start, .. } = cfg(s) { *start = v; }
                 })),
-                line(k, "ser-step", t("Passo", "Step"), number(k, "ser-stp", 2, *step, -999_999, 999_999, &ed.nums[2], |s, v| {
+                line(k, "ser-step", t!("rule_editor.step"), number(k, "ser-stp", 2, *step, -999_999, 999_999, &ed.nums[2], |s, v| {
                     if let RuleConfig::Serialize { step, .. } = cfg(s) { *step = v; }
                 })),
-                line(k, "ser-repeat", t("Repetir cada número", "Repeat each number"), number(k, "ser-rep", 1, *repeat as i64, 1, 999_999, &ed.nums[1], |s, v| {
+                line(k, "ser-repeat", t!("rule_editor.repeat_each_number"), number(k, "ser-rep", 1, *repeat as i64, 1, 999_999, &ed.nums[1], |s, v| {
                     if let RuleConfig::Serialize { repeat, .. } = cfg(s) { *repeat = v as u32; }
                 })),
-                menu_line(k, ed, "ser-sys", t("Sistema de numeração", "Numbering system"), &systems, *num_system, |c, v| if let RuleConfig::Serialize { num_system, .. } = c { *num_system = v }, menus),
+                menu_line(k, ed, "ser-sys", t!("rule_editor.numbering_system"), &systems, *num_system, |c, v| if let RuleConfig::Serialize { num_system, .. } = c { *num_system = v }, menus),
             ];
             if num_system.is_custom() {
-                count.push(acct_line(k, "ser-symbols", t("Símbolos", "Symbols"), field(k, t("Símbolos", "Symbols"), "ABC", &ed.edit_a, |e| &mut e.edit_a)));
+                count.push(acct_line(k, "ser-symbols", t!("rules_ui.symbols"), field(k, t!("rules_ui.symbols"), "ABC", &ed.edit_a, |e| &mut e.edit_a)));
             }
-            count.push(sw_num_line(k, "ser-pz", t("Preencher com zeros até", "Pad with zeros to"), *pad_zeros, flip!(Serialize, pad_zeros), number(k, "ser-pl", 4, *pad_length as i64, 1, 64, &ed.nums[4], |s, v| {
+            count.push(sw_num_line(k, "ser-pz", t!("rule_editor.pad_with_zeros_to"), *pad_zeros, flip!(Serialize, pad_zeros), number(k, "ser-pl", 4, *pad_length as i64, 1, 64, &ed.nums[4], |s, v| {
                 if let RuleConfig::Serialize { pad_zeros, pad_length, .. } = cfg(s) {
                     *pad_zeros = true;
                     *pad_length = v as usize;
                 }
             })));
-            let mut place = vec![menu_line(k, ed, "ser-where", t("Onde", "Where"), &where_opts(), *where_mode, |c, v| if let RuleConfig::Serialize { where_mode, .. } = c { *where_mode = v }, menus)];
+            let mut place = vec![menu_line(k, ed, "ser-where", t!("rule_editor.where"), &where_opts(), *where_mode, |c, v| if let RuleConfig::Serialize { where_mode, .. } = c { *where_mode = v }, menus)];
             if *where_mode == InsertWhere::Position {
-                place.push(line(k, "ser-pos", t("Posição", "Position"), number(k, "ser-posn", 5, *position as i64, 1, 999_999, &ed.nums[5], |s, v| {
+                place.push(line(k, "ser-pos", t!("rule_editor.position"), number(k, "ser-posn", 5, *position as i64, 1, 999_999, &ed.nums[5], |s, v| {
                     if let RuleConfig::Serialize { position, .. } = cfg(s) { *position = v as usize; }
                 })));
             }
             place.push(skip_ext("ser-se", *se, flip!(Serialize, skip_ext)));
             vec![
-                group(k, t("Contagem", "Count"), "card-ser-count", count, None),
+                group(k, t!("rule_editor.count"), "card-ser-count", count, None),
                 group(
                     k,
-                    t("Recomeçar a contagem", "Restart the count"),
+                    t!("rule_editor.restart_the_count"),
                     "card-ser-reset",
                     vec![
-                        sw_num_line(k, "ser-re", t("A cada quantos arquivos", "Every how many files"), *reset_every_on, flip!(Serialize, reset_every_on), number(k, "ser-ren", 3, *reset_every as i64, 1, 999_999, &ed.nums[3], |s, v| {
+                        sw_num_line(k, "ser-re", t!("rule_editor.every_how_many_files"), *reset_every_on, flip!(Serialize, reset_every_on), number(k, "ser-ren", 3, *reset_every as i64, 1, 999_999, &ed.nums[3], |s, v| {
                             if let RuleConfig::Serialize { reset_every_on, reset_every, .. } = cfg(s) {
                                 *reset_every_on = true;
                                 *reset_every = v as u32;
                             }
                         })),
-                        sw_line(k, "ser-rfc", t("Quando a pasta mudar", "When the folder changes"), *reset_folder_change, flip!(Serialize, reset_folder_change)),
-                        sw_line(k, "ser-rnc", t("Quando o nome mudar", "When the name changes"), *reset_name_change, flip!(Serialize, reset_name_change)),
+                        sw_line(k, "ser-rfc", t!("rule_editor.when_the_folder_changes"), *reset_folder_change, flip!(Serialize, reset_folder_change)),
+                        sw_line(k, "ser-rnc", t!("rule_editor.when_the_name_changes"), *reset_name_change, flip!(Serialize, reset_name_change)),
                     ],
                     None,
                 ),
-                group(k, t("Onde inserir", "Where to insert"), "card-ser-where", place, None),
+                group(k, t!("rule_editor.where_to_insert"), "card-ser-where", place, None),
             ]
         }
         RuleConfig::Random { length, unique, digits, letters, custom, where_mode, position, skip_ext: se, .. } => {
-            let mut place = vec![menu_line(k, ed, "rnd-where", t("Onde", "Where"), &where_opts(), *where_mode, |c, v| if let RuleConfig::Random { where_mode, .. } = c { *where_mode = v }, menus)];
+            let mut place = vec![menu_line(k, ed, "rnd-where", t!("rule_editor.where"), &where_opts(), *where_mode, |c, v| if let RuleConfig::Random { where_mode, .. } = c { *where_mode = v }, menus)];
             if *where_mode == InsertWhere::Position {
-                place.push(line(k, "rnd-pos", t("Posição", "Position"), number(k, "rnd-posn", 1, *position as i64, 1, 999_999, &ed.nums[1], |s, v| {
+                place.push(line(k, "rnd-pos", t!("rule_editor.position"), number(k, "rnd-posn", 1, *position as i64, 1, 999_999, &ed.nums[1], |s, v| {
                     if let RuleConfig::Random { position, .. } = cfg(s) { *position = v as usize; }
                 })));
             }
@@ -810,63 +790,63 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
             vec![
                 group(
                     k,
-                    t("Sequência", "String"),
+                    t!("rule_editor.string"),
                     "card-rnd-len",
                     vec![
-                        line(k, "rnd-length", t("Comprimento", "Length"), number(k, "rnd-len", 0, *length as i64, 1, 64, &ed.nums[0], |s, v| {
+                        line(k, "rnd-length", t!("rule_editor.length"), number(k, "rnd-len", 0, *length as i64, 1, 64, &ed.nums[0], |s, v| {
                             if let RuleConfig::Random { length, .. } = cfg(s) { *length = v as usize; }
                         })),
-                        sw_line(k, "rnd-uq", t("Único se possível", "Unique if possible"), *unique, flip!(Random, unique)),
+                        sw_line(k, "rnd-uq", t!("rules_ui.unique_if_possible"), *unique, flip!(Random, unique)),
                     ],
                     None,
                 ),
                 group(
                     k,
-                    t("Caracteres", "Characters"),
+                    t!("rules_ui.characters"),
                     "card-rnd-chars",
                     vec![
-                        sw_line(k, "rnd-dg", t("Dígitos (0..9)", "Digits (0..9)"), *digits, flip!(Random, digits)),
-                        sw_line(k, "rnd-lt", t("Letras (a..z)", "Letters (a..z)"), *letters, flip!(Random, letters)),
-                        sw_field_line(k, "rnd-cu", t("Definido pelo usuário", "User defined"), *custom, flip!(Random, custom), field(k, t("Caracteres", "Characters"), "", &ed.edit_a, |e| &mut e.edit_a)),
+                        sw_line(k, "rnd-dg", t!("rules_ui.digits_0_9"), *digits, flip!(Random, digits)),
+                        sw_line(k, "rnd-lt", t!("rules_ui.letters_a_z"), *letters, flip!(Random, letters)),
+                        sw_field_line(k, "rnd-cu", t!("rule_editor.user_defined"), *custom, flip!(Random, custom), field(k, t!("rules_ui.characters"), "", &ed.edit_a, |e| &mut e.edit_a)),
                     ],
                     None,
                 ),
-                group(k, t("Onde inserir", "Where to insert"), "card-rnd-where", place, None),
+                group(k, t!("rule_editor.where_to_insert"), "card-rnd-where", place, None),
             ]
         }
         RuleConfig::Padding { pad_numbers, pad_numbers_len, strip_zeros, pad_text, pad_text_len, pad_text_side, skip_ext: se, .. } => vec![
             group(
                 k,
-                t("Números", "Numbers"),
+                t!("rule_editor.numbers"),
                 "card-pad-num",
                 vec![
-                    sw_num_line(k, "pad-pn", t("Completar com zeros até", "Pad with zeros to"), *pad_numbers, flip!(Padding, pad_numbers), number(k, "pad-pnl", 0, *pad_numbers_len as i64, 1, 64, &ed.nums[0], |s, v| {
+                    sw_num_line(k, "pad-pn", t!("rule_editor.pad_with_zeros_to_2"), *pad_numbers, flip!(Padding, pad_numbers), number(k, "pad-pnl", 0, *pad_numbers_len as i64, 1, 64, &ed.nums[0], |s, v| {
                         if let RuleConfig::Padding { pad_numbers, pad_numbers_len, .. } = cfg(s) {
                             *pad_numbers = true;
                             *pad_numbers_len = v as usize;
                         }
                     })),
-                    sw_line(k, "pad-sz", t("Remover zeros à esquerda", "Strip leading zeros"), *strip_zeros, flip!(Padding, strip_zeros)),
+                    sw_line(k, "pad-sz", t!("rule_editor.strip_leading_zeros"), *strip_zeros, flip!(Padding, strip_zeros)),
                 ],
                 None,
             ),
             group(
                 k,
-                t("Texto", "Text"),
+                t!("rule_editor.text"),
                 "card-pad-text",
                 vec![
-                    sw_num_line(k, "pad-pt", t("Completar até", "Pad to"), *pad_text, flip!(Padding, pad_text), number(k, "pad-ptl", 1, *pad_text_len as i64, 1, 64, &ed.nums[1], |s, v| {
+                    sw_num_line(k, "pad-pt", t!("rule_editor.pad_to"), *pad_text, flip!(Padding, pad_text), number(k, "pad-ptl", 1, *pad_text_len as i64, 1, 64, &ed.nums[1], |s, v| {
                         if let RuleConfig::Padding { pad_text, pad_text_len, .. } = cfg(s) {
                             *pad_text = true;
                             *pad_text_len = v as usize;
                         }
                     })),
-                    acct_line(k, "pad-chars", t("Com os caracteres", "With the characters"), field(k, t("Caracteres", "Characters"), "0", &ed.edit_a, |e| &mut e.edit_a)),
-                    menu_line(k, ed, "pad-side", t("Lado", "Side"), &[(Side::Left, t("Esquerda", "Left")), (Side::Right, t("Direita", "Right"))], *pad_text_side, |c, v| if let RuleConfig::Padding { pad_text_side, .. } = c { *pad_text_side = v }, menus),
+                    acct_line(k, "pad-chars", t!("rule_editor.with_the_characters"), field(k, t!("rules_ui.characters"), "0", &ed.edit_a, |e| &mut e.edit_a)),
+                    menu_line(k, ed, "pad-side", t!("rule_editor.side"), &[(Side::Left, t!("common.left")), (Side::Right, t!("common.right"))], *pad_text_side, |c, v| if let RuleConfig::Padding { pad_text_side, .. } = c { *pad_text_side = v }, menus),
                 ],
                 None,
             ),
-            group(k, t("Opções", "Options"), "card-pad-opts", vec![skip_ext("pad-se", *se, flip!(Padding, skip_ext))], None),
+            group(k, t!("common.options"), "card-pad-opts", vec![skip_ext("pad-se", *se, flip!(Padding, skip_ext))], None),
         ],
         RuleConfig::CleanUp {
             strip_parens,
@@ -889,41 +869,41 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
         } => vec![
             group(
                 k,
-                t("Retirar o conteúdo de", "Strip the contents of"),
+                t!("rule_editor.strip_the_contents_of"),
                 "card-cln-strip",
                 vec![
-                    sw_line(k, "cln-p", t("( )  Parênteses", "( )  Parentheses"), *strip_parens, flip!(CleanUp, strip_parens)),
-                    sw_line(k, "cln-b", t("[ ]  Colchetes", "[ ]  Brackets"), *strip_brackets, flip!(CleanUp, strip_brackets)),
-                    sw_line(k, "cln-br", t("{ }  Chaves", "{ }  Braces"), *strip_braces, flip!(CleanUp, strip_braces)),
+                    sw_line(k, "cln-p", t!("rule_editor.parentheses"), *strip_parens, flip!(CleanUp, strip_parens)),
+                    sw_line(k, "cln-b", t!("rule_editor.brackets_2"), *strip_brackets, flip!(CleanUp, strip_brackets)),
+                    sw_line(k, "cln-br", t!("rule_editor.braces"), *strip_braces, flip!(CleanUp, strip_braces)),
                 ],
                 None,
             ),
             group(
                 k,
-                t("Trocar por espaço", "Replace with a space"),
+                t!("rule_editor.replace_with_a_space"),
                 "card-cln-space",
                 vec![
-                    sw_line(k, "cln-dot", t(".  Ponto", ".  Dot"), *replace_dot, flip!(CleanUp, replace_dot)),
-                    sw_line(k, "cln-com", t(",  Vírgula", ",  Comma"), *replace_comma, flip!(CleanUp, replace_comma)),
-                    sw_line(k, "cln-und", t("_  Sublinhado", "_  Underscore"), *replace_underscore, flip!(CleanUp, replace_underscore)),
-                    sw_line(k, "cln-pls", t("+  Mais", "+  Plus"), *replace_plus, flip!(CleanUp, replace_plus)),
-                    sw_line(k, "cln-dsh", t("-  Hífen", "-  Hyphen"), *replace_dash, flip!(CleanUp, replace_dash)),
+                    sw_line(k, "cln-dot", t!("rule_editor.dot"), *replace_dot, flip!(CleanUp, replace_dot)),
+                    sw_line(k, "cln-com", t!("rule_editor.comma"), *replace_comma, flip!(CleanUp, replace_comma)),
+                    sw_line(k, "cln-und", t!("rule_editor.underscore"), *replace_underscore, flip!(CleanUp, replace_underscore)),
+                    sw_line(k, "cln-pls", t!("rule_editor.plus"), *replace_plus, flip!(CleanUp, replace_plus)),
+                    sw_line(k, "cln-dsh", t!("rule_editor.hyphen"), *replace_dash, flip!(CleanUp, replace_dash)),
                     sw_line(k, "cln-20", "%20", *replace_pct20, flip!(CleanUp, replace_pct20)),
-                    sw_line(k, "cln-sv", t("Ignorar números como versão 1.2.3.4", "Skip numbers like version 1.2.3.4"), *skip_versions, flip!(CleanUp, skip_versions)),
+                    sw_line(k, "cln-sv", t!("rule_editor.skip_numbers_like_version_1_2"), *skip_versions, flip!(CleanUp, skip_versions)),
                 ],
                 None,
             ),
             group(
                 k,
-                t("Espaços e letras", "Spaces and letters"),
+                t!("rule_editor.spaces_and_letters"),
                 "card-cln-text",
                 vec![
-                    sw_line(k, "cln-fs", t("Um espaço por vez, sem espaços nas pontas", "One space at a time, none at the ends"), *fix_spaces, flip!(CleanUp, fix_spaces)),
-                    sw_line(k, "cln-nus", t("Normalizar espaços unicode", "Normalize unicode spaces"), *normalize_unicode_spaces, flip!(CleanUp, normalize_unicode_spaces)),
-                    sw_line(k, "cln-em", t("Remover emojis", "Remove emoji"), *strip_emoji, flip!(CleanUp, strip_emoji)),
-                    sw_line(k, "cln-ac", t("Remover acentos e outras marcas", "Remove accents and other marks"), *strip_accents, flip!(CleanUp, strip_accents)),
-                    sw_line(k, "cln-cc", t("Espaço antes de maiúsculas (CamelCase)", "Space before capitals (CamelCase)"), *space_before_camel, flip!(CleanUp, space_before_camel)),
-                    sw_line(k, "cln-sp", t("Preparar para o SharePoint (inclui a extensão)", "Prepare for SharePoint (includes the extension)"), *prepare_sharepoint, flip!(CleanUp, prepare_sharepoint)),
+                    sw_line(k, "cln-fs", t!("rule_editor.one_space_at_a_time_none"), *fix_spaces, flip!(CleanUp, fix_spaces)),
+                    sw_line(k, "cln-nus", t!("rules_ui.normalize_unicode_spaces"), *normalize_unicode_spaces, flip!(CleanUp, normalize_unicode_spaces)),
+                    sw_line(k, "cln-em", t!("rule_editor.remove_emoji"), *strip_emoji, flip!(CleanUp, strip_emoji)),
+                    sw_line(k, "cln-ac", t!("rule_editor.remove_accents_and_other_marks"), *strip_accents, flip!(CleanUp, strip_accents)),
+                    sw_line(k, "cln-cc", t!("rule_editor.space_before_capitals_camelcase"), *space_before_camel, flip!(CleanUp, space_before_camel)),
+                    sw_line(k, "cln-sp", t!("rule_editor.prepare_for_sharepoint_includes_the_extension"), *prepare_sharepoint, flip!(CleanUp, prepare_sharepoint)),
                     skip_ext("cln-se", *se, flip!(CleanUp, skip_ext)),
                 ],
                 None,
@@ -932,23 +912,23 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
         RuleConfig::Translit { direction, auto_case, skip_ext: se, .. } => {
             let presets = row()
                 .gap(6.0)
-                .child(Button::new(t("Acentos latinos", "Latin accents")).variant(ButtonVariant::Neutral).on_press(|s: &mut State| ed_mut(s).edit_a = TextEdit::new(DEFAULT_LATIN_TRANSLIT)).build(k).key("tr-lat").cursor(Cursor::Pointer))
-                .child(Button::new(t("Cirílico", "Cyrillic")).variant(ButtonVariant::Neutral).on_press(|s: &mut State| ed_mut(s).edit_a = TextEdit::new(CYRILLIC_TRANSLIT)).build(k).key("tr-cyr").cursor(Cursor::Pointer));
-            let alphabet = TextArea::new(&ed.edit_a).width(None).rows(8).scroll_bar(true).label(t("Alfabeto", "Alphabet")).on_edit(|s: &mut State| &mut ed_mut(s).edit_a).build(k);
+                .child(Button::new(t!("rule_editor.latin_accents")).variant(ButtonVariant::Neutral).on_press(|s: &mut State| ed_mut(s).edit_a = TextEdit::new(DEFAULT_LATIN_TRANSLIT)).build(k).key("tr-lat").cursor(Cursor::Pointer))
+                .child(Button::new(t!("rules_ui.cyrillic")).variant(ButtonVariant::Neutral).on_press(|s: &mut State| ed_mut(s).edit_a = TextEdit::new(CYRILLIC_TRANSLIT)).build(k).key("tr-cyr").cursor(Cursor::Pointer));
+            let alphabet = TextArea::new(&ed.edit_a).width(None).rows(8).scroll_bar(true).label(t!("rule_editor.alphabet")).on_edit(|s: &mut State| &mut ed_mut(s).edit_a).build(k);
             vec![
                 opt_group(
                     k,
-                    Some(t("Alfabeto", "Alphabet")),
-                    opt_card(k, "card-tr-alpha").child(line(k, "tr-presets", t("Começar com", "Start from"), presets)).child(opt_divider(k)).child(col().w_full().padding(12.0).child(alphabet)),
-                    Some(t("Pares separados por '=', como á=a e ç=c.", "Pairs separated by '=', such as á=a and ç=c.")),
+                    Some(t!("rule_editor.alphabet")),
+                    opt_card(k, "card-tr-alpha").child(line(k, "tr-presets", t!("rule_editor.start_from"), presets)).child(opt_divider(k)).child(col().w_full().padding(12.0).child(alphabet)),
+                    Some(t!("rule_editor.pairs_separated_by_such_as_a")),
                 ),
                 group(
                     k,
-                    t("Opções", "Options"),
+                    t!("common.options"),
                     "card-tr-opts",
                     vec![
-                        menu_line(k, ed, "tr-dir", t("Direção", "Direction"), &[(TranslitDir::Forward, t("Avançar", "Forward")), (TranslitDir::Backward, t("Retroceder", "Backward"))], *direction, |c, v| if let RuleConfig::Translit { direction, .. } = c { *direction = v }, menus),
-                        sw_line(k, "tr-ac", t("Ajustar maiúsculas e minúsculas", "Adjust upper and lower case"), *auto_case, flip!(Translit, auto_case)),
+                        menu_line(k, ed, "tr-dir", t!("rule_editor.direction"), &[(TranslitDir::Forward, t!("common.forward")), (TranslitDir::Backward, t!("common.backward"))], *direction, |c, v| if let RuleConfig::Translit { direction, .. } = c { *direction = v }, menus),
+                        sw_line(k, "tr-ac", t!("rule_editor.adjust_upper_and_lower_case"), *auto_case, flip!(Translit, auto_case)),
                         skip_ext("tr-se", *se, flip!(Translit, skip_ext)),
                     ],
                     None,
@@ -956,7 +936,7 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
             ]
         }
         RuleConfig::ReformatDate { whole_words, skip_ext: se, custom_short_months, custom_long_months, adjust_on, adjust_amount, adjust_unit, .. } => {
-            let formats = |anchor: &'static str, toggle: fn(&mut State)| icon_btn(k, anchor.into(), &icons::CHEVRON_DOWN, t("Formatos comuns", "Common formats"), true, false, toggle);
+            let formats = |anchor: &'static str, toggle: fn(&mut State)| icon_btn(k, anchor.into(), &icons::CHEVRON_DOWN, t!("rule_editor.common_formats"), true, false, toggle);
             if ed.show_date_find_dd || ed.show_date_rep_dd {
                 let find = ed.show_date_find_dd;
                 let items = DATE_FORMATS
@@ -986,46 +966,46 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
             vec![
                 group(
                     k,
-                    t("Formatos", "Formats"),
+                    t!("rule_editor.formats"),
                     "card-dt-fmt",
                     vec![
-                        acct_line(k, "dt-find", t("Localizar", "Find"), with_formats(field(k, t("Localizar formato", "Find format"), "yyyy-mm-dd", &ed.edit_a, |e| &mut e.edit_a), formats("dt-find-dd", |s| {
+                        acct_line(k, "dt-find", t!("rules_ui.find"), with_formats(field(k, t!("rules_ui.find_format"), "yyyy-mm-dd", &ed.edit_a, |e| &mut e.edit_a), formats("dt-find-dd", |s| {
                             let e = ed_mut(s);
                             e.show_date_find_dd = !e.show_date_find_dd;
                             e.show_date_rep_dd = false;
                         }))),
-                        acct_line(k, "dt-rep", t("Converter para", "Convert to"), with_formats(field(k, t("Novo formato", "New format"), "dd-mm-yyyy", &ed.edit_b, |e| &mut e.edit_b), formats("dt-rep-dd", |s| {
+                        acct_line(k, "dt-rep", t!("rule_editor.convert_to"), with_formats(field(k, t!("rules_ui.new_format"), "dd-mm-yyyy", &ed.edit_b, |e| &mut e.edit_b), formats("dt-rep-dd", |s| {
                             let e = ed_mut(s);
                             e.show_date_rep_dd = !e.show_date_rep_dd;
                             e.show_date_find_dd = false;
                         }))),
-                        sw_line(k, "dt-ww", t("Somente palavras inteiras", "Whole words only"), *whole_words, flip!(ReformatDate, whole_words)),
+                        sw_line(k, "dt-ww", t!("rules_ui.whole_words_only"), *whole_words, flip!(ReformatDate, whole_words)),
                         skip_ext("dt-se", *se, flip!(ReformatDate, skip_ext)),
                     ],
                     None,
                 ),
                 group(
                     k,
-                    t("Meses", "Months"),
+                    t!("rules_rename.months"),
                     "card-dt-months",
                     vec![
-                        sw_field_line(k, "dt-csm", t("Meses curtos", "Short months"), *custom_short_months, flip!(ReformatDate, custom_short_months), field(k, t("Meses curtos", "Short months"), "jan, fev, mar…", &ed.edit_c, |e| &mut e.edit_c)),
-                        sw_field_line(k, "dt-clm", t("Meses longos", "Long months"), *custom_long_months, flip!(ReformatDate, custom_long_months), field(k, t("Meses longos", "Long months"), "janeiro, fevereiro…", &ed.edit_d, |e| &mut e.edit_d)),
+                        sw_field_line(k, "dt-csm", t!("rules_ui.short_months"), *custom_short_months, flip!(ReformatDate, custom_short_months), field(k, t!("rules_ui.short_months"), "jan, fev, mar…", &ed.edit_c, |e| &mut e.edit_c)),
+                        sw_field_line(k, "dt-clm", t!("rule_editor.long_months"), *custom_long_months, flip!(ReformatDate, custom_long_months), field(k, t!("rule_editor.long_months"), "janeiro, fevereiro…", &ed.edit_d, |e| &mut e.edit_d)),
                     ],
                     None,
                 ),
                 group(
                     k,
-                    t("Ajuste", "Adjustment"),
+                    t!("rule_editor.adjustment"),
                     "card-dt-adjust",
                     vec![
-                        sw_num_line(k, "dt-adj", t("Ajustar a hora em", "Adjust the time by"), *adjust_on, flip!(ReformatDate, adjust_on), number(k, "dt-adjn", 0, *adjust_amount, -999_999, 999_999, &ed.nums[0], |s, v| {
+                        sw_num_line(k, "dt-adj", t!("rule_editor.adjust_the_time_by"), *adjust_on, flip!(ReformatDate, adjust_on), number(k, "dt-adjn", 0, *adjust_amount, -999_999, 999_999, &ed.nums[0], |s, v| {
                             if let RuleConfig::ReformatDate { adjust_on, adjust_amount, .. } = cfg(s) {
                                 *adjust_on = true;
                                 *adjust_amount = v;
                             }
                         })),
-                        menu_line(k, ed, "dt-unit", t("Unidade", "Unit"), &units, *adjust_unit, |c, v| if let RuleConfig::ReformatDate { adjust_unit, .. } = c { *adjust_unit = v }, menus).opacity(if *adjust_on { 1.0 } else { 0.55 }),
+                        menu_line(k, ed, "dt-unit", t!("rule_editor.unit"), &units, *adjust_unit, |c, v| if let RuleConfig::ReformatDate { adjust_unit, .. } = c { *adjust_unit = v }, menus).opacity(if *adjust_on { 1.0 } else { 0.55 }),
                     ],
                     None,
                 ),
@@ -1034,22 +1014,22 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
         RuleConfig::Regex { case_sensitive: cs, skip_ext: se, .. } => vec![
             group(
                 k,
-                t("Expressão", "Expression"),
+                t!("rules_ui.expression"),
                 "card-rx",
                 vec![
-                    acct_line(k, "rx-pattern", t("Expressão", "Expression"), field_tagged(k, t("Expressão", "Expression"), r"^(.+) - (\d+)", &ed.edit_a, |e| &mut e.edit_a, MetaTagTarget::RegexPattern)),
-                    acct_line(k, "rx-replace", t("Substituir por", "Replace with"), field(k, t("Substituir por", "Replace with"), "$2 - $1", &ed.edit_b, |e| &mut e.edit_b)),
+                    acct_line(k, "rx-pattern", t!("rules_ui.expression"), field_tagged(k, t!("rules_ui.expression"), r"^(.+) - (\d+)", &ed.edit_a, |e| &mut e.edit_a, MetaTagTarget::RegexPattern)),
+                    acct_line(k, "rx-replace", t!("batch_rename.replace_with"), field(k, t!("batch_rename.replace_with"), "$2 - $1", &ed.edit_b, |e| &mut e.edit_b)),
                 ],
-                Some(t("Use $1..$9 para os grupos da expressão.", "Use $1..$9 for the expression's groups.")),
+                Some(t!("rule_editor.use_1_9_for_the_expressions")),
             ),
-            group(k, t("Opções", "Options"), "card-rx-opts", vec![sw_line(k, "rx-cs", case_sensitive, *cs, flip!(Regex, case_sensitive)), skip_ext("rx-se", *se, flip!(Regex, skip_ext))], None),
+            group(k, t!("common.options"), "card-rx-opts", vec![sw_line(k, "rx-cs", case_sensitive, *cs, flip!(Regex, case_sensitive)), skip_ext("rx-se", *se, flip!(Regex, skip_ext))], None),
         ],
         RuleConfig::PascalScript { .. } => {
             if ed.show_scripts_menu {
                 let items = SCRIPT_PRESETS
                     .iter()
-                    .map(|&(pt, en, code)| {
-                        list_item(k, t(pt, en), move |s: &mut State| {
+                    .map(|&(name, code)| {
+                        list_item(k, openexplorer_i18n::text(name), move |s: &mut State| {
                             let e = ed_mut(s);
                             e.edit_a = TextEdit::new(code);
                             e.show_scripts_menu = false;
@@ -1071,12 +1051,12 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
                 .gap(6.0)
                 .center_y()
                 .child(
-                    Button::new(t("Tentar compilar", "Try to compile"))
+                    Button::new(t!("rule_editor.try_to_compile"))
                         .variant(ButtonVariant::Neutral)
                         .on_press(|s: &mut State| {
                             let e = ed_mut(s);
                             e.script_status = Some(match rules_script::compile(&e.edit_a.text) {
-                                Ok(_) => Ok(t("Compilado com sucesso.", "Compiled successfully.").into()),
+                                Ok(_) => Ok(t!("rules_ui.compiled_successfully").into()),
                                 Err(err) => Err(err),
                             });
                         })
@@ -1085,7 +1065,7 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
                         .cursor(Cursor::Pointer),
                 )
                 .child(
-                    Button::new(t("Scripts", "Scripts"))
+                    Button::new(t!("rule_editor.scripts"))
                         .variant(ButtonVariant::Neutral)
                         .on_press(|s: &mut State| {
                             let e = ed_mut(s);
@@ -1095,10 +1075,10 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
                         .key("ps-scripts-btn")
                         .cursor(Cursor::Pointer),
                 )
-                .child(icon_btn(k, format!("meta-btn-{:?}", MetaTagTarget::PascalScript), &icons::TAG, t("Inserir meta tag", "Insert meta tag"), true, false, |s: &mut State| pick_meta_tag(s, MetaTagTarget::PascalScript)))
+                .child(icon_btn(k, format!("meta-btn-{:?}", MetaTagTarget::PascalScript), &icons::TAG, t!("rule_editor.insert_meta_tag"), true, false, |s: &mut State| pick_meta_tag(s, MetaTagTarget::PascalScript)))
                 .child(el().grow(1.0))
                 .child(
-                    Button::new(t("Ajuda", "Help"))
+                    Button::new(t!("rules_ui.help"))
                         .variant(ButtonVariant::GhostMuted)
                         .on_press(|s: &mut State| {
                             let e = ed_mut(s);
@@ -1126,29 +1106,29 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
                         .min_w(0.0),
                 );
             }
-            vec![col().w_full().gap(8.0).child(row().w_full().px(2.0).child(text(t("Script", "Script")).font(k.ty.text_xsmall_medium).color(k.c.text_muted))).child(script)]
+            vec![col().w_full().gap(8.0).child(row().w_full().px(2.0).child(text(t!("rule_editor.script")).font(k.ty.text_xsmall_medium).color(k.c.text_muted))).child(script)]
         }
         RuleConfig::UserInput { mode, skip_ext: se, trim_lines, skip_empty, .. } => {
-            let names = TextArea::new(&ed.edit_a).width(None).rows(9).scroll_bar(true).label(t("Novos nomes", "New names")).placeholder(t("Um nome por linha", "One name per line")).on_edit(|s: &mut State| &mut ed_mut(s).edit_a).build(k);
+            let names = TextArea::new(&ed.edit_a).width(None).rows(9).scroll_bar(true).label(t!("rule_editor.new_names")).placeholder(t!("rule_editor.one_name_per_line")).on_edit(|s: &mut State| &mut ed_mut(s).edit_a).build(k);
             vec![
-                opt_group(k, Some(t("Novos nomes, um por linha", "New names, one per line")), opt_card(k, "card-ui-names").child(col().w_full().padding(12.0).child(names)), None),
+                opt_group(k, Some(t!("rule_editor.new_names_one_per_line")), opt_card(k, "card-ui-names").child(col().w_full().padding(12.0).child(names)), None),
                 group(
                     k,
-                    t("Como usar", "How to use them"),
+                    t!("rule_editor.how_to_use_them"),
                     "card-ui-opts",
                     vec![
                         menu_line(
                             k,
                             ed,
                             "ui-mode",
-                            t("Usar cada linha", "Use each line"),
-                            &[(UserInputMode::Before, t("Antes do nome atual", "Before the current name")), (UserInputMode::After, t("Depois do nome atual", "After the current name")), (UserInputMode::Replace, t("No lugar do nome atual", "Instead of the current name"))],
+                            t!("rule_editor.use_each_line"),
+                            &[(UserInputMode::Before, t!("rule_editor.before_the_current_name")), (UserInputMode::After, t!("rule_editor.after_the_current_name")), (UserInputMode::Replace, t!("rule_editor.instead_of_the_current_name"))],
                             *mode,
                             |c, v| if let RuleConfig::UserInput { mode, .. } = c { *mode = v },
                             menus,
                         ),
-                        sw_line(k, "ui-tl", t("Aparar espaços das linhas", "Trim the lines' spaces"), *trim_lines, flip!(UserInput, trim_lines)),
-                        sw_line(k, "ui-sk", t("Pular linhas vazias", "Skip empty lines"), *skip_empty, flip!(UserInput, skip_empty)),
+                        sw_line(k, "ui-tl", t!("rule_editor.trim_the_lines_spaces"), *trim_lines, flip!(UserInput, trim_lines)),
+                        sw_line(k, "ui-sk", t!("rules_ui.skip_empty_lines"), *skip_empty, flip!(UserInput, skip_empty)),
                         skip_ext("ui-se", *se, flip!(UserInput, skip_ext)),
                     ],
                     None,
@@ -1161,8 +1141,8 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
                 .px(16.0)
                 .py(8.0)
                 .gap(8.0)
-                .child(text(t("Nome atual", "Current name")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).grow(1.0).w(0.0))
-                .child(text(t("Novo nome", "New name")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).grow(1.0).w(0.0))
+                .child(text(t!("rule_editor.current_name")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).grow(1.0).w(0.0))
+                .child(text(t!("ui.new_name")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).grow(1.0).w(0.0))
                 .child(el().w(26.0));
             let mut table = opt_card(k, "card-map").child(head);
             for (idx, (from, to)) in entries.iter().enumerate() {
@@ -1176,7 +1156,7 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
                         .center_y()
                         .child(text(from.clone()).font(k.ty.text_small).color(k.c.text_base).truncate().grow(1.0).w(0.0))
                         .child(text(to.clone()).font(k.ty.text_small).color(k.c.text_accent).truncate().grow(1.0).w(0.0))
-                        .child(icon_btn(k, format!("map-del-{idx}"), k.glyph.close, t("Remover linha", "Remove row"), true, true, move |s: &mut State| {
+                        .child(icon_btn(k, format!("map-del-{idx}"), k.glyph.close, t!("rule_editor.remove_row"), true, true, move |s: &mut State| {
                             if let RuleConfig::Mapping { entries, .. } = cfg(s)
                                 && idx < entries.len()
                             {
@@ -1204,11 +1184,11 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
                     .py(8.0)
                     .gap(8.0)
                     .center_y()
-                    .child(row().grow(1.0).w(0.0).min_w(0.0).child(TextInput::new(&ed.map_key).width(None).label(t("Nome atual", "Current name")).placeholder(t("Nome atual", "Current name")).on_edit(|s: &mut State| &mut ed_mut(s).map_key).build(k)))
-                    .child(row().grow(1.0).w(0.0).min_w(0.0).child(TextInput::new(&ed.map_val).width(None).label(t("Novo nome", "New name")).placeholder(t("Novo nome", "New name")).on_edit(|s: &mut State| &mut ed_mut(s).map_val).on_submit(move |s: &mut State, _: &mut Tx| add(s)).build(k)))
-                    .child(icon_btn(k, "map-add-row".into(), &icons::PLUS, t("Adicionar linha", "Add row"), true, false, add)),
+                    .child(row().grow(1.0).w(0.0).min_w(0.0).child(TextInput::new(&ed.map_key).width(None).label(t!("rule_editor.current_name")).placeholder(t!("rule_editor.current_name")).on_edit(|s: &mut State| &mut ed_mut(s).map_key).build(k)))
+                    .child(row().grow(1.0).w(0.0).min_w(0.0).child(TextInput::new(&ed.map_val).width(None).label(t!("ui.new_name")).placeholder(t!("ui.new_name")).on_edit(|s: &mut State| &mut ed_mut(s).map_val).on_submit(move |s: &mut State, _: &mut Tx| add(s)).build(k)))
+                    .child(icon_btn(k, "map-add-row".into(), &icons::PLUS, t!("rule_editor.add_row"), true, false, add)),
             );
-            let clear = Button::new(t("Limpar tabela", "Clear table"))
+            let clear = Button::new(t!("rule_editor.clear_table"))
                 .variant(ButtonVariant::GhostMuted)
                 .disabled(entries.is_empty())
                 .on_press(|s: &mut State| {
@@ -1220,15 +1200,15 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
                 .key("map-clear")
                 .cursor(Cursor::Pointer);
             vec![
-                col().w_full().gap(8.0).child(row().w_full().px(2.0).center_y().child(text(t("Tabela", "Table")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).grow(1.0)).child(clear)).child(table),
+                col().w_full().gap(8.0).child(row().w_full().px(2.0).center_y().child(text(t!("rule_editor.table")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).grow(1.0)).child(clear)).child(table),
                 group(
                     k,
-                    t("Opções", "Options"),
+                    t!("common.options"),
                     "card-map-opts",
                     vec![
-                        sw_line(k, "map-ar", t("Permitir reutilização", "Allow reuse"), *allow_reuse, flip!(Mapping, allow_reuse)),
-                        sw_line(k, "map-pm", t("Correspondência parcial", "Partial match"), *partial_match, flip!(Mapping, partial_match)),
-                        sw_line(k, "map-inv", t("Mapeamento inverso", "Inverse mapping"), *inverse, flip!(Mapping, inverse)),
+                        sw_line(k, "map-ar", t!("rules_ui.allow_reuse"), *allow_reuse, flip!(Mapping, allow_reuse)),
+                        sw_line(k, "map-pm", t!("rules_ui.partial_match"), *partial_match, flip!(Mapping, partial_match)),
+                        sw_line(k, "map-inv", t!("rules_ui.inverse_mapping"), *inverse, flip!(Mapping, inverse)),
                         sw_line(k, "map-cs", case_sensitive, *cs, flip!(Mapping, case_sensitive)),
                         skip_ext("map-se", *se, flip!(Mapping, skip_ext)),
                     ],

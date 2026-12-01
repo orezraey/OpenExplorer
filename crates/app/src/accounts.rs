@@ -274,11 +274,11 @@ pub fn remove(s: &mut State, account: Account, server: &Server) -> bool {
 /// The status bar's words once account `name`, of kind `account`, is removed.
 pub fn removed(account: Account, name: &str) -> String {
     match account {
-        Account::Mega => tr!("Conta MEGA removida: {name}", "MEGA account removed: {name}"),
-        Account::Dropbox => tr!("Conta Dropbox removida: {name}", "Dropbox account removed: {name}"),
-        Account::B2 => tr!("Conta B2 removida: {name}", "B2 account removed: {name}"),
-        Account::OneDrive => tr!("Conta OneDrive removida: {name}", "OneDrive account removed: {name}"),
-        Account::Telegram => tr!("Conta do Telegram removida: {name}. O canal e os arquivos continuam no Telegram.", "Telegram account removed: {name}. The channel and its files stay on Telegram."),
+        Account::Mega => tr!("accounts.mega_account_removed_name", name),
+        Account::Dropbox => tr!("accounts.dropbox_account_removed_name", name),
+        Account::B2 => tr!("accounts.b2_account_removed_name", name),
+        Account::OneDrive => tr!("accounts.onedrive_account_removed_name", name),
+        Account::Telegram => tr!("accounts.telegram_account_removed_name_the", name),
     }
 }
 

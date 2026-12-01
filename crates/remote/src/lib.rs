@@ -546,7 +546,7 @@ pub trait Conn: Send {
 
 /// [`Conn::upload`] of the file `local`.
 pub(crate) fn send_file<C: Conn + ?Sized>(c: &mut C, path: &str, local: &std::path::Path, progress: Progress) -> Result<()> {
-    let mut file = std::fs::File::open(local).map_err(|e| tr!("Não consegui abrir {}: {e}", "Couldn't open {}: {e}", local.display()))?;
+    let mut file = std::fs::File::open(local).map_err(|e| tr!("common.couldnt_open_local_error", local = local.display(), error = e))?;
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     c.upload(path, &mut file, len, progress)
 }
@@ -597,7 +597,7 @@ pub enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::Untrusted(r) => f.write_str(&tr!("O certificado do servidor não é confiável: {} (impressão digital {}).", "The server's certificate is not trusted: it {} (fingerprint {}).", r.why, r.fingerprint)),
+            Refusal::Untrusted(r) => f.write_str(&tr!("remote.the_servers_certificate_is_not", why = r.why, fingerprint = r.fingerprint)),
             Refusal::Failed(e) => f.write_str(e),
         }
     }
@@ -640,8 +640,8 @@ pub fn probe(server: &mut Server, secret: Option<&str>) -> std::result::Result<(
     let root = server.root.clone();
     match conn.stat(&root)? {
         Some(i) if i.is_dir => Ok(()),
-        Some(_) => Err(Refusal::Failed(tr!("{root} é um arquivo, não uma pasta.", "{root} is a file, not a folder."))),
-        None => Err(Refusal::Failed(tr!("A pasta {root} não existe no servidor.", "The folder {root} doesn't exist on the server."))),
+        Some(_) => Err(Refusal::Failed(tr!("remote.root_is_a_file_not", root))),
+        None => Err(Refusal::Failed(tr!("remote.the_folder_root_doesnt_exist", root))),
     }
 }
 
@@ -743,7 +743,7 @@ impl Pool {
     /// server need it to allow two.
     pub fn take_two(&self, a: (&Server, &dyn Fn() -> Option<String>), b: (&Server, &dyn Fn() -> Option<String>)) -> Result<(Lease<'_>, Lease<'_>)> {
         if a.0.id == b.0.id && a.0.limit() < 2 {
-            return Err(tr!("{} só permite uma conexão por vez.", "{} allows only one connection at a time.", a.0.name));
+            return Err(tr!("remote.server_allows_only_one_connection", server = a.0.name));
         }
         let mut both = self.take_all(&[a, b])?;
         let second = both.pop().expect("two leases");
@@ -815,9 +815,9 @@ pub(crate) fn pump(src: &mut dyn Read, out: &mut dyn Write, progress: Progress) 
             Ok(0) => return Ok(done),
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(tr!("A transferência parou: {e}", "The transfer stopped: {e}")),
+            Err(e) => return Err(tr!("remote.the_transfer_stopped_error", error = e)),
         };
-        out.write_all(&buf[..n]).map_err(|e| tr!("A transferência parou: {e}", "The transfer stopped: {e}"))?;
+        out.write_all(&buf[..n]).map_err(|e| tr!("remote.the_transfer_stopped_error", error = e))?;
         done += n as u64;
         if !progress(done) {
             return Err(CANCELLED.into());
@@ -829,10 +829,10 @@ pub(crate) fn pump(src: &mut dyn Read, out: &mut dyn Write, progress: Progress) 
 pub(crate) fn unreachable(host: &str, e: &std::io::Error) -> String {
     use std::io::ErrorKind::*;
     match e.kind() {
-        ConnectionRefused => tr!("{host} recusou a conexão: o servidor não está rodando nessa porta.", "{host} refused the connection: the server isn't running on that port."),
-        TimedOut | WouldBlock => tr!("{host} não respondeu a tempo.", "{host} didn't answer in time."),
-        NotFound => tr!("Não encontrei o servidor {host}.", "Couldn't find the server {host}."),
-        _ => tr!("Não consegui conectar a {host}: {e}", "Couldn't connect to {host}: {e}"),
+        ConnectionRefused => tr!("remote.host_refused_the_connection_the", host),
+        TimedOut | WouldBlock => tr!("remote.host_didnt_answer_in_time", host),
+        NotFound => tr!("remote.couldnt_find_the_server_host", host),
+        _ => tr!("remote.couldnt_connect_to_host_error", host, error = e),
     }
 }
 
@@ -841,9 +841,9 @@ pub(crate) fn resolve(host: &str, port: u16) -> Result<std::net::SocketAddr> {
     use std::net::ToSocketAddrs;
     (host, port)
         .to_socket_addrs()
-        .map_err(|_| tr!("Não encontrei o servidor {host}.", "Couldn't find the server {host}."))?
+        .map_err(|_| tr!("remote.couldnt_find_the_server_host", host))?
         .next()
-        .ok_or_else(|| tr!("Não encontrei o servidor {host}.", "Couldn't find the server {host}."))
+        .ok_or_else(|| tr!("remote.couldnt_find_the_server_host", host))
 }
 
 #[cfg(test)]

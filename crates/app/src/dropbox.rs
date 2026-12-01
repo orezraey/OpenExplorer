@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use openexplorer_dropbox::store::StoredAccount;
 use openexplorer_dropbox::{self as dropbox, Account, AppConfig, Changes, Quota};
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use openexplorer_remote::Server;
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -100,16 +100,16 @@ pub fn arrived(s: &mut State, a: Answer, tx: &mut Tx, now: f64) {
         Answer::Changes { id, wait, result } => changes_arrived(s, id, wait, result, now),
         Answer::Link { server, path, item, result } => match result {
             Ok(Some(link)) => {
-                crate::actions::copy_and_say(s, tx, link, tr!("Link copiado: quem tiver o link pode abrir \"{}\".", "Link copied: anyone with the link can open \"{}\".", item.name));
+                crate::actions::copy_and_say(s, tx, link, tr!("dropbox.link_copied_anyone_with_the", name = item.name));
             }
             Ok(None) => s.dialog = Some(Dialog::DropboxLink(Box::new(MakeLink { server: *server, path, item }))),
             Err(e) => crate::fail(s, e),
         },
         Answer::Linked { name, result } => match result {
             Ok(Some(link)) => {
-                crate::actions::copy_and_say(s, tx, link, tr!("Link criado e copiado: quem tiver o link pode abrir \"{name}\".", "Link made and copied: anyone with the link can open \"{name}\"."));
+                crate::actions::copy_and_say(s, tx, link, tr!("dropbox.link_made_and_copied_anyone", name));
             }
-            Ok(None) => s.status = tr!("Link removido: \"{name}\" não abre mais pelo link.", "Link removed: \"{name}\" no longer opens from the link."),
+            Ok(None) => s.status = tr!("common.link_removed_name_no_longer", name),
             Err(e) => crate::fail(s, e),
         },
         Answer::Deleted { path, result } => {
@@ -139,7 +139,7 @@ fn app_of(f: &mut Form) -> Option<AppConfig> {
         let cfg = match parsed {
             Ok(c) => c,
             Err(e) => {
-                f.error = Some(tr!("App key: {e}", "App key: {e}"));
+                f.error = Some(tr!("dropbox.app_key_error", error = e));
                 return None;
             }
         };
@@ -188,16 +188,16 @@ pub fn submit(s: &mut State, tx: &mut Tx) {
     };
     if let Err(e) = tx.open_url(&pending.url) {
         if let Some(f) = &mut s.account_form {
-            f.error = Some(tr!("Não consegui abrir o navegador: {e:?}", "Couldn't open the browser: {e:?}"));
+            f.error = Some(tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)));
         }
         return;
     }
     s.servers.dropbox_login = Some(attempt);
     s.close_account_form();
-    s.status = t("Entre no Dropbox no navegador que abriu e autorize o Open Explorer. Esperando o Dropbox…", "Sign in to Dropbox in the browser that opened and allow Open Explorer. Waiting for Dropbox…").into();
+    s.status = t!("dropbox.sign_in_to_dropbox_in").into();
     s.notify_main();
     background(s, move |emit| {
-        let result = catch_panic(t("conectar ao Dropbox", "connect to Dropbox"), || {
+        let result = catch_panic(t!("dropbox.connect_to_dropbox"), || {
             let tokens = pending.finish_until(&cfg, &dropbox::api::Hosts::default().api, &|| LOGIN.load(Ordering::SeqCst) != attempt)?;
             let a = dropbox::connect(&cfg, &tokens)?;
             Ok(StoredAccount { email: a.email.clone(), name: a.name.clone(), account_id: a.account_id.clone() })
@@ -230,7 +230,7 @@ fn connected(s: &mut State, result: Result<StoredAccount, String>) {
     s.servers.pool.forget(&server.id);
     s.tree.server_changed(&server.id);
     s.tree.server_opened(&server.id);
-    s.status = tr!("Conta Dropbox conectada: {email}", "Dropbox account connected: {email}");
+    s.status = tr!("dropbox.dropbox_account_connected_email", email);
     let p = s.active;
     crate::navigate(s, p, top(&server));
 }
@@ -252,10 +252,7 @@ pub fn remove(s: &mut State, server: &Server) -> bool {
 /// The Dropbox step of Registrar conta: the App key when none is set, then the browser.
 /// What connecting a Dropbox account does, behind the (i) of its banner.
 pub fn intro() -> &'static str {
-    t(
-        "Ao continuar, o navegador abre a página do Dropbox para você entrar e autorizar o Open Explorer. Contas de um time veem também as pastas da equipe.",
-        "When you continue, the browser opens Dropbox's page so you can sign in and allow Open Explorer. Team accounts also see the team's folders.",
-    )
+    t!("dropbox.when_you_continue_the_browser")
 }
 
 pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State, &mut Tx), layer: &mut Vec<El>) -> (El, El) {
@@ -274,24 +271,24 @@ pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut Sta
         let port = AppConfig::load().map(|c| c.port).unwrap_or(dropbox::DEFAULT_PORT);
         let key_input = rune_kit::TextInput::new(&f.client_id)
             .width(None)
-            .label(t("App key", "App key"))
-            .placeholder(t("a App key do seu app (aba Settings)", "your app's App key (Settings tab)"))
+            .label(t!("dropbox.app_key"))
+            .placeholder(t!("dropbox.your_apps_app_key_settings"))
             .on_edit(key_edit)
             .on_submit(submit);
-        let how = crate::tips::Body::new(t("Criar o app do Dropbox", "Make the Dropbox app"))
+        let how = crate::tips::Body::new(t!("dropbox.make_the_dropbox_app"))
             .wide()
-            .step(t("No App Console, crie um app em Create app: Scoped access, Full Dropbox.", "In the App Console, make an app with Create app: Scoped access, Full Dropbox."))
-            .step(t("Em Permissions, marque estas e clique em Submit:", "On Permissions, tick these, then click Submit:"))
+            .step(t!("dropbox.in_the_app_console_make_an"))
+            .step(t!("dropbox.on_permissions_tick_these_then_click"))
             .codes(["files.metadata.read", "files.metadata.write", "files.content.read", "files.content.write", "sharing.read", "sharing.write", "account_info.read"])
-            .step(t("Em Settings › OAuth 2 › Redirect URIs, adicione:", "On Settings › OAuth 2 › Redirect URIs, add:"))
+            .step(t!("dropbox.on_settings_oauth_2_redirect_uris"))
             .codes([format!("http://localhost:{port}")])
-            .step(t("Copie a App key para cá (o App secret não é preciso).", "Copy the App key here (the App secret isn't needed)."))
-            .link(t("Abrir App Console", "Open App Console"), "https://www.dropbox.com/developers/apps");
+            .step(t!("dropbox.copy_the_app_key_here_the"))
+            .link(t!("dropbox.open_app_console"), "https://www.dropbox.com/developers/apps");
         let tip = crate::tips::tip(k, f.tip.as_ref(), crate::ui::account_tip, "dropbox-app", how, layer);
-        let card = opt_card(k, "dropbox-app").child(acct_line(k, "dropbox-key", t("App key", "App key"), key_input.build(k)));
-        inner = inner.child(acct_group(k, t("App do Dropbox", "Dropbox app"), Some(tip), card));
+        let card = opt_card(k, "dropbox-app").child(acct_line(k, "dropbox-key", t!("dropbox.app_key"), key_input.build(k)));
+        inner = inner.child(acct_group(k, t!("dropbox.dropbox_app"), Some(tip), card));
     } else {
-        let change = Button::new(t("Alterar App key", "Change App key"))
+        let change = Button::new(t!("dropbox.change_app_key"))
             .variant(ButtonVariant::Neutral)
             .on_press(|s: &mut State| {
                 if let Some(f) = &mut s.account_form {
@@ -300,7 +297,7 @@ pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut Sta
                 }
             })
             .build(k).cursor(rune::Cursor::Pointer);
-        inner = inner.child(acct_ready(k, "dropbox-ready", t("App do Dropbox configurado", "Dropbox app set up"), t("Pronto para conectar.", "Ready to connect."), change));
+        inner = inner.child(acct_ready(k, "dropbox-ready", t!("dropbox.dropbox_app_set_up"), t!("dropbox.ready_to_connect"), change));
     }
     if let Some(e) = &f.error {
         inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
@@ -311,8 +308,8 @@ pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut Sta
         .gap(8.0)
         .center_y()
         .child(el().grow(1.0))
-        .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
-        .child(Button::new(t("Conectar no navegador", "Connect in browser")).variant(ButtonVariant::Submit).on_press_tx(submit).build(k).cursor(rune::Cursor::Pointer).default_button());
+        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
+        .child(Button::new(t!("common.connect_in_browser")).variant(ButtonVariant::Submit).on_press_tx(submit).build(k).cursor(rune::Cursor::Pointer).default_button());
     (inner, actions)
 }
 
@@ -321,10 +318,7 @@ pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut Sta
 
 /// What the Excluir question says before deleting in a Dropbox account.
 pub fn delete_note() -> &'static str {
-    t(
-        "Os itens vão para os arquivos excluídos do Dropbox, de onde podem ser restaurados por um tempo (Desfazer, ou pelo site).",
-        "The items go to Dropbox's deleted files, where they can be restored for a while (Undo, or on the website).",
-    )
+    t!("dropbox.the_items_go_to_dropboxs")
 }
 
 /// Excluir: the items go to Dropbox's deleted files (several in one batch), and Desfazer brings
@@ -334,7 +328,7 @@ pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>) {
     let server = server.clone();
     let reload = panes_on(s, &server.id);
     let paths: Vec<(String, String)> = items.iter().filter_map(|e| path_of(loc, e).map(|p| (p, e.name.clone()))).collect();
-    undo::local_job(s, reload, |n| tr!("excluir {} do Dropbox", "delete {} from Dropbox", crate::actions::count(n)), move |rec| {
+    undo::local_job(s, reload, |n| tr!("dropbox.delete_items_from_dropbox", items = crate::actions::count(n)), move |rec| {
         let a = dropbox::reach(&server.user)?;
         // The deletion's window on Dropbox's clock, for Desfazer to bring back what it took.
         let since = a.api.server_now() - 2;
@@ -355,7 +349,7 @@ pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>) {
             }
         }
         if failed.is_empty() {
-            Ok(tr!("Excluído do Dropbox: {}. Dá para desfazer.", "Deleted from Dropbox: {}. It can be undone.", crate::actions::count(done)))
+            Ok(tr!("dropbox.deleted_from_dropbox_items_it", items = crate::actions::count(done)))
         } else {
             Err(failed.join("\n"))
         }
@@ -367,10 +361,10 @@ pub fn check(step: &Step) -> Result<(), String> {
     match step {
         Step::DropboxDelete { server, path, name } => match dropbox::reach(&server.user)?.stat(path)? {
             Some(_) => Ok(()),
-            None => Err(tr!("“{name}” não está mais no Dropbox.", "“{name}” is no longer on Dropbox.")),
+            None => Err(tr!("dropbox.name_is_no_longer_on", name)),
         },
         Step::DropboxRestore { server, path, name, .. } => match dropbox::reach(&server.user)?.stat(path)? {
-            Some(_) => Err(tr!("já existe “{name}” no Dropbox, onde ele estava.", "“{name}” already exists on Dropbox, where it was.")),
+            Some(_) => Err(tr!("dropbox.name_already_exists_on_dropbox", name)),
             None => Ok(()),
         },
         _ => Ok(()),
@@ -442,7 +436,7 @@ pub fn show_deleted(s: &mut State, p: usize, _: &mut Tx) {
     let place = path.last().cloned().unwrap_or_else(|| server.name.clone());
     s.dialog = Some(Dialog::DropboxDeleted(Box::new(DeletedView { server: server.clone(), path: dir.clone(), place, items: None, picked: Vec::new() })));
     let at_path = dir.clone();
-    task(s, &server, t("listar os itens excluídos", "list the deleted items"), move |a| a.deleted_in(&at_path), move |result| Msg::Dropbox(Answer::Deleted { path: dir, result }));
+    task(s, &server, t!("dropbox.list_the_deleted_items"), move |a| a.deleted_in(&at_path), move |result| Msg::Dropbox(Answer::Deleted { path: dir, result }));
 }
 
 /// Restaurar, in the dialog: the items ticked come back (a folder with what its deletion took),
@@ -455,8 +449,8 @@ pub fn restore_picked(s: &mut State) {
         return;
     }
     let reload = panes_on(s, &server.id);
-    s.status = tr!("Restaurando {}…", "Restoring {}…", crate::actions::count(chosen.len()));
-    undo::local_job(s, reload, |n| tr!("restaurar {} no Dropbox", "restore {} on Dropbox", crate::actions::count(n)), move |rec| {
+    s.status = tr!("common.restoring_items", items = crate::actions::count(chosen.len()));
+    undo::local_job(s, reload, |n| tr!("dropbox.restore_items_on_dropbox", items = crate::actions::count(n)), move |rec| {
         let a = dropbox::reach(&server.user)?;
         let (mut done, mut files, mut failed) = (0, 0, Vec::new());
         for d in &chosen {
@@ -470,10 +464,10 @@ pub fn restore_picked(s: &mut State) {
             }
         }
         match failed.first() {
-            None if files == done => Ok(tr!("Restaurado no Dropbox: {}.", "Restored on Dropbox: {}.", crate::actions::count(done))),
-            None => Ok(tr!("Restaurado no Dropbox: {} ({files} arquivos).", "Restored on Dropbox: {} ({files} files).", crate::actions::count(done))),
+            None if files == done => Ok(tr!("dropbox.restored_on_dropbox_items", items = crate::actions::count(done))),
+            None => Ok(tn!("dropbox.restored_on_dropbox", files, items = crate::actions::count(done))),
             Some(_) if done == 0 => Err(failed.join("\n")),
-            Some(first) => Err(tr!("Restaurado: {}; {} falharam ({first})", "Restored: {}; {} failed ({first})", crate::actions::count(done), failed.len())),
+            Some(first) => Err(tr!("dropbox.restored_items_failed_failed_first", items = crate::actions::count(done), failed = failed.len(), first)),
         }
     });
 }
@@ -482,10 +476,10 @@ pub fn restore_picked(s: &mut State) {
 fn deleted_detail(d: &dropbox::Deleted) -> String {
     let when = |w: i64| crate::model::format_time(std::time::UNIX_EPOCH + std::time::Duration::from_secs(w.max(0) as u64));
     match (d.dir, d.size, d.when) {
-        (Some(true), ..) => t("Pasta", "Folder").into(),
-        (Some(false), Some(size), Some(w)) => tr!("{} · excluído em {}", "{} · deleted on {}", crate::model::format_size(size), when(w)),
+        (Some(true), ..) => t!("common.folder").into(),
+        (Some(false), Some(size), Some(w)) => tr!("dropbox.size_deleted_on_when", size = crate::model::format_size(size), when = when(w)),
         (Some(false), Some(size), None) => crate::model::format_size(size),
-        _ => t("Arquivo ou pasta", "File or folder").into(),
+        _ => t!("dropbox.file_or_folder").into(),
     }
 }
 
@@ -494,17 +488,14 @@ pub fn deleted_dialog(k: &Kit, v: &DeletedView, layer: &mut Vec<El>) {
     let muted = |words: String| text(words).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
     let accent = k.c.bg_icon_button_contrast;
     let mut content = col().w_full().px(20.0).pt(6.0).pb(18.0).gap(12.0).child(muted(
-        t(
-            "Itens excluídos desta pasta que o Dropbox ainda guarda. Marque os que quer de volta: uma pasta volta com o que foi excluído junto com ela.",
-            "Items deleted from this folder that Dropbox still keeps. Tick the ones you want back: a folder comes back with what was deleted along with it.",
-        )
+        t!("dropbox.items_deleted_from_this_folder")
         .into(),
     ));
     let picked = v.picked.iter().filter(|p| **p).count();
     match &v.items {
-        None => content = content.child(muted(t("Procurando os itens excluídos…", "Looking for the deleted items…").into())),
+        None => content = content.child(muted(t!("dropbox.looking_for_the_deleted_items").into())),
         Some(Err(e)) => content = content.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0)),
-        Some(Ok(items)) if items.is_empty() => content = content.child(muted(t("Nada excluído aqui.", "Nothing deleted here.").into())),
+        Some(Ok(items)) if items.is_empty() => content = content.child(muted(t!("dropbox.nothing_deleted_here").into())),
         Some(Ok(items)) => {
             // The items in a card, a box to tick on each, Todos over them.
             let all = picked == items.len();
@@ -514,7 +505,7 @@ pub fn deleted_dialog(k: &Kit, v: &DeletedView, layer: &mut Vec<El>) {
                 .px(14.0)
                 .py(9.0)
                 .center_y()
-                .child(crate::rules_ui::instant_checkbox(k, accent, "all-box".into(), all, &tr!("Todos ({})", "All ({})", items.len()), move |s: &mut State| {
+                .child(crate::rules_ui::instant_checkbox(k, accent, "all-box".into(), all, &tr!("dropbox.all_count", number = items.len()), move |s: &mut State| {
                     if let Some(v) = view_mut(s) {
                         v.picked.iter_mut().for_each(|p| *p = !all);
                     }
@@ -553,16 +544,16 @@ pub fn deleted_dialog(k: &Kit, v: &DeletedView, layer: &mut Vec<El>) {
             content = content.child(card);
         }
     }
-    let label = if picked > 0 { tr!("Restaurar ({picked})", "Restore ({picked})") } else { t("Restaurar", "Restore").into() };
+    let label = if picked > 0 { tr!("dropbox.restore_picked", picked) } else { t!("common.restore").into() };
     let foot = crate::ui::dialog_foot(
         el(),
         vec![
-            Button::new(t("Fechar", "Close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer),
+            Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer),
             Button::new(label).variant(ButtonVariant::Submit).disabled(picked == 0).on_press(restore_picked).build(k).cursor(rune::Cursor::Pointer).default_button(),
         ],
         k,
     );
-    let title = tr!("Itens excluídos de “{}”", "Deleted items of “{}”", v.place);
+    let title = tr!("dropbox.deleted_items_of_place", place = v.place);
     crate::ui::page_dialog(k, "dropbox-deleted", &title, 520.0, crate::ui::dialog_head(k, &title, close), content, foot, close, layer);
 }
 
@@ -581,7 +572,7 @@ fn one_item(s: &mut State, p: usize) -> Option<(Server, String, Entry)> {
     let items = selected(s, p);
     let (Some((server, _)), [item]) = (at(&loc), items.as_slice()) else {
         if items.len() > 1 {
-            s.status = t("Selecione um item só.", "Select just one item.").into();
+            s.status = t!("common.select_just_one_item").into();
         }
         return None;
     };
@@ -592,37 +583,33 @@ fn one_item(s: &mut State, p: usize) -> Option<(Server, String, Entry)> {
 /// Copiar link: the item's link to the clipboard; with none yet, asks before making one.
 pub fn copy_link(s: &mut State, p: usize, _: &mut Tx) {
     let Some((server, path, item)) = one_item(s, p) else { return };
-    s.status = tr!("Buscando o link de \"{}\"…", "Getting the link for \"{}\"…", item.name);
+    s.status = tr!("common.getting_the_link_for_name", name = item.name);
     let (sv, at_path, it) = (server.clone(), path.clone(), item.clone());
-    task(s, &server, t("copiar o link", "copy the link"), move |a| a.link_of(&path), move |result| Msg::Dropbox(Answer::Link { server: Box::new(sv), path: at_path, item: it, result }));
+    task(s, &server, t!("common.copy_the_link"), move |a| a.link_of(&path), move |result| Msg::Dropbox(Answer::Link { server: Box::new(sv), path: at_path, item: it, result }));
 }
 
 /// Criar link e copiar, from the question.
 pub fn make_link(s: &mut State) {
     let Some(Dialog::DropboxLink(m)) = s.dialog.take() else { return };
     let MakeLink { server, path, item } = *m;
-    s.status = tr!("Criando o link de \"{}\"…", "Making the link for \"{}\"…", item.name);
+    s.status = tr!("common.making_the_link_for_name", name = item.name);
     let name = item.name.clone();
-    task(s, &server, t("criar o link", "make the link"), move |a| a.create_link(&path).map(Some), move |result| Msg::Dropbox(Answer::Linked { name, result }));
+    task(s, &server, t!("common.make_the_link"), move |a| a.create_link(&path).map(Some), move |result| Msg::Dropbox(Answer::Linked { name, result }));
 }
 
 /// Remover link: whoever has the link can't open the item any more.
 pub fn remove_link(s: &mut State, p: usize, _: &mut Tx) {
     let Some((server, path, item)) = one_item(s, p) else { return };
     let name = item.name.clone();
-    task(s, &server, t("remover o link", "remove the link"), move |a| a.remove_link(&path).map(|_| None), move |result| Msg::Dropbox(Answer::Linked { name, result }));
+    task(s, &server, t!("common.remove_the_link"), move |a| a.remove_link(&path).map(|_| None), move |result| Msg::Dropbox(Answer::Linked { name, result }));
 }
 
 pub fn link_dialog(k: &Kit, m: &MakeLink, layer: &mut Vec<El>) {
-    let note = tr!(
-        "\"{}\" ainda não tem link. Criar um link deixa qualquer pessoa que o tenha ver e baixar o item. Dá para remover depois em Remover link.",
-        "\"{}\" has no link yet. Making one lets anyone who has it see and download the item. You can remove it later with Remove link.",
-        m.item.name
-    );
+    let note = tr!("dropbox.name_has_no_link_yet", name = m.item.name);
     let close = |s: &mut State| s.dialog = None;
-    let cancel = Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer);
-    let make = Button::new(t("Criar link e copiar", "Make link and copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button();
-    crate::ui::small_dialog(k, "dropbox-link", t("Criar link compartilhado?", "Make a shared link?"), &note, &crate::icons::M_LINK, k.c.text_accent, Vec::new(), rune::el(), vec![cancel, make], 420.0, close, layer);
+    let cancel = Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer);
+    let make = Button::new(t!("common.make_link_and_copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button();
+    crate::ui::small_dialog(k, "dropbox-link", t!("dropbox.make_a_shared_link"), &note, &crate::icons::M_LINK, k.c.text_accent, Vec::new(), rune::el(), vec![cancel, make], 420.0, close, layer);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -638,7 +625,7 @@ pub fn ask_quota(s: &mut State, server: &Server) {
         }
     }
     let id = server.id.clone();
-    task(s, server, t("ler a cota", "read the storage quota"), |a| a.quota(), move |result| Msg::Dropbox(Answer::Quota { id, result }));
+    task(s, server, t!("common.read_the_storage_quota"), |a| a.quota(), move |result| Msg::Dropbox(Answer::Quota { id, result }));
 }
 
 /// The storage the status bar shows beside a Dropbox location: its words, how full, the tip.
@@ -649,12 +636,12 @@ pub fn quota_status(s: &State, loc: &Location) -> Option<(String, Option<f64>, S
 }
 
 pub fn quota_label(q: &Quota) -> String {
-    tr!("{} livres de {}", "{} free of {}", crate::model::format_size(q.total.saturating_sub(q.used)), crate::ui::whole_size(q.total))
+    tr!("common.free_free_of_total", free = crate::model::format_size(q.total.saturating_sub(q.used)), total = crate::ui::whole_size(q.total))
 }
 
 pub fn quota_help(q: Quota) -> String {
-    let used = tr!("Usado: {} de {}", "Used: {} of {}", crate::model::format_size(q.used), crate::ui::whole_size(q.total));
-    if q.team { format!("{used}\n{}", t("Espaço do time", "Team space")) } else { used }
+    let used = tr!("common.used_size_of_whole_size", size = crate::model::format_size(q.used), whole_size = crate::ui::whole_size(q.total));
+    if q.team { format!("{used}\n{}", t!("dropbox.team_space")) } else { used }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -699,7 +686,7 @@ pub fn tick(s: &mut State, now: f64) {
         w.busy = true;
         w.wait = WAITS.fetch_add(1, Ordering::Relaxed) + 1;
         let (id, wait) = (server.id.clone(), w.wait);
-        task(s, &server, t("esperar mudanças no Dropbox", "wait for changes on Dropbox"), |a| a.watch(WAIT), move |result| Msg::Dropbox(Answer::Changes { id, wait, result }));
+        task(s, &server, t!("dropbox.wait_for_changes_on_dropbox"), |a| a.watch(WAIT), move |result| Msg::Dropbox(Answer::Changes { id, wait, result }));
     }
 }
 

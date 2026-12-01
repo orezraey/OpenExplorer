@@ -206,11 +206,11 @@ fn desktop_node(places: &Places) -> Option<Node> {
 }
 
 fn computer_node() -> Node {
-    Node { id: NodeId::Computer, label: t("Este Computador", "This PC").into(), icon: Some(IconKey::Computer), fallback: &icons::COMPUTER, to: Some(Location::Computer), opens: true }
+    Node { id: NodeId::Computer, label: t!("common.this_pc").into(), icon: Some(IconKey::Computer), fallback: &icons::COMPUTER, to: Some(Location::Computer), opens: true }
 }
 
 fn network_node() -> Node {
-    Node { id: NodeId::Network, label: t("Rede", "Network").into(), icon: None, fallback: &icons::NETWORK, to: None, opens: true }
+    Node { id: NodeId::Network, label: t!("tree.network").into(), icon: None, fallback: &icons::NETWORK, to: None, opens: true }
 }
 
 fn linux_node() -> Node {
@@ -260,7 +260,7 @@ fn account_node(email: &str) -> Node {
 fn space_node(email: &str, space: Space) -> Node {
     let (id, fallback, icon, opens): (&str, &'static Icon, Option<IconKey>, bool) = match space {
         Space::MyDrive => ("root", &icons::FOLDER, Some(IconKey::Folder), true),
-        Space::SharedDrives => ("shared-drives", &icons::SHARED, None, true),
+        Space::SharedDrives => ("shared-drives", &icons::FOLDER, Some(IconKey::Folder), true),
         Space::SharedWithMe => ("view:shared-with-me", &icons::SHARED_WITH_ME, None, false),
         Space::Starred => ("view:starred", &icons::STAR, None, false),
         Space::Recent => ("view:recent", &icons::RECENT, None, false),
@@ -272,7 +272,7 @@ fn space_node(email: &str, space: Space) -> Node {
 
 fn shared_drive_node(email: &str, id: String, name: String) -> Node {
     let label = shown(&name);
-    Node { id: NodeId::Drive(email.into(), id.clone()), label, icon: None, fallback: &icons::SHARED, to: Some(Location::drive(email, Space::Shared { id, name })), opens: true }
+    Node { id: NodeId::Drive(email.into(), id.clone()), label, icon: Some(IconKey::Folder), fallback: &icons::FOLDER, to: Some(Location::drive(email, Space::Shared { id, name })), opens: true }
 }
 
 /// The last folder of a Drive location (`path` not empty).
@@ -285,7 +285,7 @@ fn drive_folder_node(email: &str, space: Space, path: Vec<(String, String)>) -> 
 fn mock_node(segs: Vec<String>) -> Node {
     let (label, fallback): (String, &'static Icon) = match segs.last() {
         Some(name) => (name.clone(), &icons::FOLDER),
-        None => (t("Drive simulado", "Simulated drive").into(), &icons::LAB),
+        None => (t!("common.simulated_drive").into(), &icons::LAB),
     };
     let icon = (!segs.is_empty()).then_some(IconKey::Folder);
     Node { id: NodeId::Mock(segs.clone()), label, icon, fallback, to: Some(Location::Mock(segs)), opens: true }
@@ -347,13 +347,33 @@ fn load(s: &mut State, node: &Node) {
         (NodeId::Network, _) => return search_network(s),
         (NodeId::Desktop, _) => {
             let (places, show_hidden) = (s.places.clone(), s.settings.show_hidden);
-            background(s, move |emit| emit(done(crate::catch_panic(t("ler a área de trabalho", "read the Desktop"), || Ok(desktop_kids(&places, show_hidden))))));
+            background(s, move |emit| emit(done(crate::catch_panic(t!("tree.read_the_desktop"), || Ok(desktop_kids(&places, show_hidden))))));
         }
         (NodeId::Local(path), _) => {
             let (places, path, show_hidden) = (s.places.clone(), path.clone(), s.settings.show_hidden);
-            background(s, move |emit| emit(done(crate::catch_panic(t("ler as pastas", "read the folders"), || local_kids(&places, &path, show_hidden)))));
+            background(s, move |emit| emit(done(crate::catch_panic(t!("tree.read_the_folders"), || local_kids(&places, &path, show_hidden)))));
         }
         (NodeId::Drive(email, _), Some(Location::Drive { space, path, .. })) => {
+            // The folder's last listing, kept for the panes (this session's or on disk), shows
+            // at once; Drive is asked behind it, and a failure leaves it showing.
+            let kept = node.to.as_ref().and_then(crate::cache::key).and_then(|k| s.cache.get(&k)).map(|l| {
+                let dirs = l.entries.iter().filter(|e| e.is_dir);
+                let nodes: Vec<Node> = match &space {
+                    Space::SharedDrives => dirs.map(|e| shared_drive_node(email, e.id.clone(), e.name.clone())).collect(),
+                    _ => dirs.map(|e| drive_folder_node(email, space.clone(), extend(&path, opened(e), &e.name))).collect(),
+                };
+                sorted(nodes)
+            });
+            let done = match kept {
+                Some(nodes) => {
+                    s.tree.kids.insert(id.clone(), Kids::Ready(nodes.clone()));
+                    s.tree.version += 1;
+                    let id = id.clone();
+                    Box::new(move |result: Result<Vec<Node>, String>| Msg::TreeKids { id, hidden, result: result.or(Ok(nodes)) }) as Box<dyn FnOnce(Result<Vec<Node>, String>) -> Msg + Send>
+                }
+                None => Box::new(done),
+            };
+            let shown = matches!(s.tree.kids.get(&id), Some(Kids::Ready(_)));
             let (email2, space2) = (email.clone(), space.clone());
             let work = move |d: &openexplorer_gdrive::Drive| -> Result<Vec<Node>, String> {
                 if space2 == Space::SharedDrives {
@@ -367,7 +387,10 @@ fn load(s: &mut State, node: &Node) {
                 let folders = d.folders(&parent, shared.as_deref())?;
                 Ok(sorted(folders.into_iter().map(|f| drive_folder_node(&email2, space2.clone(), extend(&path, &f.target.unwrap_or(f.id), &f.name))).collect()))
             };
-            drive_task(s, &email.clone(), t("ler as pastas do Drive", "read the Drive folders"), work, done);
+            drive_task(s, &email.clone(), t!("tree.read_the_drive_folders"), work, done);
+            if shown {
+                return;
+            }
         }
         (NodeId::Server(_, path), Some(Location::Server { server, .. })) => {
             let (pool, server, path, show_hidden) = (s.servers.pool.clone(), server.clone(), path.clone(), s.settings.show_hidden);
@@ -381,7 +404,7 @@ fn load(s: &mut State, node: &Node) {
                 s.tree.version += 1;
             }
             background(s, move |emit| {
-                let result = crate::catch_panic(t("ler as pastas do servidor", "read the server's folders"), || crate::servers::folders(&pool, &server, &path, show_hidden));
+                let result = crate::catch_panic(t!("tree.read_the_servers_folders"), || crate::servers::folders(&pool, &server, &path, show_hidden));
                 if shown && result.is_err() {
                     return;
                 }
@@ -409,7 +432,7 @@ fn search_network(s: &mut State) {
     let drives = s.local_drives.clone();
     background(s, move |emit| {
         emit(Msg::Servers { found: network::mapped_servers(&drives), done: false });
-        let found = crate::catch_panic(t("procurar computadores na rede", "look for computers on the network"), || Ok(network::computers())).unwrap_or_default();
+        let found = crate::catch_panic(t!("tree.look_for_computers_on_the"), || Ok(network::computers())).unwrap_or_default();
         emit(Msg::Servers { found, done: true });
     });
 }
@@ -528,7 +551,7 @@ pub fn drive_changed(s: &mut State, email: &str, changes: &[openexplorer_gdrive:
         return;
     }
     // The nodes to read again, found before their lists are dropped.
-    let opened: HashSet<&NodeId> = s.tree.open[0].iter().chain(s.tree.open[1].iter()).collect();
+    let opened: HashSet<&NodeId> = s.tree.open.iter().flatten().collect();
     let again: Vec<Node> = stale
         .iter()
         .filter(|id| opened.contains(id))
@@ -560,7 +583,7 @@ pub fn server_folders_changed(s: &mut State, id: &str, stale: &dyn Fn(&[String])
     if gone.is_empty() {
         return;
     }
-    let opened: HashSet<NodeId> = s.tree.open[0].iter().chain(s.tree.open[1].iter()).cloned().collect();
+    let opened: HashSet<NodeId> = s.tree.open.iter().flatten().cloned().collect();
     for segs in &gone {
         s.tree.kids.remove(&NodeId::Server(id.to_string(), segs.clone()));
     }
@@ -638,7 +661,7 @@ pub fn drive_names(s: &mut State, names: Vec<(PathBuf, String)>) {
 pub fn refresh_hidden(s: &mut State) {
     s.tree.kids.retain(|id, _| !matches!(id, NodeId::Desktop | NodeId::Local(_) | NodeId::Server(..)));
     s.tree.version += 1;
-    let opened: HashSet<NodeId> = s.tree.open[0].iter().chain(s.tree.open[1].iter()).cloned().collect();
+    let opened: HashSet<NodeId> = s.tree.open.iter().flatten().cloned().collect();
     if opened.contains(&NodeId::Desktop)
         && let Some(d) = desktop_node(&s.places)
     {
@@ -872,7 +895,7 @@ pub fn lines(s: &State, p: usize) -> Vec<Line> {
         }
     }
     if !s.accounts.is_empty() || !s.servers.list.is_empty() {
-        w.out.push(Line::Heading(t("Contas", "Accounts")));
+        w.out.push(Line::Heading(t!("common.accounts")));
     }
     for a in &s.accounts {
         w.node(account_node(&a.email), 0);
@@ -880,8 +903,11 @@ pub fn lines(s: &State, p: usize) -> Vec<Line> {
     for server in &s.servers.list {
         w.node(remote_node(server, Vec::new()), 0);
     }
-    w.out.push(Line::Heading(t("Testes", "Tests")));
-    w.node(mock_node(Vec::new()), 0);
+    // Sincronizar's Procurar pasta leaves out the simulated drive, which can't be synchronized.
+    if p != crate::layout::PICKER_PANE {
+        w.out.push(Line::Heading(t!("tree.tests")));
+        w.node(mock_node(Vec::new()), 0);
+    }
     w.out
 }
 
@@ -910,11 +936,11 @@ impl Walk<'_> {
         let key = if *times == 1 { id } else { format!("{id}#{times}") };
         let note = |text: String, loading| Line::Note { key: format!("note:{key}"), depth: depth + 1, text, loading };
         let after = match &*kids {
-            Kids::Loading => Some(note(t("Carregando…", "Loading…").into(), true)),
+            Kids::Loading => Some(note(t!("common.loading").into(), true)),
             Kids::Failed(e) => Some(note(e.clone(), false)),
             // Not `loading`: following a computer reached by address needn't wait on the search.
-            Kids::Ready(_) if network && s.tree.searching => Some(note(t("Procurando computadores…", "Looking for computers…").into(), false)),
-            Kids::Ready(k) if network && k.is_empty() => Some(note(t(r"Nenhum computador encontrado. Digite \\nome na barra de endereço.", r"No computers found. Type \\name in the address bar.").into(), false)),
+            Kids::Ready(_) if network && s.tree.searching => Some(note(t!("tree.looking_for_computers").into(), false)),
+            Kids::Ready(k) if network && k.is_empty() => Some(note(t!("tree.no_computers_found_type_name").into(), false)),
             Kids::Ready(_) | Kids::Unknown => None,
         };
         self.out.push(Line::Node { key, depth, node: Box::new(node), open, empty, on });
@@ -1240,6 +1266,8 @@ mod tests {
 
     /// A folder on the network hangs from Rede › its computer (as Rede spells it) › its shared
     /// folder; one in WSL from Linux › its distribution. Rede lists the computers known.
+    /// Network paths (`\\nas\Fotos`) and WSL are Windows' own.
+    #[cfg(windows)]
     #[test]
     fn network_folders_hang_from_rede_and_linux() {
         let (mut s, _) = scene("network");
@@ -1518,7 +1546,12 @@ mod tests {
         }
         assert!(s.tree.open[0].contains(&NodeId::Computer));
         press(&mut s, 0, Move::Open, 0.0);
-        assert!(on_row(&s).starts_with("Disco local"));
+        // The disk by its kind on Windows; elsewhere by its folder's name.
+        if cfg!(windows) {
+            assert!(on_row(&s).starts_with("Disco local ("), "{}", on_row(&s));
+        } else {
+            assert_eq!(on_row(&s), "Disco");
+        }
         press(&mut s, 0, Move::Close, 0.0);
         assert_eq!(on_row(&s), "Este Computador");
     }
@@ -1563,5 +1596,24 @@ mod tests {
         focus(&mut s, 0, false);
         focus(&mut s, 0, true);
         assert_eq!(on_row(&s), "Área de Trabalho");
+    }
+
+    /// A Drive folder the panes listed before (this session or one before) shows its folders in
+    /// the tree at once, from that listing, while Drive is asked behind it.
+    #[test]
+    fn a_drive_folder_listed_before_shows_its_folders_at_once() {
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        let email = "ana@exemplo.com";
+        let entry = |id: &str, name: &str, is_dir| Entry { id: id.into(), name: name.into(), is_dir, size: None, modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        let root = Location::drive(email, Space::MyDrive);
+        let entries = vec![entry("f2", "Viagens", true), entry("t1", "notas.txt", false), entry("f1", "Fotos", true)];
+        s.cache.put(crate::cache::key(&root).unwrap(), std::sync::Arc::new(entries), None);
+        let node = space_node(email, Space::MyDrive);
+        load(&mut s, &node);
+        let Some(Kids::Ready(kids)) = s.tree.kids.get(&node.id) else { panic!("not shown at once") };
+        assert_eq!(kids.iter().map(|k| k.label.as_str()).collect::<Vec<_>>(), ["Fotos", "Viagens"]);
+        assert_eq!(kids[0].id, NodeId::Drive(email.into(), "f1".into()));
+        assert_eq!(kids[0].to, Some(Location::Drive { email: email.into(), space: Space::MyDrive, path: vec![("f1".into(), "Fotos".into())] }));
     }
 }

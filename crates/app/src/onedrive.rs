@@ -73,7 +73,7 @@ pub fn at(loc: &Location) -> Option<(&Server, &[String])> {
 pub fn why_not(loc: &Location) -> Option<String> {
     let (_, path) = at(loc)?;
     if path.is_empty() {
-        return Some(t("O topo da conta OneDrive só tem as pastas dela: abra uma.", "The OneDrive account's top only holds its folders: open one.").into());
+        return Some(t!("onedrive.the_onedrive_accounts_top_only").into());
     }
     in_bin(loc).then(|| od::bin::fixed().into())
 }
@@ -101,7 +101,7 @@ pub fn bin_node(server: &Server, path: &[String]) -> bool {
 /// What the Excluir permanentemente question says in the Lixeira; `None` elsewhere (the
 /// servers' words apply).
 pub fn purge_note(loc: &Location) -> Option<&'static str> {
-    in_bin(loc).then(|| t("Os itens serão apagados para sempre da lixeira do OneDrive. Isso não pode ser desfeito.", "The items will be deleted from the OneDrive recycle bin for good. This can't be undone."))
+    in_bin(loc).then(|| t!("onedrive.the_items_will_be_deleted"))
 }
 
 /// Whether the items `loc` lists can be renamed, cut or deleted: not Meus arquivos itself.
@@ -141,7 +141,7 @@ pub fn load(s: &mut State, p: usize, request: u64) -> bool {
         let listed = |part, result| Msg::Listed { pane: p, request, part, result, at: None };
         let shown = |items: Vec<od::Item>| items.into_iter().filter(|i| show_hidden || !i.name.starts_with('.')).map(entry_of).collect::<Vec<_>>();
         let dir = server.path(&path);
-        let account = match catch_panic(t("abrir o OneDrive", "open OneDrive"), || od::reach(&server.user)) {
+        let account = match catch_panic(t!("onedrive.open_onedrive_task"), || od::reach(&server.user)) {
             Ok(a) => a,
             Err(e) => return emit(listed(crate::Part::WHOLE, Err(e))),
         };
@@ -149,13 +149,13 @@ pub fn load(s: &mut State, p: usize, request: u64) -> bool {
         if let Some(items) = &kept {
             emit(listed(crate::Part::Cached, Ok(shown(items.clone()))));
         }
-        match catch_panic(t("listar", "list"), || account.list(&dir)) {
+        match catch_panic(t!("common.list"), || account.list(&dir)) {
             Ok(items) => emit(listed(crate::Part::WHOLE, Ok(shown(items)))),
             // The kept listing stays on screen; the error is said.
             Err(e) if kept.is_some() => emit(listed(crate::Part::Page { first: false, more: false }, Err(e))),
             Err(e) => return emit(listed(crate::Part::WHOLE, Err(e))),
         }
-        let _ = catch_panic(t("ler as pastas adiante", "read folders ahead"), || {
+        let _ = catch_panic(t!("common.read_folders_ahead"), || {
             account.prefetch(&dir);
             Ok(())
         });
@@ -209,21 +209,21 @@ pub fn arrived(s: &mut State, a: Answer, tx: &mut Tx, now: f64) {
         Answer::Changes { id, result } => changes_arrived(s, id, result, now),
         Answer::Link { server, path, item, result } => match result {
             Ok(Some(link)) => {
-                crate::actions::copy_and_say(s, tx, link, tr!("Link copiado: quem tiver o link pode abrir \"{}\".", "Link copied: whoever has the link can open \"{}\".", item.name));
+                crate::actions::copy_and_say(s, tx, link, tr!("onedrive.link_copied_whoever_has_the", name = item.name));
             }
             Ok(None) => s.dialog = Some(Dialog::OneDriveLink(Box::new(MakeLink { server: *server, path, item }))),
             Err(e) => crate::fail(s, e),
         },
         Answer::Linked { name, result } => match result {
             Ok(Some(link)) => {
-                crate::actions::copy_and_say(s, tx, link, tr!("Link criado e copiado: quem tiver o link pode abrir \"{name}\".", "Link made and copied: whoever has the link can open \"{name}\"."));
+                crate::actions::copy_and_say(s, tx, link, tr!("onedrive.link_made_and_copied_whoever", name));
             }
-            Ok(None) => s.status = tr!("Link removido: \"{name}\" não abre mais pelo link.", "Link removed: \"{name}\" no longer opens from the link."),
+            Ok(None) => s.status = tr!("common.link_removed_name_no_longer", name),
             Err(e) => crate::fail(s, e),
         },
         Answer::BinGranted { id, result } => match result {
             Ok(()) => {
-                s.status = t("Lixeira autorizada.", "Recycle bin authorized.").into();
+                s.status = t!("onedrive.recycle_bin_authorized").into();
                 for p in 0..s.panes.len() {
                     if matches!(&s.panes[p].loc, Location::Server { server, .. } if server.id == id) {
                         crate::load(s, p);
@@ -293,17 +293,17 @@ pub fn submit(s: &mut State, tx: &mut Tx) {
         }
     };
     if let Err(e) = tx.open_url(&pending.url) {
-        f.error = Some(tr!("Não consegui abrir o navegador: {e:?}", "Couldn't open the browser: {e:?}"));
+        f.error = Some(tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)));
         return;
     }
     s.servers.attempts += 1;
     let attempt = s.servers.attempts;
     s.servers.onedrive.login = Some(attempt);
     s.close_account_form();
-    s.status = t("Faça o login no navegador que abriu. Esperando a Microsoft…", "Sign in in the browser that opened. Waiting for Microsoft…").into();
+    s.status = t!("onedrive.sign_in_in_the_browser").into();
     s.notify_main();
     background(s, move |emit| {
-        let result = catch_panic(t("conectar ao OneDrive", "connect to OneDrive"), || {
+        let result = catch_panic(t!("onedrive.connect_to_onedrive"), || {
             let a = od::connect(&pending)?;
             Ok(StoredAccount { id: a.meta.id.clone(), email: a.meta.email.clone(), name: a.meta.name.clone(), business: a.meta.kind == Kind::Business })
         });
@@ -338,7 +338,7 @@ fn connected(s: &mut State, attempt: u64, result: Result<StoredAccount, String>)
     s.servers.onedrive.quotas.remove(&server.id);
     s.tree.server_changed(&server.id);
     s.tree.server_opened(&server.id);
-    s.status = tr!("Conta OneDrive conectada: {}", "OneDrive account connected: {}", account.email);
+    s.status = tr!("onedrive.onedrive_account_connected_email", email = account.email);
     let p = s.active;
     crate::navigate(s, p, files(&server));
 }
@@ -362,18 +362,9 @@ pub fn remove(s: &mut State, server: &Server) -> bool {
 /// banner.
 pub fn intro(f: &Form) -> &'static str {
     match f.onedrive_tenant {
-        Some("consumers") => t(
-            "Ao continuar, o navegador abre a página da Microsoft para entrar com sua conta pessoal e autorizar o acesso aos seus arquivos do OneDrive.",
-            "When you continue, the browser opens Microsoft's page to sign in with your personal account and allow access to your OneDrive files.",
-        ),
-        Some("organizations") => t(
-            "Ao continuar, o navegador abre a página da Microsoft para entrar com sua conta corporativa ou de estudante (OneDrive for Business) e autorizar o acesso.",
-            "When you continue, the browser opens Microsoft's page to sign in with your work or school account (OneDrive for Business) and allow access.",
-        ),
-        _ => t(
-            "Ao continuar, o navegador abre a página da Microsoft para você escolher a conta (pessoal, corporativa ou de estudante) e autorizar o acesso aos seus arquivos do OneDrive.",
-            "When you continue, the browser opens Microsoft's page so you can pick the account (personal, work or school) and allow access to your OneDrive files.",
-        ),
+        Some("consumers") => t!("onedrive.when_you_continue_the_browser"),
+        Some("organizations") => t!("onedrive.when_you_continue_the_browser_opens_microsofts"),
+        _ => t!("onedrive.when_you_continue_the_browser_opens_microsofts_page_so_you"),
     }
 }
 
@@ -386,35 +377,26 @@ pub fn configure(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State,
     if f.custom_oauth {
         let input = rune_kit::TextInput::new(&f.client_id)
             .width(None)
-            .label(t("ID do aplicativo (cliente)", "Application (client) ID"))
+            .label(t!("onedrive.application_client_id"))
             .placeholder("00000000-0000-0000-0000-000000000000")
             .on_edit(client_field)
             .on_submit(|s: &mut State, tx: &mut Tx| submit(s, tx));
-        let how = crate::tips::Body::new(t("Registrar o aplicativo", "Register the app"))
+        let how = crate::tips::Body::new(t!("onedrive.register_the_app"))
             .wide()
-            .step(t("No portal do Microsoft Entra, abra Registros de aplicativo e registre um novo.", "In the Microsoft Entra portal, open App registrations and register a new one."))
-            .step(t(
-                "Tipos de conta: \"Contas em qualquer diretório organizacional e contas pessoais da Microsoft\".",
-                "Account types: \"Accounts in any organizational directory and personal Microsoft accounts\".",
-            ))
-            .step(t(
-                "Adicione a plataforma \"Aplicativos móveis e da área de trabalho\" com este URI de redirecionamento:",
-                "Add the platform \"Mobile and desktop applications\" with this redirect URI:",
-            ))
+            .step(t!("onedrive.in_the_microsoft_entra_portal_open"))
+            .step(t!("onedrive.account_types_accounts_in_any_organizational"))
+            .step(t!("onedrive.add_the_platform_mobile_and_desktop"))
             .codes(["http://localhost"])
-            .step(t("Ligue \"Permitir fluxos de clientes públicos\".", "Turn on \"Allow public client flows\"."))
-            .step(t("Adicione estas permissões delegadas do Microsoft Graph:", "Add these Microsoft Graph delegated permissions:"))
+            .step(t!("onedrive.turn_on_allow_public_client_flows"))
+            .step(t!("onedrive.add_these_microsoft_graph_delegated_permissions"))
             .codes(["Files.ReadWrite.All", "offline_access", "User.Read"])
-            .step(t(
-                "Para a Lixeira de contas corporativas ou de estudante, adicione também esta do SharePoint:",
-                "For work or school accounts' recycle bin, also add this SharePoint one:",
-            ))
+            .step(t!("onedrive.for_work_or_school_accounts_recycle"))
             .codes(["AllSites.Write"])
-            .step(t("Copie o ID do aplicativo (cliente) para cá.", "Copy the Application (client) ID here."))
-            .link(t("Abrir o portal do Entra", "Open the Entra portal"), PORTAL);
+            .step(t!("onedrive.copy_the_application_client_id_here"))
+            .link(t!("onedrive.open_the_entra_portal"), PORTAL);
         let tip = crate::tips::tip(k, f.tip.as_ref(), crate::ui::account_tip, "od-app", how, layer);
-        let card = opt_card(k, "onedrive-client").child(acct_line(k, "od-client-id", t("ID do aplicativo", "Application ID"), input.build(k)));
-        inner = inner.child(acct_group(k, t("Registro do aplicativo", "App registration"), Some(tip), card));
+        let card = opt_card(k, "onedrive-client").child(acct_line(k, "od-client-id", t!("onedrive.application_id"), input.build(k)));
+        inner = inner.child(acct_group(k, t!("onedrive.app_registration"), Some(tip), card));
     }
     if let Some(e) = &f.error {
         inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
@@ -425,8 +407,8 @@ pub fn configure(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State,
         .gap(8.0)
         .center_y()
         .child(rune::el().grow(1.0))
-        .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
-        .child(Button::new(t("Conectar no navegador", "Connect in browser")).variant(ButtonVariant::Submit).on_press_tx(submit).build(k).cursor(rune::Cursor::Pointer).default_button());
+        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
+        .child(Button::new(t!("common.connect_in_browser")).variant(ButtonVariant::Submit).on_press_tx(submit).build(k).cursor(rune::Cursor::Pointer).default_button());
     (inner, actions)
 }
 
@@ -446,7 +428,7 @@ pub fn trash(s: &mut State, loc: &Location, items: Vec<Entry>) {
     let paths: Vec<String> = items.iter().filter_map(|e| path_of(loc, e)).collect();
     let n = paths.len();
     let id = server.user.clone();
-    undo::local_job(s, reload, move |n| tr!("mover {} para a lixeira do OneDrive", "move {} to the OneDrive recycle bin", crate::actions::count(n)), move |rec| {
+    undo::local_job(s, reload, move |n| tr!("onedrive.move_items_to_the_onedrive", items = crate::actions::count(n)), move |rec| {
         let a = od::reach(&id)?;
         let (gone, err) = a.trash_many(&paths);
         // Only what can come back is undone: on a work account, what was found in the bin.
@@ -457,14 +439,9 @@ pub fn trash(s: &mut State, loc: &Location, items: Vec<Entry>) {
         let stuck = gone.len() - back.len();
         match err {
             Some(e) if gone.is_empty() => Err(e),
-            Some(e) => Err(tr!("{e} (já na lixeira: {})", "{e} (already in the recycle bin: {})", gone.len())),
-            None if stuck > 0 => Ok(tr!(
-                "Movido para a lixeira do OneDrive: {}. Desfazer não traz de volta {}: autorize a Lixeira da conta, ou restaure pelo site.",
-                "Moved to the OneDrive recycle bin: {}. Undo can't bring back {}: authorize the account's recycle bin, or restore on the website.",
-                crate::actions::count(n),
-                crate::actions::count(stuck)
-            )),
-            None => Ok(tr!("Movido para a lixeira do OneDrive: {}.", "Moved to the OneDrive recycle bin: {}.", crate::actions::count(n))),
+            Some(e) => Err(tr!("onedrive.error_already_in_the_recycle", error = e, gone = gone.len())),
+            None if stuck > 0 => Ok(tr!("onedrive.moved_to_the_onedrive_recycle_bin_items", items = crate::actions::count(n), stuck = crate::actions::count(stuck))),
+            None => Ok(tr!("onedrive.moved_to_the_onedrive_recycle", items = crate::actions::count(n))),
         }
     });
 }
@@ -486,15 +463,15 @@ pub fn restore(s: &mut State, p: usize) {
     task(
         s,
         &server,
-        t("restaurar da lixeira do OneDrive", "restore from the OneDrive recycle bin"),
+        t!("onedrive.restore_from_the_onedrive_recycle"),
         move |a| match a.bin_restore(&names) {
-            (done, None) => Ok(tr!("Restaurado: {}.", "Restored: {}.", crate::actions::count(done.len()))),
+            (done, None) => Ok(tr!("common.restored_items", items = crate::actions::count(done.len()))),
             (done, Some(e)) if done.is_empty() => Err(e),
-            (done, Some(e)) => Err(tr!("{e} (já restaurados: {})", "{e} (already restored: {})", done.len())),
+            (done, Some(e)) => Err(tr!("onedrive.error_already_restored_done", error = e, done = done.len())),
         },
         move |result| Msg::Done { reload, result },
     );
-    s.status = tr!("Restaurando {}…", "Restoring {}…", crate::actions::count(n));
+    s.status = tr!("common.restoring_items", items = crate::actions::count(n));
 }
 
 /// Excluir permanentemente in the Lixeira, confirmed: the items are deleted for good.
@@ -509,11 +486,11 @@ pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>) {
     task(
         s,
         &server,
-        t("excluir da lixeira do OneDrive", "delete from the OneDrive recycle bin"),
+        t!("onedrive.delete_from_the_onedrive_recycle"),
         move |a| match a.bin_purge(&names) {
-            (done, None) => Ok(tr!("Excluído permanentemente: {}.", "Deleted forever: {}.", crate::actions::count(done.len()))),
+            (done, None) => Ok(tr!("common.deleted_forever_items", items = crate::actions::count(done.len()))),
             (done, Some(e)) if done.is_empty() => Err(e),
-            (done, Some(e)) => Err(tr!("{e} (já excluídos para sempre: {})", "{e} (already deleted forever: {})", done.len())),
+            (done, Some(e)) => Err(tr!("onedrive.error_already_deleted_forever_done", error = e, done = done.len())),
         },
         move |result| Msg::Done { reload, result },
     );
@@ -526,11 +503,11 @@ pub fn empty_bin(s: &mut State, id: &str) {
     task(
         s,
         &server,
-        t("esvaziar a lixeira do OneDrive", "empty the OneDrive recycle bin"),
-        |a| a.bin_empty().map(|n| tr!("Lixeira do OneDrive esvaziada: {}.", "OneDrive recycle bin emptied: {}.", crate::actions::count(n))),
+        t!("onedrive.empty_the_onedrive_recycle_bin"),
+        |a| a.bin_empty().map(|n| tr!("onedrive.onedrive_recycle_bin_emptied_items", items = crate::actions::count(n))),
         move |result| Msg::Done { reload, result },
     );
-    s.status = t("Esvaziando a lixeira do OneDrive…", "Emptying the OneDrive recycle bin…").into();
+    s.status = t!("onedrive.emptying_the_onedrive_recycle_bin").into();
 }
 
 /// Autorizar no navegador: the sign-in that grants the app SharePoint for the account (what
@@ -544,12 +521,12 @@ pub fn authorize_bin(s: &mut State, p: usize, tx: &mut Tx) {
         Err(e) => return crate::fail(s, e),
     };
     if let Err(e) = tx.open_url(&login.url) {
-        return crate::fail(s, tr!("Não consegui abrir o navegador: {e:?}", "Couldn't open the browser: {e:?}"));
+        return crate::fail(s, tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)));
     }
-    s.status = t("Autorize no navegador que abriu. Esperando a Microsoft…", "Authorize in the browser that opened. Waiting for Microsoft…").into();
+    s.status = t!("onedrive.authorize_in_the_browser_that").into();
     let id = server.id.clone();
     background(s, move |emit| {
-        let result = catch_panic(t("autorizar a lixeira do OneDrive", "authorize the OneDrive recycle bin"), || account.bin_granted(&login));
+        let result = catch_panic(t!("onedrive.authorize_the_onedrive_recycle_bin"), || account.bin_granted(&login));
         emit(Msg::OneDrive(Answer::BinGranted { id, result }));
     });
 }
@@ -564,12 +541,12 @@ pub fn bin_notice(s: &State, k: &Kit, p: usize) -> Option<El> {
     }
     let od::BinAccess::NeedsConsent(why) = od::bin::access(&server.user) else { return None };
     let small = |words: String, color| text(words).font(k.ty.text_small).color(color).wrap().w_full().min_w(0.0);
-    let portal = Button::new(t("Abrir o portal do Entra", "Open the Entra portal")).icon(&crate::icons::EXTERNAL_LINK).variant(ButtonVariant::Neutral).on_press_tx(|s: &mut State, tx: &mut Tx| {
+    let portal = Button::new(t!("onedrive.open_the_entra_portal")).icon(&crate::icons::EXTERNAL_LINK).variant(ButtonVariant::Neutral).on_press_tx(|s: &mut State, tx: &mut Tx| {
         if let Err(e) = tx.open_url(PORTAL) {
-            crate::fail(s, tr!("Não consegui abrir o navegador: {e:?}", "Couldn't open the browser: {e:?}"));
+            crate::fail(s, tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)));
         }
     });
-    let grant = Button::new(t("Autorizar no navegador", "Authorize in browser")).variant(ButtonVariant::Submit).on_press_tx(move |s: &mut State, tx: &mut Tx| authorize_bin(s, p, tx));
+    let grant = Button::new(t!("onedrive.authorize_in_browser")).variant(ButtonVariant::Submit).on_press_tx(move |s: &mut State, tx: &mut Tx| authorize_bin(s, p, tx));
     // As wide as the pane shows, not the columns (which may run past it): the words wrap.
     let shown_w = s.views[p].rect[2];
     Some(
@@ -580,16 +557,16 @@ pub fn bin_notice(s: &State, k: &Kit, p: usize) -> Option<El> {
             .grow(1.0)
             .padding(16.0)
             .gap(12.0)
-            .child(text(t("A Lixeira desta conta precisa de autorização", "This account's recycle bin needs authorization")).font(k.ty.text_small_medium).color(k.c.text_base))
+            .child(text(t!("onedrive.this_accounts_recycle_bin_needs")).font(k.ty.text_small_medium).color(k.c.text_base))
             .child(small(od::bin::consent_help(), k.c.text_muted))
-            .children((!why.is_empty()).then(|| small(tr!("A Microsoft disse: {why}", "Microsoft said: {why}"), k.c.text_faint)))
+            .children((!why.is_empty()).then(|| small(tr!("onedrive.microsoft_said_why", why), k.c.text_faint)))
             .child(row().gap(8.0).child(grant.build(k).cursor(rune::Cursor::Pointer)).child(portal.build(k).cursor(rune::Cursor::Pointer))),
     )
 }
 
 /// The Lixeira's Data and Tipo columns: when each item was deleted, and where from.
 pub fn bin_columns(loc: &Location) -> Option<(&'static str, &'static str)> {
-    bin_top(loc).then(|| (t("Excluído em", "Date deleted"), t("Local original", "Original location")))
+    bin_top(loc).then(|| (t!("onedrive.date_deleted"), t!("onedrive.original_location")))
 }
 
 /// Where a Lixeira item was deleted from, for its Local original column.
@@ -599,7 +576,7 @@ pub fn origin_of(loc: &Location, e: &Entry) -> Option<String> {
         return None;
     }
     let b = od::bin::shown_item(&server.user, &e.name)?;
-    Some(if b.second_stage { tr!("{} (2º estágio)", "{} (second stage)", b.origin) } else { b.origin })
+    Some(if b.second_stage { tr!("onedrive.origin_second_stage", origin = b.origin) } else { b.origin })
 }
 
 /// Desfazer's steps: item `id` of the account `server` stands for, back from the recycle bin
@@ -616,12 +593,9 @@ pub fn trash_id(server: &Server, id: &str) -> Result<(), String> {
 pub fn delete_note(s: &State, loc: &Location) -> Option<&'static str> {
     let (server, _) = at(loc)?;
     Some(if is_business(s, server) {
-        t(
-            "Os itens vão para a lixeira do OneDrive, de onde Desfazer ou a Lixeira da conta os trazem de volta (depois de autorizada).",
-            "The items go to the OneDrive recycle bin, from where Undo or the account's recycle bin brings them back (once authorized).",
-        )
+        t!("onedrive.the_items_go_to_the_onedrive_recycle")
     } else {
-        t("Os itens vão para a lixeira do OneDrive, de onde Desfazer os traz de volta.", "The items go to the OneDrive recycle bin, from where Undo brings them back.")
+        t!("onedrive.the_items_go_to_the")
     })
 }
 
@@ -640,7 +614,7 @@ fn one_item(s: &mut State, p: usize) -> Option<(Server, String, Entry)> {
     let items = selected(s, p);
     let (Some((server, _)), [item]) = (at(&loc), items.as_slice()) else {
         if items.len() > 1 {
-            s.status = t("Selecione um item só.", "Select just one item.").into();
+            s.status = t!("common.select_just_one_item").into();
         }
         return None;
     };
@@ -651,36 +625,32 @@ fn one_item(s: &mut State, p: usize) -> Option<(Server, String, Entry)> {
 /// Copiar link: the item's link to the clipboard; with none yet, asks before making one.
 pub fn copy_link(s: &mut State, p: usize, _: &mut Tx) {
     let Some((server, path, item)) = one_item(s, p) else { return };
-    s.status = tr!("Buscando o link de \"{}\"…", "Getting the link for \"{}\"…", item.name);
+    s.status = tr!("common.getting_the_link_for_name", name = item.name);
     let (sv, at_path, it) = (server.clone(), path.clone(), item.clone());
-    task(s, &server, t("copiar o link", "copy the link"), move |a| a.link_of(&path), move |result| Msg::OneDrive(Answer::Link { server: Box::new(sv), path: at_path, item: it, result }));
+    task(s, &server, t!("common.copy_the_link"), move |a| a.link_of(&path), move |result| Msg::OneDrive(Answer::Link { server: Box::new(sv), path: at_path, item: it, result }));
 }
 
 pub fn make_link(s: &mut State) {
     let Some(Dialog::OneDriveLink(m)) = s.dialog.take() else { return };
     let MakeLink { server, path, item } = *m;
-    s.status = tr!("Criando o link de \"{}\"…", "Making the link for \"{}\"…", item.name);
+    s.status = tr!("common.making_the_link_for_name", name = item.name);
     let name = item.name.clone();
-    task(s, &server, t("criar o link", "make the link"), move |a| a.create_link(&path).map(Some), move |result| Msg::OneDrive(Answer::Linked { name, result }));
+    task(s, &server, t!("common.make_the_link"), move |a| a.create_link(&path).map(Some), move |result| Msg::OneDrive(Answer::Linked { name, result }));
 }
 
 /// Remover link: whoever has a link to the item can't open it any more.
 pub fn remove_link(s: &mut State, p: usize, _: &mut Tx) {
     let Some((server, path, item)) = one_item(s, p) else { return };
     let name = item.name.clone();
-    task(s, &server, t("remover o link", "remove the link"), move |a| a.remove_link(&path).map(|_| None), move |result| Msg::OneDrive(Answer::Linked { name, result }));
+    task(s, &server, t!("common.remove_the_link"), move |a| a.remove_link(&path).map(|_| None), move |result| Msg::OneDrive(Answer::Linked { name, result }));
 }
 
 pub fn link_dialog(k: &Kit, m: &MakeLink, layer: &mut Vec<El>) {
-    let note = tr!(
-        "\"{}\" ainda não tem link. Criar um link deixa quem o tiver ver e baixar o item (numa conta corporativa, se a organização não permitir links abertos, só pessoas dela). Dá para remover depois em Remover link.",
-        "\"{}\" has no link yet. Making one lets whoever has it see and download the item (on a work account whose organization allows no open links, only people in it). You can remove it later with Remove link.",
-        m.item.name
-    );
+    let note = tr!("onedrive.name_has_no_link_yet", name = m.item.name);
     let close = |s: &mut State| s.dialog = None;
-    let cancel = Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer);
-    let make = Button::new(t("Criar link e copiar", "Make link and copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button();
-    crate::ui::small_dialog(k, "onedrive-link", t("Criar link de compartilhamento?", "Make a sharing link?"), &note, &crate::icons::M_LINK, k.c.text_accent, Vec::new(), rune::el(), vec![cancel, make], 420.0, close, layer);
+    let cancel = Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer);
+    let make = Button::new(t!("common.make_link_and_copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button();
+    crate::ui::small_dialog(k, "onedrive-link", t!("onedrive.make_a_sharing_link"), &note, &crate::icons::M_LINK, k.c.text_accent, Vec::new(), rune::el(), vec![cancel, make], 420.0, close, layer);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -696,21 +666,15 @@ pub fn ask_quota(s: &mut State, server: &Server) {
         }
     }
     let id = server.id.clone();
-    task(s, server, t("ler a cota", "read the storage quota"), |a| a.quota(), move |result| Msg::OneDrive(Answer::Quota { id, result }));
+    task(s, server, t!("common.read_the_storage_quota"), |a| a.quota(), move |result| Msg::OneDrive(Answer::Quota { id, result }));
 }
 
 /// What the status bar shows beside a OneDrive location: the words, how full, the details.
 pub fn quota_bar(s: &State, loc: &Location) -> Option<(String, Option<f64>, String)> {
     let (server, _) = at(loc)?;
     let q = s.servers.onedrive.quotas.get(&server.id).cloned().flatten()?;
-    let label = tr!("{} livres de {}", "{} free of {}", crate::model::format_size(q.remaining.min(q.total.saturating_sub(q.used))), crate::ui::whole_size(q.total));
-    let help = tr!(
-        "Usado: {} de {}\nNa lixeira: {}",
-        "Used: {} of {}\nIn the recycle bin: {}",
-        crate::model::format_size(q.used),
-        crate::ui::whole_size(q.total),
-        crate::model::format_size(q.deleted)
-    );
+    let label = tr!("common.free_free_of_total", free = crate::model::format_size(q.remaining.min(q.total.saturating_sub(q.used))), total = crate::ui::whole_size(q.total));
+    let help = tr!("onedrive.used_used_of_total_in", used = crate::model::format_size(q.used), total = crate::ui::whole_size(q.total), deleted = crate::model::format_size(q.deleted));
     Some((label, (q.total > 0).then(|| q.used as f64 / q.total as f64), help))
 }
 
@@ -747,7 +711,7 @@ pub fn tick(s: &mut State, now: f64) {
         }
         w.busy = true;
         let id = server.id.clone();
-        task(s, &server, t("ver o que mudou no OneDrive", "see what changed on OneDrive"), |a| a.poll(), move |result| Msg::OneDrive(Answer::Changes { id, result }));
+        task(s, &server, t!("onedrive.see_what_changed_on_onedrive"), |a| a.poll(), move |result| Msg::OneDrive(Answer::Changes { id, result }));
     }
 }
 

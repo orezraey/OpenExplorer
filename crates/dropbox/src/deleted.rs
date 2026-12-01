@@ -27,7 +27,7 @@
 use std::sync::Mutex;
 
 use openexplorer_cloud::each;
-use openexplorer_i18n::tr;
+use openexplorer_i18n::{tn, tr};
 use serde_json::{Value, json};
 
 use crate::account::{Account, about};
@@ -150,8 +150,8 @@ impl Account {
         match found {
             Found::File { rev, .. } => self.restore(&item.path, &rev).map(|_| 1),
             Found::Folder => self.restore_folder(&item.path, None),
-            Found::Live => Err(tr!("“{}” já está de volta no Dropbox.", "“{}” is already back on Dropbox.", item.name)),
-            Found::Gone => Err(tr!("O Dropbox não guarda mais “{}”.", "Dropbox no longer keeps “{}”.", item.name)),
+            Found::Live => Err(tr!("dropbox.name_is_already_back_on", name = item.name)),
+            Found::Gone => Err(tr!("dropbox.dropbox_no_longer_keeps_name", name = item.name)),
         }
     }
 
@@ -213,7 +213,7 @@ impl Account {
         let done = restored.iter().filter(|r| r.is_ok()).count();
         match failed.first() {
             None => Ok(done),
-            Some(first) => Err(tr!("Restaurados {done} arquivos de “{}”; {} falharam ({first})", "Restored {done} files of “{}”; {} failed ({first})", last(&api_path(path)), failed.len())),
+            Some(first) => Err(tn!("dropbox.restored_files_some_failed", done, folder = last(&api_path(path)), failed = failed.len(), first)),
         }
     }
 }

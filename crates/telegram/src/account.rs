@@ -96,15 +96,15 @@ fn shown(path: &str) -> String {
 }
 
 fn missing(path: &str) -> String {
-    tr!("{} não existe no Telegram.", "{} doesn't exist on Telegram.", shown(path))
+    tr!("telegram.shown_doesnt_exist_on_telegram", shown = shown(path))
 }
 
 fn taken(name: &str) -> String {
-    tr!("Já existe um item chamado \"{name}\" nesta pasta.", "There's already an item named \"{name}\" in this folder.")
+    tr!("telegram.theres_already_an_item_named", name)
 }
 
 fn bad_name(name: &str) -> String {
-    tr!("\"{name}\" não pode ser nome de arquivo ou pasta.", "\"{name}\" can't be a file or folder name.")
+    tr!("telegram.name_cant_be_a_file", name)
 }
 
 impl Account {
@@ -340,7 +340,7 @@ impl Account {
                     let items = st.tree.list(&dir);
                     Ok(self.with_chats(&mut st.tree, path, items))
                 }
-                None => Err(tr!("{} não é uma pasta.", "{} isn't a folder.", shown(path))),
+                None => Err(tr!("telegram.shown_isnt_a_folder", shown = shown(path))),
             },
             None => Err(missing(path)),
         }
@@ -404,7 +404,7 @@ impl Account {
             return Err(bad_name(name));
         }
         let dir = st.tree.find(parent).ok_or_else(|| missing(parent))?;
-        let dir = dir.dir().ok_or_else(|| tr!("{} não é uma pasta.", "{} isn't a folder.", shown(parent)))?.to_string();
+        let dir = dir.dir().ok_or_else(|| tr!("telegram.shown_isnt_a_folder", shown = shown(parent)))?.to_string();
         Ok((dir, name.to_string()))
     }
 
@@ -430,7 +430,7 @@ impl Account {
         let (item, dir, name) = {
             let mut st = self.current(false)?;
             let Some(Found::Item(item)) = st.tree.find(from) else {
-                return Err(if st.tree.find(from).is_some() { t("A pasta do topo não pode ser renomeada.", "The top folder can't be renamed.").into() } else { missing(from) });
+                return Err(if st.tree.find(from).is_some() { t!("telegram.the_top_folder_cant_be_renamed").into() } else { missing(from) });
             };
             let (dir, name) = self.place(&mut st, to)?;
             if let Some(Found::Item(there)) = st.tree.find(to)
@@ -441,7 +441,7 @@ impl Account {
             if let Some(me) = &item.dir
                 && st.tree.within(&dir, me)
             {
-                return Err(t("Uma pasta não pode ir para dentro dela mesma.", "A folder can't go inside itself.").into());
+                return Err(t!("telegram.a_folder_cant_go_inside").into());
             }
             (item, dir, name)
         };
@@ -484,7 +484,7 @@ impl Account {
         let m = if plain { self.backend.send_text(text)? } else { self.backend.copy(msg, text)? };
         let sent = m.id;
         self.apply([m], &[]);
-        self.backend.delete(&[msg]).map_err(|e| tr!("{e} (o item novo ficou na mensagem {sent})", "{e} (the new item is in message {sent})"))?;
+        self.backend.delete(&[msg]).map_err(|e| tr!("telegram.error_the_new_item_is", error = e, sent))?;
         self.apply([], &[msg]);
         Ok(())
     }
@@ -495,13 +495,13 @@ impl Account {
         let ids = {
             let mut st = self.current(false)?;
             let Some(Found::Item(item)) = st.tree.find(path) else {
-                return Err(if st.tree.find(path).is_some() { t("A pasta do topo não pode ser excluída.", "The top folder can't be deleted.").into() } else { missing(path) });
+                return Err(if st.tree.find(path).is_some() { t!("telegram.the_top_folder_cant_be").into() } else { missing(path) });
             };
             let mut ids = Vec::new();
             if let Some(dir) = &item.dir {
                 let below = st.tree.below(dir);
                 if !below.is_empty() && !everything {
-                    return Err(tr!("A pasta \"{}\" não está vazia.", "The folder \"{}\" isn't empty.", item.name));
+                    return Err(tr!("telegram.the_folder_name_isnt_empty", name = item.name));
                 }
                 ids = below;
             }
@@ -584,7 +584,7 @@ impl Account {
         let mut st = self.current(false)?;
         let (dir, name) = self.place(&mut st, path)?;
         let old = match st.tree.find(path) {
-            Some(Found::Item(i)) if i.is_dir() => return Err(tr!("Já existe uma pasta chamada \"{name}\" aqui.", "There's already a folder named \"{name}\" here.")),
+            Some(Found::Item(i)) if i.is_dir() => return Err(tr!("telegram.theres_already_a_folder_named", name)),
             Some(Found::Item(i)) => i.messages(),
             _ => Vec::new(),
         };
@@ -667,10 +667,10 @@ impl Account {
             match st.tree.find(path) {
                 Some(Found::Item(i)) if i.empty => return Ok(()),
                 Some(Found::Item(i)) if i.incomplete => {
-                    return Err(tr!("Faltam partes de \"{}\" no Telegram: o arquivo não pode ser lido.", "Parts of \"{}\" are missing on Telegram: the file can't be read.", i.name));
+                    return Err(tr!("telegram.parts_of_name_are_missing", name = i.name));
                 }
                 Some(Found::Item(i)) if !i.is_dir() => i.messages().into_iter().map(|m| (m, st.tree.message(m).and_then(|m| m.doc.as_ref()).map_or(0, |d| d.size))).collect(),
-                Some(_) => return Err(tr!("{} é uma pasta.", "{} is a folder.", shown(path))),
+                Some(_) => return Err(tr!("telegram.shown_is_a_folder", shown = shown(path))),
                 None => return Err(missing(path)),
             }
         };
@@ -698,7 +698,7 @@ impl Account {
             if let Some(me) = &item.dir
                 && st.tree.within(&dir, me)
             {
-                return Err(t("Uma pasta não pode ser copiada para dentro dela mesma.", "A folder can't be copied into itself.").into());
+                return Err(t!("telegram.a_folder_cant_be_copied").into());
             }
             (item, dir, name)
         };

@@ -90,7 +90,7 @@ pub fn head(first: &[u8]) -> Option<(usize, &[u8])> {
 }
 
 fn entry(name: &str) -> Result<keyring::Entry> {
-    keyring::Entry::new(SERVICE, name).map_err(|e| tr!("Cofre de credenciais indisponível: {e}", "Credential store unavailable: {e}"))
+    keyring::Entry::new(SERVICE, name).map_err(|e| tr!("common.credential_store_unavailable_error", error = e))
 }
 
 fn part_name(account: &str, i: usize) -> String {
@@ -107,7 +107,7 @@ pub fn put(account: &str, secret: &Secret) -> Result<()> {
     for (i, p) in parts.iter().enumerate().rev() {
         entry(&part_name(account, i))?
             .set_secret(p)
-            .map_err(|e| tr!("Não consegui guardar o acesso no cofre do sistema: {e}", "Couldn't keep the access in the system's credential store: {e}"))?;
+            .map_err(|e| tr!("common.couldnt_keep_the_access_in", error = e))?;
     }
     for i in parts.len()..before {
         if let Ok(e) = entry(&part_name(account, i)) {
@@ -124,7 +124,7 @@ fn get_count(account: &str) -> Option<usize> {
 
 /// The secret kept for `account`.
 pub fn get(account: &str) -> Result<Secret> {
-    let missing = || t("O acesso desta conta do OneDrive não está no cofre do sistema. Remova a conta e conecte de novo.", "This OneDrive account's access isn't in the system's credential store. Remove the account and connect it again.").to_string();
+    let missing = || t!("onedrive.this_onedrive_accounts_access_isnt").to_string();
     let first = entry(account)?.get_secret().map_err(|_| missing())?;
     let (n, data) = head(&first).ok_or_else(missing)?;
     let mut all = data.to_vec();

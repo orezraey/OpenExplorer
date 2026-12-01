@@ -20,7 +20,7 @@ impl Quota {
     /// Reads `uq`'s answer: `mstrg` the plan, `cstrg` the use, `cstrgn` the use under each top
     /// folder (its first number the bytes).
     pub fn parse(v: &Value, rubbish: Option<&str>) -> Result<Quota> {
-        let total = v.get("mstrg").and_then(Value::as_u64).ok_or(t("Espaço da conta: o MEGA não informou a cota.", "Account storage: MEGA didn't send the quota."))?;
+        let total = v.get("mstrg").and_then(Value::as_u64).ok_or(t!("mega.account_storage_mega_didnt_send"))?;
         let used = v.get("cstrg").and_then(Value::as_u64).unwrap_or(0);
         let in_rubbish = rubbish.and_then(|h| v.pointer(&format!("/cstrgn/{h}/0"))).and_then(Value::as_u64).unwrap_or(0);
         Ok(Quota { total, used, in_rubbish })

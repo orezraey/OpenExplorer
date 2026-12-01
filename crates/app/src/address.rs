@@ -10,7 +10,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use openexplorer_gdrive::{Drive, DriveFile, Place, Top, View, valid_id};
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{Key, key, t, tr};
 
 use crate::model::{Location, NAME_SLASH, Space, shown, typed};
 
@@ -25,22 +25,25 @@ fn names_for(step: &str) -> Vec<String> {
     names
 }
 
-/// The Drive spaces an address names after the account, in the words the path bar uses, and
-/// the English ones Drive's website uses.
-const SPACES: &[(&str, &str, Root)] = &[
-    ("Meu Drive", "My Drive", Root::MyDrive),
-    ("Drives compartilhados", "Shared drives", Root::SharedDrives),
-    ("Compartilhados comigo", "Shared with me", Root::View(View::SharedWithMe)),
-    ("Com estrela", "Starred", Root::View(View::Starred)),
-    ("Recentes", "Recent", Root::View(View::Recent)),
-    ("Lixeira", "Trash", Root::View(View::Trash)),
+/// The Drive spaces an address names after the account, in the words the path bar uses in any
+/// of the app's languages (English among them, as Drive's website writes them).
+const SPACES: &[(Key, Root)] = &[
+    (key!("common.my_drive"), Root::MyDrive),
+    (key!("model.shared_drives"), Root::SharedDrives),
+    (key!("common.shared_with_me"), Root::View(View::SharedWithMe)),
+    (key!("common.starred"), Root::View(View::Starred)),
+    (key!("common.recent"), Root::View(View::Recent)),
+    (key!("common.trash"), Root::View(View::Trash)),
 ];
 
 /// The simulated drive's name in the path bar.
-const MOCK: &str = "Drive simulado";
-const MOCK_EN: &str = "Simulated drive";
-const COMPUTER: &str = "Este Computador";
-const COMPUTER_EN: &str = "This PC";
+const MOCK: Key = key!("common.simulated_drive");
+const COMPUTER: Key = key!("common.this_pc");
+
+/// Whether `typed` is the name of `key` in one of the app's languages.
+fn is_name(typed: &str, key: Key) -> bool {
+    openexplorer_i18n::texts(key).any(|name| typed.eq_ignore_ascii_case(name))
+}
 
 /// Where a pane goes, and the entry (id, name) to select there once it's listed.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,7 +83,7 @@ pub enum Root {
 
 impl Root {
     fn label(self) -> &'static str {
-        SPACES.iter().find(|(_, _, r)| *r == self).map_or("", |(pt, en, _)| t(pt, en))
+        SPACES.iter().find(|(_, r)| *r == self).map_or("", |(name, _)| openexplorer_i18n::text(*name))
     }
 
     fn space(self) -> Space {
@@ -100,9 +103,9 @@ impl Root {
 pub fn text(loc: &Location) -> String {
     match loc {
         Location::Local(dir) => dir.display().to_string(),
-        Location::Computer => t(COMPUTER, COMPUTER_EN).into(),
+        Location::Computer => openexplorer_i18n::text(COMPUTER).into(),
         Location::Found(f) => f.within.as_ref().map(|w| w.display().to_string()).unwrap_or_default(),
-        Location::Mock(segs) => std::iter::once(t(MOCK, MOCK_EN)).chain(segs.iter().map(String::as_str)).collect::<Vec<_>>().join("/"),
+        Location::Mock(segs) => std::iter::once(openexplorer_i18n::text(MOCK)).chain(segs.iter().map(String::as_str)).collect::<Vec<_>>().join("/"),
         Location::Drive { email, space, path } => {
             let mut parts: Vec<String> = vec![email.clone()];
             match space {
@@ -154,14 +157,14 @@ pub fn parse(typed: &str, here: &Location, accounts: &[String]) -> Result<Target
     // Explorer's "Copiar como caminho" wraps the path in quotes.
     let typed = typed.trim().trim_matches('"').trim();
     if typed.is_empty() {
-        return Err(t("Digite um endereço.", "Type an address.").into());
+        return Err(t!("address.type_an_address").into());
     }
     if let Some(way) = link(typed) {
         let email = match here {
             Location::Drive { email, .. } => Some(email.clone()),
             _ => accounts.first().cloned(),
         };
-        let email = email.ok_or(t("Conecte uma conta do Google Drive para abrir links do Drive.", "Connect a Google Drive account to open Drive links."))?;
+        let email = email.ok_or(t!("address.connect_a_google_drive_account"))?;
         return Ok(Target::Drive { email, way });
     }
     let mut parts = typed.split('/').filter(|p| !p.is_empty());
@@ -170,10 +173,10 @@ pub fn parse(typed: &str, here: &Location, accounts: &[String]) -> Result<Target
         let rest: Vec<String> = parts.map(str::to_string).collect();
         return Ok(Target::Drive { email: email.clone(), way: drive_path(rest) });
     }
-    if typed.eq_ignore_ascii_case(COMPUTER) || typed.eq_ignore_ascii_case(COMPUTER_EN) {
+    if is_name(typed, COMPUTER) {
         return Ok(Target::Computer);
     }
-    if first.eq_ignore_ascii_case(MOCK) || first.eq_ignore_ascii_case(MOCK_EN) {
+    if is_name(first, MOCK) {
         return Ok(Target::Mock(parts.map(str::to_string).collect()));
     }
     Ok(Target::Local(local_path(typed, here)))
@@ -181,9 +184,9 @@ pub fn parse(typed: &str, here: &Location, accounts: &[String]) -> Result<Target
 
 /// A path's names after the account: a space's name first, Meu Drive when it names none.
 fn drive_path(mut names: Vec<String>) -> Way {
-    let root = names.first().and_then(|n| SPACES.iter().find(|(pt, en, _)| n.eq_ignore_ascii_case(pt) || n.eq_ignore_ascii_case(en)));
+    let root = names.first().and_then(|n| SPACES.iter().find(|(name, _)| is_name(n, *name)));
     match root {
-        Some((_, _, root)) => {
+        Some((_, root)) => {
             names.remove(0);
             Way::Path { root: *root, names }
         }
@@ -300,16 +303,16 @@ pub fn reach_local(path: &Path) -> Result<Reached, String> {
     if let Some((server, share)) = crate::network::unc(path)
         && share.is_empty()
     {
-        crate::network::shares(&server).map_err(|e| tr!("Não consegui abrir “{}”: {e}", "Couldn't open “{}”: {e}", path.display()))?;
+        crate::network::shares(&server).map_err(|e| tr!("address.couldnt_open_path_error", path = path.display(), error = e))?;
         return Ok(Reached { loc: Location::Local(crate::network::server_path(&server)), reveal: None });
     }
-    let meta = std::fs::metadata(path).map_err(|_| tr!("Não encontrei “{}”.", "Couldn't find “{}”.", path.display()))?;
+    let meta = std::fs::metadata(path).map_err(|_| tr!("address.couldnt_find_path", path = path.display()))?;
     let path = &as_on_disk(path);
     if meta.is_dir() {
         return Ok(Reached { loc: Location::Local(path.to_path_buf()), reveal: None });
     }
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(tr!("Não encontrei “{}”.", "Couldn't find “{}”.", path.display()));
+        return Err(tr!("address.couldnt_find_path", path = path.display()));
     };
     let name = name.to_string_lossy().into_owned();
     Ok(Reached { loc: Location::Local(dir.to_path_buf()), reveal: Some((name.clone(), name)) })
@@ -421,12 +424,12 @@ fn reach_path(d: &Drive, email: String, root: Root, names: Vec<String>) -> Resul
             Some(name) => {
                 let drives = d.shared_drives()?;
                 let wanted = names_for(&name);
-                let found = drives.into_iter().find(|s| wanted.contains(&s.name)).ok_or_else(|| tr!("Não encontrei o drive compartilhado “{name}”.", "Couldn't find the shared drive “{name}”."))?;
+                let found = drives.into_iter().find(|s| wanted.contains(&s.name)).ok_or_else(|| tr!("address.couldnt_find_the_shared_drive", name))?;
                 (Space::Shared { id: found.id.clone(), name: found.name }, Some(found.id.clone()), Some(found.id))
             }
         },
         Root::View(View::Recent | View::Trash) if !names.as_slice().is_empty() => {
-            return Err(tr!("{} só abre como lista: as pastas dela não abrem pelo endereço.", "{} opens only as a list: its folders don't open from the address.", root.label()));
+            return Err(tr!("address.label_opens_only_as_a", label = root.label()));
         }
         // Drive's lists hold no folders of their own: names are looked for among what they list.
         Root::View(_) => (root.space(), None, None),
@@ -448,12 +451,12 @@ fn reach_path(d: &Drive, email: String, root: Root, names: Vec<String>) -> Resul
         }
         let Some(found) = found else {
             let place = path.last().map_or_else(|| root_place(root, &space), |(_, n)| n.clone());
-            return Err(tr!("Não encontrei “{name}” em {place}.", "Couldn't find “{name}” in {place}."));
+            return Err(tr!("address.couldnt_find_name_in_place", name, place));
         };
         if !found.is_dir {
             // A file names the end of the way: its folder opens with it selected.
             if names.peek().is_some() {
-                return Err(tr!("“{name}” é um arquivo, não uma pasta.", "“{name}” is a file, not a folder."));
+                return Err(tr!("address.name_is_a_file_not", name));
             }
             return Ok(Reached { loc: Location::Drive { email, space, path }, reveal: Some((found.id, found.name)) });
         }
@@ -574,9 +577,10 @@ mod tests {
     /// What the bar shows of each place reads back to that place.
     #[test]
     fn an_address_names_its_place_and_reads_back() {
-        let here = Location::Local(PathBuf::from(r"C:\Users\Ana"));
-        assert_eq!(text(&here), r"C:\Users\Ana");
-        assert_eq!(parse(&text(&here), &here, &accounts()), Ok(Target::Local(PathBuf::from(r"C:\Users\Ana"))));
+        let ana = crate::test_path("Users/Ana");
+        let here = Location::Local(ana.clone());
+        assert_eq!(text(&here), if cfg!(windows) { r"C:\Users\Ana" } else { "/Users/Ana" });
+        assert_eq!(parse(&text(&here), &here, &accounts()), Ok(Target::Local(ana)));
         let fotos = drive(Space::MyDrive, &[("f1", "Fotos"), ("f2", "2024")]);
         assert_eq!(text(&fotos), "ana@gmail.com/Meu Drive/Fotos/2024");
         let way = Way::Path { root: Root::MyDrive, names: vec!["Fotos".into(), "2024".into()] };
@@ -605,24 +609,31 @@ mod tests {
         assert_eq!(names_for("Fotos"), ["Fotos"]);
     }
 
-    /// Typed paths on the computer: quotes, relative to the folder shown, `..`, a bare disk,
-    /// and environment variables.
+    /// Typed paths on the computer: quotes, relative to the folder shown, `..`, environment
+    /// variables; on Windows also `\` between the steps and a bare disk.
     #[test]
     fn a_typed_path_is_read_as_explorer_reads_it() {
-        let here = Location::Local(PathBuf::from(r"C:\Users\Ana"));
+        let at = crate::test_path;
+        let here = Location::Local(at("Users/Ana"));
         let local = |t: &str| match parse(t, &here, &[]) {
             Ok(Target::Local(p)) => p,
             other => panic!("{t}: {other:?}"),
         };
-        assert_eq!(local(r#""C:\Program Files""#), PathBuf::from(r"C:\Program Files"));
-        assert_eq!(local("Downloads"), PathBuf::from(r"C:\Users\Ana\Downloads"));
-        assert_eq!(local(r"..\Bia\.\Fotos"), PathBuf::from(r"C:\Users\Bia\Fotos"));
-        assert_eq!(local("D:"), PathBuf::from(r"D:\"));
+        assert_eq!(local(&format!("\"{}\"", at("Program Files").display())), at("Program Files"));
+        assert_eq!(local("Downloads"), at("Users/Ana/Downloads"));
+        assert_eq!(local("../Bia/./Fotos"), at("Users/Bia/Fotos"));
         // SAFETY (set_var): only this test reads OE_ADDRESS_TEST.
-        unsafe { std::env::set_var("OE_ADDRESS_TEST", r"C:\Dados") };
-        assert_eq!(local(r"%OE_ADDRESS_TEST%\x"), PathBuf::from(r"C:\Dados\x"));
-        assert_eq!(local(r"100% certo"), PathBuf::from(r"C:\Users\Ana\100% certo"));
+        unsafe { std::env::set_var("OE_ADDRESS_TEST", at("Dados")) };
+        assert_eq!(local("%OE_ADDRESS_TEST%/x"), at("Dados/x"));
+        assert_eq!(local(r"100% certo"), at("Users/Ana/100% certo"));
         assert_eq!(parse("  ", &here, &[]), Err("Digite um endereço.".into()));
+        // As Explorer reads them; elsewhere `\` is a letter of a name and `D:` a folder's name.
+        #[cfg(windows)]
+        {
+            assert_eq!(local(r"..\Bia\.\Fotos"), PathBuf::from(r"C:\Users\Bia\Fotos"));
+            assert_eq!(local("D:"), PathBuf::from(r"D:\"));
+            assert_eq!(local(r"%OE_ADDRESS_TEST%\x"), PathBuf::from(r"C:\Dados\x"));
+        }
     }
 
     /// Drive paths: the account in any case, a space's English name, Meu Drive when none is

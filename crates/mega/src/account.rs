@@ -40,9 +40,9 @@ impl Area {
     /// Its name in the interface's language.
     pub fn label(self) -> &'static str {
         match self {
-            Area::Cloud => t("Drive na nuvem", "Cloud Drive"),
-            Area::Rubbish => t("Lixeira", "Rubbish Bin"),
-            Area::Incoming => t("Compartilhados comigo", "Incoming shares"),
+            Area::Cloud => t!("mega.cloud_drive"),
+            Area::Rubbish => t!("mega.rubbish_bin"),
+            Area::Incoming => t!("mega.incoming_shares"),
         }
     }
 
@@ -316,7 +316,7 @@ impl Account {
         let listing = self.api.run(json!({"a": "f", "c": 1, "r": 1}))?;
         let tree = Tree::from_listing(&mut keys, &listing);
         if tree.root.is_none() {
-            return Err(t("O MEGA não mandou a pasta principal da conta.", "MEGA didn't send the account's main folder.").into());
+            return Err(t!("mega.mega_didnt_send_the_accounts").into());
         }
         *self.lock() = Inner { keys, tree, refetch: false };
         self.save_cache();
@@ -345,8 +345,8 @@ impl Account {
         let inner = self.lock();
         match resolve(&inner.tree, path) {
             Some(Place::Node(h)) => Ok(inner.tree.get(&h).cloned().expect("a resolved node")),
-            Some(_) => Err(t("Essa pasta do MEGA não pode ser alterada.", "That MEGA folder can't be changed.").into()),
-            None => Err(tr!("“{}” não está mais no MEGA.", "“{}” is no longer on MEGA.", last_name(path))),
+            Some(_) => Err(t!("mega.that_mega_folder_cant_be").into()),
+            None => Err(tr!("mega.last_name_is_no_longer", last_name = last_name(path))),
         }
     }
 
@@ -367,9 +367,9 @@ impl Account {
             Some(Place::Shares) => Ok(tree.inshares().into_iter().map(|(name, n)| Item::of(name, n)).collect()),
             Some(Place::Node(h)) => match tree.get(&h) {
                 Some(n) if n.kind.is_dir() => Ok(tree.children(&h).into_iter().map(|(name, n)| Item::of(name, n)).collect()),
-                _ => Err(tr!("“{}” é um arquivo, não uma pasta.", "“{}” is a file, not a folder.", last_name(path))),
+                _ => Err(tr!("mega.last_name_is_a_file", last_name = last_name(path))),
             },
-            None => Err(tr!("A pasta “{}” não está mais no MEGA.", "The folder “{}” is no longer on MEGA.", last_name(path))),
+            None => Err(tr!("mega.the_folder_last_name_is", last_name = last_name(path))),
         }
     }
 
@@ -398,7 +398,7 @@ impl Account {
                 Ok(if !n.parent.is_empty() && inner.tree.same_name(&n.parent, &n.name).nth(1).is_some() { handle_path(&h) } else { path.to_string() })
             }
             Some(_) => Ok(path.to_string()),
-            None => Err(tr!("“{}” não está mais no MEGA.", "“{}” is no longer on MEGA.", last_name(path))),
+            None => Err(tr!("mega.last_name_is_no_longer", last_name = last_name(path))),
         }
     }
 
@@ -420,15 +420,15 @@ impl Account {
     pub(crate) fn parent_and_name(&self, path: &str) -> Result<(Node, String)> {
         let (dir, name) = split(path);
         if name.is_empty() || name.starts_with('\0') {
-            return Err(t("Falta o nome.", "The name is missing.").into());
+            return Err(t!("mega.the_name_is_missing").into());
         }
         check_name(name)?;
         let inner = self.lock();
         let parent = match resolve(&inner.tree, dir) {
             Some(Place::Node(h)) => inner.tree.get(&h).cloned().expect("a resolved node"),
-            Some(Place::Top) => return Err(t("No topo da conta só ficam Drive na nuvem, Lixeira e Compartilhados comigo: abra uma delas.", "The account's top only holds Cloud Drive, Rubbish Bin and Incoming shares: open one of them.").into()),
-            Some(Place::Shares) => return Err(t("Compartilhados comigo só mostra as pastas que outras pessoas compartilham: abra uma delas.", "Incoming shares only shows the folders other people share: open one of them.").into()),
-            None => return Err(tr!("A pasta “{}” não está mais no MEGA.", "The folder “{}” is no longer on MEGA.", last_name(dir))),
+            Some(Place::Top) => return Err(t!("mega.the_accounts_top_only_holds").into()),
+            Some(Place::Shares) => return Err(t!("mega.incoming_shares_only_shows_the").into()),
+            None => return Err(tr!("mega.the_folder_last_name_is", last_name = last_name(dir))),
         };
         Ok((parent, name.to_string()))
     }
@@ -437,21 +437,21 @@ impl Account {
     /// read here.
     pub(crate) fn writable(&self, parent: &Node) -> Result<()> {
         if !parent.kind.is_dir() {
-            return Err(t("Isso é um arquivo, não uma pasta.", "That's a file, not a folder.").into());
+            return Err(t!("mega.thats_a_file_not_a").into());
         }
         let inner = self.lock();
         if inner.tree.in_rubbish(&parent.handle) {
-            return Err(t("A Lixeira do MEGA não recebe itens novos: exclua para mandar algo para ela.", "The MEGA Rubbish Bin doesn't take new items: delete something to send it there.").into());
+            return Err(t!("mega.the_mega_rubbish_bin_doesnt").into());
         }
         if let Some(top) = inner.tree.top_of(&parent.handle)
             && let Some((_, access)) = &top.inshare
         {
             if *access == 0 {
-                return Err(t("Esta pasta foi compartilhada com você só para leitura.", "This folder was shared with you as read-only.").into());
+                return Err(t!("mega.this_folder_was_shared_with").into());
             }
             // Without the share's key, whoever shares it couldn't open what goes in.
             if !inner.keys.shares.contains_key(top.handle.as_str()) {
-                return Err(t("O Open Explorer não tem a chave desta pasta compartilhada, então quem compartilhou não conseguiria abrir o que fosse colocado nela. Use o site do MEGA para isso.", "Open Explorer doesn't have this shared folder's key, so whoever shared it couldn't open what goes in. Use the MEGA website for this.").into());
+                return Err(t!("mega.open_explorer_doesnt_have_this").into());
             }
         }
         Ok(())
@@ -462,7 +462,7 @@ impl Account {
     fn free(&self, parent: &str, name: &str, except: Option<&str>) -> Result<()> {
         let inner = self.lock();
         if inner.tree.same_name(parent, name).any(|n| Some(n.handle.as_str()) != except) {
-            return Err(tr!("Já existe “{name}” nessa pasta do MEGA.", "“{name}” already exists in that MEGA folder."));
+            return Err(tr!("mega.name_already_exists_in_that", name));
         }
         Ok(())
     }
@@ -525,7 +525,7 @@ impl Account {
         let mut attrs = Map::new();
         attrs.insert("n".into(), name.clone().into());
         let node = json!({"h": "xxxxxxxx", "t": 1, "a": encrypt_attrs(&key, &attrs), "k": self.wrap(&key)});
-        self.put_nodes(&parent.handle, vec![node], &[key.to_vec()])?.pop().ok_or_else(|| tr!("O MEGA não criou a pasta “{name}”.", "MEGA didn't create the folder “{name}”."))
+        self.put_nodes(&parent.handle, vec![node], &[key.to_vec()])?.pop().ok_or_else(|| tr!("mega.mega_didnt_create_the_folder", name))
     }
 
     /// Changes node `h`'s attributes to `attrs`, on MEGA and in the tree.
@@ -572,7 +572,7 @@ impl Account {
             return Ok(());
         }
         if n.kind.is_dir() && self.lock().tree.within(&to.handle, &n.handle) {
-            return Err(tr!("Não dá para mover a pasta “{}” para dentro dela mesma.", "Can't move the folder “{}” into itself.", n.name));
+            return Err(tr!("mega.cant_move_the_folder_name", name = n.name));
         }
         self.api.run(json!({"a": "m", "n": n.handle, "t": to.handle, "i": request_id()}))?;
         self.apply_parent(&n.handle, &to.handle);
@@ -584,7 +584,7 @@ impl Account {
     pub fn rename(&self, from: &str, to: &str) -> Result<()> {
         let n = self.node_at(from)?;
         if n.parent.is_empty() || n.inshare.is_some() {
-            return Err(tr!("“{}” não pode ser renomeado nem movido daqui.", "“{}” can't be renamed or moved from here.", n.name));
+            return Err(tr!("mega.name_cant_be_renamed_or", name = n.name));
         }
         let (parent, name) = self.parent_and_name(to)?;
         let into_bin = {
@@ -611,7 +611,7 @@ impl Account {
                 _ => false,
             };
             if other_tree {
-                return Err(tr!("O MEGA não move “{}” entre uma pasta compartilhada com você e as suas: copie e depois exclua.", "MEGA doesn't move “{}” between a folder shared with you and your own: copy it, then delete.", n.name));
+                return Err(tr!("mega.mega_doesnt_move_name_between", name = n.name));
             }
             self.writable(&parent)?;
             if !keep_own {
@@ -626,7 +626,7 @@ impl Account {
     /// Sends node `n` to the Rubbish Bin, noting where it was (the `rr` attribute MEGA's apps
     /// restore it by).
     pub fn trash(&self, n: &Node) -> Result<()> {
-        let bin = self.lock().tree.rubbish.clone().ok_or(t("A conta não tem Lixeira.", "The account has no Rubbish Bin."))?;
+        let bin = self.lock().tree.rubbish.clone().ok_or(t!("mega.the_account_has_no_rubbish"))?;
         if self.lock().tree.in_rubbish(&n.handle) {
             return Ok(());
         }
@@ -652,7 +652,7 @@ impl Account {
             let back = n.attrs().get("rr").and_then(Value::as_str).and_then(|h| inner.tree.get(h)).filter(|p| p.kind.is_dir() && !inner.tree.in_rubbish(&p.handle)).cloned();
             match back {
                 Some(p) => p,
-                None => inner.tree.root.as_ref().and_then(|r| inner.tree.get(r)).cloned().ok_or(t("A conta não tem Drive na nuvem.", "The account has no Cloud Drive."))?,
+                None => inner.tree.root.as_ref().and_then(|r| inner.tree.get(r)).cloned().ok_or(t!("mega.the_account_has_no_cloud"))?,
             }
         };
         self.move_node(n, &to)?;
@@ -683,7 +683,7 @@ impl Account {
     pub fn remove(&self, path: &str) -> Result<()> {
         let n = self.node_at(path)?;
         if n.parent.is_empty() || n.inshare.is_some() {
-            return Err(tr!("“{}” não pode ser excluído daqui.", "“{}” can't be deleted from here.", n.name));
+            return Err(tr!("mega.name_cant_be_deleted_from", name = n.name));
         }
         self.discard(&n)
     }
@@ -697,10 +697,10 @@ impl Account {
     pub fn remove_empty_dir(&self, path: &str) -> Result<()> {
         let n = self.node_at(path)?;
         if !n.kind.is_dir() || n.parent.is_empty() || n.inshare.is_some() {
-            return Err(tr!("“{}” não é uma pasta que possa ser excluída.", "“{}” isn't a folder that can be deleted.", n.name));
+            return Err(tr!("mega.name_isnt_a_folder_that", name = n.name));
         }
         if !self.lock().tree.children(&n.handle).is_empty() {
-            return Err(tr!("A pasta “{}” não está vazia.", "The folder “{}” isn't empty.", n.name));
+            return Err(tr!("mega.the_folder_name_isnt_empty", name = n.name));
         }
         self.delete(&n)
     }
@@ -712,14 +712,14 @@ impl Account {
         self.writable(&parent)?;
         self.free(&parent.handle, &name, None)?;
         if src.kind.is_dir() && self.lock().tree.within(&parent.handle, &src.handle) {
-            return Err(tr!("Não dá para copiar a pasta “{}” para dentro dela mesma.", "Can't copy the folder “{}” into itself.", src.name));
+            return Err(tr!("mega.cant_copy_the_folder_name", name = src.name));
         }
         let (nodes, keys) = {
             let inner = self.lock();
             // Items no key here opens can't be copied: the copy would come out short.
             let folders: std::collections::HashSet<&str> = inner.tree.subtree(&src.handle).into_iter().filter(|n| n.kind.is_dir()).map(|n| n.handle.as_str()).collect();
             if inner.tree.locked_within(&folders) {
-                return Err(tr!("Alguns itens de “{}” não podem ser abertos por esta conta, e a cópia sairia incompleta.", "Some items in “{}” can't be opened by this account, so the copy would be incomplete.", src.name));
+                return Err(tr!("mega.some_items_in_name_cant", name = src.name));
             }
             let mut nodes = Vec::new();
             let mut keys = Vec::new();
@@ -741,7 +741,7 @@ impl Account {
             (nodes, keys)
         };
         let made = self.put_nodes(&parent.handle, nodes, &keys)?;
-        made.into_iter().find(|n| n.parent == parent.handle).ok_or_else(|| tr!("O MEGA não copiou “{}”.", "MEGA didn't copy “{}”.", src.name))
+        made.into_iter().find(|n| n.parent == parent.handle).ok_or_else(|| tr!("mega.mega_didnt_copy_name", name = src.name))
     }
 }
 
@@ -793,10 +793,10 @@ fn last_name(path: &str) -> String {
 /// Names MEGA's apps refuse.
 fn check_name(name: &str) -> Result<()> {
     if name.trim().is_empty() || name == "." || name == ".." {
-        return Err(t("Esse nome não pode ser usado.", "That name can't be used.").into());
+        return Err(t!("common.that_name_cant_be_used").into());
     }
     if name.contains('/') || name.contains('\0') {
-        return Err(t("O nome não pode ter /.", "The name can't have /.").into());
+        return Err(t!("common.the_name_cant_have").into());
     }
     Ok(())
 }
@@ -828,7 +828,7 @@ pub fn reach(email: &str) -> Result<Arc<Account>> {
     let saved = store::session(&email)?;
     let api = Api::default();
     let session = session::resume(&api, &saved).map_err(|f| match f {
-        Fail::Code(crate::api::ESID | crate::api::ENOENT) => t("A sessão do MEGA terminou (saiu pelo site ou mudou a senha?). Remova a conta e conecte de novo.", "The MEGA session ended (signed out on the website or changed the password?). Remove the account and connect it again.").to_string(),
+        Fail::Code(crate::api::ESID | crate::api::ENOENT) => t!("mega.the_mega_session_ended_signed").to_string(),
         f => f.text(),
     })?;
     let account = Arc::new(Account::start(&email, api, session)?);

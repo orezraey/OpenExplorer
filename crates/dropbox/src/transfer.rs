@@ -27,7 +27,7 @@ use std::sync::mpsc::sync_channel;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use serde_json::{Value, json};
 
 use crate::account::Account;
@@ -56,7 +56,7 @@ pub type Progress<'a> = &'a mut dyn FnMut(u64) -> bool;
 
 /// Fills `buf` from `src` as far as it goes: how much it read.
 fn fill(src: &mut dyn Read, buf: &mut [u8]) -> Result<usize> {
-    openexplorer_cloud::fill(src, buf).map_err(|e| tr!("Não consegui ler o arquivo a enviar: {e}", "Couldn't read the file to send: {e}"))
+    openexplorer_cloud::fill(src, buf).map_err(|e| tr!("dropbox.couldnt_read_the_file_to", error = e))
 }
 
 /// The offset an `incorrect_offset` error says Dropbox holds. A struct member of a union sits
@@ -113,7 +113,7 @@ impl Account {
     /// from where it stopped when its connection drops, checked whole against `e.hash`.
     pub(crate) fn download_split(&self, e: &Entry, file: &std::fs::File, pieces: usize, progress: Progress) -> Result<()> {
         let size = e.size;
-        file.set_len(size).map_err(|err| tr!("Sem espaço para o arquivo? {err}", "No room for the file? {err}"))?;
+        file.set_len(size).map_err(|err| tr!("dropbox.no_room_for_the_file", error = err))?;
         // Whole blocks of the content hash each, so each segment hashes its own.
         let block = crate::content::BLOCK as u64;
         let step = size.div_ceil(pieces as u64).div_ceil(block).max(1) * block;
@@ -156,7 +156,7 @@ impl Account {
         }
         let hash = crate::content::joined(digests.into_iter().flat_map(|d| d.into_inner().unwrap_or_else(PoisonError::into_inner)));
         if !e.hash.is_empty() && hash != e.hash {
-            return Err(tr!("O arquivo “{}” chegou diferente do que está no Dropbox (hash não confere).", "The file “{}” arrived different from what's on Dropbox (hash mismatch).", e.name));
+            return Err(tr!("dropbox.the_file_name_arrived_different", name = e.name));
         }
         Ok(())
     }
@@ -179,7 +179,7 @@ impl Account {
                 Err(f @ Fail::Route { .. }) => return Err(f.text()),
                 Err(f) => f.text(),
                 // A server that ignored the Range would send it all again.
-                Ok((_, resp)) if at > 0 && resp.status().as_u16() != 206 => return Err(t("O Dropbox não mandou só a parte pedida do arquivo.", "Dropbox didn't send only the asked part of the file.").into()),
+                Ok((_, resp)) if at > 0 && resp.status().as_u16() != 206 => return Err(t!("dropbox.dropbox_didnt_send_only_the").into()),
                 Ok((_, resp)) => {
                     let mut body = resp.into_body().into_reader();
                     loop {
@@ -188,9 +188,9 @@ impl Account {
                             break String::new();
                         }
                         match body.read(&mut buf[..want]) {
-                            Ok(0) => break t("a conexão terminou antes do fim", "the connection ended early").to_string(),
+                            Ok(0) => break t!("common.the_connection_ended_early").to_string(),
                             Ok(n) => {
-                                write_at(file, &buf[..n], at).map_err(|err| tr!("Não consegui gravar o arquivo: {err}", "Couldn't write the file: {err}"))?;
+                                write_at(file, &buf[..n], at).map_err(|err| tr!("dropbox.couldnt_write_the_file_error", error = err))?;
                                 hash.update(&buf[..n]);
                                 at += n as u64;
                                 if !moved(n as u64) {
@@ -212,7 +212,7 @@ impl Account {
             }
             tries += 1;
             if tries >= TRIES {
-                return Err(tr!("O download parou: {why}", "The download stopped: {why}"));
+                return Err(tr!("dropbox.the_download_stopped_why", why));
             }
             crate::api::log(&format!("Dropbox download: segmento parou em {at} ({why}), retomando"));
             std::thread::sleep(Duration::from_millis(500 << tries));
@@ -255,7 +255,7 @@ impl Account {
             }
             // A server that ignored the Range would send it all again.
             if done > 0 && resp.status().as_u16() != 206 {
-                return Err(t("O Dropbox não retomou o download de onde parou.", "Dropbox didn't resume the download where it stopped.").into());
+                return Err(t!("dropbox.dropbox_didnt_resume_the_download").into());
             }
             let mut body = resp.into_body().into_reader();
             let mut buf = vec![0u8; 256 << 10];
@@ -263,7 +263,7 @@ impl Account {
                 match body.read(&mut buf) {
                     Ok(0) => break None,
                     Ok(n) => {
-                        out.write_all(&buf[..n]).map_err(|e| tr!("Não consegui gravar o arquivo: {e}", "Couldn't write the file: {e}"))?;
+                        out.write_all(&buf[..n]).map_err(|e| tr!("common.couldnt_write_the_file_error", error = e))?;
                         hash.update(&buf[..n]);
                         done += n as u64;
                         if !progress(done) {
@@ -279,19 +279,19 @@ impl Account {
                 _ if done == *size || failed.is_none() && *size == 0 => {
                     let got = std::mem::take(&mut hash).finish();
                     if !sum.is_empty() && got != *sum {
-                        return Err(tr!("O arquivo “{}” chegou diferente do que está no Dropbox (hash não confere).", "The file “{}” arrived different from what's on Dropbox (hash mismatch).", last(&api_path(path))));
+                        return Err(tr!("dropbox.the_file_name_arrived_different_from_whats", name = last(&api_path(path))));
                     }
                     return Ok(());
                 }
-                None if done > *size => return Err(t("O Dropbox mandou mais bytes do que o arquivo tem.", "Dropbox sent more bytes than the file has.").into()),
+                None if done > *size => return Err(t!("dropbox.dropbox_sent_more_bytes_than").into()),
                 // Cut short: from where it stopped.
                 _ if tries + 1 < TRIES => {
                     tries += 1;
                     crate::api::log(&format!("Dropbox download de {path}: parou em {done} bytes, retomando"));
                     std::thread::sleep(Duration::from_millis(500 << tries));
                 }
-                Some(e) => return Err(tr!("O download parou: {e}", "The download stopped: {e}")),
-                None => return Err(t("O download parou antes do fim.", "The download stopped before its end.").into()),
+                Some(e) => return Err(tr!("dropbox.the_download_stopped_error", error = e)),
+                None => return Err(t!("dropbox.the_download_stopped_before_its").into()),
             }
         }
     }
@@ -300,7 +300,7 @@ impl Account {
     /// Sends the file `local` on this computer to `path`: up to [`ONE_REQUEST`] in one request,
     /// above as [`Account::upload`] does.
     pub fn upload_file(&self, path: &str, local: &Path, progress: Progress) -> Result<Entry> {
-        let file = std::fs::File::open(local).map_err(|e| tr!("Não consegui abrir {}: {e}", "Couldn't open {}: {e}", local.display()))?;
+        let file = std::fs::File::open(local).map_err(|e| tr!("common.couldnt_open_local_error", local = local.display(), error = e))?;
         let len = file.metadata().map(|m| m.len()).unwrap_or(0);
         if len > ONE_REQUEST {
             return self.upload(path, &mut &file, len, progress);
@@ -316,15 +316,15 @@ impl Account {
             (sent, hashing.join())
         });
         let v = sent.map_err(|f| if matches!(&f, Fail::Other(e) if e == CANCELLED) { CANCELLED.to_string() } else { format!("“{}”: {}", last(&api_path(path)), f.text()) })?;
-        let e = entry(&v).ok_or(t("O Dropbox respondeu sem os dados do arquivo.", "Dropbox answered without the file's details."))?;
+        let e = entry(&v).ok_or(t!("dropbox.dropbox_answered_without_the_files"))?;
         if e.size != len {
-            return Err(tr!("O arquivo mudou de tamanho durante o envio ({} de {len} bytes).", "The file changed size while being sent ({} of {len} bytes).", e.size));
+            return Err(tn!("dropbox.file_changed_while_sent", len, sent = e.size));
         }
         if let Ok(Ok(here)) = hash
             && !e.hash.is_empty()
             && e.hash != here
         {
-            return Err(tr!("O arquivo “{}” chegou diferente ao Dropbox (hash não confere).", "The file “{}” reached Dropbox different (hash mismatch).", e.name));
+            return Err(tr!("dropbox.the_file_name_reached_dropbox", name = e.name));
         }
         self.note(&[Change::Is(e.clone())]);
         Ok(e)
@@ -346,7 +346,7 @@ impl Account {
             let mut data = vec![0u8; len as usize];
             let got = fill(src, &mut data)?;
             if got != data.len() || src.read(&mut [0u8; 1]).map_err(|e| e.to_string())? != 0 {
-                return Err(tr!("O arquivo mudou de tamanho durante o envio ({got} de {len} bytes).", "The file changed size while being sent ({got} of {len} bytes)."));
+                return Err(tn!("dropbox.file_changed_while_sent", len, sent = got));
             }
             hash.update(&data);
             let mut told = |n: usize| progress(n as u64);
@@ -354,10 +354,10 @@ impl Account {
         } else {
             self.upload_session(src, len, &commit, &mut hash, progress)?
         };
-        let e = entry(&v).ok_or(t("O Dropbox respondeu sem os dados do arquivo.", "Dropbox answered without the file's details."))?;
+        let e = entry(&v).ok_or(t!("dropbox.dropbox_answered_without_the_files"))?;
         let sent = hash.finish();
         if !e.hash.is_empty() && e.hash != sent {
-            return Err(tr!("O arquivo “{}” chegou diferente ao Dropbox (hash não confere).", "The file “{}” reached Dropbox different (hash mismatch).", e.name));
+            return Err(tr!("dropbox.the_file_name_reached_dropbox", name = e.name));
         }
         self.note(&[Change::Is(e.clone())]);
         Ok(e)
@@ -370,7 +370,7 @@ impl Account {
         let id = match started {
             Err(Fail::Other(e)) if e == CANCELLED => return Err(CANCELLED.into()),
             Err(f) => return Err(f.text()),
-            Ok(v) => v.get("session_id").and_then(Value::as_str).ok_or(t("O Dropbox não abriu a sessão de envio.", "Dropbox didn't open the upload session."))?.to_string(),
+            Ok(v) => v.get("session_id").and_then(Value::as_str).ok_or(t!("dropbox.dropbox_didnt_open_the_upload"))?.to_string(),
         };
         let failed: Mutex<Option<String>> = Mutex::new(None);
         let fail = |e: String| {
@@ -446,7 +446,7 @@ impl Account {
             return Err(e);
         }
         if offset != len {
-            return Err(tr!("O arquivo mudou de tamanho durante o envio ({offset} de {len} bytes).", "The file changed size while being sent ({offset} of {len} bytes)."));
+            return Err(tn!("dropbox.file_changed_while_sent", len, sent = offset));
         }
         if !progress(len) {
             return Err(CANCELLED.into());
@@ -503,7 +503,7 @@ impl Account {
         if there.dir || there.size != len || there.hash.is_empty() {
             return Ok(false);
         }
-        let here = crate::content::of_file(local, stop).map_err(|e| if e.kind() == std::io::ErrorKind::Interrupted { CANCELLED.to_string() } else { tr!("Não consegui ler {}: {e}", "Couldn't read {}: {e}", local.display()) })?;
+        let here = crate::content::of_file(local, stop).map_err(|e| if e.kind() == std::io::ErrorKind::Interrupted { CANCELLED.to_string() } else { tr!("common.couldnt_read_local_error", local = local.display(), error = e) })?;
         Ok(here == there.hash)
     }
 

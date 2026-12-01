@@ -77,17 +77,14 @@ pub fn failure(status: u16, body: &str, what: &str) -> Fail {
     let code = v.pointer("/error/code").and_then(Value::as_str).unwrap_or_default().to_string();
     let message = v.pointer("/error/message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| body.chars().take(300).collect());
     let text = match (status, code.as_str()) {
-        (_, "itemNotFound") | (404, _) => tr!("{what}: o item não existe (mais) no OneDrive.", "{what}: the item doesn't exist (any more) on OneDrive."),
-        (_, "nameAlreadyExists") | (409, _) => tr!("{what}: já existe um item com esse nome.", "{what}: an item with that name already exists."),
-        (_, "accessDenied") | (403, _) => tr!("{what}: o OneDrive negou o acesso ({message}).", "{what}: OneDrive denied access ({message})."),
-        (_, "quotaLimitReached") | (507, _) => tr!("{what}: não há espaço livre no OneDrive.", "{what}: there's no free space on OneDrive."),
-        (423, _) => tr!("{what}: o item está bloqueado (aberto em outro lugar?).", "{what}: the item is locked (open elsewhere?)."),
+        (_, "itemNotFound") | (404, _) => tr!("onedrive.what_the_item_doesnt_exist", what),
+        (_, "nameAlreadyExists") | (409, _) => tr!("onedrive.what_an_item_with_that", what),
+        (_, "accessDenied") | (403, _) => tr!("onedrive.what_onedrive_denied_access_message", what, message),
+        (_, "quotaLimitReached") | (507, _) => tr!("onedrive.what_theres_no_free_space", what),
+        (423, _) => tr!("onedrive.what_the_item_is_locked", what),
         // The Personal Vault: Graph turns away every app but Microsoft's own from what it holds.
-        (400, _) if message.contains("ObjectHandle is Invalid") => tr!(
-            "{what}: este é o Cofre Pessoal do OneDrive, que a Microsoft só deixa abrir no site ou no app do OneDrive.",
-            "{what}: this is the OneDrive Personal Vault, which Microsoft only lets you open on the website or in the OneDrive app."
-        ),
-        _ => tr!("{what}: o OneDrive respondeu {status}: {message}", "{what}: OneDrive answered {status}: {message}"),
+        (400, _) if message.contains("ObjectHandle is Invalid") => tr!("onedrive.what_this_is_the_onedrive", what),
+        _ => tr!("onedrive.what_onedrive_answered_status_message", what, status, message),
     };
     Fail { status, code, text }
 }
@@ -100,21 +97,18 @@ pub fn login_failure(status: u16, body: &str) -> Fail {
     let first = desc.lines().next().unwrap_or_default().to_string();
     let has = |c: &str| desc.contains(c);
     let text = if has("AADSTS7000218") || has("AADSTS700025") {
-        t(
-            "O registro do aplicativo não está como cliente público: em Autenticação, no portal do Microsoft Entra, ligue \"Permitir fluxos de clientes públicos\" e confira que http://localhost está na plataforma \"Aplicativos móveis e da área de trabalho\" (não em \"Web\").",
-            "The app registration isn't a public client: under Authentication, in the Microsoft Entra portal, turn on \"Allow public client flows\" and check that http://localhost is under the platform \"Mobile and desktop applications\" (not \"Web\").",
-        )
+        t!("onedrive.the_app_registration_isnt_a")
         .into()
     } else if has("AADSTS50011") {
-        t("O registro do aplicativo não tem o URI de redirecionamento http://localhost (plataforma \"Aplicativos móveis e da área de trabalho\").", "The app registration lacks the redirect URI http://localhost (platform \"Mobile and desktop applications\").").into()
+        t!("onedrive.the_app_registration_lacks_the").into()
     } else if has("AADSTS700016") {
-        t("Esse client_id não existe no diretório da conta: confira o ID e os tipos de conta do registro (pessoais e organizacionais).", "That client_id doesn't exist in the account's directory: check the ID and the registration's account types (personal and organizational).").into()
+        t!("onedrive.that_client_id_doesnt_exist").into()
     } else if has("AADSTS65001") || has("AADSTS90094") || has("AADSTS90095") {
-        t("A organização da conta exige que um administrador aprove o aplicativo antes do uso.", "The account's organization requires an administrator to approve the app first.").into()
+        t!("onedrive.the_accounts_organization_requires_an").into()
     } else if code == "invalid_grant" || has("AADSTS70008") || has("AADSTS700082") || has("AADSTS50173") {
-        t("O acesso a esta conta do OneDrive expirou ou foi revogado. Remova a conta e conecte de novo.", "Access to this OneDrive account expired or was revoked. Remove the account and connect it again.").into()
+        t!("onedrive.access_to_this_onedrive_account").into()
     } else {
-        tr!("A Microsoft recusou o login ({status}): {first}", "Microsoft refused the login ({status}): {first}")
+        tr!("onedrive.microsoft_refused_the_login_status", status, first)
     };
     Fail { status, code, text }
 }
@@ -163,7 +157,7 @@ impl Reply {
         if self.body.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&self.body).map_err(|e| Fail::new(tr!("{what}: resposta inesperada: {e}", "{what}: unexpected answer: {e}")))
+        serde_json::from_str(&self.body).map_err(|e| Fail::new(tr!("common.what_unexpected_answer_error", what, error = e)))
     }
 }
 
@@ -173,7 +167,7 @@ pub(crate) fn retry_after(resp: &ureq::http::Response<ureq::Body>) -> Option<u64
 
 /// The message for a request that never got an answer.
 pub(crate) fn unreachable(e: &ureq::Error) -> Fail {
-    Fail::new(tr!("Não consegui falar com o OneDrive: {e}", "Couldn't talk to OneDrive: {e}"))
+    Fail::new(tr!("onedrive.couldnt_talk_to_onedrive_error", error = e))
 }
 
 struct Tokens {
@@ -235,13 +229,13 @@ pub struct TokenAnswer {
 /// Posts a form to the token endpoint.
 pub(crate) fn token_call(agent: &ureq::Agent, ends: &Endpoints, cfg: &ClientConfig, form: &[(&str, &str)], read: fn(u16, &str) -> Fail) -> Res<TokenAnswer> {
     let url = format!("{}/{}/oauth2/v2.0/token", ends.login, cfg.tenant);
-    let mut resp = agent.post(&url).send_form(form.iter().copied()).map_err(|e| Fail::new(tr!("Não consegui falar com a Microsoft: {e}", "Couldn't talk to Microsoft: {e}")))?;
+    let mut resp = agent.post(&url).send_form(form.iter().copied()).map_err(|e| Fail::new(tr!("onedrive.couldnt_talk_to_microsoft_error", error = e)))?;
     let status = resp.status().as_u16();
     let body = resp.body_mut().read_to_string().map_err(|e| Fail::new(e.to_string()))?;
     if !(200..300).contains(&status) {
         return Err(read(status, &body));
     }
-    serde_json::from_str(&body).map_err(|e| Fail::new(tr!("Resposta inesperada do login: {e}", "Unexpected answer from the login: {e}")))
+    serde_json::from_str(&body).map_err(|e| Fail::new(tr!("onedrive.unexpected_answer_from_the_login", error = e)))
 }
 
 impl Graph {
@@ -253,7 +247,7 @@ impl Graph {
 
     /// One fresh from a login: its access token used until it expires.
     pub fn from_login(cfg: ClientConfig, ends: Endpoints, answer: &TokenAnswer, rotated: Box<dyn Fn(&str) + Send + Sync>) -> Res<Graph> {
-        let refresh = answer.refresh_token.clone().ok_or_else(|| Fail::new(t("A Microsoft não deu acesso duradouro (offline_access).", "Microsoft gave no lasting access (offline_access).")))?;
+        let refresh = answer.refresh_token.clone().ok_or_else(|| Fail::new(t!("onedrive.microsoft_gave_no_lasting_access")))?;
         let g = Graph::new(cfg, ends, refresh, rotated);
         {
             let mut tk = g.tokens.lock().unwrap_or_else(|e| e.into_inner());
@@ -304,13 +298,13 @@ impl Graph {
         let wanted = format!("{scope} offline_access");
         let url = format!("{}/{}/oauth2/v2.0/token", self.ends.login, self.cfg.tenant);
         let form = [("client_id", self.cfg.client_id.as_str()), ("grant_type", "refresh_token"), ("refresh_token", refresh.as_str()), ("scope", wanted.as_str())];
-        let mut resp = self.agent.post(&url).send_form(form).map_err(|e| Fail::new(tr!("Não consegui falar com a Microsoft: {e}", "Couldn't talk to Microsoft: {e}")))?;
+        let mut resp = self.agent.post(&url).send_form(form).map_err(|e| Fail::new(tr!("onedrive.couldnt_talk_to_microsoft_error", error = e)))?;
         let status = resp.status().as_u16();
         let body = resp.body_mut().read_to_string().map_err(|e| Fail::new(e.to_string()))?;
         if !(200..300).contains(&status) {
             return Err(resource_failure(status, &body));
         }
-        let answer: TokenAnswer = serde_json::from_str(&body).map_err(|e| Fail::new(tr!("Resposta inesperada do login: {e}", "Unexpected answer from the login: {e}")))?;
+        let answer: TokenAnswer = serde_json::from_str(&body).map_err(|e| Fail::new(tr!("onedrive.unexpected_answer_from_the_login", error = e)))?;
         self.keep_answer(&mut tk, scope, &answer);
         Ok(answer.access_token)
     }
@@ -450,7 +444,7 @@ impl Graph {
                 _ => return Ok(reply),
             }
         }
-        Err(Fail::new(t("O OneDrive está ocupado demais agora; tente de novo em alguns minutos.", "OneDrive is too busy right now; try again in a few minutes.")))
+        Err(Fail::new(t!("onedrive.onedrive_is_too_busy_right")))
     }
 
     /// [`Graph::send`], the answer read as JSON, an error status as its sentence.
@@ -525,7 +519,7 @@ impl Graph {
             }
             todo = again;
         }
-        out.into_iter().map(|o| o.unwrap_or_else(|| Err(Fail::new(tr!("{what}: o OneDrive não respondeu a este pedido.", "{what}: OneDrive didn't answer this request."))))).collect()
+        out.into_iter().map(|o| o.unwrap_or_else(|| Err(Fail::new(tr!("onedrive.what_onedrive_didnt_answer_this", what))))).collect()
     }
 }
 

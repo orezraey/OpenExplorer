@@ -65,10 +65,10 @@ impl View {
 
     fn what(self) -> &'static str {
         match self {
-            View::SharedWithMe => t("Compartilhados comigo", "Shared with me"),
-            View::Starred => t("Com estrela", "Starred"),
-            View::Recent => t("Recentes", "Recent"),
-            View::Trash => t("Lixeira", "Trash"),
+            View::SharedWithMe => t!("common.shared_with_me"),
+            View::Starred => t!("common.starred"),
+            View::Recent => t!("common.recent"),
+            View::Trash => t!("common.trash"),
         }
     }
 }
@@ -131,6 +131,28 @@ pub struct SharedDrive {
     /// Hidden by the user on the Drive website.
     #[serde(default)]
     pub hidden: bool,
+    /// What this account's role there lets it do.
+    #[serde(default)]
+    pub capabilities: DriveCapabilities,
+}
+
+/// What an account's role in a shared drive lets it do with what the drive holds: a viewer or
+/// a commenter neither, a contributor add, a content manager or a manager both.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveCapabilities {
+    #[serde(default)]
+    pub can_add_children: bool,
+    #[serde(default)]
+    pub can_trash_children: bool,
+}
+
+impl SharedDrive {
+    /// Whether this account may put items in the drive and take them out of it (a content
+    /// manager or a manager), which a move into or out of it needs.
+    pub fn movable(&self) -> bool {
+        self.capabilities.can_add_children && self.capabilities.can_trash_children
+    }
 }
 
 /// Where a file sits: the top it hangs from, and the folders from just under that top down to
@@ -194,14 +216,14 @@ impl Drive {
         if let Some(id) = self.root.get() {
             return Ok(id.clone());
         }
-        let v = self.get("/files/root", &[("fields", "id")], t("Meu Drive", "My Drive"))?;
-        let id = v.get("id").and_then(|v| v.as_str()).filter(|id| !id.is_empty()).ok_or(t("Meu Drive: o Google não informou a pasta raiz.", "My Drive: Google didn't send the top folder."))?;
+        let v = self.get("/files/root", &[("fields", "id")], t!("common.my_drive"))?;
+        let id = v.get("id").and_then(|v| v.as_str()).filter(|id| !id.is_empty()).ok_or(t!("gdrive.my_drive_google_didnt_send"))?;
         Ok(self.root.get_or_init(|| id.to_string()).clone())
     }
 
     /// Starts from the tokens a login just returned, saving the first refresh.
     pub fn from_login(cfg: ClientConfig, tokens: &Tokens) -> Result<Drive> {
-        let refresh = tokens.refresh_token.clone().ok_or(t("O Google não devolveu um token de renovação; tente conectar de novo.", "Google didn't send back a refresh token; try connecting again."))?;
+        let refresh = tokens.refresh_token.clone().ok_or(t!("gdrive.google_didnt_send_back_a"))?;
         let d = Drive::new(cfg, refresh);
         *d.access.lock().unwrap() = Some((tokens.access_token.clone(), Instant::now() + Duration::from_secs(tokens.expires_in)));
         Ok(d)
@@ -284,7 +306,7 @@ impl Drive {
             };
             let resp = sent.map_err(|e| {
                 crate::log(&format!("{method} {path} falhou em {} ms: {e}", started.elapsed().as_millis()));
-                tr!("{what}: sem conexão com o Google: {e}", "{what}: no connection to Google: {e}")
+                tr!("gdrive.what_no_connection_to_google", what, error = e)
             })?;
             let mut resp = resp;
             let status = resp.status().as_u16();
@@ -317,11 +339,11 @@ impl Drive {
     }
 
     pub fn about(&self) -> Result<Account> {
-        let v = self.get("/about", &[("fields", "user(emailAddress,displayName)")], t("Dados da conta", "Account details"))?;
+        let v = self.get("/about", &[("fields", "user(emailAddress,displayName)")], t!("gdrive.account_details"))?;
         let s = |p: &str| v.pointer(p).and_then(|x| x.as_str()).unwrap_or_default().to_string();
         let email = s("/user/emailAddress");
         if email.is_empty() {
-            return Err(t("O Google não informou o e-mail da conta.", "Google didn't send the account's e-mail.").into());
+            return Err(t!("gdrive.google_didnt_send_the_accounts").into());
         }
         Ok(Account { name: s("/user/displayName"), email })
     }
@@ -345,7 +367,7 @@ impl Drive {
             }
             let mut v = self.get(path, &q, what)?;
             let page: Vec<T> = serde_json::from_value(v.get_mut(items).map(serde_json::Value::take).unwrap_or_default())
-                .map_err(|e| tr!("{what}: resposta inesperada: {e}", "{what}: unexpected answer: {e}"))?;
+                .map_err(|e| tr!("common.what_unexpected_answer_error", what, error = e))?;
             token = v.get("nextPageToken").and_then(|t| t.as_str()).map(str::to_string);
             crate::log(&format!("  {} itens nesta página{}", page.len(), if token.is_some() { ", há mais" } else { ", última" }));
             if !each(page, token.is_some()) || token.is_none() {
@@ -358,7 +380,7 @@ impl Drive {
     /// website (marked in `hidden`), which would otherwise be out of reach here.
     pub fn shared_drives(&self) -> Result<Vec<SharedDrive>> {
         let mut out = Vec::new();
-        self.pages("/drives", &[("pageSize", "100"), ("fields", "nextPageToken,drives(id,name,hidden)")], "drives", t("Lista de drives compartilhados", "Shared drives list"), |page, _| {
+        self.pages("/drives", &[("pageSize", "100"), ("fields", "nextPageToken,drives(id,name,hidden,capabilities(canAddChildren,canTrashChildren))")], "drives", t!("gdrive.shared_drives_list"), |page, _| {
             out.extend(page);
             true
         })?;
@@ -378,10 +400,10 @@ impl Drive {
         // Drive ids are [A-Za-z0-9_-]; anything else would break out of the query string.
         let valid = |id: &str| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
         if !valid(folder_id) {
-            return Err(tr!("Id de pasta inválido: {folder_id}", "Invalid folder id: {folder_id}"));
+            return Err(tr!("gdrive.invalid_folder_id_folder_id", folder_id));
         }
         if let Some(d) = shared_drive.filter(|d| !valid(d)) {
-            return Err(tr!("Id de drive compartilhado inválido: {d}", "Invalid shared drive id: {d}"));
+            return Err(tr!("gdrive.invalid_shared_drive_id_id", id = d));
         }
         let q = format!("'{folder_id}' in parents and trashed = false");
         let mut query = vec![
@@ -398,7 +420,7 @@ impl Drive {
             Some(d) => query.extend([("corpora", "drive"), ("driveId", d)]),
             None => query.push(("corpora", "allDrives")),
         }
-        self.pages("/files", &query, "files", t("Listagem da pasta", "Folder listing"), |raw: Vec<RawFile>, more| each(raw.into_iter().map(DriveFile::from).collect(), more))
+        self.pages("/files", &query, "files", t!("gdrive.folder_listing"), |raw: Vec<RawFile>, more| each(raw.into_iter().map(DriveFile::from).collect(), more))
     }
 
     /// The contents of the folders `ids` (up to [`MANY`]) in one listing, `'a' in parents or 'b'
@@ -419,7 +441,7 @@ impl Drive {
             ("includeItemsFromAllDrives", "true"),
             ("corpora", "allDrives"),
         ];
-        self.pages("/files", &query, "files", t("Listagem das pastas", "Folders listing"), |raw: Vec<RawFile>, _| {
+        self.pages("/files", &query, "files", t!("gdrive.folders_listing"), |raw: Vec<RawFile>, _| {
             let mut page = Vec::with_capacity(raw.len());
             for mut r in raw {
                 let theirs: Vec<String> = std::mem::take(&mut r.parents).into_iter().filter(|p| ids.contains(&p.as_str())).collect();
@@ -442,7 +464,7 @@ impl Drive {
             None => query.push(("corpora", "allDrives")),
         }
         let mut out = Vec::new();
-        self.pages("/files", &query, "files", t("Pastas", "Folders"), |raw: Vec<RawFile>, _| {
+        self.pages("/files", &query, "files", t!("common.folders"), |raw: Vec<RawFile>, _| {
             // A shortcut to a file isn't a folder.
             out.extend(raw.into_iter().map(DriveFile::from).filter(|f| f.is_dir));
             true
@@ -482,63 +504,63 @@ impl Drive {
             ("includeItemsFromAllDrives", "true"),
             ("corpora", "allDrives"),
         ];
-        self.pages("/files", &query, "files", t("Listagem da pasta na lixeira", "Trashed folder listing"), |raw: Vec<RawFile>, more| each(raw.into_iter().map(DriveFile::from).collect(), more))
+        self.pages("/files", &query, "files", t!("gdrive.trashed_folder_listing"), |raw: Vec<RawFile>, more| each(raw.into_iter().map(DriveFile::from).collect(), more))
     }
 
     /// Takes a file or folder out of the trash, back where it was.
     pub fn restore(&self, id: &str) -> Result<DriveFile> {
-        self.file_call("PATCH", &format!("/files/{}", checked(id)?), &[], &serde_json::json!({ "trashed": false }), t("Restaurar", "Restore"))
+        self.file_call("PATCH", &format!("/files/{}", checked(id)?), &[], &serde_json::json!({ "trashed": false }), t!("common.restore"))
     }
 
     /// Deletes a file or folder for good, skipping the trash: it can't be undone.
     pub fn delete_forever(&self, id: &str) -> Result<()> {
-        self.call("DELETE", &format!("/files/{}", checked(id)?), &[("supportsAllDrives", "true")], None, t("Excluir permanentemente", "Delete forever")).map(|_| ())
+        self.call("DELETE", &format!("/files/{}", checked(id)?), &[("supportsAllDrives", "true")], None, t!("gdrive.delete_forever")).map(|_| ())
     }
 
     /// Deletes for good everything in this account's My Drive trash; shared drives keep theirs.
     pub fn empty_trash(&self) -> Result<()> {
-        self.call("DELETE", "/files/trash", &[], None, t("Esvaziar lixeira", "Empty trash")).map(|_| ())
+        self.call("DELETE", "/files/trash", &[], None, t!("common.empty_trash")).map(|_| ())
     }
 
     /// Adds or removes the star.
     pub fn set_starred(&self, id: &str, starred: bool) -> Result<DriveFile> {
-        let what = if starred { t("Adicionar estrela", "Add star") } else { t("Remover estrela", "Remove star") };
+        let what = if starred { t!("common.add_star") } else { t!("common.remove_star") };
         self.file_call("PATCH", &format!("/files/{}", checked(id)?), &[], &serde_json::json!({ "starred": starred }), what)
     }
 
     /// A new folder named `name` in folder `parent` (`"root"` is My Drive).
     pub fn create_folder(&self, name: &str, parent: &str) -> Result<DriveFile> {
         let body = serde_json::json!({ "name": name, "mimeType": FOLDER_MIME, "parents": [parent] });
-        self.file_call("POST", "/files", &[], &body, t("Criar pasta", "Create folder"))
+        self.file_call("POST", "/files", &[], &body, t!("gdrive.create_folder"))
     }
 
     /// A shortcut named `name` in `parent` to the file or folder `target`. It takes no room in
     /// the account's storage.
     pub fn create_shortcut(&self, name: &str, target: &str, parent: &str) -> Result<DriveFile> {
         let body = serde_json::json!({ "name": name, "mimeType": SHORTCUT_MIME, "parents": [parent], "shortcutDetails": { "targetId": checked(target)? } });
-        self.file_call("POST", "/files", &[], &body, t("Criar atalho", "Create shortcut"))
+        self.file_call("POST", "/files", &[], &body, t!("gdrive.create_shortcut"))
     }
 
     pub fn rename(&self, id: &str, name: &str) -> Result<DriveFile> {
-        self.file_call("PATCH", &format!("/files/{}", checked(id)?), &[], &serde_json::json!({ "name": name }), t("Renomear", "Rename"))
+        self.file_call("PATCH", &format!("/files/{}", checked(id)?), &[], &serde_json::json!({ "name": name }), t!("common.rename"))
     }
 
     /// Moves a file or folder to the Drive trash, from where it can be restored for 30 days.
     pub fn trash(&self, id: &str) -> Result<DriveFile> {
-        self.file_call("PATCH", &format!("/files/{}", checked(id)?), &[], &serde_json::json!({ "trashed": true }), t("Mover para a lixeira", "Move to trash"))
+        self.file_call("PATCH", &format!("/files/{}", checked(id)?), &[], &serde_json::json!({ "trashed": true }), t!("gdrive.move_to_trash"))
     }
 
     /// Moves `id` out of folder `from` into folder `to`.
     pub fn move_to(&self, id: &str, from: &str, to: &str) -> Result<DriveFile> {
         let path = format!("/files/{}", checked(id)?);
-        self.file_call("PATCH", &path, &[("addParents", checked(to)?), ("removeParents", checked(from)?)], &serde_json::json!({}), t("Mover", "Move"))
+        self.file_call("PATCH", &path, &[("addParents", checked(to)?), ("removeParents", checked(from)?)], &serde_json::json!({}), t!("common.move"))
     }
 
     /// Where file `id` stands now: its name, its folders and whether it's in the trash, which
     /// Desfazer checks before changing anything back.
     pub fn status(&self, id: &str) -> Result<Status> {
-        let v = self.get(&format!("/files/{}", checked(id)?), &[("fields", "name,parents,trashed"), ("supportsAllDrives", "true")], t("Desfazer", "Undo"))?;
-        serde_json::from_value(v).map_err(|e| tr!("Desfazer: resposta inesperada: {e}", "Undo: unexpected answer: {e}"))
+        let v = self.get(&format!("/files/{}", checked(id)?), &[("fields", "name,parents,trashed"), ("supportsAllDrives", "true")], t!("common.undo"))?;
+        serde_json::from_value(v).map_err(|e| tr!("gdrive.undo_unexpected_answer_error", error = e))
     }
 
     /// Whether folder `id` holds anything (trashed items aside).
@@ -556,7 +578,7 @@ impl Drive {
     pub fn copy(&self, src: &DriveFile, to: &str, name: &str) -> Result<DriveFile> {
         if !src.is_dir {
             let body = serde_json::json!({ "name": name, "parents": [to] });
-            return self.file_call("POST", &format!("/files/{}/copy", checked(&src.id)?), &[], &body, t("Copiar", "Copy"));
+            return self.file_call("POST", &format!("/files/{}/copy", checked(&src.id)?), &[], &body, t!("common.copy"));
         }
         let folder = self.create_folder(name, to)?;
         let mut children = Vec::new();
@@ -575,7 +597,7 @@ impl Drive {
     /// Where file `id` sits, for Mostrar na pasta and Drive links: climbs through its parents to
     /// the top of its shared drive or My Drive, or to the highest folder the account can see.
     pub fn place(&self, id: &str) -> Result<Place> {
-        let what = t("Achar a pasta", "Find the folder");
+        let what = t!("gdrive.find_the_folder");
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Up {
@@ -589,7 +611,7 @@ impl Drive {
         }
         let up = |id: &str, fields: &str| -> Result<Up> {
             let v = self.get(&format!("/files/{}", checked(id)?), &[("fields", fields), ("supportsAllDrives", "true")], what)?;
-            serde_json::from_value(v).map_err(|e| tr!("{what}: resposta inesperada: {e}", "{what}: unexpected answer: {e}"))
+            serde_json::from_value(v).map_err(|e| tr!("common.what_unexpected_answer_error", what, error = e))
         };
         let drive_name = |drive: &str| -> Result<String> {
             let d = self.get(&format!("/drives/{}", checked(drive)?), &[("fields", "name")], what)?;
@@ -619,7 +641,7 @@ impl Drive {
             }
             // Deeper than Drive nests folders: going round in circles.
             if folders.len() >= 100 {
-                return Err(tr!("{what}: a pasta de {id} não tem fim.", "{what}: the folders above {id} never end."));
+                return Err(tr!("gdrive.what_the_folders_above_id", what, id));
             }
             let folder = up(&at, "name,parents")?;
             folders.push((at, folder.name));
@@ -658,8 +680,8 @@ impl Drive {
 
     /// The first folder `query` finds, else its first file.
     fn first_named(&self, query: &[(&str, &str)]) -> Result<Option<DriveFile>> {
-        let mut v = self.get("/files", query, t("Achar pelo nome", "Find by name"))?;
-        let found: Vec<RawFile> = serde_json::from_value(v.get_mut("files").map(serde_json::Value::take).unwrap_or_default()).map_err(|e| tr!("Achar pelo nome: resposta inesperada: {e}", "Find by name: unexpected answer: {e}"))?;
+        let mut v = self.get("/files", query, t!("gdrive.find_by_name"))?;
+        let found: Vec<RawFile> = serde_json::from_value(v.get_mut("files").map(serde_json::Value::take).unwrap_or_default()).map_err(|e| tr!("gdrive.find_by_name_unexpected_answer", error = e))?;
         let mut found: Vec<DriveFile> = found.into_iter().map(DriveFile::from).collect();
         let at = found.iter().position(|f| f.is_dir).unwrap_or(0);
         Ok((!found.is_empty()).then(|| found.swap_remove(at)))
@@ -668,7 +690,7 @@ impl Drive {
     /// One file's details, for Propriedades.
     pub fn details(&self, id: &str) -> Result<Details> {
         let fields = "id,description,mimeType,md5Checksum,createdTime,viewedByMeTime,webViewLink,shared,starred,                      owners(displayName,emailAddress),lastModifyingUser(displayName,emailAddress),sharingUser(displayName)";
-        let v = self.get(&format!("/files/{}", checked(id)?), &[("fields", fields), ("supportsAllDrives", "true")], t("Propriedades", "Properties"))?;
+        let v = self.get(&format!("/files/{}", checked(id)?), &[("fields", fields), ("supportsAllDrives", "true")], t!("common.properties"))?;
         let s = |p: &str| v.pointer(p).and_then(|x| x.as_str()).filter(|x| !x.is_empty()).map(str::to_string);
         let person = |p: &str| s(&format!("{p}/displayName")).or_else(|| s(&format!("{p}/emailAddress")));
         Ok(Details {
@@ -702,7 +724,7 @@ impl Drive {
         let path = format!("/files/{}/revisions", checked(id)?);
         let fields = "nextPageToken,revisions(id,modifiedTime,size,keepForever,originalFilename,lastModifyingUser(displayName,emailAddress))";
         let mut out = Vec::new();
-        self.pages(&path, &[("pageSize", "200"), ("fields", fields)], "revisions", t("Histórico de versões", "Version history"), |page: Vec<Raw>, _| {
+        self.pages(&path, &[("pageSize", "200"), ("fields", fields)], "revisions", t!("common.version_history"), |page: Vec<Raw>, _| {
             out.extend(page.into_iter().map(|r| Revision {
                 modified: r.modified_time.as_deref().and_then(parse_time),
                 size: r.size.and_then(|s| s.parse().ok()),
@@ -723,7 +745,7 @@ impl Drive {
         let mut q = vec![("supportsAllDrives", "true"), ("fields", FILE_FIELDS)];
         q.extend_from_slice(query);
         let v = self.call(method, path, &q, Some(body), what)?;
-        let raw: RawFile = serde_json::from_value(v).map_err(|e| tr!("{what}: resposta inesperada: {e}", "{what}: unexpected answer: {e}"))?;
+        let raw: RawFile = serde_json::from_value(v).map_err(|e| tr!("common.what_unexpected_answer_error", what, error = e))?;
         Ok(raw.into())
     }
 }
@@ -772,7 +794,7 @@ pub fn valid_id(id: &str) -> bool {
 
 /// A Drive id, refused unless [`valid_id`].
 pub(crate) fn checked(id: &str) -> Result<&str> {
-    if valid_id(id) { Ok(id) } else { Err(tr!("Id inválido: {id}", "Invalid id: {id}")) }
+    if valid_id(id) { Ok(id) } else { Err(tr!("gdrive.invalid_id_id", id)) }
 }
 
 #[derive(Deserialize)]
@@ -845,6 +867,17 @@ fn parse_time(t: &str) -> Option<SystemTime> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A shared drive takes moves in and out only for a role that may add and trash items
+    /// there; one listed without capabilities takes none.
+    #[test]
+    fn a_shared_drive_takes_moves_for_a_content_manager_only() {
+        let drive = |caps: &str| serde_json::from_str::<SharedDrive>(&format!(r#"{{"id":"0AA","name":"Filmes"{caps}}}"#)).unwrap();
+        assert!(drive(r#","capabilities":{"canAddChildren":true,"canTrashChildren":true}"#).movable());
+        assert!(!drive(r#","capabilities":{"canAddChildren":true,"canTrashChildren":false}"#).movable(), "a contributor");
+        assert!(!drive(r#","capabilities":{"canAddChildren":false}"#).movable(), "a viewer");
+        assert!(!drive("").movable());
+    }
 
     /// Several folders' contents in one request, each file with the folder of those asked it's
     /// in, once for each of them (a file in two), and one for a folder not asked left out.

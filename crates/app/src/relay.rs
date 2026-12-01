@@ -1,5 +1,5 @@
-//! Copying where neither end is the computer: within one server, between two servers, and
-//! between a server and Google Drive.
+//! Copying where neither end is the computer: within one server, between two servers, between
+//! a server and Google Drive, and between two Google Drive accounts.
 //!
 //! Between servers the bytes go straight through: one connection downloads into a small pipe
 //! while another uploads from it, nothing written to the disk. A WebDAV server copies within
@@ -16,7 +16,7 @@ use openexplorer_gdrive::{Drive, DriveFile};
 use openexplorer_i18n::{t, tr};
 use openexplorer_remote::{Conn, Item, store};
 
-use crate::actions::drive_folder;
+use crate::actions::{Turn, drive_folder};
 use crate::conflict::{Decision, FileInfo, Resolver};
 use crate::model::{Entry, Location, Space, shown};
 use crate::ops::{CANCELLED, Progress};
@@ -34,7 +34,7 @@ struct PipeIn(SyncSender<Result<Vec<u8>, String>>);
 
 impl Write for PipeIn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.send(Ok(buf.to_vec())).map_err(|_| io::Error::other(t("o envio parou", "the transfer stopped")))?;
+        self.0.send(Ok(buf.to_vec())).map_err(|_| io::Error::other(t!("relay.the_transfer_stopped")))?;
         Ok(buf.len())
     }
 
@@ -126,7 +126,7 @@ fn stream(a: &mut dyn Conn, from: &str, b: &mut dyn Conn, to: &str, len: u64, p:
         });
         // The upload stopping closes the pipe, which stops the download.
         drop(out);
-        let got = reading.join().unwrap_or_else(|_| Err(t("A leitura do servidor de origem parou.", "Reading from the source server stopped.").into()));
+        let got = reading.join().unwrap_or_else(|_| Err(t!("relay.reading_from_the_source_server").into()));
         match (got, sent) {
             _ if p.cancelled() => Err(CANCELLED.into()),
             (Err(e), _) => Err(e),
@@ -139,7 +139,7 @@ fn stream(a: &mut dyn Conn, from: &str, b: &mut dyn Conn, to: &str, len: u64, p:
 /// A file within a server that allows one connection: down to a temporary file, then up.
 fn relay(c: &mut dyn Conn, from: &str, to: &str, len: u64, p: &Progress) -> Result<(), String> {
     let tmp = Temp::new()?;
-    let mut file = std::fs::File::create(&tmp.0).map_err(|e| tr!("Não consegui criar o arquivo temporário: {e}", "Couldn't create the temporary file: {e}"))?;
+    let mut file = std::fs::File::create(&tmp.0).map_err(|e| tr!("relay.couldnt_create_the_temporary_file", error = e))?;
     // The bar counts both ways (its size is twice the file's): down, then up.
     let mut last = 0;
     c.download(from, &mut file, &mut |n| {
@@ -148,7 +148,7 @@ fn relay(c: &mut dyn Conn, from: &str, to: &str, len: u64, p: &Progress) -> Resu
     })
     .map_err(|e| if p.cancelled() { CANCELLED.into() } else { e })?;
     drop(file);
-    let mut file = std::fs::File::open(&tmp.0).map_err(|e| tr!("Não consegui ler o arquivo temporário: {e}", "Couldn't read the temporary file: {e}"))?;
+    let mut file = std::fs::File::open(&tmp.0).map_err(|e| tr!("relay.couldnt_read_the_temporary_file", error = e))?;
     let mut last = 0;
     c.upload(to, &mut file, len, &mut |n| {
         p.reached(&mut last, n);
@@ -187,7 +187,7 @@ fn copy_tree(
         return ends.file(from, to, len, p);
     }
     if depth > DEEPEST {
-        return Err(tr!("{from}: pastas demais umas dentro das outras (um link que volta para cima?).", "{from}: too many folders inside one another (a link that loops back up?)."));
+        return Err(tr!("relay.from_too_many_folders_inside", from));
     }
     let existing: HashMap<String, Item> = if merge {
         ends.dst().list(to)?.into_iter().map(|i| (i.name.to_lowercase(), i)).collect()
@@ -266,7 +266,7 @@ pub fn between_servers(s: &mut State, from: &Location, items: Vec<Entry>, to: &L
     let dst_place = end(to, None).text;
     let pool = s.servers.pool.clone();
     background(s, move |emit| {
-        let result = catch_panic(t("copiar entre servidores", "copy between servers"), || {
+        let result = catch_panic(t!("relay.copy_between_servers"), || {
             let same = a.id == b.id;
             // A server allowing a single connection relays each file through the disk, which
             // the bar counts twice: down, then up.
@@ -293,7 +293,7 @@ pub fn between_servers(s: &mut State, from: &Location, items: Vec<Entry>, to: &L
             let mut place = |i: usize, p: &Progress| -> Result<Place, String> {
                 let (e, path) = (&items[i], &paths[i]);
                 if e.is_dir && same && (dir == *path || dir.starts_with(&format!("{path}/"))) {
-                    return Err(tr!("Não dá para copiar a pasta \"{}\" para dentro dela mesma.", "Can't copy the folder \"{}\" into itself.", e.name));
+                    return Err(tr!("common.cant_copy_the_folder_name", name = e.name));
                 }
                 let Some(res) = &resolver else {
                     let name = free_name(&e.name, e.is_dir, &taken);
@@ -423,7 +423,7 @@ struct Temp(PathBuf);
 impl Temp {
     fn new() -> Result<Temp, String> {
         let dir = std::env::temp_dir().join("OpenExplorer-copiar");
-        std::fs::create_dir_all(&dir).map_err(|e| tr!("Não consegui criar a pasta temporária: {e}", "Couldn't create the temporary folder: {e}"))?;
+        std::fs::create_dir_all(&dir).map_err(|e| tr!("common.couldnt_create_the_temporary_folder", error = e))?;
         // A number of its own for each, so jobs running at once never share one.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -519,7 +519,7 @@ pub fn server_to_drive(s: &mut State, from: &Location, items: Vec<Entry>, to: &L
             })
         })
     };
-    drive_task(s, &email, t("copiar para o Drive", "copy to Drive"), work, move |result| Msg::Done { reload, result });
+    drive_task(s, &email, t!("relay.copy_to_drive"), work, move |result| Msg::Done { reload, result });
 }
 
 /// A file or a folder and all it holds, from `path` on the server into Drive folder `parent`
@@ -547,7 +547,7 @@ fn up(
     }
     if is_dir {
         if depth > DEEPEST {
-            return Err(tr!("{path}: pastas demais umas dentro das outras (um link que volta para cima?).", "{path}: too many folders inside one another (a link that loops back up?)."));
+            return Err(tr!("common.path_too_many_folders_inside", path));
         }
         let (folder_id, created) = match into {
             Some(id) => (id.to_string(), false),
@@ -606,7 +606,7 @@ fn up(
         return filled;
     }
     let tmp = Temp::new()?;
-    let mut file = std::fs::File::create(&tmp.0).map_err(|e| tr!("Não consegui criar o arquivo temporário: {e}", "Couldn't create the temporary file: {e}"))?;
+    let mut file = std::fs::File::create(&tmp.0).map_err(|e| tr!("relay.couldnt_create_the_temporary_file", error = e))?;
     let mut last = 0;
     c.download(path, &mut file, &mut |n| {
         p.reached(&mut last, n);
@@ -632,12 +632,17 @@ fn up(
 /// shows, each file through a temporary one. Google's own formats (Docs, Sheets...) go as the
 /// files they export to, as a download does.
 pub fn drive_to_server(s: &mut State, from: &Location, items: Vec<Entry>, to: &Location, cut: bool, reload: Vec<Location>) {
-    for (email, group) in crate::actions::group_by_account(from, items) {
-        drive_to_server_account(s, &email, from, group, to, cut, reload.clone());
+    // One account after another: each sees the names the ones before took, rather than
+    // writing over them.
+    let groups = crate::actions::group_by_account(from, items);
+    let turns = Turn::queue(groups.len());
+    for ((email, group), turn) in groups.into_iter().zip(turns) {
+        drive_to_server_account(s, &email, from, group, to, cut, reload.clone(), turn);
     }
 }
 
-fn drive_to_server_account(s: &mut State, email: &str, from: &Location, items: Vec<Entry>, to: &Location, cut: bool, reload: Vec<Location>) {
+#[allow(clippy::too_many_arguments)]
+fn drive_to_server_account(s: &mut State, email: &str, from: &Location, items: Vec<Entry>, to: &Location, cut: bool, reload: Vec<Location>, turn: Turn) {
     let Some((server, dir)) = target(to) else { return };
     let (email, server) = (email.to_string(), server.clone());
     let shared = shared_drive(from);
@@ -650,6 +655,9 @@ fn drive_to_server_account(s: &mut State, email: &str, from: &Location, items: V
     let dst_place = end(to, None).text;
     let pool = s.servers.pool.clone();
     let work = move |d: &Drive| {
+        // Held until the job is over, which lets the next one go.
+        let turn = turn;
+        turn.wait();
         with(&pool, &server, |c| {
             // Down and then up: the bar counts the bytes twice. A folder's size isn't known.
             for (p, f) in batch.rows().iter().zip(&files) {
@@ -663,7 +671,7 @@ fn drive_to_server_account(s: &mut State, email: &str, from: &Location, items: V
                 let f = &files[i];
                 let is_dir = f.is_dir;
                 if !fetchable(f) {
-                    return Err(tr!("\"{}\" é um item do Google que não vira arquivo (formulário, atalho para arquivo…): não dá para copiá-lo.", "\"{}\" is a Google item that can't become a file (a form, a shortcut to a file…): it can't be copied.", f.name));
+                    return Err(tr!("relay.name_is_a_google_item", name = f.name));
                 }
                 let local_name = shown(&openexplorer_gdrive::download::local_name(f));
                 let (name, merge, replace) = match existing.get(&local_name.to_lowercase()) {
@@ -713,7 +721,7 @@ fn drive_to_server_account(s: &mut State, email: &str, from: &Location, items: V
             })
         })
     };
-    drive_task(s, &email, t("copiar do Drive", "copy from Drive"), work, move |result| Msg::Done { reload, result });
+    drive_task(s, &email, t!("relay.copy_from_drive"), work, move |result| Msg::Done { reload, result });
 }
 
 /// Whether a Drive item has bytes to copy: a folder, a file, or one of Google's formats that
@@ -743,7 +751,7 @@ fn down(
     }
     if f.is_dir {
         if depth > DEEPEST {
-            return Err(tr!("{}: pastas demais umas dentro das outras.", "{}: too many folders inside one another.", f.name));
+            return Err(tr!("relay.name_too_many_folders_inside", name = f.name));
         }
         let existing: HashMap<String, Item> = if merge {
             c.list(target)?.into_iter().map(|i| (i.name.to_lowercase(), i)).collect()
@@ -801,7 +809,7 @@ fn down(
             !p.cancelled()
         })
         .map_err(|e| if p.cancelled() { CANCELLED.into() } else { e })?;
-    let mut file = std::fs::File::open(&tmp.0).map_err(|e| tr!("Não consegui ler o arquivo temporário: {e}", "Couldn't read the temporary file: {e}"))?;
+    let mut file = std::fs::File::open(&tmp.0).map_err(|e| tr!("relay.couldnt_read_the_temporary_file", error = e))?;
     let mut last = 0;
     c.upload(target, &mut file, len, &mut |n| {
         p.reached(&mut last, n);
@@ -809,6 +817,213 @@ fn down(
     })
     .map(|_| 0)
     .map_err(|e| if p.cancelled() { CANCELLED.into() } else { e })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Between two Google Drive accounts
+
+/// Copies (or with `cut` moves) `items` of account `src` that `from` lists into the Drive
+/// folder `to` shows, in an account that can't see them (else Google copies on its side, see
+/// [`crate::actions::drive_acting`]): each file down from one and up to the other through a
+/// temporary file. Google's own formats (Docs, Sheets...) arrive as the files they export to,
+/// so Recortar leaves those originals, and the folders holding them, where they are. Starts
+/// once the jobs before it in `turn` are over.
+#[allow(clippy::too_many_arguments)]
+pub fn drive_to_drive(s: &mut State, src: &str, from: &Location, items: Vec<Entry>, to: &Location, cut: bool, reload: Vec<Location>, turn: Turn) {
+    let Some((dst, parent)) = drive_folder(to) else { return };
+    let (shared_from, shared_to) = (shared_drive(from), shared_drive(to));
+    let files: Vec<DriveFile> = items.iter().map(crate::actions::drive_file).collect();
+    let op = if cut { Op::Move } else { Op::Copy };
+    let batch = transfers::queue(&mut s.transfers, s.waker.clone(), op, items.iter().map(|e| (End::drive_item(from, e), End::drive(to, None))));
+    let may_have_more = items.len() > 1 || items.iter().any(|e| e.is_dir);
+    let resolver = crate::actions::make_resolver(s, op, may_have_more, &batch);
+    let src_place = End::drive(from, None).text;
+    let dst_place = End::drive(to, None).text;
+    let work = move |a: &Drive, b: &Drive| {
+        // Held until the job is over, which lets the next one go.
+        let turn = turn;
+        turn.wait();
+        // Down and then up: the bar counts the bytes twice. A folder's size isn't known.
+        for (p, f) in batch.rows().iter().zip(&files) {
+            if let (false, Some(size)) = (f.is_dir, f.size) {
+                p.size(2 * size);
+            }
+        }
+        let mut existing: HashMap<String, DriveFile> = HashMap::new();
+        let mut taken = HashSet::new();
+        for f in drive_list(b, &parent, shared_to.as_deref())? {
+            taken.insert(f.name.to_lowercase());
+            existing.entry(f.name.clone()).or_insert(f);
+        }
+        batch.run(|i, p| {
+            let f = &files[i];
+            if !fetchable(f) {
+                return Err(tr!("relay.name_is_a_google_item", name = f.name));
+            }
+            let wanted = openexplorer_gdrive::download::local_name(f);
+            let (name, into, replace) = match existing.get(&wanted) {
+                None => {
+                    let chosen = if taken.contains(&wanted.to_lowercase()) { free_name(&wanted, f.is_dir, &taken) } else { wanted };
+                    taken.insert(chosen.to_lowercase());
+                    (chosen, None, None)
+                }
+                Some(ex) if f.is_dir && ex.is_dir => (ex.name.clone(), Some(ex.id.clone()), None),
+                Some(ex) => {
+                    let renamed = free_name(&wanted, f.is_dir, &taken);
+                    match resolver.resolve(FileInfo::drive(f, src_place.clone()), FileInfo::drive(ex, dst_place.clone()), renamed, || p.cancelled()) {
+                        Decision::Cancel => return Err(CANCELLED.into()),
+                        Decision::Skip => {
+                            p.skip();
+                            return Ok(());
+                        }
+                        Decision::Replace if !f.is_dir && !ex.is_dir && !ex.mime.starts_with("application/vnd.google-apps.") => {
+                            (ex.name.clone(), None, Some(ex.id.clone()))
+                        }
+                        Decision::KeepBoth | Decision::Replace => {
+                            let free = free_name(&wanted, f.is_dir, &taken);
+                            taken.insert(free.to_lowercase());
+                            (free, None, None)
+                        }
+                    }
+                }
+            };
+            let next_src = if f.is_dir { child_place(&src_place, &f.name) } else { src_place.clone() };
+            let next_dst = if f.is_dir { child_place(&dst_place, &name) } else { dst_place.clone() };
+            // A shortcut's target, or an item found in a search, may sit in another shared drive.
+            let item_shared = f.drive_id.as_deref().or(shared_from.as_deref());
+            let ends = Accounts { a, b, shared_a: item_shared, shared_b: shared_to.as_deref() };
+            let mut left_out = 0;
+            across(&ends, f, &parent, &name, into.as_deref(), replace.as_deref(), &next_src, &next_dst, &resolver, &mut left_out, p, false, 0)?;
+            if cut && left_out == 0 { a.trash(&f.id).map(|_| ()) } else { Ok(()) }
+        })
+    };
+    crate::drive_task_two(s, src, &dst, t!("relay.copy_between_accounts"), work, move |result| Msg::Done { reload, result });
+}
+
+/// The two accounts of a copy between them, and the shared drives their folders are in (`None`:
+/// listed across every drive the account reaches).
+#[derive(Clone, Copy)]
+struct Accounts<'a> {
+    a: &'a Drive,
+    b: &'a Drive,
+    shared_a: Option<&'a str>,
+    shared_b: Option<&'a str>,
+}
+
+/// A Drive file or folder of account `a` (a shortcut to a folder as the folder) and all it
+/// holds into folder `parent` of account `b` as `name`, or merging into folder `into`, or as a
+/// new version of file `replace`. Counts in `left_out` what didn't arrive as it is: Google's own
+/// formats (exported, or with nothing to export to) and what was skipped. `in_new` says a folder
+/// around it was made by this copy, and goes with it if the copy stops.
+#[allow(clippy::too_many_arguments)]
+fn across(
+    ends: &Accounts,
+    f: &DriveFile,
+    parent: &str,
+    name: &str,
+    into: Option<&str>,
+    replace: Option<&str>,
+    src_place: &str,
+    dst_place: &str,
+    resolver: &Resolver,
+    left_out: &mut usize,
+    p: &Progress,
+    in_new: bool,
+    depth: usize,
+) -> Result<(), String> {
+    if p.cancelled() {
+        return Err(CANCELLED.into());
+    }
+    let (a, b) = (ends.a, ends.b);
+    if f.is_dir {
+        if depth > DEEPEST {
+            return Err(tr!("relay.name_too_many_folders_inside", name = f.name));
+        }
+        let (folder_id, created) = match into {
+            Some(id) => (id.to_string(), false),
+            None => (b.create_folder(name, parent)?.id, true),
+        };
+        let mut existing: HashMap<String, DriveFile> = HashMap::new();
+        let mut taken = HashSet::new();
+        if !created {
+            for g in drive_list(b, &folder_id, ends.shared_b)? {
+                taken.insert(g.name.to_lowercase());
+                existing.entry(g.name.clone()).or_insert(g);
+            }
+        }
+        // A shortcut's folder may sit in another shared drive than the shortcut: it, and all
+        // it holds, are listed across every drive the account reaches.
+        let ends = &Accounts { shared_a: if f.target.is_some() { None } else { ends.shared_a }, ..*ends };
+        let source = f.target.clone().unwrap_or_else(|| f.id.clone());
+        let filled = drive_list(a, &source, ends.shared_a).and_then(|kids| {
+            kids.iter().try_for_each(|kid| {
+                if !fetchable(kid) {
+                    *left_out += 1;
+                    return Ok(());
+                }
+                let wanted = openexplorer_gdrive::download::local_name(kid);
+                let (child_name, child_into, child_replace) = match existing.get(&wanted) {
+                    None => {
+                        let chosen = if taken.contains(&wanted.to_lowercase()) { free_name(&wanted, kid.is_dir, &taken) } else { wanted };
+                        taken.insert(chosen.to_lowercase());
+                        (chosen, None, None)
+                    }
+                    Some(ex) if kid.is_dir && ex.is_dir => (ex.name.clone(), Some(ex.id.clone()), None),
+                    Some(ex) => {
+                        let renamed = free_name(&wanted, kid.is_dir, &taken);
+                        match resolver.resolve(FileInfo::drive(kid, src_place.to_string()), FileInfo::drive(ex, dst_place.to_string()), renamed, || p.cancelled()) {
+                            Decision::Cancel => return Err(CANCELLED.into()),
+                            Decision::Skip => {
+                                *left_out += 1;
+                                if !kid.is_dir {
+                                    p.unsize(2 * kid.size.unwrap_or(0));
+                                }
+                                return Ok(());
+                            }
+                            Decision::Replace if !kid.is_dir && !ex.is_dir && !ex.mime.starts_with("application/vnd.google-apps.") => {
+                                (ex.name.clone(), None, Some(ex.id.clone()))
+                            }
+                            Decision::KeepBoth | Decision::Replace => {
+                                let free = free_name(&wanted, kid.is_dir, &taken);
+                                taken.insert(free.to_lowercase());
+                                (free, None, None)
+                            }
+                        }
+                    }
+                };
+                let next_src = if kid.is_dir { child_place(src_place, &kid.name) } else { src_place.to_string() };
+                let next_dst = if kid.is_dir { child_place(dst_place, &child_name) } else { dst_place.to_string() };
+                across(ends, kid, &folder_id, &child_name, child_into.as_deref(), child_replace.as_deref(), &next_src, &next_dst, resolver, left_out, p, in_new || created, depth + 1)
+            })
+        });
+        // A copy that stopped leaves no half-filled folder it made, even one inside a folder
+        // that was there already: the outermost goes to the trash with what it holds.
+        if filled.is_err() && created && !in_new {
+            let _ = b.trash(&folder_id);
+        }
+        return filled;
+    }
+    // Exported to a file: what arrives isn't the original, which stays.
+    if f.mime.starts_with("application/vnd.google-apps.") {
+        *left_out += 1;
+    }
+    let tmp = Temp::new()?;
+    let mut last = 0;
+    a.download(f, &tmp.0, false, &mut |n| {
+        p.reached(&mut last, n);
+        !p.cancelled()
+    })
+    .map_err(|e| if p.cancelled() { CANCELLED.into() } else { e })?;
+    let mut last = 0;
+    let mut sent = |n: u64| {
+        p.reached(&mut last, n);
+        !p.cancelled()
+    };
+    let uploaded = match replace {
+        Some(id) => b.upload_version(id, &tmp.0, &mut sent),
+        None => b.upload(&tmp.0, parent, name, &mut sent),
+    };
+    uploaded.map(|_| ()).map_err(|e| if p.cancelled() { CANCELLED.into() } else { e })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -839,7 +1054,7 @@ impl crate::dragout::Files for ServerFiles {
     }
 
     fn open(&self, file: &crate::dragout::File, from: u64) -> Result<Box<dyn Read + Send>, String> {
-        let crate::dragout::Fetch::Server(path) = &file.fetch else { return Err(t("Arquivo de outro lugar.", "File from another place.").into()) };
+        let crate::dragout::Fetch::Server(path) = &file.fetch else { return Err(t!("common.file_from_another_place").into()) };
         let (tx, rx) = sync_channel(8);
         let (pool, server, path) = (self.pool.clone(), self.server.clone(), path.clone());
         std::thread::spawn(move || {

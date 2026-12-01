@@ -41,10 +41,10 @@ impl Store {
 
     fn write(&self, list: &[StoredAccount]) -> Result<()> {
         if let Some(dir) = self.file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| tr!("Não consegui criar {}: {e}", "Couldn't create {}: {e}", dir.display()))?;
+            std::fs::create_dir_all(dir).map_err(|e| tr!("common.couldnt_create_dir_error", dir = dir.display(), error = e))?;
         }
         let text = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-        std::fs::write(&self.file, text).map_err(|e| tr!("Não consegui salvar a lista de contas do OneDrive: {e}", "Couldn't save the list of OneDrive accounts: {e}"))
+        std::fs::write(&self.file, text).map_err(|e| tr!("onedrive.couldnt_save_the_list_of", error = e))
     }
 
     /// Adds `account`, or updates the one with its id.

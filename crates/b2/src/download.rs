@@ -18,7 +18,7 @@ impl Account {
     pub fn download(&self, path: &str, out: &mut dyn Write, progress: Progress) -> Result<()> {
         let s = match Spot::of(path) {
             Some(s) if !s.key.is_empty() => s,
-            _ => return Err(t("Isso é um bucket, não um arquivo.", "That's a bucket, not a file.").into()),
+            _ => return Err(t!("b2.thats_a_bucket_not_a").into()),
         };
         let name = s.parent().1.to_string();
         let mut done = 0u64;
@@ -65,7 +65,7 @@ impl Account {
                                 break None;
                             }
                             match body.read(&mut buf) {
-                                Ok(0) => break if total.is_none() { None } else { Some(Fail::Network(t("a conexão terminou antes do fim", "the connection ended early").into())) },
+                                Ok(0) => break if total.is_none() { None } else { Some(Fail::Network(t!("common.the_connection_ended_early").into())) },
                                 Ok(n) => {
                                     let cut = (skip.min(n as u64)) as usize;
                                     skip -= cut as u64;
@@ -74,7 +74,7 @@ impl Account {
                                         continue;
                                     }
                                     hasher.update(chunk);
-                                    out.write_all(chunk).map_err(|e| tr!("Não consegui gravar o arquivo: {e}", "Couldn't write the file: {e}"))?;
+                                    out.write_all(chunk).map_err(|e| tr!("common.couldnt_write_the_file_error", error = e))?;
                                     done += chunk.len() as u64;
                                     if !progress(done) {
                                         return Err(CANCELLED.into());
@@ -107,14 +107,14 @@ impl Account {
                 continue;
             }
             return Err(match why.status() {
-                404 => tr!("“{name}” não está mais no B2.", "“{name}” is no longer on B2."),
-                _ => tr!("O download de “{name}” parou: {}", "The download of “{name}” stopped: {}", why.text()),
+                404 => tr!("b2.name_is_no_longer_on", name),
+                _ => tr!("b2.the_download_of_name_stopped", name, text = why.text()),
             });
         }
         if let Some(want) = expected
             && hex(&hasher.finalize()) != want
         {
-            return Err(tr!("“{name}” chegou corrompido (o SHA-1 não confere com o do B2).", "“{name}” arrived corrupted (its SHA-1 doesn't match B2's)."));
+            return Err(tr!("b2.name_arrived_corrupted_its_sha", name));
         }
         Ok(())
     }

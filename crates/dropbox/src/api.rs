@@ -124,29 +124,29 @@ impl From<Fail> for String {
 pub fn route_text(summary: &str) -> String {
     let has = |w: &str| summary.split(['/', '.']).any(|p| p == w);
     if has("not_found") || has("not_file") && has("from_lookup") {
-        t("Não encontrado no Dropbox (o item foi apagado ou movido?).", "Not found on Dropbox (was the item deleted or moved?).").into()
+        t!("dropbox.not_found_on_dropbox_was").into()
     } else if has("conflict") {
-        t("Já existe um item com esse nome nesse lugar do Dropbox.", "An item with that name already exists there on Dropbox.").into()
+        t!("dropbox.an_item_with_that_name").into()
     } else if has("insufficient_space") || has("insufficient_quota") {
-        t("Sem espaço livre no Dropbox.", "Out of space on Dropbox.").into()
+        t!("dropbox.out_of_space_on_dropbox").into()
     } else if has("no_write_permission") || has("no_permission") || has("access_denied") {
-        t("Sem permissão para alterar isso no Dropbox.", "No permission to change that on Dropbox.").into()
+        t!("dropbox.no_permission_to_change_that").into()
     } else if has("disallowed_name") || has("malformed_path") {
-        t("O Dropbox não aceita esse nome.", "Dropbox doesn't accept that name.").into()
+        t!("dropbox.dropbox_doesnt_accept_that_name").into()
     } else if has("cant_move_folder_into_itself") || has("cant_copy_shared_folder") || has("cant_nest_shared_folder") || has("cant_move_shared_folder") || has("cant_transfer_ownership") {
-        t("O Dropbox não permite mover ou copiar isso para lá.", "Dropbox doesn't allow moving or copying that there.").into()
+        t!("dropbox.dropbox_doesnt_allow_moving_or").into()
     } else if has("too_many_files") || has("too_many_write_operations") {
-        t("Itens demais de uma vez para o Dropbox. Tente com menos.", "Too many items at once for Dropbox. Try fewer.").into()
+        t!("dropbox.too_many_items_at_once").into()
     } else if has("restricted_content") {
-        t("O Dropbox bloqueou esse conteúdo.", "Dropbox blocked that content.").into()
+        t!("dropbox.dropbox_blocked_that_content").into()
     } else if has("email_not_verified") {
-        t("Confirme o e-mail da conta Dropbox no site antes.", "Confirm the Dropbox account's e-mail on the website first.").into()
+        t!("dropbox.confirm_the_dropbox_accounts_e").into()
     } else if has("not_folder") {
-        t("Isso não é uma pasta no Dropbox.", "That isn't a folder on Dropbox.").into()
+        t!("dropbox.that_isnt_a_folder_on").into()
     } else if has("is_folder") || has("not_file") {
-        t("Isso é uma pasta, não um arquivo, no Dropbox.", "That's a folder, not a file, on Dropbox.").into()
+        t!("dropbox.thats_a_folder_not_a").into()
     } else {
-        tr!("O Dropbox recusou: {}", "Dropbox refused: {}", summary.trim_end_matches(['/', '.']))
+        tr!("dropbox.dropbox_refused_reason", reason = summary.trim_end_matches(['/', '.']))
     }
 }
 
@@ -442,7 +442,7 @@ impl Api {
                 }
                 401 => {
                     log(&format!("Dropbox 401: {summary}"));
-                    return Err(Fail::Auth(t("O acesso a esta conta do Dropbox foi revogado ou expirou. Remova a conta e conecte de novo.", "Access to this Dropbox account was revoked or expired. Remove the account and connect it again.").into()));
+                    return Err(Fail::Auth(t!("dropbox.access_to_this_dropbox_account_was_revoked").into()));
                 }
                 429 | 503 if waits + 1 < WAITS => {
                     waits += 1;
@@ -451,7 +451,7 @@ impl Api {
                     log(&format!("Dropbox {status} ({summary}): esperando {} s", wait.as_secs_f32()));
                     std::thread::sleep(wait);
                 }
-                429 => return Err(Fail::Other(t("O Dropbox pediu para esperar: muitas operações ao mesmo tempo. Tente de novo em instantes.", "Dropbox asked to wait: too many operations at once. Try again in a moment.").into())),
+                429 => return Err(Fail::Other(t!("dropbox.dropbox_asked_to_wait_too").into())),
                 409 => return Err(Fail::Route { summary, error: json.get("error").cloned().unwrap_or(Value::Null) }),
                 500..=599 if repeat && tries + 1 < TRIES => {
                     tries += 1;
@@ -461,11 +461,11 @@ impl Api {
                 // for the caller to find out.
                 s @ 500..=599 => {
                     log(&format!("Dropbox {url}: HTTP {s} ({summary})"));
-                    return Err(Fail::Lost(tr!("O Dropbox respondeu com o erro HTTP {s}.", "Dropbox answered with HTTP error {s}.")));
+                    return Err(Fail::Lost(tr!("dropbox.dropbox_answered_with_http_error", status = s)));
                 }
-                400 => return Err(Fail::Other(tr!("O Dropbox recusou o pedido: {}", "Dropbox turned the request down: {}", text.chars().take(300).collect::<String>()))),
-                403 => return Err(Fail::Other(tr!("O Dropbox negou o acesso: {}", "Dropbox denied access: {}", if summary.is_empty() { text.chars().take(300).collect::<String>() } else { summary }))),
-                s => return Err(Fail::Other(tr!("O Dropbox respondeu com o erro HTTP {s}.", "Dropbox answered with HTTP error {s}."))),
+                400 => return Err(Fail::Other(tr!("dropbox.dropbox_turned_the_request_down", reason = text.chars().take(300).collect::<String>()))),
+                403 => return Err(Fail::Other(tr!("dropbox.dropbox_denied_access_reason", reason = if summary.is_empty() { text.chars().take(300).collect::<String>() } else { summary }))),
+                s => return Err(Fail::Other(tr!("dropbox.dropbox_answered_with_http_error", status = s))),
             }
         }
     }
@@ -525,7 +525,7 @@ impl Api {
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&text).map_err(|e| Fail::Other(tr!("Resposta inesperada do Dropbox: {e}", "Unexpected answer from Dropbox: {e}")))
+        serde_json::from_str(&text).map_err(|e| Fail::Other(tr!("dropbox.unexpected_answer_from_dropbox_error", error = e)))
     }
 }
 
@@ -548,9 +548,9 @@ fn never_sent(e: &ureq::Error) -> bool {
 /// A network failure in the user's words.
 pub(crate) fn net_text(e: &ureq::Error) -> String {
     match e {
-        ureq::Error::Timeout(_) => t("O Dropbox não respondeu a tempo.", "Dropbox didn't answer in time.").into(),
-        ureq::Error::HostNotFound => t("Não encontrei o Dropbox: sem conexão com a internet?", "Couldn't find Dropbox: no internet connection?").into(),
-        e => tr!("Falha ao falar com o Dropbox: {e}", "Couldn't talk to Dropbox: {e}"),
+        ureq::Error::Timeout(_) => t!("dropbox.dropbox_didnt_answer_in_time").into(),
+        ureq::Error::HostNotFound => t!("dropbox.couldnt_find_dropbox_no_internet").into(),
+        e => tr!("dropbox.couldnt_talk_to_dropbox_error", error = e),
     }
 }
 

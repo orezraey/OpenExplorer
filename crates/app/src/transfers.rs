@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 
 use crate::model::{Location, crumbs};
 use crate::ops::{CANCELLED, Progress, Stage};
@@ -26,20 +26,20 @@ pub enum Op {
 impl Op {
     pub fn label(self) -> &'static str {
         match self {
-            Op::Copy => t("Copiar", "Copy"),
-            Op::Move => t("Mover", "Move"),
-            Op::Upload => t("Upload", "Upload"),
-            Op::Download => t("Download", "Download"),
+            Op::Copy => t!("common.copy"),
+            Op::Move => t!("common.move"),
+            Op::Upload => t!("transfers.upload"),
+            Op::Download => t!("transfers.download"),
         }
     }
 
     /// "Copiado", "Movido": for the line that sums a job up.
     fn done(self) -> &'static str {
         match self {
-            Op::Copy => t("Copiado", "Copied"),
-            Op::Move => t("Movido", "Moved"),
-            Op::Upload => t("Enviado", "Uploaded"),
-            Op::Download => t("Baixado", "Downloaded"),
+            Op::Copy => t!("transfers.copied"),
+            Op::Move => t!("transfers.moved"),
+            Op::Upload => t!("transfers.uploaded"),
+            Op::Download => t!("transfers.downloaded"),
         }
     }
 }
@@ -157,13 +157,13 @@ impl Transfer {
     pub fn state_text(&self) -> String {
         let p = &self.progress;
         let stage = match p.stage() {
-            Stage::Waiting | Stage::Running if p.cancelled() => t("Cancelando…", "Canceling…"),
-            Stage::Waiting => t("Aguardando", "Waiting"),
-            Stage::Running => t("Em andamento", "In progress"),
-            Stage::Done => t("Concluído", "Done"),
-            Stage::Cancelled => t("Cancelado", "Canceled"),
-            Stage::Failed => t("Erro", "Error"),
-            Stage::Skipped => t("Ignorado", "Skipped"),
+            Stage::Waiting | Stage::Running if p.cancelled() => t!("transfers.canceling"),
+            Stage::Waiting => t!("transfers.waiting"),
+            Stage::Running => t!("transfers.in_progress"),
+            Stage::Done => t!("common.done"),
+            Stage::Cancelled => t!("transfers.canceled"),
+            Stage::Failed => t!("common.error"),
+            Stage::Skipped => t!("common.skipped"),
         };
         let items = p.items.load(Ordering::Relaxed);
         if p.stage() == Stage::Running {
@@ -174,7 +174,7 @@ impl Transfer {
             // A folder's row counts its items: "Em andamento · 120 de 1.946".
             if items > 1 {
                 let (done, items) = (crate::ui::thousands(p.items_done.load(Ordering::Relaxed) as usize), crate::ui::thousands(items as usize));
-                return tr!("{stage} · {done} de {items}", "{stage} · {done} of {items}");
+                return tr!("transfers.stage_done_of_items", stage, done, items);
             }
         }
         if p.stage() == Stage::Failed && !p.reason().is_empty() {
@@ -294,7 +294,7 @@ pub struct Batch {
 impl Drop for Batch {
     fn drop(&mut self) {
         for p in self.rows.iter().filter(|p| !p.over()) {
-            p.end(Err(t("Interrompido.", "Interrupted.").into()));
+            p.end(Err(t!("transfers.interrupted").into()));
         }
     }
 }
@@ -347,24 +347,24 @@ impl Batch {
         let (ok, skipped, cancelled) = (count(Stage::Done), count(Stage::Skipped), count(Stage::Cancelled));
         let failed: Vec<String> = self.rows.iter().filter(|p| p.stage() == Stage::Failed).map(|p| p.error()).collect();
         if skipped > 0 && ok == 0 && cancelled == 0 && failed.is_empty() {
-            return Ok(tr!("Ignorados (já existiam): {}.", "Skipped (already exist): {}.", items(skipped)));
+            return Ok(tr!("transfers.skipped_already_exist_items", items = items(skipped)));
         }
         let skip_part = if skipped > 0 {
-            tr!(" · ignorados: {skipped}", " · skipped: {skipped}")
+            tr!("transfers.skipped_skipped", skipped)
         } else {
             String::new()
         };
         match (ok, cancelled, failed.as_slice()) {
             (0, 0, [why]) => Err(why.clone()),
             (_, 0, []) => Ok(format!("{}: {}{skip_part}.", self.op.done(), items(ok))),
-            (_, _, []) => Ok(tr!("{0}: {1} · cancelados: {cancelled}{skip_part}.", "{0}: {1} · cancelled: {cancelled}{skip_part}.", self.op.done(), items(ok))),
-            (_, _, [first, ..]) => Err(tr!("{0}: {1} · com erro: {2} ({first}){skip_part}", "{0}: {1} · failed: {2} ({first}){skip_part}", self.op.done(), items(ok), failed.len())),
+            (_, _, []) => Ok(tr!("transfers.done_items_cancelled_cancelled_skip", done = self.op.done(), items = items(ok), cancelled, skip_part)),
+            (_, _, [first, ..]) => Err(tr!("transfers.done_items_failed_failed_count", done = self.op.done(), items = items(ok), failed_count = failed.len(), first, skip_part)),
         }
     }
 }
 
 fn items(n: usize) -> String {
-    if n == 1 { "1 item".into() } else { tr!("{n} itens", "{n} items") }
+    tn!("common.items", n)
 }
 
 /// Adds a row per `(from, to)` to `list`, waiting their turn; the job doing them holds the
@@ -414,7 +414,7 @@ mod tests {
     #[test]
     fn a_batch_goes_on_past_failures_and_cancels() {
         let mut list = Vec::new();
-        let end = || End::local(Path::new(r"C:\x"));
+        let end = || End::local(&crate::test_path("x"));
         let batch = queue(&mut list, None, Op::Copy, (0..4).map(|_| (end(), end())));
         // A row cancelled while waiting reads Cancelado at once, not when its turn comes.
         list[1].progress.cancel();
@@ -424,7 +424,7 @@ mod tests {
         let stages: Vec<Stage> = list.iter().map(|t| t.progress.stage()).collect();
         assert_eq!(stages, [Stage::Done, Stage::Cancelled, Stage::Failed, Stage::Done]);
         assert_eq!(list[2].progress.error(), "disco cheio");
-        assert_eq!(end().disk, Some(PathBuf::from(r"C:\")));
+        assert_eq!(end().disk, Some(crate::test_path("")));
     }
 
     /// A running row's live values follow it without a rebuild: words, size, percent and the

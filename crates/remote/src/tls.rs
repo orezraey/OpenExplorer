@@ -49,17 +49,8 @@ impl Trust {
     pub fn refusal(&self, host: &str) -> Option<String> {
         let r = self.rejected()?;
         Some(match &self.pinned {
-            Some(old) => tr!(
-                "O certificado de {host} mudou: o confiado era {old}, o de agora é {} ({}). Se a mudança é esperada, edite o servidor para confiar no novo.",
-                "The certificate of {host} changed: the trusted one was {old}, now it is {} (it {}). If the change is expected, edit the server to trust the new one.",
-                r.fingerprint,
-                r.why
-            ),
-            None => tr!(
-                "O certificado de {host} não é confiável: {}. Edite o servidor para ver a impressão digital e confiar nele.",
-                "The certificate of {host} is not trusted: it {}. Edit the server to see the fingerprint and trust it.",
-                r.why
-            ),
+            Some(old) => tr!("remote.the_certificate_of_host_changed", host, old, fingerprint = r.fingerprint, why = r.why),
+            None => tr!("remote.the_certificate_of_host_is", host, why = r.why),
         })
     }
 }
@@ -73,19 +64,19 @@ fn why(e: &rustls::Error) -> String {
     match e {
         rustls::Error::InvalidCertificate(c) => match c {
             CertificateError::UnknownIssuer | CertificateError::BadSignature => {
-                t("não foi emitido por uma autoridade conhecida (é um certificado próprio)", "was not issued by a known authority (it is self-signed)").into()
+                t!("remote.was_not_issued_by_a").into()
             }
-            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => t("foi emitido para outro nome", "was issued for another name").into(),
-            CertificateError::Expired | CertificateError::ExpiredContext { .. } => t("está vencido", "has expired").into(),
-            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => t("ainda não vale (o relógio está certo?)", "is not valid yet (is the clock right?)").into(),
-            CertificateError::Revoked => t("foi revogado", "was revoked").into(),
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => t!("remote.was_issued_for_another_name").into(),
+            CertificateError::Expired | CertificateError::ExpiredContext { .. } => t!("remote.has_expired").into(),
+            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => t!("remote.is_not_valid_yet_is").into(),
+            CertificateError::Revoked => t!("remote.was_revoked").into(),
             // A NAS's own certificate is often made as a CA and used for itself.
             CertificateError::Other(o) if format!("{o:?}").contains("CaUsedAsEndEntity") => {
-                t("não foi emitido por uma autoridade conhecida (é um certificado próprio)", "was not issued by a known authority (it is self-signed)").into()
+                t!("remote.was_not_issued_by_a").into()
             }
-            other => tr!("é inválido ({other:?})", "is invalid ({other:?})"),
+            other => tr!("remote.is_invalid_reason", reason = format!("{:?}", other)),
         },
-        other => tr!("é inválido ({other})", "is invalid ({other})"),
+        other => tr!("remote.is_invalid_reason", reason = other),
     }
 }
 
@@ -166,7 +157,7 @@ impl<In: Transport> ureq::unversioned::transport::Connector<In> for Connector {
             return Ok(Some(Either::A(transport)));
         }
         let host = details.uri.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
-        let name = ServerName::try_from(host).map_err(|_| ureq::Error::Tls(t("nome de servidor inválido", "invalid server name")))?;
+        let name = ServerName::try_from(host).map_err(|_| ureq::Error::Tls(t!("remote.invalid_server_name")))?;
         let mut conn = ClientConnection::new(self.config.clone(), name)?;
         let mut sock = TransportAdapter::new(transport.boxed(), details.current_time.clone());
         sock.set_timeout(details.timeout);

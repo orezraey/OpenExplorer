@@ -87,7 +87,7 @@ impl Conn for Telegram {
 
     /// With the file's modified time, which Telegram keeps in the record.
     fn upload_file(&mut self, path: &str, local: &Path, progress: Progress) -> Result<()> {
-        let mut file = std::fs::File::open(local).map_err(|e| openexplorer_i18n::tr!("Não consegui abrir {}: {e}", "Couldn't open {}: {e}", local.display()))?;
+        let mut file = std::fs::File::open(local).map_err(|e| openexplorer_i18n::tr!("common.couldnt_open_local_error", local = local.display(), error = e))?;
         let meta = file.metadata().map_err(|e| e.to_string())?;
         self.account.upload(path, &mut file, meta.len(), mtime(&meta), &mut onward(progress)).map_err(same_cancel)
     }
@@ -131,7 +131,7 @@ impl Conn for Telegram {
                             small.push((path.clone(), bytes, mtime(&m)));
                             sizes.push((i, m.len()));
                         }
-                        Err(e) => out[i] = Some(Err(openexplorer_i18n::tr!("Não consegui ler {}: {e}", "Couldn't read {}: {e}", local.display()))),
+                        Err(e) => out[i] = Some(Err(openexplorer_i18n::tr!("common.couldnt_read_local_error", local = local.display(), error = e))),
                     }
                 }
                 _ => out[i] = Some(self.upload_file(path, local, &mut |n| progress(i, n))),

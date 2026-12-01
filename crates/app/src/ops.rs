@@ -208,13 +208,13 @@ const FORBIDDEN: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
 pub fn invalid_name(name: &str) -> Option<String> {
     let name = name.trim();
     if name.is_empty() {
-        return Some(t("O nome não pode ficar vazio.", "The name can't be empty.").into());
+        return Some(t!("common.the_name_cant_be_empty").into());
     }
     if name == "." || name == ".." {
-        return Some(t("Esse nome não é permitido.", "That name isn't allowed.").into());
+        return Some(t!("ops.that_name_isnt_allowed").into());
     }
     if let Some(c) = name.chars().find(|c| FORBIDDEN.contains(c) || c.is_control()) {
-        return Some(tr!("O nome não pode conter o caractere {c:?}.", "The name can't contain the character {c:?}."));
+        return Some(tr!("ops.the_name_cant_contain_the", character = format!("{:?}", c)));
     }
     None
 }
@@ -231,7 +231,7 @@ pub fn open(path: &Path) -> Result<(), String> {
         let code = unsafe {
             windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1)
         } as isize;
-        if code > 32 { Ok(()) } else { Err(tr!("O Windows não conseguiu abrir {} (código {code}).", "Windows couldn't open {} (code {code}).", path.display())) }
+        if code > 32 { Ok(()) } else { Err(tr!("ops.windows_couldnt_open_path_code", path = path.display(), code)) }
     }
     #[cfg(not(windows))]
     {
@@ -267,7 +267,7 @@ pub fn unique_where(dir: &Path, name: &str, taken: &dyn Fn(&Path) -> bool) -> Pa
         _ => (name, String::new()),
     };
     (1..)
-        .map(|n| if n == 1 { tr!("{stem} - Cópia{ext}", "{stem} - Copy{ext}") } else { tr!("{stem} - Cópia ({n}){ext}", "{stem} - Copy ({n}){ext}") })
+        .map(|n| if n == 1 { tr!("ops.stem_copy_ext", stem, ext) } else { tr!("ops.stem_copy_number_ext", stem, number = n, ext) })
         .map(|n| dir.join(n))
         .find(free)
         .expect("an unused name exists")
@@ -294,9 +294,9 @@ pub fn rename(from: &Path, name: &str) -> Result<PathBuf, String> {
     }
     let to = from.with_file_name(name.trim());
     if to.exists() && !same_file(from, &to) {
-        return Err(tr!("Já existe um item chamado \"{}\" aqui.", "There's already an item named \"{}\" here.", name.trim()));
+        return Err(tr!("ops.theres_already_an_item_named_trim_here", trim = name.trim()));
     }
-    std::fs::rename(from, &to).map(|_| to).map_err(|e| tr!("Não consegui renomear: {e}", "Couldn't rename: {e}"))
+    std::fs::rename(from, &to).map(|_| to).map_err(|e| tr!("ops.couldnt_rename_error", error = e))
 }
 
 /// Renames each `(from, to)` together, through temporary names, so they can swap or chain
@@ -313,10 +313,10 @@ pub fn rename_together(moves: &[(PathBuf, PathBuf)]) -> Result<(), String> {
             return Err(why);
         }
         if to.exists() && !freed.contains(&path_key(to)) {
-            return Err(tr!("Já existe um item chamado \"{}\" aqui.", "There's already an item named \"{}\" here.", name));
+            return Err(tr!("ops.theres_already_an_item_named", name));
         }
         if !from.exists() {
-            return Err(tr!("\"{}\" não está mais aqui.", "\"{}\" is no longer here.", from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+            return Err(tr!("ops.name_is_no_longer_here", name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
         }
     }
     let pid = std::process::id();
@@ -326,7 +326,7 @@ pub fn rename_together(moves: &[(PathBuf, PathBuf)]) -> Result<(), String> {
         let tmp = (0usize..).map(|n| from.with_file_name(format!(".oe-batch-tmp-{pid}-{idx}-{n}"))).find(|p| !p.exists()).expect("a free name");
         if let Err(e) = std::fs::rename(from, &tmp) {
             let stuck = put_back(moves, &staged, 0);
-            return Err(with_stuck(tr!("Não consegui renomear \"{}\": {e}", "Couldn't rename \"{}\": {e}", from.display()), &stuck));
+            return Err(with_stuck(tr!("ops.couldnt_rename_from_error", from = from.display(), error = e), &stuck));
         }
         staged.push(tmp);
     }
@@ -334,9 +334,9 @@ pub fn rename_together(moves: &[(PathBuf, PathBuf)]) -> Result<(), String> {
     // meanwhile, so a taken name stops the batch.
     for (k, ((_, to), tmp)) in moves.iter().zip(&staged).enumerate() {
         let result = if to.exists() {
-            Err(tr!("Já existe um item chamado \"{}\" aqui.", "There's already an item named \"{}\" here.", to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+            Err(tr!("ops.theres_already_an_item_named_name_here", name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
         } else {
-            std::fs::rename(tmp, to).map_err(|e| tr!("Não consegui renomear: {e}", "Couldn't rename: {e}"))
+            std::fs::rename(tmp, to).map_err(|e| tr!("ops.couldnt_rename_error", error = e))
         };
         if let Err(e) = result {
             let stuck = put_back(moves, &staged, k);
@@ -367,10 +367,10 @@ fn put_back(moves: &[(PathBuf, PathBuf)], staged: &[PathBuf], placed: usize) -> 
 
 fn with_stuck(err: String, stuck: &[PathBuf]) -> String {
     if stuck.is_empty() {
-        return tr!("{err} Nada foi renomeado.", "{err} Nothing was renamed.");
+        return tr!("ops.error_nothing_was_renamed", error = err);
     }
     let names: Vec<String> = stuck.iter().map(|p| p.display().to_string()).collect();
-    tr!("{err} Ficaram com nome temporário: {}", "{err} Left under a temporary name: {}", names.join(", "))
+    tr!("ops.error_left_under_a_temporary", error = err, names = names.join(", "))
 }
 
 /// Whether the system's disks take `a.txt` and `A.txt` for the same name, as Windows' and
@@ -394,14 +394,14 @@ pub fn new_folder(dir: &Path, name: &str) -> Result<PathBuf, String> {
     }
     let path = dir.join(name.trim());
     if path.exists() {
-        return Err(tr!("Já existe um item chamado \"{}\" aqui.", "There's already an item named \"{}\" here.", name.trim()));
+        return Err(tr!("ops.theres_already_an_item_named_trim_here", trim = name.trim()));
     }
-    std::fs::create_dir(&path).map(|_| path).map_err(|e| tr!("Não consegui criar a pasta: {e}", "Couldn't create the folder: {e}"))
+    std::fs::create_dir(&path).map(|_| path).map_err(|e| tr!("ops.couldnt_create_the_folder_error", error = e))
 }
 
 /// Sends files and folders to the Recycle Bin, where they can be restored.
 pub fn to_recycle_bin(paths: &[PathBuf]) -> Result<(), String> {
-    trash::delete_all(paths).map_err(|e| tr!("Não consegui mover para a Lixeira: {e}", "Couldn't move to the Recycle Bin: {e}"))
+    trash::delete_all(paths).map_err(|e| tr!("ops.couldnt_move_to_the_recycle", error = e))
 }
 
 /// Deletes files and folders for good, where there's no Recycle Bin (a shared folder, WSL).
@@ -415,8 +415,8 @@ pub fn delete_forever(paths: &[PathBuf]) -> Result<(), String> {
         });
         // Say how far it got: what went before an error is gone for good.
         gone.map_err(|e| {
-            let done = if i == 0 { String::new() } else { tr!(" (já excluídos para sempre: {i})", " (already deleted for good: {i})") };
-            tr!("Não consegui excluir {}: {e}{done}", "Couldn't delete {}: {e}{done}", path.display())
+            let done = if i == 0 { String::new() } else { tr!("common.already_deleted_for_good_done", done = i) };
+            tr!("common.couldnt_delete_path_error_done", path = path.display(), error = e, done)
         })?;
     }
     Ok(())
@@ -424,12 +424,12 @@ pub fn delete_forever(paths: &[PathBuf]) -> Result<(), String> {
 
 /// Copies a file or a whole folder into `dir`, under a free name there.
 pub fn copy_into(src: &Path, dir: &Path, prog: &Progress) -> Result<PathBuf, String> {
-    let name = src.file_name().ok_or(t("Item sem nome.", "Item has no name."))?.to_string_lossy().into_owned();
+    let name = src.file_name().ok_or(t!("ops.item_has_no_name"))?.to_string_lossy().into_owned();
     if src.is_dir() && dir.starts_with(src) {
-        return Err(tr!("Não dá para copiar a pasta \"{name}\" para dentro dela mesma.", "Can't copy the folder \"{name}\" into itself."));
+        return Err(tr!("common.cant_copy_the_folder_name", name));
     }
     let to = unique_in(dir, &name);
-    copy_tree(src, &to, prog).map(|_| to.clone()).map_err(|e| failed(e, &to, &tr!("Não consegui copiar \"{name}\"", "Couldn't copy \"{name}\"")))
+    copy_tree(src, &to, prog).map(|_| to.clone()).map_err(|e| failed(e, &to, &tr!("ops.couldnt_copy_name", name)))
 }
 
 /// The message for a copy that stopped. A cancelled one takes away the item it was in the
@@ -540,7 +540,7 @@ pub enum TransferOutcome {
 /// Same-folder copies auto-rename without prompting; folders meeting folders merge.
 pub fn transfer_local(src: &Path, dst: &Path, move_item: bool, prog: &Progress, resolver: Option<&crate::conflict::Resolver>) -> Result<TransferOutcome, String> {
     use crate::conflict::{self, Decision, FileInfo};
-    let name = src.file_name().ok_or(t("Item sem nome.", "Item has no name."))?.to_string_lossy().into_owned();
+    let name = src.file_name().ok_or(t!("ops.item_has_no_name"))?.to_string_lossy().into_owned();
     if !move_item && src.parent() == Some(dst) {
         return copy_into(src, dst, prog).map(|made| TransferOutcome::Copied { made, replaced: false });
     }
@@ -549,9 +549,9 @@ pub fn transfer_local(src: &Path, dst: &Path, move_item: bool, prog: &Progress, 
     }
     if src.is_dir() && dst.starts_with(src) {
         return Err(if move_item {
-            tr!("Não dá para mover a pasta \"{name}\" para dentro dela mesma.", "Can't move the folder \"{name}\" into itself.")
+            tr!("common.cant_move_the_folder_name", name)
         } else {
-            tr!("Não dá para copiar a pasta \"{name}\" para dentro dela mesma.", "Can't copy the folder \"{name}\" into itself.")
+            tr!("common.cant_copy_the_folder_name", name)
         });
     }
     let to = dst.join(&name);
@@ -561,7 +561,7 @@ pub fn transfer_local(src: &Path, dst: &Path, move_item: bool, prog: &Progress, 
         } else {
             copy_tree(src, &to, prog)
                 .map(|_| TransferOutcome::Copied { made: to.clone(), replaced: false })
-                .map_err(|e| failed(e, &to, &tr!("Não consegui copiar \"{name}\"", "Couldn't copy \"{name}\"")))
+                .map_err(|e| failed(e, &to, &tr!("ops.couldnt_copy_name", name)))
         };
     }
     if src.is_dir() && to.is_dir() {
@@ -615,15 +615,15 @@ pub fn transfer_local(src: &Path, dst: &Path, move_item: bool, prog: &Progress, 
                 if std::fs::rename(src, &free).is_ok() {
                     return Ok(TransferOutcome::Moved { from: src.to_path_buf(), to: free, replaced: false });
                 }
-                copy_tree(src, &free, prog).map_err(|e| failed(e, &free, &tr!("Não consegui mover \"{name}\"", "Couldn't move \"{name}\"")))?;
+                copy_tree(src, &free, prog).map_err(|e| failed(e, &free, &tr!("ops.couldnt_move_name", name)))?;
                 let removed = if src.is_dir() { std::fs::remove_dir_all(src) } else { std::fs::remove_file(src) };
                 removed
                     .map(|_| TransferOutcome::Moved { from: src.to_path_buf(), to: free, replaced: false })
-                    .map_err(|e| tr!("\"{name}\" foi copiado, mas o original não pôde ser apagado: {e}", "\"{name}\" was copied, but the original couldn't be deleted: {e}"))
+                    .map_err(|e| tr!("ops.name_was_copied_but_the", name, error = e))
             } else {
                 copy_tree(src, &free, prog)
                     .map(|_| TransferOutcome::Copied { made: free.clone(), replaced: false })
-                    .map_err(|e| failed(e, &free, &tr!("Não consegui copiar \"{name}\"", "Couldn't copy \"{name}\"")))
+                    .map_err(|e| failed(e, &free, &tr!("ops.couldnt_copy_name", name)))
             }
         }
     }
@@ -638,17 +638,17 @@ fn transfer_local_file(src: &Path, to: &Path, name: &str, move_item: bool, overw
             if e.kind() == std::io::ErrorKind::Interrupted {
                 CANCELLED.into()
             } else {
-                tr!("Não consegui mover \"{name}\": {e}", "Couldn't move \"{name}\": {e}")
+                tr!("ops.couldnt_move_name_error", name, error = e)
             }
         })?;
-        std::fs::remove_file(src).map_err(|e| tr!("\"{name}\" foi copiado, mas o original não pôde ser apagado: {e}", "\"{name}\" was copied, but the original couldn't be deleted: {e}"))?;
+        std::fs::remove_file(src).map_err(|e| tr!("ops.name_was_copied_but_the", name, error = e))?;
         Ok((to.to_path_buf(), overwrite))
     } else {
         copy_file_to(src, to, overwrite, prog).map_err(|e| {
             if e.kind() == std::io::ErrorKind::Interrupted {
                 CANCELLED.into()
             } else {
-                tr!("Não consegui copiar \"{name}\": {e}", "Couldn't copy \"{name}\": {e}")
+                tr!("ops.couldnt_copy_name_error", name, error = e)
             }
         })?;
         Ok((to.to_path_buf(), overwrite))
@@ -657,24 +657,24 @@ fn transfer_local_file(src: &Path, to: &Path, name: &str, move_item: bool, overw
 
 fn merge_local_dir(src: &Path, to: &Path, move_item: bool, prog: &Progress, resolver: Option<&crate::conflict::Resolver>, kept: &mut bool) -> Result<(), String> {
     use crate::conflict::{self, Decision, FileInfo};
-    let entries = std::fs::read_dir(src).map_err(|e| tr!("Não consegui ler \"{}\": {e}", "Couldn't read \"{}\": {e}", src.display()))?;
+    let entries = std::fs::read_dir(src).map_err(|e| tr!("ops.couldnt_read_src_error", src = src.display(), error = e))?;
     for entry in entries {
         if prog.cancelled() {
             return Err(CANCELLED.into());
         }
-        let entry = entry.map_err(|e| tr!("Não consegui ler \"{}\": {e}", "Couldn't read \"{}\": {e}", src.display()))?;
+        let entry = entry.map_err(|e| tr!("ops.couldnt_read_src_error", src = src.display(), error = e))?;
         let child_src = entry.path();
         let child_name = entry.file_name().to_string_lossy().into_owned();
         let child_to = to.join(&child_name);
         if !child_to.exists() {
             if move_item {
                 if std::fs::rename(&child_src, &child_to).is_err() {
-                    copy_tree(&child_src, &child_to, prog).map_err(|e| failed(e, &child_to, &tr!("Não consegui mover \"{child_name}\"", "Couldn't move \"{child_name}\"")))?;
+                    copy_tree(&child_src, &child_to, prog).map_err(|e| failed(e, &child_to, &tr!("ops.couldnt_move_child_name", child_name)))?;
                     let removed = if child_src.is_dir() { std::fs::remove_dir_all(&child_src) } else { std::fs::remove_file(&child_src) };
-                    removed.map_err(|e| tr!("\"{child_name}\" foi copiado, mas o original não pôde ser apagado: {e}", "\"{child_name}\" was copied, but the original couldn't be deleted: {e}"))?;
+                    removed.map_err(|e| tr!("ops.child_name_was_copied_but", child_name, error = e))?;
                 }
             } else {
-                copy_tree(&child_src, &child_to, prog).map_err(|e| failed(e, &child_to, &tr!("Não consegui copiar \"{child_name}\"", "Couldn't copy \"{child_name}\"")))?;
+                copy_tree(&child_src, &child_to, prog).map_err(|e| failed(e, &child_to, &tr!("ops.couldnt_copy_child_name", child_name)))?;
             }
             continue;
         }
@@ -692,12 +692,12 @@ fn merge_local_dir(src: &Path, to: &Path, move_item: bool, prog: &Progress, reso
             let free = unique_in(to, &child_name);
             if move_item {
                 if std::fs::rename(&child_src, &free).is_err() {
-                    copy_tree(&child_src, &free, prog).map_err(|e| failed(e, &free, &tr!("Não consegui mover \"{child_name}\"", "Couldn't move \"{child_name}\"")))?;
+                    copy_tree(&child_src, &free, prog).map_err(|e| failed(e, &free, &tr!("ops.couldnt_move_child_name", child_name)))?;
                     let removed = if child_src.is_dir() { std::fs::remove_dir_all(&child_src) } else { std::fs::remove_file(&child_src) };
-                    removed.map_err(|e| tr!("\"{child_name}\" foi copiado, mas o original não pôde ser apagado: {e}", "\"{child_name}\" was copied, but the original couldn't be deleted: {e}"))?;
+                    removed.map_err(|e| tr!("ops.child_name_was_copied_but", child_name, error = e))?;
                 }
             } else {
-                copy_tree(&child_src, &free, prog).map_err(|e| failed(e, &free, &tr!("Não consegui copiar \"{child_name}\"", "Couldn't copy \"{child_name}\"")))?;
+                copy_tree(&child_src, &free, prog).map_err(|e| failed(e, &free, &tr!("ops.couldnt_copy_child_name", child_name)))?;
             }
             continue;
         };
@@ -731,12 +731,12 @@ fn merge_local_dir(src: &Path, to: &Path, move_item: bool, prog: &Progress, reso
             Decision::KeepBoth | Decision::Replace => {
                 if move_item {
                     if std::fs::rename(&child_src, &free).is_err() {
-                        copy_tree(&child_src, &free, prog).map_err(|e| failed(e, &free, &tr!("Não consegui mover \"{child_name}\"", "Couldn't move \"{child_name}\"")))?;
+                        copy_tree(&child_src, &free, prog).map_err(|e| failed(e, &free, &tr!("ops.couldnt_move_child_name", child_name)))?;
                         let removed = if child_src.is_dir() { std::fs::remove_dir_all(&child_src) } else { std::fs::remove_file(&child_src) };
-                        removed.map_err(|e| tr!("\"{child_name}\" foi copiado, mas o original não pôde ser apagado: {e}", "\"{child_name}\" was copied, but the original couldn't be deleted: {e}"))?;
+                        removed.map_err(|e| tr!("ops.child_name_was_copied_but", child_name, error = e))?;
                     }
                 } else {
-                    copy_tree(&child_src, &free, prog).map_err(|e| failed(e, &free, &tr!("Não consegui copiar \"{child_name}\"", "Couldn't copy \"{child_name}\"")))?;
+                    copy_tree(&child_src, &free, prog).map_err(|e| failed(e, &free, &tr!("ops.couldnt_copy_child_name", child_name)))?;
                 }
             }
         }
@@ -752,23 +752,23 @@ pub fn measure(path: &Path, stop: &dyn Fn() -> bool) -> u64 {
 /// Moves a file or folder into `dir`, keeping its name; a rename when both are on one disk,
 /// a copy then delete across disks.
 pub fn move_into(src: &Path, dir: &Path, prog: &Progress) -> Result<PathBuf, String> {
-    let name = src.file_name().ok_or(t("Item sem nome.", "Item has no name."))?.to_string_lossy().into_owned();
+    let name = src.file_name().ok_or(t!("ops.item_has_no_name"))?.to_string_lossy().into_owned();
     if src.parent() == Some(dir) {
         return Ok(src.to_path_buf());
     }
     if src.is_dir() && dir.starts_with(src) {
-        return Err(tr!("Não dá para mover a pasta \"{name}\" para dentro dela mesma.", "Can't move the folder \"{name}\" into itself."));
+        return Err(tr!("common.cant_move_the_folder_name", name));
     }
     let to = dir.join(&name);
     if to.exists() {
-        return Err(tr!("Já existe \"{name}\" no destino.", "\"{name}\" already exists in the destination."));
+        return Err(tr!("ops.name_already_exists_in_the", name));
     }
     if std::fs::rename(src, &to).is_ok() {
         return Ok(to);
     }
-    copy_tree(src, &to, prog).map_err(|e| failed(e, &to, &tr!("Não consegui mover \"{name}\"", "Couldn't move \"{name}\"")))?;
+    copy_tree(src, &to, prog).map_err(|e| failed(e, &to, &tr!("ops.couldnt_move_name", name)))?;
     let removed = if src.is_dir() { std::fs::remove_dir_all(src) } else { std::fs::remove_file(src) };
-    removed.map(|_| to).map_err(|e| tr!("\"{name}\" foi copiado, mas o original não pôde ser apagado: {e}", "\"{name}\" was copied, but the original couldn't be deleted: {e}"))
+    removed.map(|_| to).map_err(|e| tr!("ops.name_was_copied_but_the", name, error = e))
 }
 
 /// What a set of files and folders adds up to: bytes and how many files and folders, counting
@@ -816,14 +816,14 @@ pub fn totals(paths: &[PathBuf], stop: &dyn Fn() -> bool) -> Totals {
 pub fn md5_file(path: &Path, stop: &dyn Fn() -> bool) -> Result<String, String> {
     use md5::{Digest, Md5};
     use std::io::Read;
-    let mut f = std::fs::File::open(path).map_err(|e| tr!("Não consegui ler o arquivo: {e}", "Couldn't read the file: {e}"))?;
+    let mut f = std::fs::File::open(path).map_err(|e| tr!("common.couldnt_read_the_file_error", error = e))?;
     let mut hash = Md5::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         if stop() {
             return Err("Cancelado.".into());
         }
-        let n = f.read(&mut buf).map_err(|e| tr!("Não consegui ler o arquivo: {e}", "Couldn't read the file: {e}"))?;
+        let n = f.read(&mut buf).map_err(|e| tr!("common.couldnt_read_the_file_error", error = e))?;
         if n == 0 {
             break;
         }
@@ -839,7 +839,7 @@ pub fn attributes(meta: &std::fs::Metadata) -> Vec<&'static str> {
         use std::os::windows::fs::MetadataExt;
         let a = meta.file_attributes();
         // FILE_ATTRIBUTE_* bits.
-        [(0x1, t("Somente leitura", "Read-only")), (0x2, t("Oculto", "Hidden")), (0x4, t("Sistema", "System")), (0x20, t("Arquivo", "Archive")), (0x800, t("Compactado", "Compressed")), (0x4000, t("Criptografado", "Encrypted"))]
+        [(0x1, t!("ops.read_only")), (0x2, t!("ops.hidden")), (0x4, t!("common.system")), (0x20, t!("ops.archive")), (0x800, t!("ops.compressed")), (0x4000, t!("ops.encrypted"))]
             .into_iter()
             .filter(|(bit, _)| a & bit != 0)
             .map(|(_, name)| name)
