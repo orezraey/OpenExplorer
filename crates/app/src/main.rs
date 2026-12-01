@@ -1242,6 +1242,34 @@ fn init_rule_editor_window() -> State {
 }
 
 /// A scene of the rule editor: adding a rule of `kind`, in Renomear's Avançado.
+/// Compartilhar on a file shared with a few people and the link, without a network.
+fn share_scene(s: &mut State) {
+    s.accounts.push(StoredAccount { email: "voce@gmail.com".into(), name: "Você".into(), client_id: String::new() });
+    s.quotas.insert("voce@gmail.com".into(), Some(Quota { limit: None, usage: 734_003_200, in_drive: 600_000_000, in_trash: 0 }));
+    s.panes[1].go(Location::drive("voce@gmail.com", Space::MyDrive));
+    s.panes[1].set_entries(Ok(MockDrive::new().list(&["Documentos".into()])));
+    let item = s.panes[1].entries.iter().find(|e| !e.is_dir).cloned().unwrap_or_else(|| s.panes[1].entries[0].clone());
+    let file = serde_json::json!({"webViewLink": "https://drive.google.com/file/d/x/view", "capabilities": {"canShare": true}});
+    let perms = serde_json::json!({"permissions": [
+        {"id": "1", "type": "user", "role": "owner", "emailAddress": "voce@gmail.com", "displayName": "Você"},
+        {"id": "2", "type": "user", "role": "writer", "emailAddress": "ana@exemplo.com", "displayName": "Ana Souza"},
+        {"id": "3", "type": "user", "role": "commenter", "emailAddress": "bruno@exemplo.com"},
+        {"id": "4", "type": "group", "role": "reader", "emailAddress": "equipe@exemplo.com", "displayName": "Equipe"},
+        {"id": "anyoneWithLink", "type": "anyone", "role": "reader"}
+    ]});
+    s.name_edit = rune::TextEdit::new("carla@exemplo.com");
+    s.dialog = Some(actions::Dialog::Share(Box::new(sharing::Share {
+        email: "voce@gmail.com".into(),
+        item,
+        sharing: Some(openexplorer_gdrive::Sharing::parse(&file, &perms)),
+        busy: false,
+        error: Some("Compartilhar: HTTP 403: Sharing is restricted to members of this organization.".into()),
+        role: openexplorer_gdrive::Role::Writer,
+        notify: true,
+        menu: None,
+    })));
+}
+
 fn rule_editor_scene(s: &mut State, kind: rules_rename::RuleKind) {
     // The window's own state stands in for the main window's until it opens: a scene draws
     // from a whole one.
@@ -4108,30 +4136,13 @@ fn main() {
                 }
             }),
             // Compartilhar on a file shared with a few people and the link, without a network.
-            ("share", |s| {
-                s.accounts.push(StoredAccount { email: "voce@gmail.com".into(), name: "Você".into(), client_id: String::new() });
-                s.quotas.insert("voce@gmail.com".into(), Some(Quota { limit: None, usage: 734_003_200, in_drive: 600_000_000, in_trash: 0 }));
-                s.panes[1].go(Location::drive("voce@gmail.com", Space::MyDrive));
-                s.panes[1].set_entries(Ok(MockDrive::new().list(&["Documentos".into()])));
-                let item = s.panes[1].entries.iter().find(|e| !e.is_dir).cloned().unwrap_or_else(|| s.panes[1].entries[0].clone());
-                let file = serde_json::json!({"webViewLink": "https://drive.google.com/file/d/x/view", "capabilities": {"canShare": true}});
-                let perms = serde_json::json!({"permissions": [
-                    {"id": "1", "type": "user", "role": "owner", "emailAddress": "voce@gmail.com", "displayName": "Você"},
-                    {"id": "2", "type": "user", "role": "writer", "emailAddress": "ana@exemplo.com", "displayName": "Ana Souza"},
-                    {"id": "3", "type": "user", "role": "commenter", "emailAddress": "bruno@exemplo.com"},
-                    {"id": "4", "type": "group", "role": "reader", "emailAddress": "equipe@exemplo.com", "displayName": "Equipe"},
-                    {"id": "anyoneWithLink", "type": "anyone", "role": "reader"}
-                ]});
-                s.name_edit = rune::TextEdit::new("carla@exemplo.com");
-                s.dialog = Some(actions::Dialog::Share(Box::new(sharing::Share {
-                    email: "voce@gmail.com".into(),
-                    item,
-                    sharing: Some(openexplorer_gdrive::Sharing::parse(&file, &perms)),
-                    busy: false,
-                    error: Some("Compartilhar: HTTP 403: Sharing is restricted to members of this organization.".into()),
-                    role: openexplorer_gdrive::Role::Writer,
-                    notify: true,
-                })));
+            ("share", share_scene),
+            // Compartilhar with a person's role menu open.
+            ("share-menu", |s| {
+                share_scene(s);
+                if let Some(actions::Dialog::Share(sh)) = &mut s.dialog {
+                    sh.menu = Some("role-2".into());
+                }
             }),
             // The question Copiar link asks on a private item.
             ("make-public", |s| {

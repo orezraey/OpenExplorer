@@ -293,11 +293,92 @@ pub(crate) fn bare_modal(k: &Kit, key: &str, label: &str, width: f32, body: El, 
         .radius(k.radius.md)
         .clip_rounded(k.radius.md)
         .fill(k.c.layer_01)
+        // A faint edge, so a dark dialog stands clear of the dark window under it.
+        .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.14 } else { 0.06 }))
+        // Inside the edge, so the body's own fill doesn't paint over it.
+        .padding(1.0)
         .child(body)
         .token_motion(k.motion.overlay);
     let panel = k.elevate(panel, &k.elevation.overlay).modal(true, close);
     layer.push(el().key(format!("{key}-scrim")).absolute(0.0, 0.0).w_full().h_full().fill(k.c.scrim).token_motion(k.motion.overlay).a11y_hidden());
     layer.push(col().key(format!("{key}-layer")).absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(panel));
+}
+
+/// A dialog's title, in the size Opções' pages use under theirs.
+pub(crate) fn dialog_title(k: &Kit, title: &str) -> El {
+    text(title.to_string()).font(rune::TextStyle { size: 15.0, weight: 600.0, line_height: 21.0, ..k.ty.body_medium }).color(k.c.text_base).wrap().w_full().min_w(0.0)
+}
+
+/// A dialog's head: its title and an X that closes it.
+pub(crate) fn dialog_head(k: &Kit, title: &str, close: impl Fn(&mut State) + 'static) -> El {
+    row()
+        .key("dialog-head")
+        .w_full()
+        .pl(20.0)
+        .pr(12.0)
+        .pt(14.0)
+        .pb(4.0)
+        .gap(8.0)
+        .center_y()
+        .child(row().grow(1.0).w(0.0).min_w(0.0).child(dialog_title(k, title)))
+        .child(
+            row()
+                .key("dialog-close")
+                .role("button")
+                .label(t("Fechar", "Close"))
+                .focusable(true)
+                .focus_ring(2.0, 1.0, k.c.border_focus)
+                .size(28.0, 28.0)
+                .center()
+                .radius(7.0)
+                .hover(k.alpha(k.c.text_base, 0.06))
+                .cursor(Cursor::Pointer)
+                .on_press(close)
+                .child(icon(k.glyph.close, 13.0).color(k.c.icon_muted)),
+        )
+}
+
+/// A dialog's foot: a line over it, `lead` on the left and `buttons` on the right.
+pub(crate) fn dialog_foot(lead: El, buttons: Vec<El>, k: &Kit) -> El {
+    row()
+        .key("actions")
+        .w_full()
+        .px(18.0)
+        .py(12.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], opt_line(k))
+        .child(row().grow(1.0).w(0.0).min_w(0.0).child(lead))
+        .children(buttons)
+}
+
+/// A dialog in the app's look: the page's colour, its head, `content` and its foot.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn page_dialog(k: &Kit, key: &str, label: &str, width: f32, head: El, content: El, foot: El, close: impl Fn(&mut State) + Clone + 'static, layer: &mut Vec<El>) {
+    let body = opt_page_fill(k, col().key("content").w_full().min_h(0.0).shrink()).child(head).child(content).child(foot);
+    bare_modal(k, key, label, width, body, close, layer);
+}
+
+/// A red button for what can't be undone: Excluir permanentemente, Esvaziar lixeira.
+pub(crate) fn danger_button(k: &Kit, key: &'static str, label: &str, on_press: impl Fn(&mut State) + 'static) -> El {
+    // A full red in both themes: the dark theme's danger ink is too pale to carry white words.
+    let fill = if k.dark { rune::oklch(0.56, 0.19, 25.0) } else { k.c.danger.fg };
+    row()
+        .key(key)
+        .role("button")
+        .label(label.to_string())
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .h(28.0)
+        .px(12.0)
+        .center()
+        .radius(7.0)
+        .fill(fill)
+        .hover_fill(k.alpha(fill, 0.88))
+        .instant_changes()
+        .cursor(Cursor::Pointer)
+        .on_press(on_press)
+        .child(text(label.to_string()).font(k.ty.text_small_medium).color(Color::WHITE))
 }
 
 /// A dialog body's height: `most`, or less in a window too short for it, as [`options_height`]
@@ -598,6 +679,8 @@ pub(crate) struct OptChoice {
     name: &'static str,
     chosen: bool,
     choose: Choose,
+    /// Red, under a line, without a check: Remover acesso.
+    danger: bool,
 }
 
 /// What choosing an option of an Opções menu does.
@@ -605,7 +688,13 @@ type Choose = Rc<dyn Fn(&mut State, &mut Tx)>;
 
 impl OptChoice {
     pub(crate) fn new(key: String, name: &'static str, chosen: bool, choose: impl Fn(&mut State, &mut Tx) + 'static) -> OptChoice {
-        OptChoice { key, name, chosen, choose: Rc::new(choose) }
+        OptChoice { key, name, chosen, choose: Rc::new(choose), danger: false }
+    }
+
+    /// Drawn red, under a line, after the others: an action that takes something away.
+    pub(crate) fn danger(mut self) -> OptChoice {
+        self.danger = true;
+        self
     }
 }
 
@@ -621,7 +710,7 @@ fn opt_dropdown(k: &Kit, key: &'static str, title: &str, open: bool, choices: Ve
 /// `toggle` opens or closes it and `close` closes it; the field is keyed `{key}-trigger`, the
 /// menu `{key}-menu`. Opções and Sincronizar's dialogs use it.
 pub(crate) struct Dropdown<'a> {
-    key: &'static str,
+    key: String,
     title: &'a str,
     open: bool,
     disabled: bool,
@@ -633,14 +722,14 @@ pub(crate) struct Dropdown<'a> {
 
 impl<'a> Dropdown<'a> {
     pub(crate) fn new(
-        key: &'static str,
+        key: impl Into<String>,
         title: &'a str,
         open: bool,
         choices: Vec<OptChoice>,
         toggle: impl Fn(&mut State) + 'static,
         close: impl Fn(&mut State) + 'static,
     ) -> Self {
-        Dropdown { key, title, open, disabled: false, width: None, choices, toggle: Rc::new(toggle), close: Rc::new(close) }
+        Dropdown { key: key.into(), title, open, disabled: false, width: None, choices, toggle: Rc::new(toggle), close: Rc::new(close) }
     }
 
     /// Dimmed, and neither opens nor takes keys.
@@ -725,6 +814,29 @@ impl<'a> Dropdown<'a> {
         let mut menu = col().key(format!("{key}-menu")).role("listbox").label(title.to_string()).min_w(width.unwrap_or(160.0).max(120.0)).padding(5.0).gap(2.0);
         for choice in choices {
             let (choose, close) = (choice.choose, close.clone());
+            if choice.danger {
+                menu = menu.child(row().w_full().px(6.0).py(3.0).child(el().w_full().h(1.0).fill(k.alpha(k.c.text_base, 0.08)))).child(
+                    row()
+                        .key(choice.key)
+                        .role("menuitem")
+                        .label(choice.name)
+                        .w_full()
+                        .h(32.0)
+                        .px(10.0)
+                        .center_y()
+                        .radius(7.0)
+                        .instant_changes()
+                        .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                        .hover_fill(k.alpha(k.c.danger.fg, if k.dark { 0.16 } else { 0.08 }))
+                        .cursor(Cursor::Pointer)
+                        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                            close(s);
+                            choose(s, tx);
+                        })
+                        .child(text(choice.name).font(k.ty.text_small).color(k.c.danger.fg)),
+                );
+                continue;
+            }
             menu = menu.child(
                 row()
                     .key(choice.key)
@@ -2280,6 +2392,37 @@ fn quit_question(s: &State, k: &Kit, layer: &mut Vec<El>) {
     Modal::new("quit", title).open(true).child(pad(body)).width(460.0).fit().on_close(actions::keep_running).build(k, layer);
 }
 
+/// Excluir, Excluir permanentemente, Esvaziar lixeira: a red trash by the title and what will
+/// happen, the items in a card, Cancelar and the red button. `enter_acts`: Enter presses the red
+/// button (the Recycle Bin's, which can be undone); else Enter cancels.
+#[allow(clippy::too_many_arguments)]
+fn confirm_delete(k: &Kit, key: &str, title: &str, note: &str, items: Option<El>, act: &'static str, on_act: fn(&mut State), enter_acts: bool, layer: &mut Vec<El>) {
+    // Small and quiet: a little red trash by the title, the note in small type, the buttons
+    // under them without a line.
+    let badge = row()
+        .size(28.0, 28.0)
+        .center()
+        .radius(14.0)
+        .fill(k.alpha(k.c.danger.fg, if k.dark { 0.18 } else { 0.10 }))
+        .child(icon(&icons::M_DELETE, 14.0).color(k.c.danger.fg));
+    let words = col()
+        .grow(1.0)
+        .w(0.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base).wrap().w_full().min_w(0.0))
+        .child(text(note.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+    let mut content = col().w_full().px(18.0).pt(18.0).pb(16.0).gap(12.0).child(row().w_full().gap(12.0).child(badge).child(words));
+    if let Some(items) = items {
+        content = content.child(items);
+    }
+    let cancel = Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer).key("cancel");
+    let go = danger_button(k, "confirm", act, on_act);
+    let (cancel, go) = if enter_acts { (cancel, go.default_button()) } else { (cancel.default_button(), go) };
+    content = content.child(row().key("actions").w_full().pt(4.0).gap(8.0).justify_end().child(cancel).child(go));
+    bare_modal(k, key, title, 380.0, opt_page_fill(k, col().key("content").w_full()).child(content), close, layer);
+}
+
 /// `backdrop`: Windows shows Mica behind the main window now.
 fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut Vec<El>) {
     let Some(d) = &s.dialog else { return };
@@ -2304,9 +2447,7 @@ fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut
             };
             // The explanation goes in the body, where it wraps; the dialog's own description
             // line doesn't, and would run under the close button.
-            let note = text(where_to.into_owned()).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
-            let body = col().w_full().gap(12.0).child(note).child(item_list(s, k, loc, items)).child(actions_row(k, t("Cancelar", "Cancel"), Button::new(t("Excluir", "Delete")).variant(ButtonVariant::Danger).on_press(actions::delete)));
-            Modal::new("delete", title).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+            confirm_delete(k, "delete", &title, &where_to, Some(item_list(s, k, loc, items)), t("Excluir", "Delete"), actions::delete, true, layer);
         }
         Dialog::Purge { loc, items, .. } => {
             let title = match items.as_slice() {
@@ -2334,13 +2475,7 @@ fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut
             } else {
                 t("Os itens serão apagados para sempre do Google Drive. Isso não pode ser desfeito.", "The items will be deleted from Google Drive for good. This can't be undone.").into()
             };
-            let body = col()
-                .w_full()
-                .gap(12.0)
-                .child(text(note.into_owned()).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(item_list(s, k, loc, items))
-                .child(actions_row(k, t("Cancelar", "Cancel"), Button::new(t("Excluir permanentemente", "Delete permanently")).variant(ButtonVariant::Danger).on_press(actions::purge)));
-            Modal::new("purge", title).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+            confirm_delete(k, "purge", &title, &note, Some(item_list(s, k, loc, items)), t("Excluir permanentemente", "Delete permanently"), actions::purge, false, layer);
         }
         Dialog::EmptyTrash { email } if email.starts_with("mega:") => {
             let note = tr!(
@@ -2348,12 +2483,7 @@ fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut
                 "Everything in the MEGA Rubbish Bin of {} will be deleted for good. This can't be undone.",
                 email.trim_start_matches("mega:")
             );
-            let body = col()
-                .w_full()
-                .gap(12.0)
-                .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(actions_row(k, t("Cancelar", "Cancel"), Button::new(t("Esvaziar lixeira", "Empty trash")).variant(ButtonVariant::Danger).on_press(actions::empty_trash)));
-            Modal::new("empty-trash", t("Esvaziar a Lixeira do MEGA?", "Empty the MEGA Rubbish Bin?")).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+            confirm_delete(k, "empty-trash", t("Esvaziar a Lixeira do MEGA?", "Empty the MEGA Rubbish Bin?"), &note, None, t("Esvaziar lixeira", "Empty trash"), actions::empty_trash, false, layer);
         }
         Dialog::EmptyTrash { email } if email.starts_with("onedrive:") => {
             let who = s.servers.list.iter().find(|sv| sv.id == *email).map_or(email.as_str(), |sv| sv.name.as_str());
@@ -2361,24 +2491,14 @@ fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut
                 "Todos os itens que a lixeira do OneDrive de {who} mostra serão apagados para sempre. Isso não pode ser desfeito.",
                 "Everything the OneDrive recycle bin of {who} shows will be deleted for good. This can't be undone."
             );
-            let body = col()
-                .w_full()
-                .gap(12.0)
-                .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(actions_row(k, t("Cancelar", "Cancel"), Button::new(t("Esvaziar lixeira", "Empty trash")).variant(ButtonVariant::Danger).on_press(actions::empty_trash)));
-            Modal::new("empty-trash", t("Esvaziar a lixeira do OneDrive?", "Empty the OneDrive recycle bin?")).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+            confirm_delete(k, "empty-trash", t("Esvaziar a lixeira do OneDrive?", "Empty the OneDrive recycle bin?"), &note, None, t("Esvaziar lixeira", "Empty trash"), actions::empty_trash, false, layer);
         }
         Dialog::EmptyTrash { email } => {
             let note = tr!(
                 "Todos os itens da lixeira do Meu Drive de {email} serão apagados para sempre. Isso não pode ser desfeito. Itens na lixeira de drives compartilhados continuam lá.",
                 "Everything in the My Drive trash of {email} will be deleted for good. This can't be undone. Items in the trash of shared drives stay there."
             );
-            let body = col()
-                .w_full()
-                .gap(12.0)
-                .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(actions_row(k, t("Cancelar", "Cancel"), Button::new(t("Esvaziar lixeira", "Empty trash")).variant(ButtonVariant::Danger).on_press(actions::empty_trash)));
-            Modal::new("empty-trash", t("Esvaziar lixeira?", "Empty trash?")).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+            confirm_delete(k, "empty-trash", t("Esvaziar lixeira?", "Empty trash?"), &note, None, t("Esvaziar lixeira", "Empty trash"), actions::empty_trash, false, layer);
         }
         Dialog::RemoveAccount { provider, who, .. } => {
             let title = tr!("Remover conta {provider}?", "Remove {provider} account?");
@@ -3609,60 +3729,36 @@ fn conflict_dialog(k: &Kit, prompt: &conflict::Prompt, layer: &mut Vec<El>) {
         transfers::Op::Download => t("Baixar arquivo", "Download file"),
         transfers::Op::Upload => t("Enviar arquivo", "Upload file"),
     };
-    let (replace_title, skip_title, keep_title, newer_title) = match prompt.op {
-        transfers::Op::Copy => (
-            t("Copiar e substituir", "Copy and replace"),
-            t("Não copiar", "Don't copy"),
-            t("Copiar, mas manter ambos os arquivos", "Copy, but keep both files"),
-            t("Copiar arquivos mais recentes da origem para o destino", "Copy newer files from origin to destination"),
-        ),
-        transfers::Op::Move => (
-            t("Mover e substituir", "Move and replace"),
-            t("Não mover", "Don't move"),
-            t("Mover, mas manter ambos os arquivos", "Move, but keep both files"),
-            t("Mover arquivos mais recentes da origem para o destino", "Move newer files from origin to destination"),
-        ),
-        transfers::Op::Download => (
-            t("Baixar e substituir", "Download and replace"),
-            t("Não baixar", "Don't download"),
-            t("Baixar, mas manter ambos os arquivos", "Download, but keep both files"),
-            t("Baixar arquivos mais recentes da origem para o destino", "Download newer files from origin to destination"),
-        ),
-        transfers::Op::Upload => (
-            t("Enviar e substituir", "Upload and replace"),
-            t("Não enviar", "Don't upload"),
-            t("Enviar, mas manter ambos os arquivos", "Upload, but keep both files"),
-            t("Enviar arquivos mais recentes da origem para o destino", "Upload newer files from origin to destination"),
-        ),
+    let (replace_title, skip_title) = match prompt.op {
+        transfers::Op::Copy => (t("Copiar e substituir", "Copy and replace"), t("Não copiar", "Don't copy")),
+        transfers::Op::Move => (t("Mover e substituir", "Move and replace"), t("Não mover", "Don't move")),
+        transfers::Op::Download => (t("Baixar e substituir", "Download and replace"), t("Não baixar", "Don't download")),
+        transfers::Op::Upload => (t("Enviar e substituir", "Upload and replace"), t("Não enviar", "Don't upload")),
     };
 
-    let lead_title = if prompt.src.is_dir || prompt.dst.is_dir {
-        t("Esta pasta já contém um item com o mesmo nome", "This folder already contains an item with the same name")
-    } else {
-        t("Esta pasta já contém um arquivo com o mesmo nome", "This folder already contains a file with the same name")
+    let (keep_title, newer_title) = match prompt.op {
+        transfers::Op::Copy => (t("Copiar e manter os dois", "Copy and keep both"), t("Copiar só os mais recentes", "Copy only newer ones")),
+        transfers::Op::Move => (t("Mover e manter os dois", "Move and keep both"), t("Mover só os mais recentes", "Move only newer ones")),
+        transfers::Op::Download => (t("Baixar e manter os dois", "Download and keep both"), t("Baixar só os mais recentes", "Download only newer ones")),
+        transfers::Op::Upload => (t("Enviar e manter os dois", "Upload and keep both"), t("Enviar só os mais recentes", "Upload only newer ones")),
     };
-    let header = col()
+    let lead = if prompt.src.is_dir || prompt.dst.is_dir {
+        t("Esta pasta já tem um item com o mesmo nome. Escolha o que fazer.", "This folder already has an item with the same name. Choose what to do.")
+    } else {
+        t("Esta pasta já tem um arquivo com o mesmo nome. Escolha o que fazer.", "This folder already has a file with the same name. Choose what to do.")
+    };
+    let name = shown(&prompt.src.name);
+    let file = row()
         .key("lead")
         .w_full()
-        .gap(2.0)
-        .child(text(lead_title).font(k.ty.body_medium).color(k.c.text_base).wrap().w_full().min_w(0.0))
-        .child(text(t("Clique no arquivo que deseja manter", "Click on the file you want to keep")).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+        .gap(8.0)
+        .center_y()
+        .child(icon(kind_icon(prompt.src.kind), 16.0))
+        .child(text(name.clone()).font(k.ty.text_small_medium).color(k.c.text_base).truncate().grow(1.0).w(0.0).min_w(0.0).help_when_truncated(name));
 
-    let option_card = |key: &'static str, title: &str, choice: Choice, detail: El| {
-        let arrow_badge = row()
-            .mt(1.0)
-            .size(24.0, 24.0)
-            .radius(12.0)
-            .center()
-            .fill(k.alpha(k.c.text_accent, if k.dark { 0.18 } else { 0.12 }))
-            .child(icon(&icons::FORWARD, 13.0).color(k.c.text_accent));
-        let content = col()
-            .grow(1.0)
-            .w(0.0)
-            .min_w(0.0)
-            .gap(4.0)
-            .child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base).wrap().w_full().min_w(0.0))
-            .child(detail);
+    let cancel = |s: &mut State| actions::answer_conflict(s, None);
+    // An option: its icon in a tile, what it does over the file it keeps, an arrow.
+    let option = |key: &'static str, glyph: &'static rune::Icon, title: &str, choice: Choice, detail: El| {
         k.interactive(
             row()
                 .key(key)
@@ -3671,124 +3767,105 @@ fn conflict_dialog(k: &Kit, prompt: &conflict::Prompt, layer: &mut Vec<El>) {
                 .focusable(true)
                 .focus_ring(2.0, 1.0, k.c.border_focus)
                 .w_full()
-                .px(12.0)
-                .py(10.0)
-                .gap(10.0)
-                .radius(k.radius.lg)
-                .fill(k.alpha(k.c.text_base, if k.dark { 0.035 } else { 0.025 }))
-                .border(1.0, k.c.border_weak)
-                .hover(k.alpha(k.c.text_accent, if k.dark { 0.12 } else { 0.07 }))
+                .px(14.0)
+                .py(11.0)
+                .gap(12.0)
+                .center_y()
+                .hover(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
                 .cursor(Cursor::Pointer),
         )
         .on_press(move |s: &mut State| actions::answer_conflict(s, Some(choice)))
-        .child(arrow_badge)
-        .child(content)
+        .child(row().size(30.0, 30.0).center().radius(8.0).fill(opt_page_color(k)).child(icon(glyph, 15.0).color(k.c.icon_muted)))
+        .child(col().grow(1.0).w(0.0).min_w(0.0).gap(2.0).child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base).wrap().w_full().min_w(0.0)).child(detail))
+        .child(icon(&icons::CHEVRON, 14.0).color(k.c.icon_faint))
     };
-
-    let file_block = |info: &conflict::FileInfo, newer: bool| {
-        let mut block = col().w_full().gap(2.0);
-        let name = shown(&info.name);
-        let name_row = row()
-            .w_full()
-            .gap(6.0)
-            .center_y()
-            .child(icon(kind_icon(info.kind), 15.0))
-            .child(text(name.clone()).font(k.ty.text_small).color(k.c.text_base).truncate().shrink().min_w(0.0).help_when_truncated(name));
-        block = block.child(name_row);
-        if !info.place.is_empty() {
-            block = block.child(
-                text(info.place.clone())
-                    .font(k.ty.caption())
-                    .color(k.c.text_muted)
-                    .truncate()
-                    .w_full()
-                    .min_w(0.0)
-                    .help_when_truncated(info.place.clone()),
-            );
-        }
-        let mut meta = row().w_full().gap(10.0).center_y();
-        let mut has_meta = false;
+    let small = |words: String| text(words).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0);
+    // Where the file is, its size and date, and whether it is the newer one.
+    let about = |info: &conflict::FileInfo, newer: bool| {
+        let mut facts: Vec<String> = Vec::new();
         if let Some(size) = info.size {
-            has_meta = true;
-            meta = meta.child(text(tr!("Tamanho: {}", "Size: {}", format_size_exact(size))).font(k.ty.caption()).color(k.c.text_muted));
+            facts.push(format_size_exact(size));
         }
         if let Some(modified) = info.modified {
-            has_meta = true;
-            meta = meta.child(text(tr!("Data: {}", "Date: {}", format_time_secs(modified))).font(k.ty.caption()).color(k.c.text_muted));
+            facts.push(format_time_secs(modified));
         }
+        let mut line = row().w_full().gap(8.0).center_y().child(small(facts.join(" · ")).shrink());
         if newer {
-            has_meta = true;
-            meta = meta.child(rune_kit::Badge::new(t("mais recente", "newer")).variant(rune_kit::BadgeVariant::Accent).build(k));
+            line = line.child(rune_kit::Badge::new(t("mais recente", "newer")).variant(rune_kit::BadgeVariant::Accent).build(k));
         }
-        if has_meta {
-            block = block.child(meta);
+        let mut block = col().w_full().gap(1.0);
+        if !info.place.is_empty() {
+            block = block.child(small(info.place.clone()).w_full().help_when_truncated(info.place.clone()));
         }
-        block
+        block.child(line)
     };
-
     let src_newer = conflict::is_newer(prompt.src.modified, prompt.dst.modified);
     let dst_newer = conflict::is_newer(prompt.dst.modified, prompt.src.modified);
-    let keep_desc = col()
-        .w_full()
-        .gap(1.0)
-        .child(text(tr!("O arquivo será renomeado para {}", "The file will be renamed to {}", shown(&prompt.renamed))).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0));
-    let newer_desc = text(t(
-        "Arquivos com a mesma data ou mais antigos serão ignorados",
-        "Files with the same date or older will be skipped",
-    ))
-    .font(k.ty.caption())
-    .color(k.c.text_muted)
-    .wrap()
-    .w_full()
-    .min_w(0.0);
+    let options = opt_card(k, "options")
+        .child(option("conflict-replace", &icons::REFRESH, replace_title, Choice::Replace, about(&prompt.src, src_newer)))
+        .child(opt_divider(k))
+        .child(option("conflict-skip", &icons::FILE_CHECK, skip_title, Choice::Skip, about(&prompt.dst, dst_newer)))
+        .child(opt_divider(k))
+        .child(option("conflict-keep-both", &icons::M_COPY, keep_title, Choice::KeepBoth, small(tr!("O novo fica como {}", "The new one becomes {}", shown(&prompt.renamed))).w_full().help_when_truncated(shown(&prompt.renamed))))
+        .child(opt_divider(k))
+        .child(option(
+            "conflict-replace-newer",
+            &icons::CLOCK,
+            newer_title,
+            Choice::ReplaceNewer,
+            small(t("Só substitui quando o da origem for mais novo.", "Replaces only when the origin's is newer.").into()).w_full(),
+        ));
 
-    let options = col()
-        .key("options")
-        .w_full()
-        .gap(8.0)
-        .child(option_card("conflict-replace", replace_title, Choice::Replace, file_block(&prompt.src, src_newer)))
-        .child(option_card("conflict-skip", skip_title, Choice::Skip, file_block(&prompt.dst, dst_newer)))
-        .child(option_card("conflict-keep-both", keep_title, Choice::KeepBoth, keep_desc))
-        .child(option_card("conflict-replace-newer", newer_title, Choice::ReplaceNewer, newer_desc));
-
-    let mut footer = row().key("actions").w_full().pt(4.0).center_y().gap(8.0);
-    if prompt.may_have_more {
-        footer = footer.child(
-            rune_kit::Checkbox::new(prompt.apply_all)
-                .label(t("Aplicar a todos os conflitos", "Apply to all conflicts"))
-                .on_toggle(actions::toggle_conflict_all)
-                .build(k),
-        );
-    }
-    footer = footer.child(el().grow(1.0)).child(
-        Button::new(t("Cancelar", "Cancel"))
-            .variant(ButtonVariant::Neutral)
-            .on_press(|s: &mut State| actions::answer_conflict(s, None))
-            .build(k)
+    let lead_el = if prompt.may_have_more {
+        row()
+            .key("conflict-all")
+            .gap(8.0)
+            .center_y()
             .cursor(Cursor::Pointer)
-            .key("conflict-cancel"),
-    );
-
-    let body = col().key("content").w_full().px(16.0).pb(16.0).gap(12.0).child(header).child(options).child(footer);
-    Modal::new("conflict", modal_title)
-        .open(true)
-        .child(body)
-        .width(540.0)
-        .fit()
-        .on_close(|s: &mut State| actions::answer_conflict(s, None))
-        .build(k, layer);
+            .on_press(actions::toggle_conflict_all)
+            .child(opt_switch(k, "sw-conflict-all".into(), t("Fazer o mesmo nos outros conflitos", "Do the same for the other conflicts"), prompt.apply_all, actions::toggle_conflict_all))
+            .child(text(t("Fazer o mesmo nos outros conflitos", "Do the same for the other conflicts")).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0))
+    } else {
+        el()
+    };
+    let content = col()
+        .w_full()
+        .px(20.0)
+        .pt(6.0)
+        .pb(18.0)
+        .gap(10.0)
+        .child(file)
+        .child(text(lead).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
+        .child(options);
+    let foot = dialog_foot(lead_el, vec![Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(cancel).build(k).cursor(Cursor::Pointer).key("conflict-cancel")], k);
+    page_dialog(k, "conflict", modal_title, 540.0, dialog_head(k, modal_title, cancel), content, foot, cancel, layer);
 }
 
-/// The first few items a dialog acts on, with "e mais N" for the rest.
+/// The first few items a dialog acts on, in a card, one to a row with its size, and "e mais
+/// N itens" for the rest.
 fn item_list(s: &State, k: &Kit, loc: &Location, items: &[crate::model::Entry]) -> El {
-    let mut list = col().key("items").w_full().gap(4.0);
-    for e in items.iter().take(6) {
-        list = list.child(
-            row().gap(6.0).center_y().child(entry_icon(s, loc, e, 16.0)).child(text(shown(&e.name)).font(k.ty.text_small).color(k.c.text_base).truncate().shrink().min_w(0.0)),
-        );
+    let mut list = opt_card(k, "items");
+    for (i, e) in items.iter().take(4).enumerate() {
+        if i > 0 {
+            list = list.child(opt_divider(k));
+        }
+        let mut line = row()
+            .w_full()
+            .h(30.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .child(entry_icon(s, loc, e, 14.0))
+            .child(text(shown(&e.name)).font(k.ty.text_xsmall).color(k.c.text_base).truncate().grow(1.0).w(0.0).min_w(0.0));
+        if let (false, Some(size)) = (e.is_dir, e.size) {
+            line = line.child(text(format_size(size)).font(k.ty.text_xsmall).color(k.c.text_muted));
+        }
+        list = list.child(line);
     }
-    if items.len() > 6 {
-        list = list.child(text(tr!("e mais {}", "and {} more", ui_count(items.len() - 6))).font(k.ty.text_small).color(k.c.text_muted));
+    if items.len() > 4 {
+        list = list.child(opt_divider(k)).child(
+            row().w_full().h(28.0).px(12.0).center_y().child(text(tr!("e mais {} itens", "and {} more items", ui_count(items.len() - 4))).font(k.ty.text_xsmall).color(k.c.text_muted)),
+        );
     }
     list
 }
