@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use openexplorer_i18n::{t, tn, tr};
 use rune::{Anim, Color, Cursor, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog as Modal, MenuItem, ScrollBar, TextInput, context_menu};
+use rune_kit::{Button, ButtonVariant, MenuItem, ScrollBar, TextInput, context_menu};
 
 use crate::batch_rename::{self, BatchRename, Preview, RowPreview};
 use crate::icons;
@@ -1000,9 +1000,98 @@ fn text_box(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Renomear em massa's dialogs and menus, in the app's look
+
+/// A dialog of Renomear em massa in the app's look: its title and X, `body`, and `buttons` at the
+/// bottom right under a line.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rename_dialog(k: &rune_kit::Kit, key: &str, title: &str, width: f32, body: El, buttons: Vec<El>, close: fn(&mut State), layer: &mut Vec<El>) {
+    let head = ui::dialog_head(k, title, close);
+    let content = col().key("dialog-body").w_full().min_h(0.0).shrink().px(20.0).pt(8.0).pb(16.0).gap(12.0).child(body);
+    ui::page_dialog(k, key, title, width, head, content, ui::dialog_foot(el(), buttons, k), close, layer);
+}
+
+/// A button of a Renomear em massa dialog.
+pub(crate) fn rename_button(k: &rune_kit::Kit, label: &str, submit: bool, enabled: bool, on_press: impl Fn(&mut State) + 'static) -> El {
+    let b = Button::new(label).variant(if submit { ButtonVariant::Submit } else { ButtonVariant::Neutral }).disabled(!enabled).on_press(on_press).build(k).cursor(Cursor::Pointer);
+    if submit { b.default_button() } else { b }
+}
+
+/// A menu of Renomear em massa under the button keyed `anchor`, drawn as the app's pop-ups.
+pub(crate) fn rename_menu(k: &rune_kit::Kit, key: &str, anchor: &str, width: f32, rows: El, close: fn(&mut State), layer: &mut Vec<El>) {
+    let surface = ui::popup_surface(k, col().key(key.to_string()).role("menu").w(width).max_h(470.0).min_h(0.0))
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(rows.padding(5.0))
+        .scroll_bar_styled(ui::bar_style(k))
+        .modal(true, close);
+    layer.push(rune_kit::popover::anchored(k, surface, anchor, rune_kit::Placement::BottomStart, 4.0));
+}
+
+/// A row of a [`rename_menu`]: its name, a hint at the right, and a check on the chosen one.
+pub(crate) fn rename_menu_row(k: &rune_kit::Kit, key: String, lead: Option<El>, name: String, hint: Option<String>, chosen: bool, on_press: impl Fn(&mut State) + 'static) -> El {
+    let mut r = row()
+        .key(key)
+        .role("menuitem")
+        .w_full()
+        .h(28.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(7.0)
+        .cursor(Cursor::Pointer)
+        .hover_fill(k.c.hover)
+        .on_press(on_press);
+    if let Some(lead) = lead {
+        r = r.child(lead);
+    }
+    r = r.child(text(name).font(if chosen { k.ty.text_small_medium } else { k.ty.text_small }).color(k.c.text_base).truncate().grow(1.0).w(0.0).min_w(0.0));
+    if let Some(hint) = hint {
+        r = r.child(text(hint).font(k.ty.caption()).color(k.c.text_faint).truncate().max_w(170.0));
+    }
+    r.child(if chosen { icon(k.glyph.check_small, 14.0).color(k.c.text_accent) } else { el().w(14.0) })
+}
+
+/// A group's name in a [`rename_menu`].
+pub(crate) fn rename_menu_label(k: &rune_kit::Kit, label: &str) -> El {
+    text(label.to_string()).font(k.ty.caption()).color(k.c.text_faint).px(10.0).pt(6.0).pb(2.0)
+}
+
+/// The line between two groups of a [`rename_menu`].
+pub(crate) fn rename_menu_line(k: &rune_kit::Kit) -> El {
+    el().w_full().h(1.0).my(5.0).fill(k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }))
+}
+
+/// A choice's field in a Renomear em massa dialog, as Opções' menus draw theirs; keyed `key`,
+/// where its menu hangs.
+pub(crate) fn rename_choice_field(k: &rune_kit::Kit, key: &'static str, lead: Option<El>, value: String, open: bool, width: f32, toggle: impl Fn(&mut State) + 'static) -> El {
+    let mut field = row()
+        .key(key)
+        .role("combobox")
+        .w(width)
+        .h(28.0)
+        .pl(10.0)
+        .pr(7.0)
+        .gap(6.0)
+        .center_y()
+        .radius(7.0)
+        .cursor(Cursor::Pointer)
+        .fill(match (k.dark, open) {
+            (false, false) => k.c.bg_base,
+            (false, true) => k.alpha(k.c.text_base, 0.05),
+            (true, open) => k.alpha(k.c.text_base, if open { 0.09 } else { 0.06 }),
+        })
+        .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.12 }))
+        .on_press(toggle);
+    if let Some(lead) = lead {
+        field = field.child(lead);
+    }
+    field.child(text(value).font(k.ty.text_small).color(k.c.text_base).truncate().grow(1.0).w(0.0).min_w(0.0)).child(icon(k.glyph.chevron_down, 16.0).color(k.c.icon_base))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Modal: Meta Tags Picker
 
-pub(crate) fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target: MetaTagTarget, panel_border: Color, layer: &mut Vec<El>) {
+pub(crate) fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target: MetaTagTarget, _panel_border: Color, layer: &mut Vec<El>) {
     let rs = &br.rules;
     let q = rs.tag_search.text.trim().to_lowercase();
     let filtered: Vec<&rules_meta::MetaTagDef> = META_TAGS
@@ -1012,25 +1101,11 @@ pub(crate) fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target
     let active_idx = rs.tag_selected.min(filtered.len().saturating_sub(1));
     let active_tag = filtered.get(active_idx).copied();
 
-    let cat_trigger = row()
-        .key("mt-cat-dd")
-        .role("combobox")
-        .w(150.0)
-        .h(30.0)
-        .px(10.0)
-        .center_y()
-        .radius(k.radius.sm)
-        .fill(k.c.surface_raised)
-        .hover_fill(k.c.hover)
-        .border(1.0, k.c.border_base)
-        .cursor(Cursor::Pointer)
-        .on_press(|s: &mut State| {
-            if let Some(b) = &mut s.batch_rename {
-                b.rules.tag_cat_open = !b.rules.tag_cat_open;
-            }
-        })
-        .child(text(rs.tag_cat.label()).font(k.ty.text_xsmall).color(k.c.text_base).grow(1.0).truncate())
-        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(k.c.text_muted));
+    let cat_trigger = rename_choice_field(k, "mt-cat-dd", None, rs.tag_cat.label().to_string(), rs.tag_cat_open, 160.0, |s: &mut State| {
+        if let Some(b) = &mut s.batch_rename {
+            b.rules.tag_cat_open = !b.rules.tag_cat_open;
+        }
+    });
 
     let search_in = TextInput::new(&rs.tag_search)
         .width(None)
@@ -1043,7 +1118,7 @@ pub(crate) fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target
         })
         .build(k);
 
-    let mut list = col().w_full().py(3.0).pl(3.0).pr(12.0).gap(1.0);
+    let mut list = col().w_full().padding(5.0).pr(12.0).gap(1.0);
     for (idx, tag) in filtered.iter().enumerate() {
         let on = idx == active_idx;
         let name = tag.name;
@@ -1055,7 +1130,7 @@ pub(crate) fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target
                 .h(26.0)
                 .px(10.0)
                 .center_y()
-                .radius(k.radius.sm)
+                .radius(6.0)
                 .instant_changes()
                 .hover_motion(Anim::INSTANT, Anim::INSTANT)
                 .transition_motion(Anim::INSTANT, Anim::INSTANT)
@@ -1073,31 +1148,20 @@ pub(crate) fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target
                         }
                     }
                 })
-                .child(text(name).font(k.ty.text_xsmall).color(if on { Color::WHITE } else { k.c.text_base }).truncate()),
+                .child(text(name).font(k.ty.text_small).color(if on { Color::WHITE } else { k.c.text_base }).truncate()),
         );
     }
 
-    let left_list = col()
-        .grow(1.0)
-        .w(0.0)
-        .h(300.0)
-        .radius(k.radius.sm)
-        .fill(k.c.bg_base)
-        .border(1.0, panel_border)
+    let left_list = ui::opt_surface(k, col().key("mt-list").grow(1.0).w(0.0).h(300.0))
         .scroll(ScrollSpec { stick_bottom: false })
         .child(list)
         .scroll_bar_styled(ui::bar_style(k));
 
-    let desc_box = col()
-        .w(210.0)
-        .h(300.0)
-        .padding(12.0)
+    let desc_box = ui::opt_surface(k, col().key("mt-detail").w(220.0).h(300.0))
+        .padding(14.0)
         .gap(8.0)
-        .radius(k.radius.sm)
-        .fill(k.c.bg_base)
-        .border(1.0, panel_border)
-        .child(text(active_tag.map_or("", |t| t.name)).font(k.ty.text_small_medium).color(k.c.text_accent).wrap().w_full().min_w(0.0))
-        .child(text(active_tag.map_or("", |t| t.description())).font(k.ty.text_xsmall).color(k.c.text_base).wrap().w_full().min_w(0.0))
+        .child(text(active_tag.map_or("", |t| t.name)).font(k.ty.text_small_medium).color(k.c.text_base).wrap().w_full().min_w(0.0))
+        .child(text(active_tag.map_or("", |t| t.description())).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0))
         .child(el().grow(1.0))
         .child(
             text(if active_tag.is_some_and(|t| t.file_only) {
@@ -1113,233 +1177,126 @@ pub(crate) fn render_meta_tags_modal(k: &rune_kit::Kit, br: &BatchRename, target
         );
 
     let insert_name: Arc<str> = active_tag.map_or("", |t| t.name).into();
-    let back_to_editor = |s: &mut State| {
+    fn back_to_editor(s: &mut State) {
         if let Some(b) = &mut s.batch_rename {
             b.rules.tag_cat_open = false;
             b.rules.editor.meta_target = None;
         }
-    };
+    }
 
-    let actions = row()
-        .w_full()
-        .pt(4.0)
-        .gap(8.0)
-        .justify_end()
-        .child(Button::new(t!("common.back")).variant(ButtonVariant::Neutral).on_press(back_to_editor).build(k).cursor(Cursor::Pointer))
-        .child(
-            Button::new(t!("common.insert"))
-                .variant(ButtonVariant::Submit)
-                .disabled(active_tag.is_none())
-                .on_press(move |s: &mut State| {
-                    if let Some(b) = &mut s.batch_rename {
-                        b.rules.editor.insert_meta_tag(target, &insert_name);
-                        b.rules.tag_cat_open = false;
-                        b.rules.editor.meta_target = None;
-                    }
-                })
-                .build(k)
-                .default_button()
-                .cursor(Cursor::Pointer),
-        );
-
+    let insert = rename_button(k, t!("common.insert"), true, active_tag.is_some(), move |s: &mut State| {
+        if let Some(b) = &mut s.batch_rename {
+            b.rules.editor.insert_meta_tag(target, &insert_name);
+            b.rules.tag_cat_open = false;
+            b.rules.editor.meta_target = None;
+        }
+    });
     let body = col()
         .w_full()
-        .px(16.0)
-        .pb(16.0)
         .gap(10.0)
-        .child(row().w_full().gap(8.0).child(cat_trigger).child(search_in.grow(1.0).w(0.0).min_w(0.0)))
-        .child(row().w_full().gap(10.0).child(left_list).child(desc_box))
-        .child(actions);
-
-    Modal::new("rules-meta-tags", t!("rules_ui.meta_tags"))
-        .open(true)
-        .child(body)
-        .width(560.0)
-        .fit()
-        .on_close(back_to_editor)
-        .build(k, layer);
+        .child(row().w_full().gap(8.0).center_y().child(cat_trigger).child(search_in.grow(1.0).w(0.0).min_w(0.0)))
+        .child(row().w_full().gap(10.0).child(left_list).child(desc_box));
+    rename_dialog(k, "rules-meta-tags", t!("rules_ui.meta_tags"), 600.0, body, vec![rename_button(k, t!("common.back"), false, true, back_to_editor), insert], back_to_editor, layer);
 
     if rs.tag_cat_open {
-        let mut cats = col().w_full().py(4.0).pl(4.0).pr(12.0).gap(1.0);
+        let mut cats = col().w_full();
         for cat in TagCategory::ALL {
-            let act = rs.tag_cat == cat;
-            cats = cats.child(
-                row()
-                    .role("option")
-                    .w_full()
-                    .h(26.0)
-                    .px(8.0)
-                    .center_y()
-                    .radius(4.0)
-                    .cursor(Cursor::Pointer)
-                    .fill(if act { k.alpha(k.c.text_accent, 0.16) } else { Color::TRANSPARENT })
-                    .hover_fill(k.c.hover)
-                    .on_press(move |s: &mut State| {
-                        if let Some(b) = &mut s.batch_rename {
-                            b.rules.tag_cat = cat;
-                            b.rules.tag_selected = 0;
-                            b.rules.tag_cat_open = false;
-                        }
-                    })
-                    .child(text(cat.label()).font(k.ty.text_xsmall).color(if act { k.c.text_accent } else { k.c.text_base })),
-            );
-        }
-        let surf = col()
-            .w(170.0)
-            .max_h(260.0)
-            .radius(6.0)
-            .fill(k.c.bg_base)
-            .border(1.0, k.c.border_base)
-            .scroll(ScrollSpec { stick_bottom: false })
-            .child(cats)
-            .scroll_bar_styled(ui::bar_style(k))
-            .modal(true, |s: &mut State| {
+            cats = cats.child(rename_menu_row(k, format!("mt-cat-{cat:?}"), None, cat.label().to_string(), None, rs.tag_cat == cat, move |s: &mut State| {
                 if let Some(b) = &mut s.batch_rename {
+                    b.rules.tag_cat = cat;
+                    b.rules.tag_selected = 0;
                     b.rules.tag_cat_open = false;
                 }
-            });
-        layer.push(rune_kit::popover::anchored(k, surf, "mt-cat-dd", rune_kit::Placement::BottomStart, 4.0));
+            }));
+        }
+        rename_menu(k, "mt-cat-menu", "mt-cat-dd", 200.0, cats, |s: &mut State| {
+            if let Some(b) = &mut s.batch_rename {
+                b.rules.tag_cat_open = false;
+            }
+        }, layer);
     }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Modal: Predefinições (Presets)
 
-fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color, layer: &mut Vec<El>) {
+fn render_presets_modal(k: &rune_kit::Kit, br: &BatchRename, _panel_border: Color, layer: &mut Vec<El>) {
     let rs = &br.rules;
-    let builtins = rules_rename::builtin_presets();
-    let mut list = col().w_full().pr(12.0).gap(4.0);
+    let load = |rules: Vec<rules_rename::Rule>| {
+        move |s: &mut State| {
+            if let Some(b) = &mut s.batch_rename {
+                b.rules.rules = rules.clone();
+                b.rules.selected = (!b.rules.rules.is_empty()).then_some(0);
+                b.rules.popup = None;
+            }
+        }
+    };
+    let line = |key: String, name: String, count: usize, end: El| {
+        row()
+            .key(key)
+            .w_full()
+            .px(16.0)
+            .py(8.0)
+            .gap(10.0)
+            .center_y()
+            .child(text(name).font(k.ty.text_small).color(k.c.text_base).truncate().grow(1.0).w(0.0).min_w(0.0))
+            .child(text(tn!("rules_ui.rule_count", count)).font(k.ty.text_xsmall).color(k.c.text_muted))
+            .child(end)
+    };
 
-    list = list.child(text(t!("rules_ui.built_in_presets")).font(k.ty.caption()).color(k.c.text_muted));
-    for (idx, p) in builtins.into_iter().enumerate() {
-        let rules = p.rules.clone();
-        list = list.child(
-            row()
-                .key(format!("bp-{idx}"))
-                .w_full()
-                .px(10.0)
-                .py(6.0)
-                .gap(8.0)
-                .center_y()
-                .radius(4.0)
-                .fill(k.c.bg_base)
-                .border(1.0, panel_border)
-                .child(text(p.name).font(k.ty.text_xsmall_medium).color(k.c.text_base).grow(1.0).truncate())
-                .child(text(tn!("rules_ui.rule_count", rules.len())).font(k.ty.caption()).color(k.c.text_faint))
-                .child(
-                    Button::new(t!("rules_ui.load"))
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(move |s: &mut State| {
-                            if let Some(b) = &mut s.batch_rename {
-                                b.rules.rules = rules.clone();
-                                b.rules.selected = (!b.rules.rules.is_empty()).then_some(0);
-                                b.rules.popup = None;
-                            }
-                        })
-                        .build(k)
-                        .cursor(Cursor::Pointer),
-                ),
-        );
+    let mut ready = ui::opt_card(k, "presets-ready");
+    for (idx, p) in rules_rename::builtin_presets().into_iter().enumerate() {
+        if idx > 0 {
+            ready = ready.child(ui::opt_divider(k));
+        }
+        let count = p.rules.len();
+        ready = ready.child(line(format!("bp-{idx}"), p.name.to_string(), count, rename_button(k, t!("rules_ui.load"), false, true, load(p.rules))));
     }
+    let mut groups = col().w_full().gap(16.0).pr(12.0).child(ui::opt_group(k, Some(t!("rules_ui.built_in_presets")), ready, None));
 
     if !rs.presets.is_empty() {
-        list = list.child(text(t!("rules_ui.saved_presets")).font(k.ty.caption()).color(k.c.text_muted).pt(6.0));
+        let mut saved = ui::opt_card(k, "presets-saved");
         for (idx, p) in rs.presets.iter().enumerate() {
-            let rules = p.rules.clone();
-            list = list.child(
-                row()
-                    .key(format!("up-{idx}"))
-                    .w_full()
-                    .px(10.0)
-                    .py(6.0)
-                    .gap(8.0)
-                    .center_y()
-                    .radius(4.0)
-                    .fill(k.c.bg_base)
-                    .border(1.0, panel_border)
-                    .child(text(p.name.clone()).font(k.ty.text_xsmall_medium).color(k.c.text_base).grow(1.0).truncate())
-                    .child(
-                        Button::new(t!("rules_ui.load"))
-                            .variant(ButtonVariant::Neutral)
-                            .on_press(move |s: &mut State| {
-                                if let Some(b) = &mut s.batch_rename {
-                                    b.rules.rules = rules.clone();
-                                    b.rules.selected = (!b.rules.rules.is_empty()).then_some(0);
-                                    b.rules.popup = None;
-                                }
-                            })
-                            .build(k)
-                            .cursor(Cursor::Pointer),
-                    )
-                    .child(
-                        Button::new("×")
-                            .variant(ButtonVariant::Danger)
-                            .on_press(move |s: &mut State| {
-                                if let Some(b) = &mut s.batch_rename
-                                    && idx < b.rules.presets.len()
-                                {
-                                    b.rules.presets.remove(idx);
-                                    rules_rename::save_presets(&b.rules.presets);
-                                }
-                            })
-                            .build(k)
-                            .cursor(Cursor::Pointer),
-                    ),
-            );
+            if idx > 0 {
+                saved = saved.child(ui::opt_divider(k));
+            }
+            let remove = icon_btn(k, format!("up-del-{idx}"), &icons::M_DELETE, t!("common.delete"), true, true, move |s: &mut State| {
+                if let Some(b) = &mut s.batch_rename
+                    && idx < b.rules.presets.len()
+                {
+                    b.rules.presets.remove(idx);
+                    rules_rename::save_presets(&b.rules.presets);
+                }
+            });
+            let ends = row().gap(4.0).center_y().child(rename_button(k, t!("rules_ui.load"), false, true, load(p.rules.clone()))).child(remove);
+            saved = saved.child(line(format!("up-{idx}"), p.name.clone(), p.rules.len(), ends));
         }
+        groups = groups.child(ui::opt_group(k, Some(t!("rules_ui.saved_presets")), saved, None));
     }
 
-    let save_row = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            TextInput::new(&rs.preset_name)
-                .width(None)
-                .label(t!("rules_ui.preset_name"))
-                .placeholder(t!("rules_ui.name_to_save_current_rules"))
-                .on_edit(|s: &mut State| match &mut s.batch_rename {
-                    Some(b) => &mut b.rules.preset_name,
-                    None => &mut s.name_edit,
-                })
-                .build(k)
-                .grow(1.0)
-                .w(0.0),
-        )
-        .child(
-            Button::new(t!("rules_ui.save_current"))
-                .variant(ButtonVariant::Submit)
-                .disabled(rs.rules.is_empty() || rs.preset_name.text.trim().is_empty())
-                .on_press(|s: &mut State| {
-                    if let Some(b) = &mut s.batch_rename {
-                        let name = b.rules.preset_name.text.trim().to_string();
-                        if !name.is_empty() && !b.rules.rules.is_empty() {
-                            b.rules.presets.push(RulePreset { name, rules: b.rules.rules.clone() });
-                            rules_rename::save_presets(&b.rules.presets);
-                            b.rules.preset_name = TextEdit::new("");
-                        }
-                    }
-                })
-                .build(k)
-                .cursor(Cursor::Pointer),
-        );
+    let name_in = text_box(k, t!("rules_ui.preset_name"), t!("rules_ui.name_to_save_current_rules"), &rs.preset_name, |s| match &mut s.batch_rename {
+        Some(b) => &mut b.rules.preset_name,
+        None => &mut s.name_edit,
+    });
+    let can_save = !rs.rules.is_empty() && !rs.preset_name.text.trim().is_empty();
+    let save = rename_button(k, t!("rules_ui.save_current"), false, can_save, |s: &mut State| {
+        if let Some(b) = &mut s.batch_rename {
+            let name = b.rules.preset_name.text.trim().to_string();
+            if !name.is_empty() && !b.rules.rules.is_empty() {
+                b.rules.presets.push(RulePreset { name, rules: b.rules.rules.clone() });
+                rules_rename::save_presets(&b.rules.presets);
+                b.rules.preset_name = TextEdit::new("");
+            }
+        }
+    });
+    let save_card = ui::opt_card(k, "presets-save").child(row().w_full().px(16.0).py(10.0).gap(8.0).center_y().child(row().grow(1.0).w(0.0).min_w(0.0).child(name_in)).child(save));
 
     let body = col()
         .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(10.0)
-        .child(col().w_full().max_h(260.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list).scroll_bar_styled(ui::bar_style(k)))
-        .child(save_row)
-        .child(row().w_full().justify_end().child(Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer)));
-
-    Modal::new("rules-presets-modal", t!("rules_ui.rule_presets"))
-        .open(true)
-        .child(body)
-        .width(500.0)
-        .fit()
-        .on_close(close_popup)
-        .build(k, layer);
+        .gap(14.0)
+        .child(col().w_full().max_h(300.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(groups).scroll_bar_styled(ui::bar_style(k)))
+        .child(save_card);
+    rename_dialog(k, "rules-presets-modal", t!("rules_ui.rule_presets"), 520.0, body, vec![rename_button(k, t!("common.close"), false, true, close_popup)], close_popup, layer);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1354,40 +1311,39 @@ pub(crate) fn render_steps_analyze_modal(
     on_edit: fn(&mut State) -> &mut TextEdit,
     steps: Vec<(String, String, Option<String>)>,
     on_close: fn(&mut State),
-    panel_border: Color,
+    _panel_border: Color,
     layer: &mut Vec<El>,
 ) {
-    let sample_in = field_box(
-        k,
-        t!("rules_ui.sample_input"),
-        t!("rules_ui.type_a_filename_to_test"),
-        None,
-        false,
-        edit,
-        on_edit,
-        None,
-    );
+    let sample_in = field_box(k, t!("rules_ui.sample_input"), t!("rules_ui.type_a_filename_to_test"), None, false, edit, on_edit, None);
 
-    let mut steps_col = col().w_full().pr(12.0).gap(4.0);
+    let mut card = ui::opt_card(k, "an-steps");
     for (idx, (label, out, err)) in steps.into_iter().enumerate() {
+        if idx > 0 {
+            card = card.child(ui::opt_divider(k));
+        }
         let has_err = err.is_some();
-        steps_col = steps_col.child(
+        let number = row()
+            .size(20.0, 20.0)
+            .center()
+            .radius(10.0)
+            .fill(k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.07 }))
+            .child(text((idx + 1).to_string()).font(k.ty.caption()).color(k.c.text_muted));
+        card = card.child(
             row()
                 .key(format!("an-step-{idx}"))
                 .w_full()
-                .px(10.0)
-                .py(6.0)
-                .gap(8.0)
+                .px(14.0)
+                .py(8.0)
+                .gap(10.0)
                 .center_y()
-                .radius(4.0)
-                .fill(k.c.bg_base)
-                .border(1.0, panel_border)
-                .child(text(format!("{}. {label}", idx + 1)).font(k.ty.text_xsmall_medium).color(k.c.text_muted).w(150.0).truncate())
+                .child(number)
+                .child(text(label).font(k.ty.text_small).color(k.c.text_base).w(150.0).truncate())
                 .child(
                     text(err.unwrap_or(out))
-                        .font(k.ty.text_xsmall)
-                        .color(if has_err { k.c.danger.fg } else { k.c.text_base })
+                        .font(k.ty.text_small)
+                        .color(if has_err { k.c.danger.fg } else { k.c.text_muted })
                         .grow(1.0)
+                        .w(0.0)
                         .min_w(0.0)
                         .truncate(),
                 ),
@@ -1396,26 +1352,10 @@ pub(crate) fn render_steps_analyze_modal(
 
     let body = col()
         .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(10.0)
-        .child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(text(t!("rules_ui.sample_input_label")).font(k.ty.caption()).color(k.c.text_muted))
-                .child(sample_in),
-        )
-        .child(col().w_full().max_h(260.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(steps_col).scroll_bar_styled(ui::bar_style(k)))
-        .child(row().w_full().justify_end().child(Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(on_close).build(k).cursor(Cursor::Pointer)));
-
-    Modal::new(modal_key, title)
-        .open(true)
-        .child(body)
-        .width(580.0)
-        .fit()
-        .on_close(on_close)
-        .build(k, layer);
+        .gap(12.0)
+        .child(ui::opt_group(k, Some(t!("rules_ui.sample_input_label")), sample_in, None))
+        .child(col().w_full().max_h(280.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(card.mr(12.0)).scroll_bar_styled(ui::bar_style(k)));
+    rename_dialog(k, modal_key, title, 600.0, body, vec![rename_button(k, t!("common.close"), false, true, on_close)], on_close, layer);
 }
 
 fn render_analyze_modal(k: &rune_kit::Kit, br: &BatchRename, panel_border: Color, layer: &mut Vec<El>) {
@@ -1571,45 +1511,17 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
 
 fn render_comment_modal(k: &rune_kit::Kit, br: &BatchRename, idx: usize, layer: &mut Vec<El>) {
     let rs = &br.rules;
-    let body = col()
-        .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(12.0)
-        .child(text_box(k, t!("rules_ui.comment"), t!("rules_ui.optional_note_about_this_rule"), &rs.comment_edit, |s| {
-            match &mut s.batch_rename {
-                Some(b) => &mut b.rules.comment_edit,
-                None => &mut s.name_edit,
+    let field = text_box(k, t!("rules_ui.comment"), t!("rules_ui.optional_note_about_this_rule"), &rs.comment_edit, |s| match &mut s.batch_rename {
+        Some(b) => &mut b.rules.comment_edit,
+        None => &mut s.name_edit,
+    });
+    let save = rename_button(k, t!("common.save"), true, true, move |s: &mut State| {
+        if let Some(b) = &mut s.batch_rename {
+            if let Some(rule) = b.rules.rules.get_mut(idx) {
+                rule.comment = b.rules.comment_edit.text.trim().to_string();
             }
-        }))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer))
-                .child(
-                    Button::new(t!("common.save"))
-                        .variant(ButtonVariant::Submit)
-                        .on_press(move |s: &mut State| {
-                            if let Some(b) = &mut s.batch_rename {
-                                if let Some(rule) = b.rules.rules.get_mut(idx) {
-                                    rule.comment = b.rules.comment_edit.text.trim().to_string();
-                                }
-                                b.rules.popup = None;
-                            }
-                        })
-                        .build(k)
-                        .default_button()
-                        .cursor(Cursor::Pointer),
-                ),
-        );
-
-    Modal::new("rules-comment-modal", t!("rules_ui.rule_comment"))
-        .open(true)
-        .child(body)
-        .width(420.0)
-        .fit()
-        .on_close(close_popup)
-        .build(k, layer);
+            b.rules.popup = None;
+        }
+    });
+    rename_dialog(k, "rules-comment-modal", t!("rules_ui.rule_comment"), 420.0, field, vec![rename_button(k, t!("common.cancel"), false, true, close_popup), save], close_popup, layer);
 }

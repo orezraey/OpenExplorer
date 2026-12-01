@@ -5013,6 +5013,60 @@ fn main() {
             ("rename-simple", |s| batch_rename_scene(s, batch_rename::Mode::Simple)),
             ("rename-media", |s| batch_rename_scene(s, batch_rename::Mode::Media)),
             ("rename-rules", |s| batch_rename_scene(s, batch_rename::Mode::Rules)),
+            ("rename-media-match", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Media);
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(media_rename::MediaPopup::MatchMenu);
+                }
+            }),
+            ("rename-media-presets", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Media);
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(media_rename::MediaPopup::PresetsMenu);
+                }
+            }),
+            ("rename-media-format", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Media);
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(media_rename::MediaPopup::EditFormat);
+                }
+            }),
+            ("rename-media-preferences", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Media);
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(media_rename::MediaPopup::Preferences);
+                }
+            }),
+            ("rename-media-select", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Media);
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(media_rename::MediaPopup::SelectMatch);
+                }
+            }),
+            ("rename-media-analyze", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Media);
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(media_rename::MediaPopup::Analyze);
+                }
+            }),
+            ("rename-rules-presets", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Rules);
+                if let Some(b) = &mut s.batch_rename {
+                    b.rules.popup = Some(rules_rename::RulesPopup::Presets);
+                }
+            }),
+            ("rename-rules-analyze", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Rules);
+                if let Some(b) = &mut s.batch_rename {
+                    b.rules.popup = Some(rules_rename::RulesPopup::Analyze);
+                }
+            }),
+            ("rename-rules-comment", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Rules);
+                if let Some(b) = &mut s.batch_rename {
+                    b.rules.popup = Some(rules_rename::RulesPopup::Comment(1));
+                }
+            }),
         ],
         ..AppSpec::new(batch_rename::window_title(), (860.0, 620.0), init_batch_rename_window, batch_rename::batch_rename_window_view)
     })
@@ -5041,6 +5095,12 @@ fn main() {
         scenes: &[
             ("rule-padding", |s| rule_editor_scene(s, rules_rename::RuleKind::Padding)),
             ("rule-serialize", |s| rule_editor_scene(s, rules_rename::RuleKind::Serialize)),
+            ("rule-meta-tags", |s| {
+                rule_editor_scene(s, rules_rename::RuleKind::Insert);
+                if let Some(b) = &mut s.batch_rename {
+                    b.rules.editor.meta_target = Some(rules_rename::MetaTagTarget::InsertText);
+                }
+            }),
             ("rule-insert", |s| rule_editor_scene(s, rules_rename::RuleKind::Insert)),
             ("rule-delete", |s| rule_editor_scene(s, rules_rename::RuleKind::Delete)),
             ("rule-remove", |s| rule_editor_scene(s, rules_rename::RuleKind::Remove)),

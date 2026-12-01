@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use openexplorer_i18n::{t, tn, tr};
 use regex::{NoExpand, Regex, RegexBuilder};
 use rune::{Anim, Color, Cursor, Cx, El, ScrollSpec, Spring, TextEdit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog as Modal, ScrollBar};
+use rune_kit::{Button, ButtonVariant, ScrollBar};
 
 use crate::actions;
 use crate::icons;
@@ -1261,190 +1261,72 @@ pub(crate) fn close_popup(s: &mut State) {
     }
 }
 
-fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: MediaPopup, panel_border: Color, layer: &mut Vec<El>) {
+fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: MediaPopup, _panel_border: Color, layer: &mut Vec<El>) {
+    use crate::rules_ui::{rename_button, rename_dialog, rename_menu, rename_menu_label, rename_menu_line, rename_menu_row};
     let m = &br.media;
-    let pad = |e: El| col().key("popup-content").w_full().px(16.0).pb(16.0).child(e);
-
-    let menu_item = |key: String, title: String, subtitle: Option<String>, active: bool, on_press: Box<dyn Fn(&mut State) + 'static>| -> El {
-        let mut r = row()
-            .key(key)
-            .role("button")
-            .w_full()
-            .min_h(34.0)
-            .px(10.0)
-            .py(6.0)
-            .gap(8.0)
-            .center_y()
-            .radius(k.radius.sm)
-            .cursor(Cursor::Pointer)
-            .fill(if active { k.alpha(k.c.text_accent, if k.dark { 0.18 } else { 0.10 }) } else { Color::TRANSPARENT })
-            .hover_fill(k.c.hover)
-            .on_press(move |s: &mut State| on_press(s))
-            .child(
-                text(title)
-                    .font(if active { k.ty.text_small_medium } else { k.ty.text_small })
-                    .color(if active { k.c.text_accent } else { k.c.text_base })
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate(),
-            );
-        if let Some(sub) = subtitle {
-            r = r.child(text(sub).font(k.ty.caption()).color(k.c.text_faint));
-        }
-        r
-    };
-
-    let section_title = |label: &'static str| -> El {
-        text(label).font(k.ty.caption()).color(k.c.text_faint).px(10.0).pt(4.0).pb(2.0)
-    };
-    let divider = || -> El { el().w_full().h(1.0).my(3.0).fill(panel_border) };
 
     match popup {
         MediaPopup::MatchMenu => {
             let is_anime = m.kind == MediaKind::Series && m.order == EpisodeOrder::Absolute;
             let is_series = m.kind == MediaKind::Series && m.order != EpisodeOrder::Absolute;
             let is_movie = m.kind == MediaKind::Movie;
-            let body = col()
+            let item = |key: &str, name: &str, hint: String, chosen: bool, f: fn(&mut State)| rename_menu_row(k, key.to_string(), None, name.to_string(), Some(hint), chosen, f);
+            let rows = col()
                 .w_full()
-                .gap(2.0)
-                // Episode Mode (Series)
-                .child(section_title(t!("batch_rename.episode_mode_series")))
-                .child(menu_item(
-                    "match-tmdb-tv".into(),
-                    "TheMovieDB".into(),
-                    Some("TMDB".into()),
-                    is_series && m.source == DataSource::Tmdb,
-                    Box::new(|s| media_rename::match_with(s, DataSource::Tmdb, MediaKind::Series)),
-                ))
-                .child(menu_item(
-                    "match-tvdb-tv".into(),
-                    "TheTVDB".into(),
-                    Some("TVDB".into()),
-                    is_series && m.source == DataSource::Tvdb,
-                    Box::new(|s| media_rename::match_with(s, DataSource::Tvdb, MediaKind::Series)),
-                ))
-                .child(divider())
-                // Anime Mode (Absolute numbering)
-                .child(section_title(t!("batch_rename.anime_mode")))
-                .child(menu_item(
-                    "match-tmdb-anime".into(),
-                    "TheMovieDB".into(),
-                    Some(t!("common.absolute").into()),
-                    is_anime && m.source == DataSource::Tmdb,
-                    Box::new(|s| media_rename::match_anime(s, DataSource::Tmdb)),
-                ))
-                .child(menu_item(
-                    "match-tvdb-anime".into(),
-                    "TheTVDB".into(),
-                    Some(t!("common.absolute").into()),
-                    is_anime && m.source == DataSource::Tvdb,
-                    Box::new(|s| media_rename::match_anime(s, DataSource::Tvdb)),
-                ))
-                .child(divider())
-                // Movie Mode
-                .child(section_title(t!("batch_rename.movie_mode")))
-                .child(menu_item(
-                    "match-tmdb-mv".into(),
-                    "TheMovieDB".into(),
-                    Some("TMDB".into()),
-                    is_movie && m.source == DataSource::Tmdb,
-                    Box::new(|s| media_rename::match_with(s, DataSource::Tmdb, MediaKind::Movie)),
-                ))
-                .child(menu_item(
-                    "match-tvdb-mv".into(),
-                    "TheTVDB".into(),
-                    Some("TVDB".into()),
-                    is_movie && m.source == DataSource::Tvdb,
-                    Box::new(|s| media_rename::match_with(s, DataSource::Tvdb, MediaKind::Movie)),
-                ))
-                .child(divider())
-                // Smart Mode
-                .child(section_title(t!("batch_rename.smart_mode")))
-                .child(menu_item(
-                    "match-auto".into(),
-                    t!("common.automatic").into(),
-                    Some(t!("batch_rename.auto_detects_series_anime_or").into()),
-                    false,
-                    Box::new(media_rename::match_auto),
-                ))
-                .child(menu_item(
-                    "match-manual".into(),
-                    t!("batch_rename.pick_title_manually").into(),
-                    None,
-                    false,
-                    Box::new(|s| {
-                        if let Some(b) = &mut s.batch_rename {
-                            b.media.open_picker();
-                        }
-                    }),
-                ))
-                .child(divider())
-                // Options
-                .child(section_title(t!("batch_rename.options")))
-                .child(menu_item(
-                    "match-edit-format".into(),
-                    t!("batch_rename.edit_format_menu").into(),
-                    None,
-                    false,
-                    Box::new(|s| {
-                        if let Some(b) = &mut s.batch_rename {
-                            b.media.popup = Some(MediaPopup::EditFormat);
-                        }
-                    }),
-                ))
-                .child(menu_item(
-                    "match-preferences".into(),
-                    t!("batch_rename.preferences_menu").into(),
-                    None,
-                    false,
-                    Box::new(|s| {
-                        if let Some(b) = &mut s.batch_rename {
-                            b.media.popup = Some(MediaPopup::Preferences);
-                        }
-                    }),
-                ));
-            Modal::new("media-match-menu", t!("batch_rename.fetch_match_data"))
-                .open(true)
-                .child(pad(body))
-                .width(340.0)
-                .fit()
-                .on_close(close_popup)
-                .build(k, layer);
+                .child(rename_menu_label(k, t!("batch_rename.episode_mode_series")))
+                .child(item("match-tmdb-tv", "TheMovieDB", "TMDB".into(), is_series && m.source == DataSource::Tmdb, |s| media_rename::match_with(s, DataSource::Tmdb, MediaKind::Series)))
+                .child(item("match-tvdb-tv", "TheTVDB", "TVDB".into(), is_series && m.source == DataSource::Tvdb, |s| media_rename::match_with(s, DataSource::Tvdb, MediaKind::Series)))
+                .child(rename_menu_line(k))
+                .child(rename_menu_label(k, t!("batch_rename.anime_mode")))
+                .child(item("match-tmdb-anime", "TheMovieDB", t!("common.absolute").into(), is_anime && m.source == DataSource::Tmdb, |s| media_rename::match_anime(s, DataSource::Tmdb)))
+                .child(item("match-tvdb-anime", "TheTVDB", t!("common.absolute").into(), is_anime && m.source == DataSource::Tvdb, |s| media_rename::match_anime(s, DataSource::Tvdb)))
+                .child(rename_menu_line(k))
+                .child(rename_menu_label(k, t!("batch_rename.movie_mode")))
+                .child(item("match-tmdb-mv", "TheMovieDB", "TMDB".into(), is_movie && m.source == DataSource::Tmdb, |s| media_rename::match_with(s, DataSource::Tmdb, MediaKind::Movie)))
+                .child(item("match-tvdb-mv", "TheTVDB", "TVDB".into(), is_movie && m.source == DataSource::Tvdb, |s| media_rename::match_with(s, DataSource::Tvdb, MediaKind::Movie)))
+                .child(rename_menu_line(k))
+                .child(rename_menu_label(k, t!("batch_rename.smart_mode")))
+                .child(item("match-auto", t!("common.automatic"), t!("batch_rename.auto_detects_series_anime_or").into(), false, media_rename::match_auto))
+                .child(rename_menu_row(k, "match-manual".into(), None, t!("batch_rename.pick_title_manually").into(), None, false, |s: &mut State| {
+                    if let Some(b) = &mut s.batch_rename {
+                        b.media.open_picker();
+                    }
+                }))
+                .child(rename_menu_line(k))
+                .child(rename_menu_row(k, "match-edit-format".into(), None, t!("batch_rename.edit_format_menu").into(), None, false, |s: &mut State| {
+                    if let Some(b) = &mut s.batch_rename {
+                        b.media.popup = Some(MediaPopup::EditFormat);
+                    }
+                }))
+                .child(rename_menu_row(k, "match-preferences".into(), None, t!("batch_rename.preferences_menu").into(), None, false, |s: &mut State| {
+                    if let Some(b) = &mut s.batch_rename {
+                        b.media.popup = Some(MediaPopup::Preferences);
+                    }
+                }));
+            rename_menu(k, "media-match-menu", "btn-media-match", 330.0, rows, close_popup, layer);
         }
         MediaPopup::PresetsMenu => {
-            let mut body = col().w_full().gap(2.0);
-            body = body.child(section_title(t!("batch_rename.series")));
-            for (idx, p) in SERIES_PRESETS.iter().enumerate() {
-                let tpl = p.template;
-                let active = m.format.text.trim() == tpl;
-                body = body.child(menu_item(
-                    format!("preset-s-{idx}"),
-                    p.label().into(),
-                    Some(tpl.into()),
-                    active,
-                    Box::new(move |s| {
-                        if let Some(b) = &mut s.batch_rename {
-                            b.media.format = TextEdit::new(tpl);
-                            b.media.popup = None;
-                        }
-                    }),
-                ));
-            }
-            body = body.child(divider()).child(section_title(t!("batch_rename.anime")));
-            for (idx, p) in ANIME_PRESETS.iter().enumerate() {
-                let tpl = p.template;
-                let active = m.format.text.trim() == tpl;
-                body = body.child(menu_item(
-                    format!("preset-a-{idx}"),
-                    p.label().into(),
-                    Some(tpl.into()),
-                    active,
-                    Box::new(move |s| {
+            let mut rows = col().w_full();
+            let groups: [(&str, &[media_rename::FormatPreset], bool); 3] = [
+                (t!("batch_rename.series"), SERIES_PRESETS, false),
+                (t!("batch_rename.anime"), ANIME_PRESETS, true),
+                (t!("batch_rename.movies"), MOVIE_PRESETS, false),
+            ];
+            for (g, (label, presets, absolute)) in groups.into_iter().enumerate() {
+                if g > 0 {
+                    rows = rows.child(rename_menu_line(k));
+                }
+                rows = rows.child(rename_menu_label(k, label));
+                for (idx, p) in presets.iter().enumerate() {
+                    let tpl = p.template;
+                    rows = rows.child(rename_menu_row(k, format!("preset-{g}-{idx}"), None, p.label().into(), Some(tpl.into()), m.format.text.trim() == tpl, move |s: &mut State| {
                         let mut reordered = false;
                         if let Some(b) = &mut s.batch_rename {
                             b.media.format = TextEdit::new(tpl);
-                            reordered = b.media.order != EpisodeOrder::Absolute;
-                            b.media.order = EpisodeOrder::Absolute;
+                            if absolute {
+                                reordered = b.media.order != EpisodeOrder::Absolute;
+                                b.media.order = EpisodeOrder::Absolute;
+                            }
                             b.media.popup = None;
                         }
                         // The episodes loaded are in the order left: the absolute one is another
@@ -1452,44 +1334,15 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                         if reordered {
                             media_rename::fetch_selected_episodes(s);
                         }
-                    }),
-                ));
+                    }));
+                }
             }
-            body = body.child(divider()).child(section_title(t!("batch_rename.movies")));
-            for (idx, p) in MOVIE_PRESETS.iter().enumerate() {
-                let tpl = p.template;
-                let active = m.format.text.trim() == tpl;
-                body = body.child(menu_item(
-                    format!("preset-m-{idx}"),
-                    p.label().into(),
-                    Some(tpl.into()),
-                    active,
-                    Box::new(move |s| {
-                        if let Some(b) = &mut s.batch_rename {
-                            b.media.format = TextEdit::new(tpl);
-                            b.media.popup = None;
-                        }
-                    }),
-                ));
-            }
-            body = body.child(divider()).child(menu_item(
-                "preset-edit".into(),
-                t!("batch_rename.edit_custom_format").into(),
-                None,
-                false,
-                Box::new(|s| {
-                    if let Some(b) = &mut s.batch_rename {
-                        b.media.popup = Some(MediaPopup::EditFormat);
-                    }
-                }),
-            ));
-            Modal::new("media-presets-menu", t!("batch_rename.presets"))
-                .open(true)
-                .child(pad(body))
-                .width(440.0)
-                .fit()
-                .on_close(close_popup)
-                .build(k, layer);
+            rows = rows.child(rename_menu_line(k)).child(rename_menu_row(k, "preset-edit".into(), None, t!("batch_rename.edit_custom_format").into(), None, false, |s: &mut State| {
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(MediaPopup::EditFormat);
+                }
+            }));
+            rename_menu(k, "media-presets-menu", "btn-media-presets", 420.0, rows, close_popup, layer);
         }
         MediaPopup::EditFormat => {
             let input = crate::rules_ui::field_box(
@@ -1505,83 +1358,24 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 },
                 Some(|s: &mut State, _: &mut Tx| close_popup(s)),
             );
-
-            let tokens = text(t!("batch_rename.tokens_n_title_y_year"))
-            .font(k.ty.caption())
-            .color(k.c.text_muted)
-            .wrap()
-            .w_full()
-            .min_w(0.0);
-
-            let actions = row()
-                .w_full()
-                .pt(8.0)
-                .justify_end()
-                .child(Button::new(t!("common.done")).variant(ButtonVariant::Submit).on_press(close_popup).build(k).default_button().cursor(Cursor::Pointer));
-
-            let body = col().w_full().gap(10.0).child(input).child(tokens).child(actions);
-            Modal::new("media-edit-format", t!("batch_rename.edit_format"))
-                .open(true)
-                .child(pad(body))
-                .width(480.0)
-                .fit()
-                .on_close(close_popup)
-                .build(k, layer);
+            let tokens = text(t!("batch_rename.tokens_n_title_y_year")).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0);
+            let body = col().w_full().gap(8.0).child(input).child(row().w_full().px(2.0).child(tokens));
+            rename_dialog(k, "media-edit-format", t!("batch_rename.edit_format"), 480.0, body, vec![rename_button(k, t!("common.done"), true, true, close_popup)], close_popup, layer);
         }
         MediaPopup::Preferences => {
-            // FileBot-inspired 2-column dropdown options grid with real anchored popovers + API keys card.
-            let card_box = |key: &'static str| col().key(key).w_full().radius(k.radius.lg).fill(k.c.bg_base).border(1.0, k.c.border_weak);
-            let hair = || el().w_full().h(1.0).fill(k.c.border_weak);
-
             let flag_el = |lang: MediaLang| -> El {
                 match s.posters.flag(lang) {
                     Some(img) => el().size(18.0, 13.5).radius(2.0).pixels(img.pixels()),
                     None => el().size(18.0, 13.5).radius(2.0).fill(k.c.surface_raised),
                 }
             };
-
-            let combo_field = |key: &'static str,
-                               label: &'static str,
-                               leading: Option<El>,
-                               value: String,
-                               dd: PrefDropdown|
-             -> El {
-                let open = m.open_dropdown == Some(dd);
-                let mut trigger = row()
-                    .key(key)
-                    .role("combobox")
-                    .grow(1.0)
-                    .w(0.0)
-                    .min_w(0.0)
-                    .h(30.0)
-                    .px(9.0)
-                    .gap(7.0)
-                    .center_y()
-                    .radius(k.radius.sm)
-                    .cursor(Cursor::Pointer)
-                    .fill(k.c.surface_raised)
-                    .hover_fill(k.c.hover)
-                    .border(1.0, if open { k.c.text_accent } else { k.c.border_base })
-                    .on_press(move |s: &mut State| {
-                        if let Some(b) = &mut s.batch_rename {
-                            b.media.open_dropdown = if b.media.open_dropdown == Some(dd) { None } else { Some(dd) };
-                        }
-                    });
-                if let Some(lead) = leading {
-                    trigger = trigger.child(lead);
-                }
-                trigger = trigger
-                    .child(text(value).font(k.ty.text_small).color(k.c.text_base).truncate().grow(1.0).w(0.0).min_w(0.0))
-                    .child(icon(&icons::CHEVRON_DOWN, 12.0).color(k.c.text_muted));
-
-                row()
-                    .grow(1.0)
-                    .w(0.0)
-                    .min_w(0.0)
-                    .gap(8.0)
-                    .center_y()
-                    .child(text(label).font(k.ty.text_xsmall_medium).color(k.c.text_muted).w(104.0))
-                    .child(trigger)
+            let combo_field = |key: &'static str, label: &'static str, leading: Option<El>, value: String, dd: PrefDropdown| -> El {
+                let field = crate::rules_ui::rename_choice_field(k, key, leading, value, m.open_dropdown == Some(dd), 220.0, move |s: &mut State| {
+                    if let Some(b) = &mut s.batch_rename {
+                        b.media.open_dropdown = if b.media.open_dropdown == Some(dd) { None } else { Some(dd) };
+                    }
+                });
+                row().w_full().px(16.0).py(8.0).gap(12.0).center_y().child(text(label).font(k.ty.text_small).color(k.c.text_base).grow(1.0).w(0.0).min_w(0.0)).child(field)
             };
 
             let ds_label = match (m.source, m.kind) {
@@ -1591,49 +1385,14 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 (DataSource::Tvdb, MediaKind::Movie) => "TheTVDB · Filme",
             };
 
-            let options_card = card_box("pref-options-card")
-                .padding(14.0)
-                .gap(10.0)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(16.0)
-                        .center_y()
-                        .child(combo_field(
-                            "dd-datasource",
-                            t!("batch_rename.datasource"),
-                            None,
-                            ds_label.to_string(),
-                            PrefDropdown::Datasource,
-                        ))
-                        .child(combo_field(
-                            "dd-order",
-                            t!("batch_rename.episode_order"),
-                            None,
-                            m.order.label().to_string(),
-                            PrefDropdown::EpisodeOrder,
-                        )),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(16.0)
-                        .center_y()
-                        .child(combo_field(
-                            "dd-language",
-                            t!("batch_rename.language"),
-                            Some(flag_el(m.lang)),
-                            m.lang.label().to_string(),
-                            PrefDropdown::Language,
-                        ))
-                        .child(combo_field(
-                            "dd-match-mode",
-                            t!("batch_rename.match_mode"),
-                            None,
-                            m.match_mode.label().to_string(),
-                            PrefDropdown::MatchMode,
-                        )),
-                );
+            let options_card = ui::opt_card(k, "pref-options-card")
+                .child(combo_field("dd-datasource", t!("batch_rename.datasource"), None, ds_label.to_string(), PrefDropdown::Datasource))
+                .child(ui::opt_divider(k))
+                .child(combo_field("dd-order", t!("batch_rename.episode_order"), None, m.order.label().to_string(), PrefDropdown::EpisodeOrder))
+                .child(ui::opt_divider(k))
+                .child(combo_field("dd-language", t!("batch_rename.language"), Some(flag_el(m.lang)), m.lang.label().to_string(), PrefDropdown::Language))
+                .child(ui::opt_divider(k))
+                .child(combo_field("dd-match-mode", t!("batch_rename.match_mode"), None, m.match_mode.label().to_string(), PrefDropdown::MatchMode));
 
             let key_status = |filled: bool| -> El {
                 row()
@@ -1675,42 +1434,23 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 Some(|s: &mut State, _: &mut Tx| media_rename::save_keys(s)),
             );
 
-            let keys_card = card_box("pref-keys-card")
-                .child(
-                    col()
-                        .w_full()
-                        .px(14.0)
-                        .py(11.0)
-                        .gap(6.0)
-                        .child(
-                            row()
-                                .w_full()
-                                .center_y()
-                                .child(text("TheMovieDB (TMDB)").font(k.ty.text_small_medium).color(k.c.text_base).grow(1.0))
-                                .child(key_status(!m.tmdb_key_edit.text.trim().is_empty())),
-                        )
-                        .child(tmdb_in),
-                )
-                .child(hair())
-                .child(
-                    col()
-                        .w_full()
-                        .px(14.0)
-                        .py(11.0)
-                        .gap(6.0)
-                        .child(
-                            row()
-                                .w_full()
-                                .center_y()
-                                .child(text("TheTVDB (v4)").font(k.ty.text_small_medium).color(k.c.text_base).grow(1.0))
-                                .child(key_status(!m.tvdb_key_edit.text.trim().is_empty())),
-                        )
-                        .child(tvdb_in),
-                );
+            let key_part = |title: &'static str, filled: bool, field: El| {
+                col()
+                    .w_full()
+                    .px(16.0)
+                    .py(10.0)
+                    .gap(8.0)
+                    .child(row().w_full().center_y().child(text(title).font(k.ty.text_small).color(k.c.text_base).grow(1.0).w(0.0).min_w(0.0)).child(key_status(filled)))
+                    .child(field)
+            };
+            let keys_card = ui::opt_card(k, "pref-keys-card")
+                .child(key_part("TheMovieDB (TMDB)", !m.tmdb_key_edit.text.trim().is_empty(), tmdb_in))
+                .child(ui::opt_divider(k))
+                .child(key_part("TheTVDB (v4)", !m.tvdb_key_edit.text.trim().is_empty(), tvdb_in));
 
             let mut body = col()
                 .w_full()
-                .gap(12.0)
+                .gap(16.0)
                 .child(options_card)
                 .child(keys_card);
 
@@ -1718,56 +1458,16 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 body = body.child(text(err.clone()).font(k.ty.text_xsmall).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
             }
 
-            let actions = row()
-                .w_full()
-                .pt(8.0)
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer))
-                .child(Button::new(t!("common.save")).variant(ButtonVariant::Submit).on_press(media_rename::save_keys).build(k).default_button().cursor(Cursor::Pointer));
-
-            Modal::new("media-preferences", t!("batch_rename.media_preferences"))
-                .open(true)
-                .child(pad(body.child(actions)))
-                .width(620.0)
-                .fit()
-                .on_close(close_popup)
-                .build(k, layer);
+            let buttons = vec![rename_button(k, t!("common.cancel"), false, true, close_popup), rename_button(k, t!("common.save"), true, true, media_rename::save_keys)];
+            rename_dialog(k, "media-preferences", t!("batch_rename.media_preferences"), 540.0, body, buttons, close_popup, layer);
 
             // Real anchored floating dropdown attached directly beneath the clicked combobox!
             if let Some(dd) = m.open_dropdown {
                 let dd_item = |key: String, leading: Option<El>, label: String, active: bool, on_press: Box<dyn Fn(&mut State) + 'static>| -> El {
-                    let mut r = row()
-                        .key(key)
-                        .role("option")
-                        .w_full()
-                        .h(30.0)
-                        .px(10.0)
-                        .gap(8.0)
-                        .center_y()
-                        .radius(5.0)
-                        .cursor(Cursor::Pointer)
-                        .fill(if active { k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.11 }) } else { Color::TRANSPARENT })
-                        .hover_fill(k.c.hover)
-                        .on_press(move |s: &mut State| on_press(s));
-                    if let Some(lead) = leading {
-                        r = r.child(lead);
-                    }
-                    r = r.child(
-                        text(label)
-                            .font(if active { k.ty.text_small_medium } else { k.ty.text_small })
-                            .color(if active { k.c.text_accent } else { k.c.text_base })
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    );
-                    if active {
-                        r = r.child(icon(k.glyph.check, 12.0).color(k.c.text_accent));
-                    }
-                    r
+                    rename_menu_row(k, key, leading, label, None, active, move |s: &mut State| on_press(s)).role("option")
                 };
 
-                let mut list = col().key("pref-dd-list").w_full().padding(4.0).gap(2.0);
+                let mut list = col().key("pref-dd-list").w_full();
                 let (anchor_key, menu_w) = match dd {
                     PrefDropdown::Datasource => {
                         for (idx, (src, kind, label)) in [
@@ -1853,25 +1553,11 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                     }
                 };
 
-                let surface = col()
-                    .key("pref-dd-surface")
-                    .w(menu_w)
-                    .max_h(240.0)
-                    .min_h(0.0)
-                    .radius(8.0)
-                    .fill(k.c.bg_base)
-                    .border(1.0, k.c.border_base)
-                    .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(0.35), ..Default::default() })
-                    .scroll(ScrollSpec { stick_bottom: false })
-                    .child(list)
-                    .scroll_bar_styled(ui::bar_style(k))
-                    .modal(true, |s: &mut State| {
-                        if let Some(b) = &mut s.batch_rename {
-                            b.media.open_dropdown = None;
-                        }
-                    });
-
-                layer.push(rune_kit::popover::anchored(k, surface, anchor_key, rune_kit::Placement::BottomStart, 4.0));
+                rename_menu(k, "pref-dd-surface", anchor_key, f32::max(menu_w, 220.0), list, |s: &mut State| {
+                    if let Some(b) = &mut s.batch_rename {
+                        b.media.open_dropdown = None;
+                    }
+                }, layer);
             }
         }
         MediaPopup::SelectMatch => {
@@ -1967,20 +1653,12 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                         .child(thumb)
                         .child(text_col);
                     if i + 1 < m.candidates.len() {
-                        r = r.border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
+                        r = r.border_sides([0.0, 0.0, 1.0, 0.0], k.alpha(k.c.text_base, if k.dark { 0.04 } else { 0.055 }));
                     }
                     list = list.child(r);
                 }
 
-                let left_list = col()
-                    .key("select-match-scroll")
-                    .grow(1.0)
-                    .w(0.0)
-                    .h(380.0)
-                    .min_w(0.0)
-                    .radius(k.radius.md)
-                    .fill(k.c.bg_base)
-                    .border(1.0, k.c.border_weak)
+                let left_list = ui::opt_surface(k, col().key("select-match-scroll").grow(1.0).w(0.0).h(380.0).min_w(0.0))
                     .scroll(ScrollSpec { stick_bottom: false })
                     .child(list)
                     .scroll_bar_styled(ui::bar_style(k));
@@ -2011,13 +1689,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                     if !cand.overview.is_empty() {
                         inner = inner.child(text(cand.overview.clone()).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0));
                     }
-                    col()
-                        .key("select-match-detail")
-                        .w(248.0)
-                        .h(380.0)
-                        .radius(k.radius.md)
-                        .fill(k.c.bg_base)
-                        .border(1.0, k.c.border_weak)
+                    ui::opt_surface(k, col().key("select-match-detail").w(248.0).h(380.0))
                         .scroll(ScrollSpec { stick_bottom: false })
                         .child(inner)
                         .scroll_bar_styled(ui::bar_style(k))
@@ -2028,41 +1700,14 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 body = body.child(row().w_full().gap(10.0).child(left_list).child(detail_pane));
             } else if !m.searching && m.error.is_none() {
                 body = body.child(
-                    row()
-                        .w_full()
-                        .h(120.0)
-                        .center()
-                        .radius(k.radius.md)
-                        .fill(k.c.bg_base)
-                        .border(1.0, k.c.border_weak)
+                    ui::opt_surface(k, row().w_full().h(120.0).center())
                         .child(text(t!("batch_rename.type_a_title_above_and")).font(k.ty.text_small).color(k.c.text_faint)),
                 );
             }
 
             let can_confirm = m.active_candidate().is_some();
-            let actions = row()
-                .w_full()
-                .pt(6.0)
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close_popup).build(k).cursor(Cursor::Pointer))
-                .child(
-                    Button::new(t!("batch_rename.select"))
-                        .variant(ButtonVariant::Submit)
-                        .disabled(!can_confirm)
-                        .on_press(media_rename::confirm_selected_candidate)
-                        .build(k)
-                        .default_button()
-                        .cursor(Cursor::Pointer),
-                );
-
-            Modal::new("media-select-match", t!("batch_rename.select_match"))
-                .open(true)
-                .child(pad(body.child(actions)))
-                .width(680.0)
-                .fit()
-                .on_close(close_popup)
-                .build(k, layer);
+            let buttons = vec![rename_button(k, t!("common.cancel"), false, true, close_popup), rename_button(k, t!("batch_rename.select"), true, can_confirm, media_rename::confirm_selected_candidate)];
+            rename_dialog(k, "media-select-match", t!("batch_rename.select_match"), 700.0, body, buttons, close_popup, layer);
         }
         MediaPopup::Analyze => {
             let steps = m.analyze_sample(&m.analyze_input.text, &br.loc);
@@ -2077,7 +1722,7 @@ fn render_media_popup(s: &State, k: &rune_kit::Kit, br: &BatchRename, popup: Med
                 },
                 steps,
                 close_popup,
-                panel_border,
+                _panel_border,
                 layer,
             );
         }
