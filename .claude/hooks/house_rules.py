@@ -2,8 +2,10 @@
 
 - A Rust source under crates/ with bare-LF lines: mixed endings anywhere, all-LF on Windows,
   where the working copy is CRLF.
-- A translation catalog (crates/i18n/locales/app/en.json or pt-BR.json) that doesn't parse, or
-  has keys the other one lacks.
+- The translation catalogs (crates/i18n/locales/app/<id>.json, one per language listed in
+  crates/i18n/locales/locales.json) when one doesn't parse, is missing, or doesn't have the same
+  keys as en.json, the source. A plural counts by its base (`base.one`, `base.other`), since each
+  language has the forms of its own grammar.
 
 Silent when all is well. Any doubt (unexpected input, unreadable file) also stays silent: the
 hook only warns, it never blocks.
@@ -15,7 +17,10 @@ import os
 import re
 import sys
 
-CATALOGS = ("en.json", "pt-BR.json")
+LOCALES = "/crates/i18n/locales/"
+SOURCE = "en"
+# The plural forms a key can end in (as crates/i18n/build.rs reads them).
+FORMS = ("zero", "one", "two", "few", "many", "other")
 SHOWN = 8
 
 
@@ -48,26 +53,47 @@ def line_endings(path: str) -> str | None:
     )
 
 
-def catalogs(path: str) -> str | None:
-    folder = os.path.dirname(path)
+def base(key: str) -> str:
+    head, _, form = key.rpartition(".")
+    return head if head and form in FORMS else key
+
+
+def listed(keys: list[str]) -> str:
+    return ", ".join(keys[:SHOWN]) + (", …" if len(keys) > SHOWN else "")
+
+
+def catalogs(root: str) -> str | None:
+    locales = root + LOCALES
+    try:
+        with open(locales + "locales.json", encoding="utf-8") as file:
+            ids = [entry["id"] for entry in json.load(file)["locales"]]
+    except json.JSONDecodeError as error:
+        return f"{locales}locales.json is not valid JSON: {error}."
     keys = {}
-    for name in CATALOGS:
-        try:
-            with open(os.path.join(folder, name), encoding="utf-8") as file:
-                keys[name] = set(json.load(file))
-        except json.JSONDecodeError as error:
-            return f"{folder}/{name} is not valid JSON: {error}."
     problems = []
-    for name, other in (CATALOGS, CATALOGS[::-1]):
-        missing = sorted(keys[name] - keys[other])
+    for id in [SOURCE] + [id for id in ids if id != SOURCE]:
+        name = f"{locales}app/{id}.json"
+        try:
+            with open(name, encoding="utf-8") as file:
+                keys[id] = {base(key) for key in json.load(file)}
+        except FileNotFoundError:
+            problems.append(f"{id} is in locales.json but app/{id}.json doesn't exist")
+        except json.JSONDecodeError as error:
+            return f"{name} is not valid JSON: {error}."
+    for id in keys:
+        if id == SOURCE:
+            continue
+        missing = sorted(keys[SOURCE] - keys[id])
+        extra = sorted(keys[id] - keys[SOURCE])
         if missing:
-            listed = ", ".join(missing[:SHOWN]) + (", …" if len(missing) > SHOWN else "")
-            problems.append(f"{len(missing)} key(s) in {name} but not in {other}: {listed}")
+            problems.append(f"{len(missing)} key(s) of {SOURCE}.json missing from {id}.json: {listed(missing)}")
+        if extra:
+            problems.append(f"{len(extra)} key(s) in {id}.json that {SOURCE}.json lacks: {listed(extra)}")
     if not problems:
         return None
     return (
-        "Translation catalogs differ. " + "; ".join(problems) + ". Every key goes in both "
-        "files, sorted; if the other file is your next edit, carry on."
+        "Translation catalogs differ. " + "; ".join(problems) + ". Every key goes in every "
+        "language's catalog, sorted; if the other files are your next edits, carry on."
     )
 
 
@@ -86,8 +112,8 @@ def main() -> None:
     message = None
     if path.endswith(".rs") and "/crates/" in path:
         message = line_endings(path)
-    elif path.endswith(tuple("/crates/i18n/locales/app/" + name for name in CATALOGS)):
-        message = catalogs(path)
+    elif path.startswith(root + LOCALES) and path.endswith(".json"):
+        message = catalogs(root)
     if message:
         print(json.dumps({
             "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message}

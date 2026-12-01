@@ -30,7 +30,8 @@ your own taste.
 2. Snapshot it before you edit (`cargo build -p openexplorer`, then
    `./target/debug/openexplorer.exe [--window ...] --scene NAME --snap before.png --theme light
    --size 1280x800 --scale 1 --settle`). Never launch the app on the user's screen.
-3. Make the change. Every word a catalog key in `en.json` and `pt-BR.json`. Sources are CRLF.
+3. Make the change. Every word a catalog key in every language's catalog
+   (`crates/i18n/locales/app/`). Sources are CRLF.
 4. Build, run `cargo test -p openexplorer` and `cargo clippy -p openexplorer` (no new
    warnings), snapshot the same scenes again, and put each before next to its after in one
    PNG (Python + PIL) in your scratchpad or the session's folder.
