@@ -6872,6 +6872,129 @@ mod tests {
         println!("hover, one row a frame: {best:.0} µs best, {median:.0} µs median of 9 runs of 300");
     }
 
+    /// The list's bars keep gutters of their own: no row shows under the vertical bar or the
+    /// horizontal one, with columns wider than the pane.
+    #[test]
+    fn no_row_shows_under_the_scroll_bars() {
+        let mut s = init();
+        s.panes[0].set_entries(Ok(entries(0, 500)));
+        s.layout.columns[0] = [500.0, 200.0, 200.0, 200.0];
+        let mut rt = rune::Runtime::new(s, ui::view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        for i in 0..6 {
+            rt.update_if(|s, tx| poll(s, f64::from(i), tx));
+            rt.frame(1.0 / 60.0);
+        }
+        let els = rt.elements();
+        let in_bars = |key: &str| els.iter().find(|e| e.path.contains("bars-viewport-0") && e.key.as_deref() == Some(key)).map(|e| e.rect);
+        let (v, h) = (in_bars("v-gutter").expect("the vertical gutter"), in_bars("h-gutter").expect("the horizontal gutter"));
+        let rows: Vec<_> = els.iter().filter(|e| e.path.contains("viewport-0/") && e.role == "row").collect();
+        assert!(rows.len() > 10);
+        for r in rows {
+            let [x, y, w, hh] = r.visible;
+            if w <= 0.0 || hh <= 0.0 {
+                continue;
+            }
+            assert!(x + w <= v[0] + 0.5, "{:?} shows under the vertical bar at {v:?}: {:?}", r.key, r.visible);
+            assert!(y + hh <= h[1] + 0.5, "{:?} shows under the horizontal bar at {h:?}: {:?}", r.key, r.visible);
+        }
+    }
+
+    /// The list's thumb dragged: a nudge after a rest moves the list exactly as far as a pixel of
+    /// thumb is worth; in a running drag every step reads as a quarter of a row the way the thumb
+    /// went, and the list stays within half a row of where the thumb puts it.
+    #[test]
+    fn a_thumb_drag_steps_the_way_the_thumb_goes() {
+        let mut s = init();
+        s.panes[0].set_entries(Ok(entries(0, 2272)));
+        s.panes[0].view_mode = model::ViewMode::ExtraLargeIcons;
+        let scroll = s.views[0].scroll.clone();
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        let thumb = rt.elements().into_iter().find(|e| e.path.contains("bars-viewport-0") && e.key.as_deref() == Some("v-thumb")).expect("the list's thumb").rect;
+        let (x, mut y) = (thumb[0] + thumb[2] / 2.0, thumb[1] + thumb[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 240.0);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 240.0);
+        let pitch = 268.0 + 8.0;
+        let mut step = |rt: &mut rune::Runtime<State>, rest: f64| {
+            rt.frame(rest);
+            let before = scroll.get().y;
+            y += 1.0;
+            rt.pointer_move(x, y);
+            rt.frame(1.0 / 240.0);
+            scroll.get().y - before
+        };
+        // A nudge: what a pixel of thumb is worth here, past half a row so the drag steers.
+        let pixel = step(&mut rt, 0.3);
+        assert!(pixel > pitch / 2.0, "{pixel}");
+        let start = scroll.get().y;
+        for n in 1..=20 {
+            let moved = step(&mut rt, 1.0 / 240.0);
+            let reads = (moved / pitch).rem_euclid(1.0);
+            assert!((reads - 0.25).abs() < 0.01, "step {n}: {moved} reads {reads}");
+            let off = scroll.get().y - (start + n as f32 * pixel);
+            assert!(off.abs() <= pitch / 2.0 + 0.5, "step {n}: {off} from the thumb");
+        }
+        let nudged = step(&mut rt, 0.3);
+        assert!((nudged - pixel).abs() < 0.01, "a nudge after the drag moved {nudged}, a pixel is {pixel}");
+        rt.pointer_up(x, y);
+    }
+
+    /// What scrolling Details costs on the frames that bring new rows in: Rune mounts them
+    /// without running the view when every virtual list in the window allows it. 2 000 items in
+    /// both panes, notches 40 ms apart at 240 Hz, 10 runs of 6 notches. Run it with
+    /// `cargo test --release -p openexplorer -- --ignored --exact --nocapture tests::wheel_rows_entering_cost`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn wheel_rows_entering_cost() {
+        static VIEWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let (mut entering, mut others, mut views) = (Vec::new(), Vec::new(), 0);
+        for _ in 0..10 {
+            let mut s = init();
+            for p in 0..2 {
+                s.panes[p].set_entries(Ok(entries(0, 2000)));
+            }
+            let view = |s: &State, cx: &mut rune::Cx<State>| {
+                VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                ui::view(s, cx)
+            };
+            let mut rt = rune::Runtime::new(s, view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+            rt.check_live_only(false);
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+            let mut rect = [0.0; 4];
+            rt.update(|s, _| rect = s.views[0].rect);
+            rt.frame(1.0 / 60.0);
+            let v0 = VIEWS.load(std::sync::atomic::Ordering::Relaxed);
+            for f in 0..60 {
+                if f % 10 == 0 {
+                    rt.wheel_event(rune::WheelEvent::new(0.0, -400.0 / 3.0).at(rect[0] + 100.0, rect[1] + 200.0).notch(true));
+                }
+                let c0 = rt.stats.commits;
+                let started = std::time::Instant::now();
+                rt.frame(1.0 / 240.0);
+                let cost = started.elapsed().as_secs_f64() * 1e6;
+                if rt.stats.commits > c0 { entering.push(cost) } else { others.push(cost) }
+            }
+            views += VIEWS.load(std::sync::atomic::Ordering::Relaxed) - v0;
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        println!(
+            "Details, rows entering: {} frames, median {:.0} µs, worst {:.0} µs; {views} view runs; other frames median {:.0} µs",
+            entering.len(),
+            median(&mut entering),
+            entering.last().copied().unwrap_or(0.0),
+            median(&mut others)
+        );
+    }
+
     /// Transferring local files into a folder with collisions prompts via Dialog::Conflict,
     /// supports Replace, Skip, KeepBoth, ReplaceNewer, Apply-to-all, and Cancel.
     #[test]
@@ -7504,7 +7627,9 @@ mod tests {
             s.drive_names = [(s.local_drives[0].0.clone(), name.to_string())].into();
             s.layout.tree[0] = width;
             let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, scale));
-            for _ in 0..6 {
+            // As the window does: a bar that comes or goes wakes `poll`, which builds it.
+            for i in 0..6 {
+                rt.update_if(|s, tx| poll(s, f64::from(i), tx));
                 rt.frame(1.0 / 60.0);
             }
             let view = rt.presented("tree-scroll-0").unwrap().0;

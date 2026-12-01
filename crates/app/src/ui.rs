@@ -1453,7 +1453,7 @@ fn transfers(s: &State, k: &Kit) -> El {
         .clip_soft(0.0)
         .on_secondary_press(|s: &mut State, at: rune::PointerPress, _: &mut Tx| s.transfer_menu = Some((None, at)))
         // As in the file list: the bar runs below the header, beside the rows.
-        .child(crate::scrollbars::xy_bars(k, "queue-viewport", col().key("queue-viewport").w_full().h_full().scroll_xy().child(table), QUEUE_HEADER_H, s.waker.clone()).w_full().grow(1.0))
+        .child(crate::scrollbars::xy_bars(k, "queue-viewport", col().key("queue-viewport").w_full().h_full().scroll_xy().child(table), QUEUE_HEADER_H, 22.0, s.waker.clone()).w_full().grow(1.0))
         .child(
             row()
                 .key("queue-foot")
@@ -6597,9 +6597,14 @@ pub(crate) fn tree_view(s: &State, k: &Kit, p: usize, wrap: impl FnOnce(El) -> E
         .w_full()
         .h_full()
         .scroll_xy()
-        .child(rows);
+        // The rows sit in a box of their own, not straight in the viewport: Rune brings rows into
+        // a scrolling list without running the view only while no virtual list in the window is
+        // the direct child of a viewport that scrolls sideways too, so a tree's rows there made
+        // every Details row a scroll brought in rebuild the whole window, at more than twice the
+        // cost (`wheel_rows_entering_cost`).
+        .child(col().key("tree-content").w_full().min_w(min_w).child(rows));
     // The bars sit in gutters of their own, so scrolled folder names clip cleanly before them.
-    crate::scrollbars::xy_bars(k, &key, wrap(viewport), 0.0, s.waker.clone()).w_full().h_full()
+    crate::scrollbars::xy_bars(k, &key, wrap(viewport), 0.0, ROW_H, s.waker.clone()).w_full().h_full()
 }
 // ---------------------------------------------------------------------------------------------
 // File list
@@ -7496,7 +7501,15 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         .child(table);
     let key = list_key(p);
     let viewport = s.edges[p].list.on(viewport);
-    col().key("list").w(0.0).grow(1.0).h_full().min_w(0.0).child(crate::scrollbars::xy_bars(k, &key, viewport, header_h, s.waker.clone()).w_full().h_full())
+    // How far apart the rows are that scroll up and down, for the thumb's steps
+    // (`scrollbars::steer`): List's columns scroll sideways until it runs in rows.
+    let pitch = match mode {
+        ViewMode::Details => s.zoom[p].row_height(),
+        ViewMode::List if n > LIST_HORIZ_MAX => ROW_H,
+        ViewMode::List => 0.0,
+        _ => mode.tile_metrics().1 + GRID_GAP,
+    };
+    col().key("list").w(0.0).grow(1.0).h_full().min_w(0.0).child(crate::scrollbars::xy_bars(k, &key, viewport, header_h, pitch, s.waker.clone()).w_full().h_full())
 }
 
 // ---------------------------------------------------------------------------------------------
