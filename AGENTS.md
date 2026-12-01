@@ -59,6 +59,9 @@ is allowed. Details and how reviews apply it: [.claude/shared/keep-it-simple.md]
   `\r\n` against `\n` bytes in Python. `grep -vc $'\r$'` in Git Bash is not reliable, and
   neither is `git diff`: with `autocrlf` it shows no change when only the endings broke.
 - New files count too: a file created by a write tool usually comes out LF. Convert it.
+- In Claude Code, a hook (`.claude/settings.json`, `.claude/hooks/house_rules.py`) warns after
+  each edit when a Rust source under `crates/` gets bare-LF lines, or when the two translation
+  catalogs stop having the same keys. It is silent otherwise.
 
 ## UI text
 

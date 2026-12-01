@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "input=$(cat); case \"$input\" in *crates*) f=\"$CLAUDE_PROJECT_DIR/.claude/hooks/house_rules.py\"; [ -f \"$f\" ] || f=\"$(git rev-parse --show-toplevel 2>/dev/null)/.claude/hooks/house_rules.py\"; py=$(command -v python || command -v python3); [ -f \"$f\" ] && [ -n \"$py\" ] && printf '%s' \"$input\" | \"$py\" -I \"$f\" ;; esac; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
