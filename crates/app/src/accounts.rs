@@ -382,6 +382,22 @@ pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     telegram::window_focus(s, focused);
 }
 
+/// The screen was locked or unlocked: the same accounts stop while it's locked, whichever
+/// window is in front, and catch up once it's unlocked with the window in front.
+pub fn screen_lock(s: &mut State, locked: bool, tx: &mut Tx) {
+    b2::screen_lock(s, locked, tx);
+    telegram::screen_lock(s, locked);
+}
+
+/// The system woke: each account on screen asks what changed at `at` (app clock) if its turn
+/// would come later. One asking now is left to its answer.
+pub fn catch_up(s: &mut State, at: f64) {
+    mega::catch_up(s, at);
+    onedrive::catch_up(s, at);
+    b2::catch_up(s, at);
+    telegram::catch_up(s, at);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

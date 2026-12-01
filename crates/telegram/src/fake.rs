@@ -73,6 +73,8 @@ pub struct Fake {
     pub chats_wait: AtomicI64,
     pub chat_pages: AtomicUsize,
     pub chat_searches: AtomicUsize,
+    /// How often it was told the system woke from sleep.
+    pub reconnects: AtomicUsize,
 }
 
 impl Fake {
@@ -254,6 +256,10 @@ impl Backend for Fake {
         Some(self.waiting.load(Ordering::SeqCst)).filter(|t| *t > 0)
     }
 
+    fn reconnect(&self) {
+        self.reconnects.fetch_add(1, Ordering::SeqCst);
+    }
+
     fn has_chats(&self) -> bool {
         !self.chats.lock().unwrap().is_empty()
     }
@@ -344,6 +350,9 @@ impl Backend for std::sync::Arc<Fake> {
     }
     fn waiting_until(&self) -> Option<i64> {
         (**self).waiting_until()
+    }
+    fn reconnect(&self) {
+        (**self).reconnect()
     }
     fn has_chats(&self) -> bool {
         (**self).has_chats()

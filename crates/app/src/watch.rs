@@ -75,6 +75,14 @@ pub enum Fetched {
     Changes { changes: Vec<Change>, token: String },
 }
 
+/// The system woke: each Google Drive account on screen asks at `at` if its turn would come
+/// later.
+pub fn catch_up(s: &mut State, at: f64) {
+    for w in s.watch.values_mut().filter(|w| !w.busy) {
+        w.next = w.next.min(at);
+    }
+}
+
 /// Asks each account a pane shows what changed, once its time has come, and reads again the
 /// panes that were still listing when changes came (see [`Watch::redo`]).
 pub fn tick(s: &mut State, now: f64) -> bool {

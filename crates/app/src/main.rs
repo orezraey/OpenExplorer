@@ -41,6 +41,7 @@ mod settings;
 mod showcase;
 mod sharing;
 mod places;
+mod power;
 mod relay;
 mod rules_meta;
 mod rules_rename;
@@ -362,6 +363,8 @@ struct State {
     /// each pane's list and tree are and how far they've scrolled.
     autoscroll: Option<autoscroll::Drag>,
     edges: [autoscroll::Pane; MAX_PANES],
+    /// Sleep, wake and the screen lock, as the system tells them (see `power.rs`).
+    power: power::Power,
     /// What the last action said ("Copiado: 3 itens.", an error...), shown for a few seconds
     /// in a notice at the bottom right.
     status: String,
@@ -512,6 +515,8 @@ static RULE_EDITOR_WAKER: std::sync::LazyLock<std::sync::Mutex<Option<Waker>>> =
 thread_local! {
     static SHARED_STATE: std::cell::RefCell<Option<State>> = const { std::cell::RefCell::new(None) };
     static PENDING_MAIN_FOCUS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Sleep, wake and lock events that came before the window's state was made.
+    static PENDING_POWER: std::cell::RefCell<Vec<rune::PowerEvent>> = const { std::cell::RefCell::new(Vec::new()) };
     static RULE_EDITOR_NATIVE: std::cell::RefCell<Option<rune::WindowHandle>> = const { std::cell::RefCell::new(None) };
     static RULE_EDITOR_LAST_SIZE: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
     static PICKER_NATIVE: std::cell::RefCell<Option<rune::WindowHandle>> = const { std::cell::RefCell::new(None) };
@@ -679,6 +684,7 @@ impl State {
             drive_map: Default::default(),
             autoscroll: None,
             edges: Default::default(),
+            power: Default::default(),
             status: String::new(),
             status_seen: String::new(),
             status_until: 0.0,
@@ -1184,6 +1190,7 @@ fn init() -> State {
         drive_map: Default::default(),
         autoscroll: None,
         edges: Default::default(),
+        power: Default::default(),
         status: String::new(),
         status_seen: String::new(),
         status_until: 0.0,
@@ -1627,12 +1634,25 @@ fn main_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     }
 }
 
+/// The system slept, woke, or locked or unlocked the screen (`App::on_power`). Before the
+/// window's state is made, it waits for the first frame.
+fn main_power(s: &mut State, event: rune::PowerEvent, tx: &mut Tx) {
+    if s.is_placeholder {
+        PENDING_POWER.with(|c| c.borrow_mut().push(event));
+    } else {
+        power::event(s, event, tx);
+    }
+}
+
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.is_placeholder {
         return false;
     }
     if let Some(focused) = PENDING_MAIN_FOCUS.with(|c| c.take()) {
         main_focus(s, focused, tx);
+    }
+    for event in PENDING_POWER.with(|c| std::mem::take(&mut *c.borrow_mut())) {
+        power::event(s, event, tx);
     }
     window_place::write_when_rested(s, tx);
     // Mica follows Opções while the window lives; turned on again, it comes back only in a window
@@ -2093,6 +2113,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // Accounts on screen are asked what changed elsewhere, every few seconds; after the
     // messages, so a listing that just ended is read again here if changes came during it.
+    if let Some(at) = power::poll(s, now) {
+        tx.wake_at(at);
+    }
     changed |= watch::tick(s, now);
     accounts::tick(s, now);
     if let Some(at) = accounts::next_ask(s) {
@@ -5168,6 +5191,10 @@ fn main() {
                 main_focus(s, focused, tx);
             }
         })
+        // Sleep and wake: the connections that may not have come through it are made anew, and
+        // the cloud folders on screen catch up; the screen locked pauses what B2 and Telegram
+        // look for, as another window in front does.
+        .on_power(main_power)
         // The app ends without returning from `run`: what the cloud accounts changed since their
         // trees and listings were last kept is kept here, so the next start has less to catch up on.
         .on_quit(|_, _| {

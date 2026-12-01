@@ -43,7 +43,7 @@ pub mod fake;
 
 pub use account::Account;
 pub use login::{Login, Step};
-pub use open::{cached, disconnect, reach, reach_id, save_caches, set_store};
+pub use open::{cached, disconnect, reach, reach_id, reconnect_all, save_caches, set_store};
 pub use store::{Store, StoredAccount};
 pub use tree::{Found, Item};
 

@@ -322,7 +322,16 @@ const RETRY: f64 = 120.0;
 pub struct Watch {
     /// The window lost the focus: nothing is read until it's back.
     away: bool,
+    /// The screen is locked: nothing is read until it's unlocked.
+    locked: bool,
     panes: [Option<Turn>; crate::layout::MAX_PANES],
+}
+
+impl Watch {
+    /// No one is looking: nothing is read.
+    fn paused(&self) -> bool {
+        self.away || self.locked
+    }
 }
 
 struct Turn {
@@ -339,6 +348,22 @@ pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     // While away no wake was asked for: the next frame looks at the turns.
     if focused {
         tx.wake_after(Duration::ZERO);
+    }
+}
+
+/// The screen was locked or unlocked. Unlocked with the window in front, a folder whose turn
+/// came meanwhile is read at once.
+pub fn screen_lock(s: &mut State, locked: bool, tx: &mut Tx) {
+    s.servers.b2_watch.locked = locked;
+    if !s.servers.b2_watch.paused() {
+        tx.wake_after(Duration::ZERO);
+    }
+}
+
+/// The system woke: each folder on screen is read at `at` if its turn would come later.
+pub fn catch_up(s: &mut State, at: f64) {
+    for turn in s.servers.b2_watch.panes.iter_mut().flatten().filter(|t| !t.busy) {
+        turn.next = turn.next.min(at);
     }
 }
 
@@ -363,7 +388,7 @@ pub fn tick(s: &mut State, now: f64) {
             Some(t) if t.loc == *loc => t,
             slot => slot.insert(Turn { loc: loc.clone(), next: now + every(items), busy: false }),
         };
-        if w.away || turn.busy || loading || now < turn.next {
+        if w.away || w.locked || turn.busy || loading || now < turn.next {
             continue;
         }
         turn.busy = true;
@@ -374,7 +399,7 @@ pub fn tick(s: &mut State, now: f64) {
 /// When the next reading is due, for the frame loop to wake then.
 pub fn next_ask(s: &State) -> Option<f64> {
     let w = &s.servers.b2_watch;
-    if w.away {
+    if w.paused() {
         return None;
     }
     w.panes.iter().flatten().filter(|t| !t.busy).map(|t| t.next).reduce(f64::min)
@@ -1151,6 +1176,48 @@ mod tests {
         s.panes[1].loading = true;
         arrived(&mut s, Answer::Same { pane: 1, request });
         assert!(!s.panes[1].loading && s.panes[1].selected.contains("b.txt"));
+    }
+
+    /// Nothing is read while the screen is locked, whatever the window does meanwhile; unlocked
+    /// with the window behind another, still nothing. After a wake a turn far off comes sooner.
+    #[test]
+    fn readings_pause_while_the_screen_is_locked_and_catch_up_after_a_wake() {
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        s.panes[1].go(at_path(&["fotos"]));
+        s.panes[1].set_entries(Ok(vec![file("a.txt")]));
+        let every = b2::watch::EVERY.as_secs_f64();
+        let busy = |s: &State| s.servers.b2_watch.panes[1].as_ref().unwrap().busy;
+        tick(&mut s, 0.0);
+        let mut tx = rune::Tx::default();
+        screen_lock(&mut s, true, &mut tx);
+        assert_eq!(next_ask(&s), None);
+        // Locked, the window loses the focus and gets it back: still nothing.
+        window_focus(&mut s, false, &mut tx);
+        window_focus(&mut s, true, &mut tx);
+        tick(&mut s, every + 60.0);
+        assert!(!busy(&s), "nothing read while locked");
+        // Unlocked with another window in front: still nothing.
+        window_focus(&mut s, false, &mut tx);
+        screen_lock(&mut s, false, &mut tx);
+        tick(&mut s, every + 61.0);
+        assert!(!busy(&s), "nothing read while away");
+        window_focus(&mut s, true, &mut tx);
+        tick(&mut s, every + 62.0);
+        assert!(busy(&s), "read with the screen unlocked and the window in front");
+
+        // A turn far off comes at the wake's time; one sooner keeps its own.
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        s.panes[1].go(at_path(&["fotos"]));
+        s.panes[1].set_entries(Ok(vec![file("a.txt")]));
+        tick(&mut s, 0.0);
+        catch_up(&mut s, 8.0);
+        assert_eq!(next_ask(&s), Some(8.0));
+        catch_up(&mut s, 20.0);
+        assert_eq!(next_ask(&s), Some(8.0));
+        tick(&mut s, 8.0);
+        assert!(busy(&s));
     }
 
     /// A folder is read again once its turn comes, one reading at a time, and not while the

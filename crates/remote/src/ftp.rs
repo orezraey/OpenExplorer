@@ -336,8 +336,15 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = heard.clone();
+        // Each login on a connection of its own, as a pool makes them.
         std::thread::spawn(move || {
-            let Ok((stream, _)) = listener.accept() else { return };
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let log = log.clone();
+                std::thread::spawn(move || answer(stream, &log, features));
+            }
+        });
+        fn answer(stream: std::net::TcpStream, log: &std::sync::Mutex<Vec<String>>, features: &'static [&'static str]) {
             let mut out = stream.try_clone().unwrap();
             let mut say = move |line: &str| out.write_all(format!("{line}\r\n").as_bytes()).is_ok();
             say("220 ready");
@@ -362,9 +369,34 @@ mod tests {
                     return;
                 }
             }
-        });
+        }
         let server = Server { id: "x".into(), name: "x".into(), protocol: Protocol::Ftp, brand: None, host: "127.0.0.1".into(), port, user: "u".into(), root: "/".into(), key: None, host_key: None, cert: None, connections: 4, implicit: false };
         (server, heard)
+    }
+
+    /// After the system slept, no connection from before is used again: the idle ones are closed
+    /// and one out then is closed when it comes back, so the next job logs in anew.
+    #[test]
+    fn connections_from_before_a_sleep_arent_used_again() {
+        let (server, heard) = fake(&["UTF8"]);
+        let logins = || heard.lock().unwrap().iter().filter(|l| l.starts_with("USER")).count();
+        let pool = crate::Pool::default();
+        let secret = || Some("p".to_string());
+        pool.take(&server, secret).unwrap().done();
+        pool.take(&server, secret).unwrap().done();
+        assert_eq!(logins(), 1, "an idle connection is used again");
+        assert_eq!(pool.wakes(), 0);
+
+        pool.woke();
+        assert_eq!(pool.wakes(), 1);
+        let out = pool.take(&server, secret).unwrap();
+        assert_eq!(logins(), 2, "the idle one went with the sleep");
+        pool.woke();
+        out.done();
+        pool.take(&server, secret).unwrap().done();
+        assert_eq!(logins(), 3, "one out across a sleep isn't kept");
+        pool.take(&server, secret).unwrap().done();
+        assert_eq!(logins(), 3, "one made after it is");
     }
 
     /// A server that lists MFMT is given a file's date in UTC to the second; one that refuses

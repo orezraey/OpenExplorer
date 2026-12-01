@@ -298,6 +298,8 @@ const RETRY: f64 = 60.0;
 #[derive(Default)]
 pub struct Watch {
     away: bool,
+    /// The screen is locked: no account asks until it's unlocked.
+    locked: bool,
     /// Account → (when it asks next, app clock; asking now).
     turns: std::collections::HashMap<i64, (f64, bool)>,
     /// Accounts whose change log brought news the panes don't show yet: shown at the next tick
@@ -330,6 +332,25 @@ pub fn window_focus(s: &mut State, focused: bool) {
     }
 }
 
+/// The screen was locked or unlocked. Unlocked, each account asks at once (once the window is
+/// in front, if it isn't).
+pub fn screen_lock(s: &mut State, locked: bool) {
+    let w = &mut s.servers.telegram_watch;
+    w.locked = locked;
+    if !locked {
+        for turn in w.turns.values_mut() {
+            turn.0 = 0.0;
+        }
+    }
+}
+
+/// The system woke: each account on screen asks at `at` if its turn would come later.
+pub fn catch_up(s: &mut State, at: f64) {
+    for turn in s.servers.telegram_watch.turns.values_mut().filter(|t| !t.1) {
+        turn.0 = turn.0.min(at);
+    }
+}
+
 /// Each account on screen whose turn came asks its channel what changed, on a thread.
 pub fn tick(s: &mut State, now: f64) {
     let ids = on_screen(s);
@@ -343,7 +364,7 @@ pub fn tick(s: &mut State, now: f64) {
         }
     }
     let w = &mut s.servers.telegram_watch;
-    if w.away {
+    if w.away || w.locked {
         return;
     }
     let mut due = Vec::new();
@@ -370,7 +391,7 @@ pub fn tick(s: &mut State, now: f64) {
 /// counts down.
 pub fn next_ask(s: &State) -> Option<f64> {
     let w = &s.servers.telegram_watch;
-    let asks = if w.away { None } else { w.turns.values().filter(|t| !t.1).map(|t| t.0).reduce(f64::min) };
+    let asks = if w.away || w.locked { None } else { w.turns.values().filter(|t| !t.1).map(|t| t.0).reduce(f64::min) };
     let retry = (!w.unshown.is_empty()).then_some(s.now + 0.25);
     let waiting = s.servers.list.iter().filter(|sv| sv.is_telegram()).filter_map(user_id).any(|id| telegram::cached(id).is_some_and(|a| a.waiting_until().is_some()));
     let tick = waiting.then_some(s.now + 1.0);
@@ -684,6 +705,34 @@ mod tests {
         assert_eq!(names(&s, 0), ["Projeto", "leia-me.txt"]);
         // Projeto, src, vazio.txt, the 14 files, and leia-me.txt at the top.
         assert_eq!(fake.messages().len(), 18);
+    }
+
+    /// While the screen is locked no account asks what changed, even with the window in front;
+    /// unlocked behind another window, still none; back in front, at once. After a wake a turn
+    /// far off comes sooner.
+    #[test]
+    fn no_account_asks_while_the_screen_is_locked() {
+        let (_fake, sv, mut s) = on_fake(7011);
+        open(&mut s, 1, folder(&sv, Vec::new()));
+        let asks = |s: &State| s.servers.telegram_watch.turns.values().filter(|t| t.1).count();
+        crate::poll(&mut s, 1.0, &mut rune::Tx::default());
+        assert!(next_ask(&s).is_some_and(|at| at >= EVERY), "a turn set");
+        // After a wake, sooner.
+        catch_up(&mut s, 9.0);
+        assert_eq!(next_ask(&s), Some(9.0));
+        screen_lock(&mut s, true);
+        assert_eq!(next_ask(&s), None);
+        window_focus(&mut s, false);
+        window_focus(&mut s, true);
+        crate::poll(&mut s, 1000.0, &mut rune::Tx::default());
+        assert_eq!(asks(&s), 0, "nothing asked while locked");
+        window_focus(&mut s, false);
+        screen_lock(&mut s, false);
+        crate::poll(&mut s, 1000.0, &mut rune::Tx::default());
+        assert_eq!(asks(&s), 0, "nothing asked behind another window");
+        window_focus(&mut s, true);
+        crate::poll(&mut s, 1000.0, &mut rune::Tx::default());
+        assert_eq!(asks(&s), 1, "asked once unlocked and in front");
     }
 
     #[test]

@@ -126,6 +126,13 @@ impl Protocol {
     pub fn plain(self) -> bool {
         matches!(self, Protocol::Ftp | Protocol::Dav)
     }
+
+    /// Whether a file sent again to the same path replaces what the first try left, rather than
+    /// adding a second file beside it (MEGA's twins, Telegram's messages, a Drive's ids): a file
+    /// server's. Only there may an upload cut short be sent again without asking.
+    pub fn by_path(self) -> bool {
+        matches!(self, Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs)
+    }
 }
 
 /// A known cloud/NAS software preset running on top of a server protocol (such as WebDAV),
@@ -675,6 +682,8 @@ struct Slots {
     /// Bumped by [`Pool::forget`]: a connection made before (with the server's old address or
     /// password) isn't kept when its job ends.
     era: HashMap<String, u64>,
+    /// Bumped by [`Pool::woke`]: no connection from before the system slept is kept.
+    wakes: u64,
 }
 
 /// Closes connections on a thread of their own: closing politely waits on the network, which
@@ -692,13 +701,14 @@ pub struct Lease<'a> {
     pool: &'a Pool,
     id: String,
     era: u64,
+    wakes: u64,
 }
 
 impl Lease<'_> {
     pub fn done(mut self) {
         let Some(conn) = self.conn.take() else { return };
         let mut st = self.pool.state.lock().unwrap_or_else(|e| e.into_inner());
-        if conn.reusable() && st.era.get(&self.id).copied().unwrap_or(0) == self.era {
+        if conn.reusable() && st.era.get(&self.id).copied().unwrap_or(0) == self.era && st.wakes == self.wakes {
             st.idle.push(Idle { id: self.id.clone(), conn, since: Instant::now() });
         } else {
             drop(st);
@@ -773,9 +783,10 @@ impl Pool {
             let idle = st.idle.iter().position(|i| i.id == sv.id).map(|i| st.idle.swap_remove(i));
             found.push((idle, st.era.get(&sv.id).copied().unwrap_or(0)));
         }
+        let wakes = st.wakes;
         drop(st);
         // From here each place is its lease's: an error frees them as the leases drop.
-        let mut leases: Vec<Lease<'_>> = wants.iter().zip(&found).map(|((sv, _), (_, era))| Lease { conn: None, pool: self, id: sv.id.clone(), era: *era }).collect();
+        let mut leases: Vec<Lease<'_>> = wants.iter().zip(&found).map(|((sv, _), (_, era))| Lease { conn: None, pool: self, id: sv.id.clone(), era: *era, wakes }).collect();
         for ((lease, (sv, secret)), (idle, _)) in leases.iter_mut().zip(wants).zip(found) {
             // One used a moment ago is alive; an older one is asked, and replaced if gone.
             let reused = idle.and_then(|mut i| {
@@ -803,6 +814,23 @@ impl Pool {
         st.idle = keep;
         drop(st);
         close_later(gone.into_iter().map(|i| i.conn).collect());
+    }
+
+    /// The system woke from sleep: every idle connection is closed, and those out are closed
+    /// when they come back. A router or the server dropped them meanwhile, most likely without a
+    /// word, and [`FRESH`] can't tell: the clock it's measured by may not count the time asleep.
+    pub fn woke(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.wakes += 1;
+        let gone = std::mem::take(&mut st.idle);
+        drop(st);
+        close_later(gone.into_iter().map(|i| i.conn).collect());
+    }
+
+    /// How many wakes [`Pool::woke`] was told of: a job that keeps a connection for a run of items
+    /// takes a new one once this moved on.
+    pub fn wakes(&self) -> u64 {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).wakes
     }
 }
 

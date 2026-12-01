@@ -724,6 +724,20 @@ pub fn tick(s: &mut State, now: f64) {
     }
 }
 
+/// The system woke a moment ago and the network is back: each Dropbox folder on screen is read
+/// again. The longpoll out across the sleep may be waiting on a dead connection, and no other
+/// can start before it ends; the account's listings no longer count as current
+/// (`openexplorer_dropbox::woke`), so the reading asks Dropbox's change log first.
+pub fn caught_up(s: &mut State) {
+    // A pane the layout hides is read once it shows again.
+    for p in 0..s.settings.pane_layout.count() {
+        let shows = matches!(&s.panes[p].loc, Location::Server { server, find: None, .. } if server.is_dropbox());
+        if shows && !s.panes[p].loading {
+            crate::load(s, p);
+        }
+    }
+}
+
 /// When the next wait is due, for the frame loop to wake then.
 pub fn next_ask(s: &State) -> Option<f64> {
     s.servers.dropbox_watch.values().filter(|w| !w.busy).map(|w| w.next).reduce(f64::min)
