@@ -105,6 +105,15 @@ pub fn save_caches() {
     }
 }
 
+/// The system woke from sleep: each open account checks its connections and makes again those
+/// that didn't come through it. Returns at once.
+pub fn reconnect_all() {
+    let open: Vec<Arc<Account>> = open_now().values().cloned().collect();
+    for a in open {
+        a.reconnect();
+    }
+}
+
 /// Forgets account `user_id`: its session and api keys leave the credential store and its tree
 /// the disk at once, and the session is ended on Telegram's side on a thread of its own (it then
 /// no longer shows among the account's devices). The channel and its files stay.

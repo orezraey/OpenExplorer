@@ -124,4 +124,8 @@ pub trait Backend: Send + Sync {
     fn connections_open(&self) -> Vec<(i32, usize)> {
         Vec::new()
     }
+
+    /// The system woke from sleep: connections that didn't come through it are made again, and
+    /// the requests on them asked again where that's safe.
+    fn reconnect(&self) {}
 }
