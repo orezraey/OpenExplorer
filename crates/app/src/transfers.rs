@@ -248,12 +248,12 @@ pub struct Totals {
     pub speed: rune::LiveText,
 }
 
-/// The foot's bar: its width and height.
-pub const TOTAL_BAR: (f32, f32) = (80.0, 10.0);
+/// The bar of everything under way, at the queue's top: its width and height.
+pub const TOTAL_BAR: (f32, f32) = (90.0, 4.0);
 
 impl Default for Totals {
     fn default() -> Totals {
-        Totals { text: rune::LiveText::new(""), fill: rune::Live::new([1.0, 1.0, 0.0, TOTAL_BAR.1 - 2.0]), speed: rune::LiveText::new("") }
+        Totals { text: rune::LiveText::new(""), fill: rune::Live::new([0.0, 0.0, 0.0, TOTAL_BAR.1]), speed: rune::LiveText::new("") }
     }
 }
 
@@ -279,8 +279,8 @@ pub fn refresh(list: &[Transfer], totals: &Totals, bar_w: f32) {
         }
     }
     let fraction = if total > 0 { (done as f64 / total as f64).min(1.0) as f32 } else { 0.0 };
-    totals.text.set(tr!("Total: {}", "Total: {}", pair(done, total)));
-    totals.fill.set([1.0, 1.0, (TOTAL_BAR.0 - 2.0) * fraction, TOTAL_BAR.1 - 2.0]);
+    totals.text.set(pair(done, total));
+    totals.fill.set([0.0, 0.0, TOTAL_BAR.0 * fraction, TOTAL_BAR.1]);
     totals.speed.set(if speed > 0.0 { format!("{}/s", crate::model::format_size(speed as u64)) } else { String::new() });
 }
 
@@ -445,18 +445,23 @@ mod tests {
         assert_eq!(&*s.size.get(), "250 / 1000 B");
         assert_eq!(&*s.percent.get(), "25%");
         assert_eq!(s.fill.get(), [1.0, 1.0, 25.0, BAR_H - 2.0]);
-        assert_eq!(&*totals.text.get(), "Total: 250 / 1000 B");
+        assert_eq!(&*totals.text.get(), "250 / 1000 B");
         assert_ne!(looks(&list), before);
-        // Over, it is set once more, and again only when its column changes width.
+        // Over, it is set once more, and again only when its bar changes width.
         p.end(Ok(()));
         refresh(&list, &totals, 102.0);
         assert_eq!((&*s.state.get(), &*s.percent.get()), ("Concluído", "100%"));
         assert_eq!(s.fill.get()[2], 100.0);
         refresh(&list, &totals, 52.0);
         assert_eq!(s.fill.get()[2], 50.0);
+        drop(batch);
+    }
+
+    #[test]
+    fn the_bar_fills_its_column_up_to_its_widest() {
         assert_eq!(bar_width(112.0), 100.0);
         assert_eq!(bar_width(400.0), BAR_MAX);
-        drop(batch);
+        assert_eq!(bar_width(8.0), 0.0);
     }
 
     #[test]

@@ -24,7 +24,7 @@ pub const QUEUE_H_MAX: f32 = 700.0;
 
 /// The queue's columns: Operação, Origem, Destino, Estado, Tamanho, Progresso, Velocidade,
 /// Estimado.
-pub const QUEUE_COLS: [f32; 8] = [92.0, 300.0, 240.0, 190.0, 128.0, 112.0, 96.0, 88.0];
+pub const QUEUE_COLS: [f32; 8] = [86.0, 250.0, 200.0, 170.0, 120.0, 130.0, 90.0, 80.0];
 pub const QUEUE_COL_MIN: f32 = 50.0;
 
 /// The columns of Sincronizar's comparison: the path, size and date of the left side, the

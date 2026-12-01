@@ -1868,8 +1868,15 @@ const QUEUE_LABELS: [(&str, &str); 8] = [
     ("Estimado", "Time left"),
 ];
 
+/// A row of the queue, and its column header.
+const QUEUE_ROW_H: f32 = 24.0;
+const QUEUE_HEADER_H: f32 = 24.0;
+/// The first column: the row's Cancelar or Remover da lista, in view however wide the others
+/// are made.
+const QUEUE_ACTION_W: f32 = 30.0;
+
 fn queue_cell(w: f32) -> El {
-    row().w(w).h_full().px(6.0).gap(5.0).center_y().clip_soft(0.0)
+    row().w(w).h_full().px(6.0).gap(6.0).center_y().clip_soft(0.0)
 }
 
 /// Origem or Destino: the disk's (or Drive's) icon and the path.
@@ -1881,10 +1888,12 @@ fn queue_end(s: &State, k: &Kit, w: f32, end: &transfers::End) -> El {
     queue_cell(w).child(glyph).child(text(end.text.clone()).font(k.ty.text_xsmall).color(k.c.text_base).truncate().shrink().min_w(0.0).help_when_truncated(end.text.clone()))
 }
 
-/// The bar with its percentage over it, as in Air Explorer: both live values of the row, so
-/// a transfer moving on redraws them without building the view again.
-fn queue_bar(k: &Kit, shown: &transfers::Shown) -> El {
-    let fill = el().key("fill").w_full().h_full().fill(k.alpha(k.c.text_accent, 0.35)).live_rect(&shown.fill);
+/// The bar with its percentage over it, as in Air Explorer, in rounded corners and a soft
+/// edge: both live values of the row, so a transfer moving on redraws them without building
+/// the view again.
+fn queue_bar(k: &Kit, shown: &transfers::Shown, failed: bool) -> El {
+    let ink = if failed { k.c.danger.fg } else { k.c.text_accent };
+    let fill = el().key("fill").w_full().h_full().radius(3.0).fill(k.alpha(ink, if k.dark { 0.45 } else { 0.30 })).live_rect(&shown.fill);
     row()
         .key("bar")
         .role("progressbar")
@@ -1895,19 +1904,20 @@ fn queue_bar(k: &Kit, shown: &transfers::Shown) -> El {
         .grow(1.0)
         .max_w(transfers::BAR_MAX)
         .h(transfers::BAR_H)
-        .border(1.0, k.c.border_base)
-        .fill(k.c.bg_base)
-        .clip_soft(0.0)
+        .radius(4.0)
+        .clip_rounded(4.0)
+        .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.16 } else { 0.14 }))
+        .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.025 }))
         .child(fill)
         .child(row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().child(text(shown.percent.get().to_string()).w_full().align(Align::Center).font(k.ty.text_xsmall).color(k.c.text_base).live_text(&shown.percent)))
 }
 
-fn queue_row(s: &State, k: &Kit, t: &transfers::Transfer) -> El {
-    let p = &t.progress;
+fn queue_row(s: &State, k: &Kit, t_: &transfers::Transfer) -> El {
+    let p = &t_.progress;
     let w = s.layout.queue_cols;
     let muted = |t: String| text(t).font(k.ty.text_xsmall).color(k.c.text_base).truncate().shrink().min_w(0.0);
     // A live text paints inside the box it was laid out in: the cell's width, not its words'.
-    let live = |value: &rune::LiveText| muted(value.get().to_string()).w(0.0).grow(1.0).live_text(value);
+    let live = |value: &rune::LiveText, ink: Color| muted(value.get().to_string()).w(0.0).grow(1.0).color(ink).live_text(value);
     let dot = match p.stage() {
         Stage::Waiting => k.c.text_faint,
         Stage::Running if p.cancelled() => k.c.warning.fg,
@@ -1918,132 +1928,144 @@ fn queue_row(s: &State, k: &Kit, t: &transfers::Transfer) -> El {
         Stage::Skipped => k.c.text_muted,
     };
     let failed = p.stage() == Stage::Failed;
-    let label = live(&t.shown.state);
+    let label = live(&t_.shown.state, if failed { k.c.danger.fg } else { k.c.text_base });
     // On hover, the words as the row was last built: a failure's stay as they are.
-    let label = if failed { label.color(k.c.danger.fg) } else { label.help_when_truncated(t.state_text()) };
-    let mut state_cell = queue_cell(w[3]).child(el().size(8.0, 8.0).radius(4.0).fill(dot)).child(label);
+    let label = if failed { label } else { label.help_when_truncated(t_.state_text()) };
+    let mut state_cell = queue_cell(w[3]).child(el().size(7.0, 7.0).radius(3.5).fill(dot)).child(label);
     if failed {
         state_cell = state_cell.help(p.error());
     }
-    let (op_icon, op) = match t.op {
-        transfers::Op::Copy => (&icons::M_COPY, t.op.label()),
-        transfers::Op::Move => (&icons::M_CUT, t.op.label()),
-        transfers::Op::Upload => (&icons::UPLOAD, t.op.label()),
-        transfers::Op::Download => (&icons::DOWNLOAD, t.op.label()),
+    let (op_icon, op) = match t_.op {
+        transfers::Op::Copy => (&icons::M_COPY, t_.op.label()),
+        transfers::Op::Move => (&icons::M_CUT, t_.op.label()),
+        transfers::Op::Upload => (&icons::UPLOAD, t_.op.label()),
+        transfers::Op::Download => (&icons::DOWNLOAD, t_.op.label()),
+    };
+    let row_ref = p.clone();
+    let action = if p.over() {
+        crate::rules_ui::icon_btn(k, "queue-remove".into(), &icons::M_DELETE, t("Remover da lista", "Remove from list"), true, false, move |s: &mut State| actions::remove_transfer(s, &row_ref))
+    } else {
+        crate::rules_ui::icon_btn(k, "queue-cancel".into(), k.glyph.close, t("Cancelar", "Cancel"), !p.cancelled(), false, move |_: &mut State| actions::cancel_transfer(&row_ref))
     };
     row()
         .key(format!("t-{:p}", std::sync::Arc::as_ptr(p)))
         .role("row")
-        .label(format!("{op} {}", t.from.text))
+        .label(format!("{op} {}", t_.from.text))
         .w_full()
-        .h(22.0)
+        .h(QUEUE_ROW_H)
         .center_y()
-        .hover(k.alpha(k.c.text_base, 0.045))
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.045 }))
+        .hover(k.alpha(k.c.text_base, 0.035))
         .on_secondary_press({
             let row = p.clone();
             move |s: &mut State, at: rune::PointerPress, _: &mut Tx| s.transfer_menu = Some((Some(row.clone()), at))
         })
-        .child(queue_cell(w[0]).child(icon(op_icon, 14.0).color(k.c.icon_base)).child(muted(op.into())))
-        .child(queue_end(s, k, w[1], &t.from))
-        .child(queue_end(s, k, w[2], &t.to))
+        .child(row().w(QUEUE_ACTION_W).h_full().center().child(action.size(22.0, 22.0)))
+        .child(queue_cell(w[0]).child(icon(op_icon, 14.0).color(k.c.icon_muted)).child(muted(op.into())))
+        .child(queue_end(s, k, w[1], &t_.from))
+        .child(queue_end(s, k, w[2], &t_.to))
         .child(state_cell)
-        .child(queue_cell(w[4]).child(live(&t.shown.size)))
-        .child(queue_cell(w[5]).child(queue_bar(k, &t.shown)))
-        .child(queue_cell(w[6]).child(live(&t.shown.speed)))
-        .child(queue_cell(w[7]).child(live(&t.shown.left)))
+        .child(queue_cell(w[4]).child(live(&t_.shown.size, k.c.text_muted)))
+        .child(queue_cell(w[5]).child(queue_bar(k, &t_.shown, failed)))
+        .child(queue_cell(w[6]).child(live(&t_.shown.speed, k.c.text_muted)))
+        .child(queue_cell(w[7]).child(live(&t_.shown.left, k.c.text_muted)))
 }
 
-/// The transfer queue under the panes: a row per item being copied or moved. It shows only
-/// while there's a row; its top edge drags to change its height, and its columns resize as the
-/// file list's do.
-/// The transfer queue's column header, stuck to the top of its viewport.
-const QUEUE_HEADER_H: f32 = 22.0;
-
+/// The transfer queue under the panes: its top says how many are under way and how far all of
+/// them are, with Limpar finalizadas and Cancelar todas; under it the table, a row per item.
+/// It shows only while there's a row; its top edge drags to change its height, and its
+/// columns resize as the file list's do.
 fn transfers(s: &State, k: &Kit) -> El {
     if s.transfers.is_empty() {
         return el().key("queue-wrap");
     }
+    let count = |want: &dyn Fn(Stage) -> bool| s.transfers.iter().filter(|t| want(t.progress.stage())).count();
+    let (running, waiting, failed, done) = (count(&|st| st == Stage::Running), count(&|st| st == Stage::Waiting), count(&|st| st == Stage::Failed), count(&|st| st == Stage::Done));
+    let chip = |key: &'static str, dot: Option<Color>, words: String| {
+        let mut c = row().key(key).h(20.0).px(8.0).gap(5.0).center_y().radius(10.0).fill(k.alpha(k.c.text_base, if k.dark { 0.07 } else { 0.05 }));
+        if let Some(dot) = dot {
+            c = c.child(el().size(6.0, 6.0).radius(3.0).fill(dot));
+        }
+        c.child(text(words).font(k.ty.text_xsmall).color(k.c.text_muted))
+    };
+    let mut top = row()
+        .key("queue-top")
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.alpha(k.c.text_base, if k.dark { 0.08 } else { 0.07 }))
+        .child(text(t("Transferências", "Transfers")).font(k.ty.text_small_medium).color(k.c.text_base).mr(4.0));
+    if running > 0 {
+        top = top.child(chip("queue-running", Some(k.c.success.fg), tr!("{} em andamento", "{} in progress", thousands(running))));
+    }
+    if waiting > 0 {
+        top = top.child(chip("queue-waiting", None, tr!("{} aguardando", "{} waiting", thousands(waiting))));
+    }
+    if failed > 0 {
+        top = top.child(chip("queue-failed", Some(k.c.danger.fg), tr!("{} com erro", "{} failed", thousands(failed))));
+    }
+    if done > 0 {
+        top = top.child(chip("queue-done", Some(k.c.text_accent), tr!("{} concluídas", "{} done", thousands(done))));
+    }
+    let any_over = s.transfers.iter().any(|t| t.progress.over());
+    let any_live = s.transfers.iter().any(|t| !t.progress.over());
+    top = top
+        .child(el().grow(1.0))
+        .child(queue_totals(s, k))
+        .child(crate::rules_ui::icon_btn(k, "queue-clear".into(), &icons::ERASER, t("Limpar finalizadas", "Clear finished"), any_over, false, actions::clear_transfers))
+        .child(crate::rules_ui::icon_btn(k, "queue-cancel-all".into(), k.glyph.close, t("Cancelar todas", "Cancel all"), any_live, false, actions::cancel_all_transfers));
+
     let w = s.layout.queue_cols;
-    let total: f32 = w.iter().sum();
+    let total: f32 = w.iter().sum::<f32>() + QUEUE_ACTION_W;
     let grips = (0..8).map(|i| {
-        let edge = w[..=i].iter().sum();
+        let edge = QUEUE_ACTION_W + w[..=i].iter().sum::<f32>();
         grip(k, &format!("queue-grip-{i}"), edge, QUEUE_HEADER_H, move |s| &mut s.layout.queue_cols[i], layout::QUEUE_COLS[i], move |v| layout::clamp_queue_col(i, v))
     });
+    // The columns' names, muted and without lines between them; the grips still resize them.
     let header = row()
         .key("queue-header")
         .w_full()
         .h(QUEUE_HEADER_H)
         .fill(k.c.bg_base)
         .sticky_top(0.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .children(QUEUE_LABELS.iter().enumerate().map(|(i, &(pt, en))| {
-            queue_cell(w[i]).border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak).child(text(t(pt, en)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0))
-        }))
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.alpha(k.c.text_base, if k.dark { 0.06 } else { 0.05 }))
+        .child(el().w(QUEUE_ACTION_W))
+        .children(QUEUE_LABELS.iter().enumerate().map(|(i, &(pt, en))| queue_cell(w[i]).child(text(t(pt, en)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0))))
         .children(grips);
     // Only the rows in view are built: copying a 5,000-file folder makes 5,000 rows.
     let kit = k.clone();
     let rows = col().key("queue-rows").w_full().growth(GrowthSpec::default()).virtual_rows(
         s.transfers.len(),
-        22.0,
+        QUEUE_ROW_H,
         |s: &State, i| Cow::Owned(format!("t-{:p}", std::sync::Arc::as_ptr(&s.transfers[i].progress))),
         move |s: &State, i| queue_row(s, &kit, &s.transfers[i]),
     );
     // One viewport scrolls both ways, as the file list's: sideways when the columns are wider
     // than the window, with the header stuck to the top.
     let table = col().key("queue-table").w_full().min_w(total).child(header).child(rows);
-    let any_over = s.transfers.iter().any(|t| t.progress.over());
-    let clear_btn = if any_over {
-        k.interactive(
-            row()
-                .key("queue-clear")
-                .role("button")
-                .label(t("Limpar finalizadas", "Clear finished"))
-                .focusable(true)
-                .focus_ring(2.0, 1.0, k.c.border_focus)
-                .h(18.0)
-                .px(6.0)
-                .center_y()
-                .radius(k.radius.sm)
-                .hover(k.c.hover)
-                .press(k.c.pressed)
-                .cursor(Cursor::Pointer),
-        )
-        .on_press(actions::clear_transfers)
-        .child(text(t("Limpar finalizadas", "Clear finished")).font(k.ty.text_xsmall).color(k.c.text_muted))
-    } else {
-        el().key("queue-clear")
-    };
     let queue = col()
         .key("queue")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .radius(k.radius.md)
+        .clip_rounded(k.radius.md)
         .fill(k.c.bg_base)
         .border(1.0, k.c.border_weak)
-        .clip_soft(0.0)
         .on_secondary_press(|s: &mut State, at: rune::PointerPress, _: &mut Tx| s.transfer_menu = Some((None, at)))
+        .child(top)
         // As in the file list: the bar runs below the header, beside the rows.
-        .child(crate::scrollbars::xy_bars(k, "queue-viewport", col().key("queue-viewport").w_full().h_full().scroll_xy().child(table), QUEUE_HEADER_H, s.waker.clone()).w_full().grow(1.0))
-        .child(
-            row()
-                .key("queue-foot")
-                .w_full()
-                .h(22.0)
-                .px(6.0)
-                .center_y()
-                .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
-                .child(clear_btn)
-                .child(el().grow(1.0))
-                .child(queue_totals(s, k)),
-        );
+        .child(crate::scrollbars::xy_bars(k, "queue-viewport", col().key("queue-viewport").w_full().h_full().scroll_xy().child(table), QUEUE_HEADER_H, s.waker.clone()).w_full().grow(1.0).min_h(0.0));
     // The strip above the queue drags up and down to change its height. On a window too
     // short for it, the queue gives way rather than the panes.
     let edge = splitter(k, "queue-edge", 6.0, Split::Up, |s: &mut State| &mut s.layout.queue_h, layout::QUEUE_H, layout::clamp_queue_h);
     col().key("queue-wrap").w_full().h(s.layout.queue_h + 6.0).shrink().min_h(layout::QUEUE_H_MIN).px(6.0).child(edge).child(queue)
 }
 
-/// The queue's foot while something is under way: "Total: 0,05 / 2,66 GB", a bar, and the
-/// speed of everything running.
+/// The queue's top while something is under way: "0,25 / 4,41 GB", a thin bar, and the speed
+/// of everything running.
 fn queue_totals(s: &State, k: &Kit) -> El {
     if s.transfers_live == 0 {
         return el().key("totals");
@@ -2055,10 +2077,19 @@ fn queue_totals(s: &State, k: &Kit) -> El {
     row()
         .key("totals")
         .gap(8.0)
+        .mr(6.0)
         .center_y()
-        .child(small(&sums.text, 190.0))
-        .child(row().w(bar_w).h(bar_h).border(1.0, k.c.border_base).child(el().w_full().h_full().fill(k.alpha(k.c.text_accent, 0.5)).live_rect(&sums.fill)))
-        .child(small(&sums.speed, 80.0))
+        .child(small(&sums.text, 140.0))
+        .child(
+            row()
+                .w(bar_w)
+                .h(bar_h)
+                .radius(bar_h / 2.0)
+                .clip_rounded(bar_h / 2.0)
+                .fill(k.alpha(k.c.text_base, if k.dark { 0.12 } else { 0.08 }))
+                .child(el().w_full().h_full().fill(k.c.text_accent).live_rect(&sums.fill)),
+        )
+        .child(small(&sums.speed, 76.0))
 }
 
 /// A menu spaced and edged as Windows 11's: 4 points around its rows and on each side of a
