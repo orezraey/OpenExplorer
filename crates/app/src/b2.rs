@@ -360,10 +360,11 @@ pub fn screen_lock(s: &mut State, locked: bool, tx: &mut Tx) {
     }
 }
 
-/// The system woke: each folder on screen is read at `at` if its turn would come later.
+/// The system woke: each folder on screen is read at `at`, once the network is back; one due
+/// sooner would fail and wait [`RETRY`].
 pub fn catch_up(s: &mut State, at: f64) {
     for turn in s.servers.b2_watch.panes.iter_mut().flatten().filter(|t| !t.busy) {
-        turn.next = turn.next.min(at);
+        turn.next = at;
     }
 }
 
@@ -1179,7 +1180,8 @@ mod tests {
     }
 
     /// Nothing is read while the screen is locked, whatever the window does meanwhile; unlocked
-    /// with the window behind another, still nothing. After a wake a turn far off comes sooner.
+    /// with the window behind another, still nothing. After a wake a folder is read a few seconds
+    /// on, its turn sooner or later.
     #[test]
     fn readings_pause_while_the_screen_is_locked_and_catch_up_after_a_wake() {
         let mut s = crate::init();
@@ -1214,8 +1216,9 @@ mod tests {
         tick(&mut s, 0.0);
         catch_up(&mut s, 8.0);
         assert_eq!(next_ask(&s), Some(8.0));
-        catch_up(&mut s, 20.0);
-        assert_eq!(next_ask(&s), Some(8.0));
+        // A turn already due waits for the network too.
+        tick(&mut s, 2.0);
+        assert!(!busy(&s));
         tick(&mut s, 8.0);
         assert!(busy(&s));
     }

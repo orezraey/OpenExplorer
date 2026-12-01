@@ -344,10 +344,11 @@ pub fn screen_lock(s: &mut State, locked: bool) {
     }
 }
 
-/// The system woke: each account on screen asks at `at` if its turn would come later.
+/// The system woke: each account on screen asks at `at`, once the network is back; one due
+/// sooner would fail and wait [`RETRY`].
 pub fn catch_up(s: &mut State, at: f64) {
     for turn in s.servers.telegram_watch.turns.values_mut().filter(|t| !t.1) {
-        turn.0 = turn.0.min(at);
+        turn.0 = at;
     }
 }
 
@@ -708,8 +709,8 @@ mod tests {
     }
 
     /// While the screen is locked no account asks what changed, even with the window in front;
-    /// unlocked behind another window, still none; back in front, at once. After a wake a turn
-    /// far off comes sooner.
+    /// unlocked behind another window, still none; back in front, at once. After a wake an
+    /// account asks a few seconds on, its turn sooner or later.
     #[test]
     fn no_account_asks_while_the_screen_is_locked() {
         let (_fake, sv, mut s) = on_fake(7011);
@@ -717,7 +718,7 @@ mod tests {
         let asks = |s: &State| s.servers.telegram_watch.turns.values().filter(|t| t.1).count();
         crate::poll(&mut s, 1.0, &mut rune::Tx::default());
         assert!(next_ask(&s).is_some_and(|at| at >= EVERY), "a turn set");
-        // After a wake, sooner.
+        // After a wake, then.
         catch_up(&mut s, 9.0);
         assert_eq!(next_ask(&s), Some(9.0));
         screen_lock(&mut s, true);

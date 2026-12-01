@@ -504,10 +504,11 @@ pub fn tick(s: &mut State, now: f64) {
     }
 }
 
-/// The system woke: each account on screen asks at `at` if its turn would come later.
+/// The system woke: each account on screen asks at `at`, once the network is back; one due
+/// sooner would fail and wait a minute or more.
 pub fn catch_up(s: &mut State, at: f64) {
     for w in s.servers.mega_watch.values_mut().filter(|w| !w.busy) {
-        w.next = w.next.min(at);
+        w.next = at;
     }
 }
 

@@ -75,11 +75,11 @@ pub enum Fetched {
     Changes { changes: Vec<Change>, token: String },
 }
 
-/// The system woke: each Google Drive account on screen asks at `at` if its turn would come
-/// later.
+/// The system woke: each Google Drive account on screen asks at `at`, once the network is
+/// back; one due sooner would fail and wait [`RETRY`].
 pub fn catch_up(s: &mut State, at: f64) {
     for w in s.watch.values_mut().filter(|w| !w.busy) {
-        w.next = w.next.min(at);
+        w.next = at;
     }
 }
 

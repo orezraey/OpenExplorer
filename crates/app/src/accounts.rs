@@ -389,8 +389,8 @@ pub fn screen_lock(s: &mut State, locked: bool, tx: &mut Tx) {
     telegram::screen_lock(s, locked);
 }
 
-/// The system woke: each account on screen asks what changed at `at` (app clock) if its turn
-/// would come later. One asking now is left to its answer.
+/// The system woke: each account on screen asks what changed at `at` (app clock), once the
+/// network is back. One asking now is left to its answer.
 pub fn catch_up(s: &mut State, at: f64) {
     mega::catch_up(s, at);
     onedrive::catch_up(s, at);

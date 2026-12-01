@@ -10,7 +10,7 @@
 //! While the screen is locked, the checks that only matter to someone looking at the window
 //! (B2's folders, Telegram's accounts) pause, as they do while another window is in front.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rune::{PowerEvent, Tx};
 
@@ -21,13 +21,18 @@ use crate::State;
 /// wait a minute or two before trying again.
 pub const CATCH_UP: f64 = 8.0;
 
+/// A wake this soon after the last one that made the connections anew, with no sleep heard of
+/// between, is the same wake told twice (an automatic wake, then the user's): what the first
+/// made is left. A sleep the system didn't tell of still counts once this has gone by.
+const SAME_WAKE: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 pub struct Power {
     /// The screen is locked.
     pub locked: bool,
-    /// A wake since the last sleep made the connections anew already: a second one (an
-    /// automatic wake, then the user's) leaves what the first made.
-    reconnected: bool,
+    /// When a wake last made the connections anew (wall clock, which counts the time asleep),
+    /// unless a sleep came since.
+    reconnected: Option<SystemTime>,
     /// A wake not caught up on yet: the next frame, which knows the clock, sets when.
     woke: bool,
     /// When the folders on screen are asked what changed (app clock).
@@ -38,9 +43,12 @@ pub struct Power {
 /// threads of their own.
 pub fn event(s: &mut State, event: PowerEvent, tx: &mut Tx) {
     match event {
-        PowerEvent::WillSleep => s.power.reconnected = false,
+        PowerEvent::WillSleep => s.power.reconnected = None,
         PowerEvent::DidWake { .. } => {
-            if !std::mem::replace(&mut s.power.reconnected, true) {
+            let now = SystemTime::now();
+            let same = s.power.reconnected.is_some_and(|at| now.duration_since(at).is_ok_and(|d| d < SAME_WAKE));
+            if !same {
+                s.power.reconnected = Some(now);
                 s.servers.pool.woke();
                 openexplorer_telegram::reconnect_all();
                 openexplorer_dropbox::woke();
@@ -74,8 +82,8 @@ pub fn poll(s: &mut State, now: f64) -> Option<f64> {
     }
     s.power.catch_up = None;
     // Dropbox's longpoll out across the sleep may be waiting on a dead connection, and the next
-    // can't start before it ends: its folders on screen are read again instead.
-    crate::dropbox::caught_up(s);
+    // can't start before it ends: each account reads its change log instead.
+    crate::dropbox::catch_up(s);
     None
 }
 
@@ -94,7 +102,8 @@ mod tests {
     }
 
     /// Each wake after a sleep makes the connections anew once: an automatic wake and then the
-    /// user's, or a wake the system never said a sleep came before, count as one.
+    /// user's count as one. A wake the system never said a sleep came before counts too, so does
+    /// one long after the last with the sleep between missed.
     #[test]
     fn a_wake_makes_the_connections_anew_once_per_sleep() {
         let fake = Arc::new(Fake::new());
@@ -118,6 +127,10 @@ mod tests {
         tell(&mut s, ScreenLocked);
         tell(&mut s, ScreenUnlocked);
         assert_eq!(s.servers.pool.wakes(), 2);
+        // A wake a while later, its sleep never told.
+        s.power.reconnected = Some(SystemTime::now() - SAME_WAKE - Duration::from_secs(1));
+        tell(&mut s, DidWake { user: true });
+        assert_eq!(s.servers.pool.wakes(), 3);
     }
 
     /// After a wake the folders on screen catch up a few seconds on, the frame waking for it;

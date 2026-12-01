@@ -330,7 +330,7 @@ fn transfer<P: Send + Sync + 'static>(
                     scope.spawn(|| {
                         let lease = |work: &mut dyn FnMut(&mut dyn Conn) -> Result<bool, String>| with(&pool, &server, |c| work(c));
                         // A worker that couldn't log in leaves its rows to the others.
-                        if let Err(e) = worker(&lease, &|| pool.wakes(), slots, &batch, &next, &shared, &joins, &again, &step) {
+                        if let Err(e) = worker(&lease, &|| pool.wakes(), &patience, slots, &batch, &next, &shared, &joins, &again, &step) {
                             failed.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e);
                         }
                     });
@@ -345,6 +345,20 @@ fn transfer<P: Send + Sync + 'static>(
     });
 }
 
+/// How many times, and how far apart, a worker logs in again when it can't just after a wake:
+/// the network takes a few seconds to come back, Wi-Fi more.
+const LOGINS_AFTER_A_WAKE: u32 = 15;
+const BETWEEN_LOGINS: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether a worker tries to log in again after its `n`th failure following a wake, having
+/// waited a moment.
+fn patience(n: u32) -> bool {
+    n <= LOGINS_AFTER_A_WAKE && {
+        std::thread::sleep(BETWEEN_LOGINS);
+        true
+    }
+}
+
 /// How a worker of [`transfer`] gets a connection: it runs `work` on one, which says whether to
 /// go on over a new one.
 type Lease<'a> = dyn Fn(&mut dyn FnMut(&mut dyn Conn) -> Result<bool, String>) -> Result<bool, String> + 'a;
@@ -354,12 +368,14 @@ type RunRows<'a, P> = dyn Fn(&mut dyn Conn, &P, &[(usize, &Progress)]) -> Vec<Re
 
 /// One worker of [`transfer`]: takes rows in turn over a connection from `lease`, and over a new
 /// one once `wakes` moved on (the system slept) or after a failed row whose connection no
-/// longer answers. A row that failed across a sleep goes again, once, if `again` allows. An
-/// error is a connection that couldn't be made.
+/// longer answers. A row that failed across a sleep goes again, once, if `again` allows. A
+/// login failing right after a wake is tried again while `patience` allows (the network may not
+/// be back yet); else an error is a connection that couldn't be made.
 #[allow(clippy::too_many_arguments)]
 fn worker<P>(
     lease: &Lease,
     wakes: &dyn Fn() -> u64,
+    patience: &dyn Fn(u32) -> bool,
     slots: &crate::work::Slots,
     batch: &transfers::Batch,
     next: &std::sync::atomic::AtomicUsize,
@@ -376,7 +392,10 @@ fn worker<P>(
     // across a sleep, to go again on a new connection.
     let mut held = None;
     let mut redo: Vec<(usize, &Progress)> = Vec::new();
+    // The last connection ended for a wake, and how many logins failed since.
+    let (mut woke, mut tries) = (false, 0);
     loop {
+        let before = wakes();
         // Whether to go on over a new connection.
         let ran = lease(&mut |c| {
             let since = wakes();
@@ -433,8 +452,10 @@ fn worker<P>(
             }
         });
         match ran {
-            Ok(true) => {}
+            Ok(true) => (woke, tries) = (wakes() != before, 0),
             Ok(false) => return Ok(()),
+            // Just woke: the network may not be back yet. Unless nothing is left to do.
+            Err(_) if woke && !(redo.iter().chain(held.iter()).all(|(_, p)| p.cancelled()) && done()) && patience(tries + 1) => tries += 1,
             // Couldn't log in: the rows it was holding end so; the others are left to the other
             // workers.
             Err(e) => {
@@ -2732,11 +2753,62 @@ pub(crate) mod tests {
         let slots = crate::work::Slots::new(1);
         let next = std::sync::atomic::AtomicUsize::new(0);
         // Row 2 isn't safe to do twice.
-        worker(&lease, &|| wakes.load(SeqCst), &slots, &batch, &next, &(), &|_, _| false, &|_, i| i != 2, &step).unwrap();
+        worker(&lease, &|| wakes.load(SeqCst), &|_| false, &slots, &batch, &next, &(), &|_, _| false, &|_, i| i != 2, &step).unwrap();
         assert_eq!(*ran.lock().unwrap(), [(0, 1), (1, 2), (1, 3), (2, 3), (3, 4), (4, 4)]);
         let stages: Vec<Stage> = batch.rows().iter().map(|p| p.stage()).collect();
         assert_eq!(stages, [Stage::Done, Stage::Done, Stage::Failed, Stage::Failed, Stage::Done]);
         assert_eq!(batch.rows()[2].error(), "the connection was reset");
+    }
+
+    /// Just after a wake the network may not be back: logging in again is tried while patience
+    /// lasts, and the cut row goes once it works. Past it, the rows held end with why.
+    #[test]
+    fn after_a_wake_logging_in_is_tried_again_while_the_network_comes_back() {
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+        for patient in [true, false] {
+            let mut list = Vec::new();
+            let end = || transfers::End::local(Path::new(r"C:\x"));
+            let batch = transfers::queue(&mut list, None, Op::Download, (0..2).map(|_| (end(), end())));
+            let (wakes, attempts) = (AtomicU64::new(0), AtomicUsize::new(0));
+            let lease = |work: &mut dyn FnMut(&mut dyn Conn) -> Result<bool, String>| {
+                let n = attempts.fetch_add(1, SeqCst) + 1;
+                // The first works; the next two, right after the wake, don't.
+                if n == 2 || n == 3 {
+                    return Err("no network".to_string());
+                }
+                work(&mut Resends(Vec::new()))
+            };
+            let step = |_: &mut dyn Conn, _: &(), rows: &[(usize, &Progress)]| -> Vec<Result<(), String>> {
+                rows.iter()
+                    .map(|(i, _)| {
+                        if *i == 0 && attempts.load(SeqCst) == 1 {
+                            wakes.fetch_add(1, SeqCst);
+                            return Err("the connection was reset".into());
+                        }
+                        Ok(())
+                    })
+                    .collect()
+            };
+            let tried = AtomicUsize::new(0);
+            let patience = |n: u32| {
+                tried.store(n as usize, SeqCst);
+                patient && n <= 5
+            };
+            let (slots, next) = (crate::work::Slots::new(1), std::sync::atomic::AtomicUsize::new(0));
+            let done = worker(&lease, &|| wakes.load(SeqCst), &patience, &slots, &batch, &next, &(), &|_, _| false, &|_, _| true, &step);
+            let stages: Vec<Stage> = batch.rows().iter().map(|p| p.stage()).collect();
+            if patient {
+                assert_eq!(done, Ok(()));
+                assert_eq!((attempts.load(SeqCst), tried.load(SeqCst)), (4, 2));
+                assert_eq!(stages, [Stage::Done, Stage::Done]);
+            } else {
+                assert_eq!(done, Err("no network".to_string()));
+                assert_eq!(stages[0], Stage::Failed);
+                assert_eq!(batch.rows()[0].error(), "no network");
+                // Never taken: left to the other workers, or to the batch's end.
+                assert_eq!(stages[1], Stage::Waiting);
+            }
+        }
     }
 
     fn server(protocol: Protocol, host: &str, root: &str) -> Server {
