@@ -137,6 +137,23 @@ Windows, Linux (Wayland and X11) and macOS all ship. Windows-only code sits behi
   machines drift minute to minute. For two builds, copy both test binaries and run them in
   turn.
 
+## Evidence
+
+- **The default verdict is "not approved".** A change is done only on evidence you saw: a test
+  that ran and passed, a snapshot you looked at, numbers you measured. "It compiles", "it
+  should work" or another agent's word are not evidence.
+- **Drop a check whose result reverting the change couldn't alter**: a build of a crate the
+  change doesn't touch, a test that never reaches the edited code. A bug fix's test must fail
+  without the fix; check that once.
+- **Tell a broken test from a real bug** before touching code. The test's own setup is wrong →
+  fix the test. It fails the same way on main under the same conditions → it is older than the
+  change (the timing-sensitive Drive tests, the Windows-only tests on Linux). Only the change
+  makes it fail → fix the code. Never edit a test just to make it pass, and never call a
+  failure flaky without rerunning it.
+- **Say exactly what is unverified.** Linux is "built and tested in WSL, never run on a
+  desktop"; macOS is "type-checked only" — never "works on Linux/macOS" from that. The same
+  for what only shows on screen (steps for the maintainer) and real accounts not touched.
+
 ## Git, commits and pull requests
 
 - Commit titles and bodies and PR texts are in English, including the names of screens and
