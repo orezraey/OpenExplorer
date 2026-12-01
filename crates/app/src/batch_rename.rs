@@ -2514,7 +2514,7 @@ mod tests {
         br.rules.editor = RuleEditorState::from_config(RuleConfig::default_for(RuleKind::Padding));
         let mut s = crate::init();
         s.batch_rename = Some(Box::new(br));
-        let mut rt = rune::Runtime::new(s, crate::rules_ui::rule_editor_window_view, (840.0, 520.0), rune::Env::new(false, 1.0));
+        let mut rt = rune::Runtime::new(s, crate::rule_editor::rule_editor_window_view, (900.0, 620.0), rune::Env::new(false, 1.0));
         rt.frame(1.0 / 60.0);
         let click = |rt: &mut rune::Runtime<State>, key: &str| {
             let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key}"));

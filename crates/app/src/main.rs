@@ -42,6 +42,7 @@ mod showcase;
 mod sharing;
 mod places;
 mod relay;
+mod rule_editor;
 mod rules_meta;
 mod rules_rename;
 mod rules_script;
@@ -1261,7 +1262,7 @@ fn poll_rule_editor_window(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     }
     if std::mem::take(&mut s.rule_editor_place_on_open) {
         if let Some((rw, rh)) = s.settings.rule_editor_size {
-            tx.resize_window_instant(((rw as f32).max(700.0), (rh as f32).max(440.0)));
+            tx.resize_window_instant(((rw as f32).max(720.0), (rh as f32).max(460.0)));
         }
         tx.center_window();
     }
@@ -1287,17 +1288,11 @@ fn rule_editor_window_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
                 br.rules.tag_cat_open = false;
                 return true;
             }
-            if br.rules.editor.show_scripts_menu
-                || br.rules.editor.show_date_find_dd
-                || br.rules.editor.show_date_rep_dd
-                || br.rules.editor.show_num_sys_dd
-                || br.rules.editor.show_time_unit_dd
-            {
+            if br.rules.editor.show_scripts_menu || br.rules.editor.show_date_find_dd || br.rules.editor.show_date_rep_dd || br.rules.editor.menu.is_some() {
                 br.rules.editor.show_scripts_menu = false;
                 br.rules.editor.show_date_find_dd = false;
                 br.rules.editor.show_date_rep_dd = false;
-                br.rules.editor.show_num_sys_dd = false;
-                br.rules.editor.show_time_unit_dd = false;
+                br.rules.editor.menu = None;
                 return true;
             }
             if br.rules.editor.meta_target.is_some() {
@@ -4500,10 +4495,10 @@ fn main() {
     let (batch_rename_handle, _) = main_app.window(rune::windows::WindowSpec::from_app("batch-rename", batch_rename_app));
     let ed_init_size = initial
         .rule_editor_size
-        .map(|(w, h)| ((w as f32).max(700.0), (h as f32).max(440.0)))
-        .unwrap_or((840.0, 520.0));
+        .map(|(w, h)| ((w as f32).max(720.0), (h as f32).max(460.0)))
+        .unwrap_or((900.0, 620.0));
     let rule_editor_app = rune::App::new(AppSpec::<State> {
-        min_size: Some((700.0, 440.0)),
+        min_size: Some((720.0, 460.0)),
         families: initial.font.families(),
         setup: Some(setup_rule_editor_window),
         poll: Some(poll_rule_editor_window),
@@ -4511,8 +4506,37 @@ fn main() {
         scenes: &[
             ("rule-padding", |s| rule_editor_scene(s, rules_rename::RuleKind::Padding)),
             ("rule-serialize", |s| rule_editor_scene(s, rules_rename::RuleKind::Serialize)),
+            ("rule-insert", |s| rule_editor_scene(s, rules_rename::RuleKind::Insert)),
+            ("rule-delete", |s| rule_editor_scene(s, rules_rename::RuleKind::Delete)),
+            ("rule-remove", |s| rule_editor_scene(s, rules_rename::RuleKind::Remove)),
+            ("rule-replace", |s| rule_editor_scene(s, rules_rename::RuleKind::Replace)),
+            ("rule-rearrange", |s| rule_editor_scene(s, rules_rename::RuleKind::Rearrange)),
+            ("rule-extension", |s| rule_editor_scene(s, rules_rename::RuleKind::Extension)),
+            ("rule-strip", |s| rule_editor_scene(s, rules_rename::RuleKind::Strip)),
+            ("rule-case", |s| rule_editor_scene(s, rules_rename::RuleKind::Case)),
+            ("rule-random", |s| rule_editor_scene(s, rules_rename::RuleKind::Random)),
+            ("rule-clean-up", |s| rule_editor_scene(s, rules_rename::RuleKind::CleanUp)),
+            ("rule-translit", |s| rule_editor_scene(s, rules_rename::RuleKind::Translit)),
+            ("rule-reformat-date", |s| rule_editor_scene(s, rules_rename::RuleKind::ReformatDate)),
+            ("rule-regex", |s| rule_editor_scene(s, rules_rename::RuleKind::Regex)),
+            ("rule-pascal-script", |s| rule_editor_scene(s, rules_rename::RuleKind::PascalScript)),
+            ("rule-user-input", |s| rule_editor_scene(s, rules_rename::RuleKind::UserInput)),
+            ("rule-mapping", |s| rule_editor_scene(s, rules_rename::RuleKind::Mapping)),
+            // Serializar with its numbering menu open, and the search narrowing the rules.
+            ("rule-serialize-menu", |s| {
+                rule_editor_scene(s, rules_rename::RuleKind::Serialize);
+                if let Some(b) = &mut s.batch_rename {
+                    b.rules.editor.menu = Some("ser-sys");
+                }
+            }),
+            ("rule-search", |s| {
+                rule_editor_scene(s, rules_rename::RuleKind::Replace);
+                if let Some(b) = &mut s.batch_rename {
+                    b.rules.editor.search = rune::TextEdit::new("re");
+                }
+            }),
         ],
-        ..AppSpec::new(rules_ui::editor_window_title(None), ed_init_size, init_rule_editor_window, rules_ui::rule_editor_window_view)
+        ..AppSpec::new(rule_editor::editor_window_title(None), ed_init_size, init_rule_editor_window, rule_editor::rule_editor_window_view)
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))

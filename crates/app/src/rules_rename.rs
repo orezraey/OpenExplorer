@@ -42,6 +42,8 @@ pub enum RuleKind {
 }
 
 impl RuleKind {
+    /// Every rule; the rule editor's groups are checked against it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Self; 18] = [
         Self::Insert,
         Self::Delete,
@@ -76,12 +78,12 @@ impl RuleKind {
             Self::Serialize => t("Serializar", "Serialize"),
             Self::Random => t("Aleatório", "Random"),
             Self::Padding => t("Preenchimento", "Padding"),
-            Self::CleanUp => t("Limpar", "Clean Up"),
+            Self::CleanUp => t("Limpar", "Clean up"),
             Self::Translit => "Translit",
-            Self::ReformatDate => t("Reformatar Data", "Reformat Date"),
-            Self::Regex => t("Expressões Regulares", "Regular Expressions"),
+            Self::ReformatDate => t("Reformatar data", "Reformat date"),
+            Self::Regex => t("Expressões regulares", "Regular expressions"),
             Self::PascalScript => "Script Pascal",
-            Self::UserInput => t("Entrada do Usuário", "User Input"),
+            Self::UserInput => t("Entrada do usuário", "User input"),
             Self::Mapping => t("Mapeamento", "Mapping"),
         }
     }
@@ -1093,8 +1095,10 @@ pub struct RuleEditorState {
     pub show_help: bool,
     pub show_date_find_dd: bool,
     pub show_date_rep_dd: bool,
-    pub show_num_sys_dd: bool,
-    pub show_time_unit_dd: bool,
+    /// The editor's menu open (Onde, Ocorrências, Sistema de numeração…), by its key.
+    pub menu: Option<&'static str>,
+    /// Pesquisar regras, over the rules down the left.
+    pub search: TextEdit,
     /// Table editor inputs for `Mapping`:
     pub map_key: TextEdit,
     pub map_val: TextEdit,
@@ -1122,8 +1126,8 @@ impl RuleEditorState {
             show_help: false,
             show_date_find_dd: false,
             show_date_rep_dd: false,
-            show_num_sys_dd: false,
-            show_time_unit_dd: false,
+            menu: None,
+            search: TextEdit::new(""),
             map_key: TextEdit::new(""),
             map_val: TextEdit::new(""),
         };
@@ -1148,8 +1152,7 @@ impl RuleEditorState {
         self.show_help = false;
         self.show_date_find_dd = false;
         self.show_date_rep_dd = false;
-        self.show_num_sys_dd = false;
-        self.show_time_unit_dd = false;
+        self.menu = None;
         self.load_edits_from_config();
     }
 

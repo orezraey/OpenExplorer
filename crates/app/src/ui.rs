@@ -528,6 +528,23 @@ pub(crate) fn opt_switch_row(
         head = head.child(rune_kit::Badge::new(b_label).variant(b_var).build(k));
     }
     let words = opt_words(k, head, desc);
+    row()
+        .key(key)
+        .w_full()
+        .px(16.0)
+        .py(13.0)
+        .gap(16.0)
+        .center_y()
+        .hover(k.alpha(k.c.text_base, 0.025))
+        .cursor(Cursor::Pointer)
+        .on_press(toggle.clone())
+        .child(words)
+        .child(opt_switch(k, format!("sw-{key}"), title, on, toggle))
+}
+
+/// The switch of an Opções row, keyed `key`: an accent track with the knob on the right when on,
+/// a grey one with it on the left when off. The rule editor's rows use it too.
+pub(crate) fn opt_switch(k: &Kit, key: String, title: &str, on: bool, toggle: impl Fn(&mut State) + 'static) -> El {
     // Custom high-contrast toggle switch so the OFF track stands out clearly on the cards in
     // both light and dark themes.
     let track_bg = if on { k.c.text_accent } else { k.alpha(k.c.text_base, if k.dark { 0.22 } else { 0.16 }) };
@@ -538,7 +555,7 @@ pub(crate) fn opt_switch_row(
         .fill(k.c.white)
         .box_shadow(rune::Shadow { y: 1.0, blur: 2.0, color: k.dark_a(0.25), ..Default::default() });
     let mut sw = row()
-        .key(format!("sw-{key}"))
+        .key(key)
         .role("switch")
         .label(title.to_string())
         .checked(on)
@@ -553,22 +570,11 @@ pub(crate) fn opt_switch_row(
         .border(1.0, track_border)
         .cursor(Cursor::Pointer)
         .token_motion(k.motion.control)
-        .on_press(toggle.clone());
+        .on_press(toggle);
     if on {
         sw = sw.justify_end();
     }
-    row()
-        .key(key)
-        .w_full()
-        .px(16.0)
-        .py(13.0)
-        .gap(16.0)
-        .center_y()
-        .hover(k.alpha(k.c.text_base, 0.025))
-        .cursor(Cursor::Pointer)
-        .on_press(toggle)
-        .child(words)
-        .child(sw.child(knob))
+    sw.child(knob)
 }
 
 /// Opens the Opções menu hanging from the field `key`, or closes it if it is the one open.
