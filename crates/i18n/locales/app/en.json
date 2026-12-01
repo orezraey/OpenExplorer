@@ -2498,6 +2498,7 @@
   "ui.secure_oauth_2_0_sign": "Secure OAuth 2.0 sign-in through the default browser",
   "ui.secure_transfer_over_ssh_default": "Secure transfer over SSH · default port 22",
   "ui.secure_webdav_server_default_port": "Secure WebDAV server · default port 443",
+  "ui.select_all": "Select all",
   "ui.selected.one": "   ·   {{number}} selected",
   "ui.selected.other": "   ·   {{number}} selected",
   "ui.server": "Server",

@@ -110,6 +110,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let tree_menu = tree_context(s, &k, false, &mut layer);
     let queue_menu = transfer_context(s, &k, &mut layer);
     let address_menu = address_context(s, &k, false, &mut layer);
+    let address_field_menu = address_field_context(s, &k, false, &mut layer);
     if !s.dialog_in_picker {
         // The window's height, so Opções and Registrar conta always fit inside short windows
         // from the very first frame they open.
@@ -143,6 +144,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(tree_menu)
         .child(queue_menu)
         .child(address_menu)
+        .child(address_field_menu)
         // The mouse's side buttons anywhere else in Explorar: Voltar and Avançar in the active
         // pane (over a pane, its own handler took them first).
         .on_button(|s: &mut State, button, _: &mut Tx| crate::side_button_in_window(s, button))
@@ -2197,6 +2199,56 @@ pub(crate) fn address_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<
         .separator()
         .item(item(t!("ui.edit_address"), &icons::M_RENAME, "Ctrl+L", |s, p, _| actions::edit_address(s, p)))
         .on_close(|s: &mut State| s.address_menu = None)
+        .build(&menu_kit(k), layer)
+}
+
+/// The address field's right-click menu while it is edited: Recortar, Copiar, Colar, Colar e ir
+/// and Selecionar tudo, drawn as the app's other menus rather than by the system. The field
+/// keeps what was typed while it shows (see `bring_into_view`) and gets the keyboard back after.
+/// Drawn by the window of its pane, as [`address_context`].
+pub(crate) fn address_field_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> El {
+    let anchor = el().key("address-field-menu-anchor").size(0.0, 0.0);
+    let Some((p, at)) = s.address_field_menu.filter(|m| (m.0 == layout::PICKER_PANE) == picker) else { return anchor };
+    let Some(edit) = &s.address[p] else { return anchor };
+    let selected = !edit.selected().is_empty();
+    let item = |label: &str, glyph: &'static Icon, keys: &str, enabled: bool, f: fn(&mut State, usize, &mut Tx)| {
+        MenuItem::new(label).icon(glyph).shortcut(keys).disabled(!enabled).on_select_tx(move |s: &mut State, tx: &mut Tx| {
+            s.address_field_menu = None;
+            tx.focus(address_key(p), false);
+            f(s, p, tx);
+        })
+    };
+    spaced(context_menu("address-field-menu", anchor, Some(at)))
+        .min_width(220.0)
+        .item(item(t!("ui.cut"), &icons::M_CUT, "Ctrl+X", selected, |s, p, tx| {
+            if let Some(edit) = s.address[p].as_mut() {
+                tx.copy(edit.selected().to_string());
+                edit.insert("");
+            }
+        }))
+        .item(item(t!("common.copy"), &icons::M_COPY, "Ctrl+C", selected, |s, p, tx| {
+            if let Some(edit) = &s.address[p] {
+                tx.copy(edit.selected().to_string());
+            }
+        }))
+        .item(item(t!("ui.paste"), &icons::M_PASTE, "Ctrl+V", true, |_, p, tx| {
+            tx.read_clipboard(move |s: &mut State, content: &rune::ClipboardContent, _: &mut Tx| {
+                if let Some(edit) = s.address[p].as_mut() {
+                    edit.paste(&content.text().replace(['\r', '\n'], ""));
+                }
+            });
+        }))
+        .item(item(t!("ui.paste_and_go"), &icons::M_PASTE, "", true, actions::paste_and_go))
+        .separator()
+        .item(item(t!("ui.select_all"), &icons::M_SELECT_ALL, "Ctrl+A", !edit.text.is_empty(), |s, p, _| {
+            if let Some(edit) = s.address[p].as_mut() {
+                edit.set_selection(0, edit.text.len());
+            }
+        }))
+        .on_close_tx(move |s: &mut State, tx: &mut Tx| {
+            s.address_field_menu = None;
+            tx.focus(address_key(p), false);
+        })
         .build(&menu_kit(k), layer)
 }
 
@@ -6173,43 +6225,10 @@ fn nav_button<F: Fn(&mut State) + 'static>(k: &Kit, key: &str, glyph: &'static I
     b
 }
 
-/// The id of Colar e ir in the address field's menu.
-const PASTE_AND_GO: &str = "paste-and-go";
-
-/// The address field's own menu with Colar e ir right after Colar, enabled as Colar is.
-pub(crate) fn with_paste_and_go(menu: rune::PopupMenu) -> rune::PopupMenu {
-    let go = |enabled| rune::PopupItem::new(PASTE_AND_GO, t!("ui.paste_and_go")).enabled(enabled);
-    let mut out = rune::PopupMenu::new();
-    let mut placed = false;
-    for entry in menu.entries() {
-        out = match entry {
-            rune::PopupEntry::Item(item) if item.id() == "paste" => {
-                placed = true;
-                out.item(item.clone()).item(go(item.is_enabled()))
-            }
-            rune::PopupEntry::Item(item) => out.item(item.clone()),
-            rune::PopupEntry::Separator => out.separator(),
-            rune::PopupEntry::Submenu { title, menu, enabled } => out.submenu_enabled(title.clone(), menu.clone(), *enabled),
-            // An entry kind Rune adds later: the menu as Rune made it, Colar e ir at its end.
-            _ => return menu.clone().separator().item(go(true)),
-        };
-    }
-    if !placed {
-        out = out.separator().item(go(true));
-    }
-    if let Some(selected) = menu.selected_id() {
-        out = out.selected(selected);
-    }
-    match menu.menu_style() {
-        Some(style) => out.style(style.clone()),
-        None => out,
-    }
-}
-
 /// The path bar: each step of the path a link back to it, or, while editing, a field with the
 /// address (see [`actions::edit_address`]). Its empty part edits on a click; a right click
-/// offers copying and pasting the address (not while editing: the menu would take the field's
-/// focus, and with it what was typed).
+/// offers copying and pasting the address, and while editing, the field's own Recortar, Copiar
+/// and Colar ([`address_field_context`]).
 fn path_bar(s: &State, k: &Kit, p: usize) -> El {
     let bar = row().grow(1.0).min_w(0.0).h(26.0).px(4.0).center_y().radius(k.radius.sm).border(1.0, k.c.border_weak);
     if let Some(edit) = &s.address[p] {
@@ -6241,16 +6260,9 @@ fn path_bar(s: &State, k: &Kit, p: usize) -> El {
                 tx.focus(pane_key(p), false);
                 true
             })
-            // Its right-click menu (Recortar, Copiar, Colar…) also goes where the clipboard
-            // leads, as a browser's address bar does.
-            .field_menu(
-                |_: &mut State, _: &rune::FieldMenuContext, menu: rune::PopupMenu| with_paste_and_go(menu),
-                move |s: &mut State, id: &str, _: &rune::FieldMenuContext, tx: &mut Tx| {
-                    if id == PASTE_AND_GO {
-                        actions::paste_and_go(s, p, tx);
-                    }
-                },
-            );
+            // Its right-click menu is the app's own (see `address_field_context`), in place of
+            // the one the system draws for a field.
+            .on_secondary_press(move |s: &mut State, at: rune::PointerPress, _: &mut Tx| s.address_field_menu = Some((p, at)));
         return bar.key("address").border(1.0, k.c.border_strong).child(field);
     }
     let mut path = bar.key("crumbs").clip_soft(8.0).on_secondary_press(move |s: &mut State, at: rune::PointerPress, _: &mut Tx| s.address_menu = Some((p, at)));
