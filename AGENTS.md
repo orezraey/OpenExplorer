@@ -110,7 +110,6 @@ is allowed. Details and how reviews apply it: [.claude/shared/keep-it-simple.md]
   Scenes are listed in `main.rs` (`scenes: &[...]`); add one for each new screen or state.
   `cargo test` doesn't rebuild the exe: build `-p openexplorer` before snapshots. What only
   shows on screen goes to the maintainer as clear steps to try.
-- Test servers (rclone, pyftpdlib) are started by you and stopped by the PID you got.
 
 ## Platforms
 
@@ -152,6 +151,24 @@ Windows, Linux (Wayland and X11) and macOS all ship. Windows-only code sits behi
   that action. A pushed `v*` tag publishes a release.
 - Never use a bare `git stash`: the stash is shared by every worktree and session. Set work
   aside with a temporary commit.
+
+## Parallel sessions
+
+Several agent sessions run at once on the same machine, each in its own worktree and branch,
+next to the maintainer's own use of the app.
+
+- **Check a claim about another branch on this branch first.** "Main already has X", "PR #N
+  fixed Y", a note from another session: confirm it here (`git log`, `git grep`,
+  `git branch --contains <sha>`) before building on it. Work on another branch is not here
+  until it is merged in.
+- **Stop processes only by exact path or PID, never by name.** An `openexplorer.exe`,
+  `rclone.exe` or `cargo` may be the maintainer's or another session's. In PowerShell, pick
+  the process by its full path (`Get-Process openexplorer | Where-Object Path -eq <this
+  worktree's exe>`); never `taskkill /IM`, `Stop-Process -Name` or `pkill`. Start helpers
+  (test servers such as rclone or pyftpdlib) yourself and stop them by the PID you got.
+- **Files on disk are the proof; a subagent's reply is not.** When a subagent or another
+  session says it changed, wrote or tested something, read the file, the diff or the test
+  output yourself before reporting it as done.
 
 ## Skills and agents
 
