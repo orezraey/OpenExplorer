@@ -1,5 +1,7 @@
 # Changelog
 
+[Português](CHANGELOG.pt-BR.md)
+
 ## 0.7.2 - 2026-11-30
 
 Open Explorer 0.7.2 moves or copies what you drag between panes by where it goes, and copies between two Google Drive accounts.

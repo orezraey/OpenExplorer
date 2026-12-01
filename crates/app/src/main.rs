@@ -41,6 +41,7 @@ mod settings;
 mod showcase;
 mod sharing;
 mod places;
+mod power;
 mod relay;
 mod rule_editor;
 mod rules_meta;
@@ -159,6 +160,10 @@ enum Msg {
     /// A drag of Drive items `ids` out of pane `from` ended.
     #[cfg(windows)]
     DragEnded { from: usize, ids: Vec<String>, ended: dragout::Ended },
+    /// A drag of Drive or server items moved over the main window to `at` (window points), or
+    /// off it (`None`): what's under it scrolls with the wheel and near the edges.
+    #[cfg(windows)]
+    DriveDragAt { at: Option<(f32, f32)> },
     /// Built-in updater check, download progress or completion.
     Update(updater::Answer),
     /// Shared drive id -> name map learned when listing or searching a Drive account.
@@ -349,10 +354,21 @@ struct State {
     /// The reason a pane gave the status bar for refusing a drag over it, taken back as the drag
     /// leaves.
     drop_note: Option<String>,
+    /// The folder row a file drag is over and would land in, lit as a pane is when the drag
+    /// is over its folder.
+    drop_row: Option<DropRow>,
+    /// The folder row under a drag's pointer after the list or tree last scrolled under it (see
+    /// `drag_scrolled`).
+    drag_under: Option<DropRow>,
+    /// A drag of Drive or server items under way: the map its pointer reads, shared with the
+    /// drag's loop and made again when what the panes show changes (see `refresh_drive_map`).
+    drive_map: std::rc::Rc<std::cell::RefCell<Option<DriveMap>>>,
     /// A drag of files over a pane, which scrolls its list or tree near their edges, and where
     /// each pane's list and tree are and how far they've scrolled.
     autoscroll: Option<autoscroll::Drag>,
     edges: [autoscroll::Pane; MAX_PANES],
+    /// Sleep, wake and the screen lock, as the system tells them (see `power.rs`).
+    power: power::Power,
     /// What the last action said ("Copiado: 3 itens.", an error...), shown for a few seconds
     /// in a notice at the bottom right.
     status: String,
@@ -503,6 +519,8 @@ static RULE_EDITOR_WAKER: std::sync::LazyLock<std::sync::Mutex<Option<Waker>>> =
 thread_local! {
     static SHARED_STATE: std::cell::RefCell<Option<State>> = const { std::cell::RefCell::new(None) };
     static PENDING_MAIN_FOCUS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Sleep, wake and lock events that came before the window's state was made.
+    static PENDING_POWER: std::cell::RefCell<Vec<rune::PowerEvent>> = const { std::cell::RefCell::new(Vec::new()) };
     static RULE_EDITOR_NATIVE: std::cell::RefCell<Option<rune::WindowHandle>> = const { std::cell::RefCell::new(None) };
     static RULE_EDITOR_LAST_SIZE: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
     static PICKER_NATIVE: std::cell::RefCell<Option<rune::WindowHandle>> = const { std::cell::RefCell::new(None) };
@@ -666,8 +684,12 @@ impl State {
             last_drag: None,
             drag_left: None,
             drop_note: None,
+            drop_row: None,
+            drag_under: None,
+            drive_map: Default::default(),
             autoscroll: None,
             edges: Default::default(),
+            power: Default::default(),
             status: String::new(),
             status_seen: String::new(),
             status_until: 0.0,
@@ -1169,8 +1191,12 @@ fn init() -> State {
         last_drag: None,
         drag_left: None,
         drop_note: None,
+        drop_row: None,
+        drag_under: None,
+        drive_map: Default::default(),
         autoscroll: None,
         edges: Default::default(),
+        power: Default::default(),
         status: String::new(),
         status_seen: String::new(),
         status_until: 0.0,
@@ -1680,12 +1706,25 @@ fn main_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     }
 }
 
+/// The system slept, woke, or locked or unlocked the screen (`App::on_power`). Before the
+/// window's state is made, it waits for the first frame.
+fn main_power(s: &mut State, event: rune::PowerEvent, tx: &mut Tx) {
+    if s.is_placeholder {
+        PENDING_POWER.with(|c| c.borrow_mut().push(event));
+    } else {
+        power::event(s, event, tx);
+    }
+}
+
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.is_placeholder {
         return false;
     }
     if let Some(focused) = PENDING_MAIN_FOCUS.with(|c| c.take()) {
         main_focus(s, focused, tx);
+    }
+    for event in PENDING_POWER.with(|c| std::mem::take(&mut *c.borrow_mut())) {
+        power::event(s, event, tx);
     }
     window_place::write_when_rested(s, tx);
     // Mica follows Opções while the window lives; turned on again, it comes back only in a window
@@ -1972,7 +2011,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
             Msg::Undo(answer) => undo::arrived(s, answer),
             #[cfg(windows)]
-            Msg::DragWheel { delta } => autoscroll::wheel(&s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), delta, ROW_H, tx),
+            Msg::DragWheel { delta } => {
+                if autoscroll::wheel(&s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), delta, ROW_H, tx) {
+                    drag_scrolled(s);
+                }
+            }
             Msg::Mega(answer) => mega::arrived(s, answer, tx, now),
             Msg::Dropbox(answer) => dropbox::arrived(s, answer, tx, now),
             Msg::B2(answer) => b2::arrived(s, answer),
@@ -1999,6 +2042,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Msg::Link(answer) => sharing::link_answer(s, answer, tx),
             #[cfg(windows)]
             Msg::DragEnded { from, ids, ended } => drive_drag_ended(s, from, ids, ended),
+            #[cfg(windows)]
+            Msg::DriveDragAt { at } => drive_drag_at(s, at, tx),
             Msg::SharedDrives { email, names, roles } => {
                 if s.accounts.iter().any(|a| a.email == email) {
                     s.shared_drive_names.insert(email.clone(), names);
@@ -2140,6 +2185,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // Accounts on screen are asked what changed elsewhere, every few seconds; after the
     // messages, so a listing that just ended is read again here if changes came during it.
+    if let Some(at) = power::poll(s, now) {
+        tx.wake_at(at);
+    }
     changed |= watch::tick(s, now);
     accounts::tick(s, now);
     if let Some(at) = accounts::next_ask(s) {
@@ -2150,8 +2198,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= bring_into_view(s, p, tx);
     }
     changed |= dragged_away(s, now, tx);
+    refresh_drive_map(s);
     // A drag of files held near the edge of a list or tree scrolls it.
-    autoscroll::tick(&mut s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), ui::HEADER_H, now, tx);
+    if autoscroll::tick(&mut s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), ui::HEADER_H, now, tx) {
+        changed |= drag_scrolled(s);
+    }
     // Dismiss a conflict dialog if its worker was cancelled externally.
     if matches!(&s.dialog, Some(actions::Dialog::Conflict(p)) if p.is_stale()) {
         s.dialog = None;
@@ -3725,9 +3776,32 @@ fn start_drive_drag(s: &State, p: usize, ids: Vec<String>) {
         return;
     }
     let (out, wake) = (s.outbox.clone(), s.waker.clone());
+    // Over this window the pointer says what a drop there would do (Windows would show "can't"
+    // everywhere: Rune's drop target takes no drag without files on disk), and the app hears
+    // where the drag is, to scroll what's under it.
+    let pointing = (p != PICKER_PANE).then(|| {
+        *s.drive_map.borrow_mut() = Some(DriveMap { from: p, ids: ids.clone(), shown: shown_key(s), map: drop_map(s, p, &ids) });
+        let map = s.drive_map.clone();
+        let (out, wake, last) = (s.outbox.clone(), s.waker.clone(), std::cell::Cell::new(None));
+        Box::new(move |at: Option<(f32, f32)>, copy| {
+            if last.replace(at) != at
+                && out.send(Msg::DriveDragAt { at }).is_ok()
+                && let Some(w) = &wake
+            {
+                w();
+            }
+            let landing = map.try_borrow().ok()?.as_ref()?.map.at(at?, copy);
+            Some(match landing {
+                Landing::Stay | Landing::Refused(_) => dragout::Pointer::No,
+                Landing::Into { moves: true, .. } => dragout::Pointer::Move,
+                Landing::Into { .. } => dragout::Pointer::Copy,
+            })
+        }) as dragout::Pointing
+    });
     dragout::start(
         hwnd,
         source,
+        pointing,
         Box::new(move |ended| {
             let _ = out.send(Msg::DragEnded { from: p, ids, ended });
             if let Some(w) = &wake {
@@ -3737,12 +3811,17 @@ fn start_drive_drag(s: &State, p: usize, ids: Vec<String>) {
     );
 }
 
-/// A drag of Drive or server items ended: let go over another pane in the same place (see
-/// [`actions::moves_in_place`]), they move there as Recortar + Colar would; anywhere else, or
-/// with Ctrl, they're copied, as the arrows between the panes copy. Let go over another app,
-/// that app is pulling them.
+/// A drag of Drive or server items ended: let go over a pane, or a folder of a pane's tree or
+/// list (its own pane's included), they land where [`drop_map`] says, as the pointer said:
+/// moved within one place (see [`actions::moves_in_place`]) as Recortar + Colar would, copied
+/// between places or with Ctrl, as the arrows between the panes copy. Let go over another
+/// app, that app is pulling them.
 #[cfg(windows)]
 fn drive_drag_ended(s: &mut State, from: usize, ids: Vec<String>, ended: dragout::Ended) {
+    // What it scrolled stops with it, and the map its pointer read.
+    s.autoscroll = None;
+    dragwheel::stop();
+    s.drive_map.borrow_mut().take();
     match ended {
         dragout::Ended::InApp { at, copy } => {
             // Procurar pasta's window has a pane of its own; let go there, the point is in that
@@ -3750,14 +3829,22 @@ fn drive_drag_ended(s: &mut State, from: usize, ids: Vec<String>, ended: dragout
             if from == PICKER_PANE {
                 return;
             }
-            let Some(to) = pane_at(s, at).filter(|&to| to != from) else { return };
-            let pane = &mut s.panes[from];
-            pane.selected = ids.into_iter().collect();
-            s.active = to;
-            if !copy && actions::moves_in_place(s, &s.panes[from].loc, &s.panes[to].loc) {
-                actions::move_across(s, from, to)
-            } else {
-                actions::copy_across(s, from, to)
+            match drop_map(s, from, &ids).at(at, copy) {
+                Landing::Stay => {}
+                Landing::Refused(why) => {
+                    if let Some(why) = why {
+                        s.status = why;
+                    }
+                }
+                Landing::Into { pane, to, moves } => {
+                    s.panes[from].selected = ids.into_iter().collect();
+                    s.active = pane;
+                    if moves {
+                        actions::move_into(s, from, to)
+                    } else {
+                        actions::copy_into(s, from, to)
+                    }
+                }
             }
         }
         dragout::Ended::Outside => s.status = t!("main.downloading_to_where_the_items").into(),
@@ -3765,15 +3852,262 @@ fn drive_drag_ended(s: &mut State, from: usize, ids: Vec<String>, ended: dragout
     }
 }
 
+/// A drag of Drive or server items moved over the main window to `at` (window points), or off
+/// it: over a pane, the list or tree under it scrolls near their edges and with the wheel, as
+/// for a drag of files (Rune's drop events, which start that for those, don't come for these).
+#[cfg(windows)]
+fn drive_drag_at(s: &mut State, at: Option<(f32, f32)>, tx: &mut Tx) {
+    match at.and_then(|at| Some((pane_at(s, at)?, at))) {
+        Some((p, at)) => {
+            autoscroll::moved(&mut s.autoscroll, p, at, tx.clock(), tx);
+            if let Some(waker) = &s.waker {
+                dragwheel::start(&s.outbox, waker);
+            }
+        }
+        None => {
+            s.autoscroll = None;
+            dragwheel::stop();
+        }
+    }
+}
+
 /// The shown pane at `at` (main window points) showing a folder, if any: a hidden pane keeps
-/// the place it last had, and a pane on the "+" picker shows no folder (the one behind it
-/// takes no drop).
+/// the place it last had, and a pane on the "+" picker shows no folder.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn pane_at(s: &State, (x, y): (f32, f32)) -> Option<usize> {
-    (0..s.settings.pane_layout.count()).find(|&p| {
-        let [left, top, w, h] = s.pane_rects[p];
-        x >= left && x < left + w && y >= top && y < top + h
-    }).filter(|&p| !s.tabs[p].is_picker())
+    (0..s.settings.pane_layout.count())
+        .find(|&p| {
+            let [left, top, w, h] = s.pane_rects[p];
+            x >= left && x < left + w && y >= top && y < top + h
+        })
+        .filter(|&p| !s.tabs[p].is_picker())
+}
+
+/// Where a drag of Drive or server items lands. Rune's drop routing doesn't see those drags
+/// (they carry no files on disk), so the app works it out from where the pointer is, for the
+/// pointer as the drag goes (`dragout`) and for the drop: the same answer for both.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Landing {
+    /// Nothing happens, and nothing to say why: over the list the items came from, or moved
+    /// into the folder they're in. The pointer says "can't drop", as where nothing can.
+    Stay,
+    /// It can't land here; the reason, where there's one to say.
+    Refused(Option<String>),
+    /// Into folder `to`, of pane `pane`; moved, or copied.
+    Into { pane: usize, to: Location, moves: bool },
+}
+
+/// What letting go over one place does, before Ctrl is counted.
+#[derive(Clone, Debug)]
+enum Spot {
+    Stay,
+    Refused(Option<String>),
+    /// `same`: the folder the items are in, where only a copy (Ctrl) does something.
+    Into { to: Location, moves: bool, same: bool },
+}
+
+/// Where a drag of Drive or server items of pane `from` lands, for each shown pane (a pane on
+/// the "+" picker shows no folder): its folder (the tabs and bars too), its tree's lines and
+/// its list's folders, decided once as the drag starts. Where the pointer is on the tree and
+/// the list is read with their scroll as it is then.
+pub(crate) struct DropMap {
+    panes: Vec<PaneSpots>,
+}
+
+struct PaneSpots {
+    p: usize,
+    /// The pane, tabs included, in main window points.
+    rect: [f32; 4],
+    folder: Spot,
+    /// The tree's viewport and each line's spot (`Refused(None)` for headings and notes).
+    tree: Option<(autoscroll::Watch, Vec<Spot>)>,
+    /// The list's viewport, how it lays its items out, its rows' width in Details, and each
+    /// item's spot: `None` for files and for the items dragged, which leave it to the pane.
+    list: (autoscroll::Watch, lasso::Flow, f32, Vec<Option<Spot>>),
+}
+
+impl DropMap {
+    /// Where letting go at `at` (main window points) lands, with Ctrl held if `copy`.
+    pub(crate) fn at(&self, at: (f32, f32), copy: bool) -> Landing {
+        let (x, y) = at;
+        let Some(pane) = self.panes.iter().find(|q| {
+            let [left, top, w, h] = q.rect;
+            x >= left && x < left + w && y >= top && y < top + h
+        }) else {
+            return Landing::Refused(None);
+        };
+        const OFF: Spot = Spot::Refused(None);
+        let on_tree = pane.tree.as_ref().and_then(|(watch, lines)| {
+            let (_, y) = watch.content_at(at)?;
+            Some(lines.get((y / ROW_H).floor() as usize).unwrap_or(&OFF))
+        });
+        let on_list = || {
+            let (watch, flow, width, items) = &pane.list;
+            let (x, y) = watch.content_at(at)?;
+            items.get(flow.item_at([x, y - flow.header], items.len(), *width)?)?.as_ref()
+        };
+        match on_tree.or_else(on_list).unwrap_or(&pane.folder) {
+            Spot::Stay => Landing::Stay,
+            Spot::Refused(why) => Landing::Refused(why.clone()),
+            Spot::Into { same: true, .. } if !copy => Landing::Stay,
+            Spot::Into { to, moves, .. } => Landing::Into { pane: pane.p, to: to.clone(), moves: *moves && !copy },
+        }
+    }
+}
+
+/// The map a drag of Drive or server items under way reads (see `State::drive_map`), and what
+/// the panes showed when it was made.
+pub(crate) struct DriveMap {
+    from: usize,
+    ids: Vec<String>,
+    shown: ShownKey,
+    map: DropMap,
+}
+
+/// What the drop map depends on: the tree's lines and, for each shown pane, its folder, its
+/// listing, its view and whether its tree shows.
+#[derive(Clone, Debug, PartialEq)]
+struct ShownKey {
+    tree: u64,
+    panes: Vec<(u64, u64, model::ViewMode, bool, bool)>,
+}
+
+fn shown_key(s: &State) -> ShownKey {
+    let panes = (0..s.settings.pane_layout.count()).map(|q| (s.panes[q].moves, s.panes[q].version, s.panes[q].view_mode, s.show_tree[q], s.tabs[q].is_picker())).collect();
+    ShownKey { tree: s.tree.version, panes }
+}
+
+/// `poll`, during a drag of Drive or server items: its map made again once a pane or the tree
+/// shows something else (a listing or a tree's folders arrived), so the pointer keeps saying
+/// what a drop does where it is.
+fn refresh_drive_map(s: &State) {
+    let Ok(mut held) = s.drive_map.try_borrow_mut() else { return };
+    let Some(drag) = held.as_mut() else { return };
+    let shown = shown_key(s);
+    if drag.shown != shown {
+        drag.map = drop_map(s, drag.from, &drag.ids);
+        drag.shown = shown;
+    }
+}
+
+/// [`DropMap`] for a drag of the items `ids` of pane `from`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn drop_map(s: &State, from: usize, ids: &[String]) -> DropMap {
+    let source = &s.panes[from].loc;
+    let ids: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let spot = |to: &Location| -> Spot {
+        // Lixeira's items, the shared drives themselves: nothing copies them (`copy_into`).
+        if !actions::items_editable(source) {
+            return Spot::Refused(Some(t!("actions.cant_copy_from_here").into()));
+        }
+        if !actions::editable(to) {
+            return Spot::Refused(Some(actions::why_not(to)));
+        }
+        if into_itself(s, from, &ids, to) {
+            return Spot::Refused(Some(format!("{}.", t!("main.a_folder_cant_go_into"))));
+        }
+        let moves = actions::cuttable(source) && actions::moves_in_place(s, source, to);
+        Spot::Into { to: to.clone(), moves, same: same_folder(source, to) }
+    };
+    let panes = (0..s.settings.pane_layout.count())
+        .filter(|&q| !s.tabs[q].is_picker())
+        .map(|q| {
+            let pane = &s.panes[q];
+            let folder = if q == from { Spot::Stay } else { spot(&pane.loc) };
+            let tree = s.show_tree[q].then(|| {
+                let lines = tree::lines(s, q)
+                    .iter()
+                    .map(|line| match line {
+                        tree::Line::Node { node, .. } => match &node.to {
+                            Some(to) => spot(to),
+                            // Rede, which lists the computers.
+                            None => Spot::Refused(Some(format!("{}.", t!("main.drop_in_one_of_the")))),
+                        },
+                        _ => Spot::Refused(None),
+                    })
+                    .collect();
+                (s.edges[q].tree.clone(), lines)
+            });
+            let items = pane.entries.iter().map(|e| (e.is_dir && !(q == from && ids.contains(e.id.as_str()))).then(|| spot(&folder_in(&pane.loc, e)))).collect();
+            let list = (s.edges[q].list.clone(), s.views[q].flow.get(), s.layout.columns[q].iter().sum(), items);
+            PaneSpots { p: q, rect: s.pane_rects[q], folder, tree, list }
+        })
+        .collect();
+    DropMap { panes }
+}
+
+/// Whether `dest` is one of the items `ids` of pane `from`, or inside one: a folder dragged
+/// onto its own row of the tree, or a row under it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn into_itself(s: &State, from: usize, ids: &std::collections::HashSet<&str>, dest: &Location) -> bool {
+    let pane = &s.panes[from];
+    match dest {
+        Location::Drive { space, path, .. } => {
+            let shared = match space {
+                Space::Shared { id, .. } => Some(id),
+                _ => None,
+            };
+            shared.into_iter().chain(path.iter().map(|(id, _)| id)).any(|id| ids.contains(id.as_str()))
+        }
+        Location::Server { server, path, .. } => match &pane.loc {
+            Location::Server { server: source, .. } if source.id == server.id => {
+                ids.iter().filter_map(|id| pane.entry(id)).any(|e| path.starts_with(&servers::segs_of(&pane.loc, e)))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The list or tree under a file drag scrolled, its pointer maybe held still: the folder lit
+/// is unlit unless it's still the one under the pointer, for Rune hears the drag again only once
+/// it moves. On Windows, once another folder comes under it, the pointer is moved a point so it
+/// does (see `dragwheel::nudge`). True when the view changed.
+fn drag_scrolled(s: &mut State) -> bool {
+    let under = s.autoscroll.as_ref().and_then(|d| row_at(s, d.pane, d.at));
+    if s.drag_under != under {
+        s.drag_under = under.clone();
+        #[cfg(windows)]
+        dragwheel::nudge();
+    }
+    if s.drop_row.is_some() && s.drop_row != under {
+        s.drop_row = None;
+        return true;
+    }
+    false
+}
+
+/// The folder row at `at` (window points) in pane `p`: a line of its tree, or a folder of its
+/// list.
+fn row_at(s: &State, p: usize, at: (f32, f32)) -> Option<DropRow> {
+    if s.show_tree[p]
+        && let Some((_, y)) = s.edges[p].tree.content_at(at)
+    {
+        let lines = tree::lines(s, p);
+        return match lines.get((y / ROW_H).floor() as usize) {
+            Some(line @ tree::Line::Node { .. }) => Some(DropRow::Tree(p, line.key())),
+            _ => None,
+        };
+    }
+    let e = &s.panes[p].entries[list_item_at(s, p, at)?];
+    e.is_dir.then(|| DropRow::List(p, e.id.clone()))
+}
+
+/// The item of pane `p`'s list at `at` (window points), as its view lays them out.
+fn list_item_at(s: &State, p: usize, at: (f32, f32)) -> Option<usize> {
+    let (x, y) = s.edges[p].list.content_at(at)?;
+    let flow = s.views[p].flow.get();
+    flow.item_at([x, y - flow.header], s.panes[p].entries.len(), s.layout.columns[p].iter().sum())
+}
+
+/// Whether `a` and `b` are the same folder: for Drive, by its account and id, whatever path
+/// reached it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn same_folder(a: &Location, b: &Location) -> bool {
+    match (actions::drive_folder(a), actions::drive_folder(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
 }
 
 fn found_scene(s: &mut State, installed: bool) {
@@ -3809,16 +4143,37 @@ pub(crate) enum DropPlan {
 /// app's drag that its files moved, and that app may then delete them at once, before the move
 /// here has run. Another app's files are copied, Shift or not.
 pub(crate) fn drop_plan(s: &State, p: usize, files: &[PathBuf], mods: Mods, offered: rune::DragOperations) -> DropPlan {
-    let dragged = s.last_drag.as_ref().filter(|(_, paths)| paths.as_slice() == files);
-    if dragged.is_some_and(|(from, _)| *from == p) {
+    // Back onto the pane it came from: nothing. Onto a folder of that pane's tree it goes.
+    if s.last_drag.as_ref().is_some_and(|(from, paths)| *from == p && paths.as_slice() == files) {
         return DropPlan::Refuse(None);
     }
+    drop_plan_to(s, &s.panes[p].loc, files, mods, offered)
+}
+
+/// [`drop_plan`] for a drop into the folder `to`, wherever the pane it's dropped on shows.
+pub(crate) fn drop_plan_to(s: &State, to: &Location, files: &[PathBuf], mods: Mods, offered: rune::DragOperations) -> DropPlan {
+    plan_into(s, to, files, mods, offered, false)
+}
+
+/// The plan as files land in `to` (`None`: the tree's Rede), `op` being the operation the drag
+/// reported. A reported move is counted as this app's own drag (the only kind offered one) even
+/// when the drag's end came first and forgot it (`State::last_drag`).
+pub(crate) fn landing_plan(s: &State, to: Option<&Location>, files: &[PathBuf], mods: Mods, offered: rune::DragOperations, op: Option<rune::DragOperation>) -> DropPlan {
+    match to {
+        Some(to) => plan_into(s, to, files, mods, offered, op == Some(rune::DragOperation::Move)),
+        None => folder_drop_plan(s, None, files, mods, offered),
+    }
+}
+
+/// [`drop_plan_to`]; `moving_drag`: this app's own drag that may move, whatever `last_drag` says.
+fn plan_into(s: &State, to: &Location, files: &[PathBuf], mods: Mods, offered: rune::DragOperations, moving_drag: bool) -> DropPlan {
+    let dragged = s.last_drag.as_ref().filter(|(_, paths)| paths.as_slice() == files);
     // Ours, and free to move: started in a pane showing a folder on disk (only those drags
     // offer a move, see `drag_item`).
     let ours = dragged.filter(|(from, _)| matches!(s.panes[*from].loc, Location::Local(_) | Location::Found(_)));
-    let may_move = ours.is_some() && offered.contains(rune::DragOperation::Move);
+    let may_move = (ours.is_some() || moving_drag) && offered.contains(rune::DragOperation::Move);
     let may_copy = offered.contains(rune::DragOperation::Copy);
-    let one_disk = match &s.panes[p].loc {
+    let one_disk = match to {
         Location::Local(dir) => files.first().is_some_and(|f| same_disk(f, dir)),
         _ => false,
     };
@@ -3831,7 +4186,7 @@ pub(crate) fn drop_plan(s: &State, p: usize, files: &[PathBuf], mods: Mods, offe
     if !moving && !may_copy {
         return DropPlan::Refuse(None);
     }
-    match &s.panes[p].loc {
+    match to {
         Location::Found(_) | Location::DriveSearch(_) | Location::Server { find: Some(_), .. } => {
             DropPlan::Refuse(Some(t!("main.search_results_arent_a_folder")))
         }
@@ -3841,9 +4196,9 @@ pub(crate) fn drop_plan(s: &State, p: usize, files: &[PathBuf], mods: Mods, offe
             DropPlan::Refuse(Some(t!("main.items_of_the_simulated_drive")))
         }
         // Drive's views (Recentes, Com estrela, Lixeira, the shared drives' list) aren't folders.
-        Location::Drive { .. } if actions::drive_folder(&s.panes[p].loc).is_none() => {
-            DropPlan::Refuse(Some(t!("main.open_a_drive_folder_to")))
-        }
+        Location::Drive { .. } if actions::drive_folder(to).is_none() => DropPlan::Refuse(Some(t!("main.open_a_drive_folder_to"))),
+        // A bin, a MEGA account's top, B2's list of buckets.
+        Location::Server { .. } if !actions::editable(to) => DropPlan::Refuse(Some(t!("main.this_folder_takes_no_items"))),
         Location::Server { .. } | Location::Drive { .. } => DropPlan::Upload { remove: moving },
         Location::Local(dir) if files.iter().any(|f| dir.starts_with(f)) => {
             DropPlan::Refuse(Some(t!("main.a_folder_cant_go_into")))
@@ -3920,14 +4275,78 @@ fn dragged_away(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 /// `El::drop_feedback` of pane `p`: the cursor's badge and, on Windows, the words the system
 /// writes under the drag's picture ("Copiar para Documentos"), as Explorer's own windows do.
 pub(crate) fn drop_feedback(s: &State, p: usize, info: &rune::DropInfo<'_>) -> rune::DropFeedback {
+    feedback_of(drop_plan(s, p, info.paths(), info.mods(), info.allowed()), || drop_place_name(s, p))
+}
+
+/// The cursor's badge and the words under the drag's picture for `plan`, into the folder
+/// `name` gives the name of.
+fn feedback_of(plan: DropPlan, name: impl FnOnce() -> String) -> rune::DropFeedback {
     use rune::{DropDescription, DropDescriptionKind as Kind, DropFeedback};
-    let to = |kind, words: &str| DropDescription::new(kind, words).insert(drop_place_name(s, p));
-    match drop_plan(s, p, info.paths(), info.mods(), info.allowed()) {
+    let to = |kind, words: &str| DropDescription::new(kind, words).insert(name());
+    match plan {
         DropPlan::Refuse(None) => DropFeedback::none(),
         DropPlan::Refuse(Some(why)) => DropFeedback::none().description(DropDescription::none(why)),
         DropPlan::Copy => DropFeedback::copy().description(to(Kind::Copy, t!("main.drop_copy_to"))),
         DropPlan::Upload { remove: false } => DropFeedback::copy().description(to(Kind::Copy, t!("main.drop_upload_to"))),
         DropPlan::Move | DropPlan::Upload { remove: true } => DropFeedback::move_files().description(to(Kind::Move, t!("main.drop_move_to"))),
+    }
+}
+
+/// The status bar while a file drag is over a drop target that planned `plan` (`None`: it
+/// left): why it can't land there, taken back as it moves on. Only Windows writes it under the
+/// drag's picture.
+pub(crate) fn drop_note(s: &mut State, plan: Option<DropPlan>) {
+    if let Some(DropPlan::Refuse(Some(why))) = plan {
+        s.status = format!("{why}.");
+        s.drop_note = Some(s.status.clone());
+    } else if let Some(note) = s.drop_note.take()
+        && s.status == note
+    {
+        s.status.clear();
+    }
+}
+
+/// A folder row that takes file drops of its own: a line of pane `p`'s tree, by its key, or a
+/// folder of its list, by its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DropRow {
+    Tree(usize, String),
+    List(usize, String),
+}
+
+/// [`drop_plan_to`] for a folder row going to `to` (`None` for the tree's Rede, which lists the
+/// computers).
+pub(crate) fn folder_drop_plan(s: &State, to: Option<&Location>, files: &[PathBuf], mods: Mods, offered: rune::DragOperations) -> DropPlan {
+    match to {
+        Some(to) => drop_plan_to(s, to, files, mods, offered),
+        None => DropPlan::Refuse(Some(t!("main.drop_in_one_of_the"))),
+    }
+}
+
+/// `El::drop_feedback` of the folder row `name`, going to `to`.
+pub(crate) fn folder_drop_feedback(s: &State, to: Option<&Location>, name: &str, info: &rune::DropInfo<'_>) -> rune::DropFeedback {
+    feedback_of(folder_drop_plan(s, to, info.paths(), info.mods(), info.allowed()), || name.to_string())
+}
+
+/// A file drag came over (`over`) or left the folder row `row`, going to `to`: lit where the
+/// drop would do something, as a pane is.
+pub(crate) fn folder_drop_hover(s: &mut State, row: DropRow, to: Option<&Location>, over: bool, tx: &Tx) {
+    let plan = over.then(|| folder_drop_plan(s, to, tx.drag_paths().unwrap_or_default(), tx.drag_mods(), tx.drag_operations()));
+    if plan.is_some_and(|plan| !matches!(plan, DropPlan::Refuse(_))) {
+        s.drop_row = Some(row);
+    } else if s.drop_row.as_ref() == Some(&row) {
+        s.drop_row = None;
+    }
+    drop_note(s, plan);
+}
+
+/// The key of the line of pane `p`'s tree, or the id of the folder of its list, that a file
+/// drag is over: for the rows' version, so the lit row is drawn again.
+pub(crate) fn drop_row_of(s: &State, p: usize, list: bool) -> Option<&str> {
+    match &s.drop_row {
+        Some(DropRow::Tree(q, key)) if *q == p && !list => Some(key),
+        Some(DropRow::List(q, id)) if *q == p && list => Some(id),
+        _ => None,
     }
 }
 
@@ -3949,13 +4368,34 @@ fn drop_place_name(s: &State, p: usize) -> String {
     }
 }
 
-/// `El::on_drop_files` of pane `p`; `op` is what [`drop_feedback`] offered (`None` copies).
-fn dropped(s: &mut State, p: usize, files: &[PathBuf], op: Option<rune::DragOperation>) {
+/// `El::on_drop_files` of pane `p`, with the keys held as the files are let go, what their
+/// source allows and the operation the drag reported: [`landing_plan`] for the pane's folder,
+/// nothing back on the pane the drag came from.
+fn dropped(s: &mut State, p: usize, files: &[PathBuf], mods: Mods, offered: rune::DragOperations, op: Option<rune::DragOperation>) {
+    let back = s.last_drag.as_ref().is_some_and(|(from, paths)| *from == p && paths.as_slice() == files);
+    let to = s.panes[p].loc.clone();
+    let plan = if back { DropPlan::Refuse(None) } else { landing_plan(s, Some(&to), files, mods, offered, op) };
+    dropped_into(s, p, to, files, plan);
+}
+
+/// Files let go over the folder `to` in pane `p`: the one it shows, or one of its tree's or
+/// list's (the folder the drag came from included), doing what `plan` says for `to`. The plan
+/// is made again as they land, not taken from the feedback offered: the list or tree may have
+/// scrolled under a pointer held still since, bringing another folder under it.
+pub(crate) fn dropped_into(s: &mut State, p: usize, to: Location, files: &[PathBuf], plan: DropPlan) {
     let ours = s.last_drag.take().filter(|(_, paths)| paths.as_slice() == files);
-    if ours.as_ref().is_some_and(|(from, _)| *from == p) {
-        return;
-    }
-    let moving = op == Some(rune::DragOperation::Move);
+    let moving = match plan {
+        DropPlan::Refuse(_) => {
+            // The drag's end may have come first and said the files moved or were copied (see
+            // `ui::wire_entry_interactions`): nothing was.
+            if [t!("common.drag_ended_moved"), t!("ui.drag_ended_copied")].contains(&s.status.as_str()) {
+                s.status.clear();
+            }
+            return;
+        }
+        DropPlan::Move | DropPlan::Upload { remove: true } => true,
+        DropPlan::Copy | DropPlan::Upload { remove: false } => false,
+    };
     // A move leaves the folders the files came from: they're read again with this one.
     let mut reload_from: Vec<Location> = ours.map(|(from, _)| s.panes[from].loc.clone()).into_iter().collect();
     if moving {
@@ -3967,7 +4407,7 @@ fn dropped(s: &mut State, p: usize, files: &[PathBuf], op: Option<rune::DragOper
         }
     }
     s.active = p;
-    let loc = s.panes[p].loc.clone();
+    let loc = to;
     let reload = std::iter::once(loc.clone()).chain(reload_from.into_iter().filter(|l| moving && *l != loc)).collect::<Vec<_>>();
     let (mut done, mut skipped) = (0, 0);
     match &loc {
@@ -4040,7 +4480,11 @@ fn dropped(s: &mut State, p: usize, files: &[PathBuf], op: Option<rune::DragOper
         }
     }
     s.status = tr!("main.uploaded_simulated_done_skipped_already", done, skipped);
-    load(s, p);
+    for q in 0..MAX_PANES {
+        if s.panes[q].loc == loc {
+            load(s, q);
+        }
+    }
 }
 
 /// Files dropped on a server or Drive folder that are only the simulated drive's placeholders.
@@ -4957,10 +5401,20 @@ fn main() {
                 main_focus(s, focused, tx);
             }
         })
+        // Sleep and wake: the connections that may not have come through it are made anew, and
+        // the cloud folders on screen catch up; the screen locked pauses what B2 and Telegram
+        // look for, as another window in front does.
+        .on_power(main_power)
         // The app ends without returning from `run`: what the cloud accounts changed since their
         // trees and listings were last kept is kept here, so the next start has less to catch up on.
         .on_quit(|_, _| {
             accounts::save_caches();
+            // Logging off, restarting or shutting down: nothing new starts while the system ends
+            // the session. A scheduled update stays downloaded for the next start, and Restart
+            // leaves the app closed.
+            if rune::session_ending() {
+                return;
+            }
             if !updater::run_pending_handoff() && RESTART.load(Ordering::Relaxed) {
                 relaunch();
             }
@@ -5482,6 +5936,105 @@ mod tests {
         assert_eq!(rune_labels(rune::Label::Key("Page Up")), None);
     }
 
+    /// New folder on this computer's disks stops a name at Windows' 255 characters; a Google
+    /// Drive folder keeps what's typed, for Drive to judge.
+    #[test]
+    fn a_new_folders_name_stops_at_windows_limit_on_disk() {
+        let typed = |loc: Location| {
+            let mut s = init();
+            s.name_edit = rune::TextEdit::new("");
+            s.dialog = Some(actions::Dialog::NewFolder { pane: 0, loc, error: None });
+            let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(false, 1.0));
+            rt.window_focus(true);
+            for _ in 0..4 {
+                rt.frame(0.016);
+            }
+            rt.key(rune::KeyEvent::from(Key::Text("a".repeat(300))));
+            rt.frame(0.016);
+            let mut n = 0;
+            rt.update(|s, _| n = s.name_edit.text.chars().count());
+            n
+        };
+        let disk = typed(Location::Local(PathBuf::from(r"C:\")));
+        assert_eq!(disk, if cfg!(windows) { 255 } else { 300 });
+        assert_eq!(typed(Location::Drive { email: "a@example.com".into(), space: Space::MyDrive, path: Vec::new() }), 300);
+    }
+
+    /// In Add account, the arrows move between the provider cards by where they're drawn:
+    /// Right to the card beside, Down to the one below, Left back.
+    #[test]
+    fn arrows_move_between_the_add_account_cards() {
+        let mut s = init();
+        servers::ask_add(&mut s);
+        let mut rt = rune::Runtime::new(s, ui::account_window_view, (980.0, 640.0), rune::Env::new(false, 1.0));
+        rt.window_focus(true);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        let focused = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.focused && !e.exiting).map(|e| (e.key.clone().unwrap_or_default(), e.rect));
+        for _ in 0..12 {
+            if focused(&rt).is_some_and(|(key, _)| key.starts_with("pop-card-")) {
+                break;
+            }
+            rt.key(rune::KeyEvent::from(Key::Tab));
+            rt.frame(0.016);
+        }
+        let (first, at) = focused(&rt).expect("a focused card");
+        assert!(first.starts_with("pop-card-"), "{first}");
+        let press = |rt: &mut rune::Runtime<State>, k: Key| {
+            rt.key(rune::KeyEvent::from(k));
+            rt.frame(0.016);
+            focused(rt).expect("focus stays on a card")
+        };
+        let (right, r) = press(&mut rt, Key::Right);
+        assert!(right.starts_with("pop-card-") && right != first && r[0] > at[0] && (r[1] - at[1]).abs() < 1.0, "{right} {r:?}");
+        let (left, _) = press(&mut rt, Key::Left);
+        assert_eq!(left, first);
+        let (down, d) = press(&mut rt, Key::Down);
+        assert!(down.starts_with("pop-card-") && d[1] > at[1] && (d[0] - at[0]).abs() < 1.0, "{down} {d:?}");
+    }
+
+    /// Tab to Cancel in Delete and Enter cancels: Enter presses the focused button, as on
+    /// Windows, and not the dialog's default one (Delete).
+    #[test]
+    fn enter_on_cancel_in_delete_cancels() {
+        let mut s = init();
+        let loc = Location::Local(PathBuf::from(r"C:\no-such-folder-of-open-explorer-tests"));
+        let item = Entry { id: "a.txt".into(), name: "a.txt".into(), is_dir: false, size: Some(1), modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        s.panes[0].loc = loc.clone();
+        s.panes[0].entries = vec![item.clone()];
+        s.dialog = Some(actions::Dialog::Delete { pane: 0, loc, items: vec![item] });
+        let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(false, 1.0));
+        rt.window_focus(true);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        let cancel = t!("common.cancel");
+        let focused = |rt: &rune::Runtime<State>| rt.elements().iter().find(|e| e.focused && !e.exiting).and_then(|e| e.label.clone());
+        for _ in 0..8 {
+            if focused(&rt).as_deref() == Some(cancel) {
+                break;
+            }
+            rt.key(rune::KeyEvent::from(Key::Tab));
+            rt.frame(0.016);
+        }
+        assert_eq!(focused(&rt).as_deref(), Some(cancel));
+        let mut before = String::new();
+        rt.update(|s, _| before = s.status.clone());
+        rt.key(rune::KeyEvent::from(Key::Enter));
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        let (mut open, mut after) = (true, String::new());
+        rt.update(|s, _| {
+            open = s.dialog.is_some();
+            after = s.status.clone();
+        });
+        assert!(!open, "Cancel closes the dialog");
+        // Delete would say the items are going to the Recycle Bin.
+        assert_eq!(after, before, "nothing was deleted");
+    }
+
     /// Opções lists the languages in a drop-down that opens over the dialog: Automático, then
     /// each language in its own words, the current one checked. (Choosing one saves settings.json,
     /// so it isn't pressed here.)
@@ -5605,6 +6158,11 @@ mod tests {
         // Back onto the pane it came from: nothing.
         assert_eq!(drop_plan(&s, 0, &files, plain, both), DropPlan::Refuse(None));
         assert_eq!(drop_place_name(&s, 1), "b");
+        // Onto a folder of that pane's tree it goes, but not into the folder it's in, and Rede
+        // lists computers.
+        assert_eq!(folder_drop_plan(&s, Some(&Location::Local(b.clone())), &files, plain, both), DropPlan::Move);
+        assert_eq!(folder_drop_plan(&s, Some(&Location::Local(a.clone())), &files, plain, both), DropPlan::Refuse(None));
+        assert!(matches!(folder_drop_plan(&s, None, &files, plain, both), DropPlan::Refuse(Some(_))));
 
         // Another disk copies, Shift moves.
         let elsewhere = if cfg!(windows) { PathBuf::from(r"Q:\pasta") } else { PathBuf::from("/openexplorer-no-such-disk/pasta") };
@@ -5653,11 +6211,15 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         let at = rt.find(&pane_key(1)).expect("the right pane is drawn");
-        // A drag of Drive items, which this routing doesn't see, finds the same pane there.
+        // A drag of Drive items, which this routing doesn't see, finds the same pane there, and
+        // nothing to do back over its own.
         let left = rt.find(&pane_key(0)).expect("the left pane is drawn");
         let mut hit = None;
-        rt.update(|s, _| hit = Some((pane_at(s, at), pane_at(s, left))));
-        assert_eq!(hit, Some((Some(1), Some(0))));
+        rt.update(|s, _| {
+            let map = drop_map(s, 0, &["nota.txt".into()]);
+            hit = Some((map.at(at, false), map.at(left, false)));
+        });
+        assert_eq!(hit, Some((Landing::Into { pane: 1, to: Location::Local(b.clone()), moves: false }, Landing::Stay)));
         rt.frame(1.0 / 60.0);
         let offer = |rt: &rune::Runtime<State>| {
             let f = rt.drop_feedback();
@@ -5700,6 +6262,411 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A window with one pane on `Disco\Dados\a`, which holds nota.txt, outra.txt and the folder
+    /// `sub`, beside its sibling `b` and `more` folders "Pasta NN": the folder and the tree's way
+    /// down to it read (on threads), as a hand would find them.
+    struct DropScene {
+        rt: rune::Runtime<State>,
+        root: PathBuf,
+        a: PathBuf,
+        b: PathBuf,
+        now: f64,
+    }
+
+    impl Drop for DropScene {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl DropScene {
+        fn new(name: &str, more: usize) -> DropScene {
+            let root = std::env::temp_dir().join(format!("openexplorer-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let disco = root.join("Disco");
+            let dados = disco.join("Dados");
+            let (a, b) = (dados.join("a"), dados.join("b"));
+            std::fs::create_dir_all(a.join("sub")).unwrap();
+            std::fs::create_dir_all(&b).unwrap();
+            for i in 0..more {
+                std::fs::create_dir_all(dados.join(format!("Pasta {i:02}"))).unwrap();
+            }
+            std::fs::write(a.join("nota.txt"), "oi").unwrap();
+            std::fs::write(a.join("outra.txt"), "olá").unwrap();
+            let mut s = init();
+            s.cache = cache::Cache::memory_only();
+            s.places = places::Places { desktop: None, desktop_also: Vec::new(), documents: None, pictures: None, user: Vec::new(), wsl: Vec::new() };
+            s.local_drives = vec![(disco.clone(), model::DriveKind::Fixed)];
+            s.settings.pane_layout = settings::PaneLayout::One;
+            s.active = 0;
+            switch(&mut s, 0, Location::Local(a.clone()));
+            let rt = rune::Runtime::new(s, ui::view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+            let mut scene = DropScene { rt, root, a, b, now: 0.0 };
+            let b_row = scene.tree_row(&scene.b.clone());
+            for _ in 0..300 {
+                scene.frames();
+                if scene.rt.find(&row_key("nota.txt")).is_some() && scene.rt.find(&b_row).is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            scene
+        }
+
+        fn frames(&mut self) {
+            for _ in 0..3 {
+                self.now += 1.0 / 60.0;
+                let at = self.now;
+                self.rt.update_if(|s, tx| poll(s, at, tx));
+                self.rt.frame(1.0 / 60.0);
+            }
+        }
+
+        /// The key of the tree's row for `folder`.
+        fn tree_row(&self, folder: &std::path::Path) -> String {
+            format!("t:{}", tree::NodeId::Local(folder.to_path_buf()).key())
+        }
+
+        fn rect(&self, key: &str) -> [f32; 4] {
+            self.rt.presented(key).unwrap_or_else(|| panic!("{key} not drawn")).0
+        }
+
+        /// Across the tree's middle, on the height of the row keyed `key`.
+        fn on_tree(&self, key: &str) -> (f32, f32) {
+            let (tree, r) = (self.rect(&ui::tree_key(0)), self.rect(key));
+            (tree[0] + tree[2] / 2.0, r[1] + r[3] / 2.0)
+        }
+
+        /// What a drop would do, by the drag's badge and words.
+        fn offer(&self) -> (Option<rune::DragOperation>, Option<(String, String)>) {
+            let f = self.rt.drop_feedback();
+            (f.and_then(|f| f.operation()), f.and_then(|f| f.drop_description()).map(|d| (d.message().to_string(), d.insert_text().to_string())))
+        }
+
+        /// Starts a drag of `files` from this pane's list, as its rows do, over `at`.
+        fn start(&mut self, files: &[PathBuf], at: (f32, f32)) {
+            let ours = files.to_vec();
+            self.rt.update(|s, _| s.last_drag = Some((0, ours)));
+            self.rt.drag_files_with(files.to_vec(), Some(at), Mods::default(), both());
+            self.rt.frame(1.0 / 60.0);
+            self.drag_to(at);
+        }
+
+        /// The drag moved to `at`: it takes its new target on the frame after.
+        fn drag_to(&mut self, at: (f32, f32)) {
+            self.rt.drag_files_to_with(Some(at), Mods::default(), both());
+            self.rt.frame(1.0 / 60.0);
+            self.rt.frame(1.0 / 60.0);
+        }
+
+        fn read<T>(&mut self, f: impl FnOnce(&State) -> T) -> T {
+            let mut out = None;
+            self.rt.update(|s, _| out = Some(f(s)));
+            out.unwrap()
+        }
+
+        /// Waits for the transfer the drop started: whether it ended well.
+        fn transfer_ends_well(&mut self) -> bool {
+            self.read(|s| loop {
+                if let Msg::Undo(undo::Answer::Did { result, .. }) = s.inbox.recv_timeout(std::time::Duration::from_secs(10)).expect("the transfer answers") {
+                    break result.is_ok();
+                }
+            })
+        }
+    }
+
+    /// What a drag from this app's own list offers: a move or a copy.
+    fn both() -> rune::DragOperations {
+        rune::DragOperations::COPY.with(rune::DragOperation::Move)
+    }
+
+    /// The tree's folders take drops of their own, as Explorer's navigation pane does: files
+    /// of a pane's list dragged onto a folder of its own tree move there, the row lit while the
+    /// drag is on it and the tree still scrolling under it. Where nothing can land (Este
+    /// Computador, below the rows) the drag is refused, rather than landing in the pane's folder.
+    #[test]
+    fn files_dragged_onto_a_tree_folder_go_there() {
+        use rune::DragOperation as Op;
+        let mut scene = DropScene::new("tree-drop", 0);
+        let (a, b) = (scene.a.clone(), scene.b.clone());
+        let b_row = scene.tree_row(&b);
+        let b_key = tree::NodeId::Local(b.clone()).key();
+        let files = vec![a.join("nota.txt")];
+
+        // Over b's row: a move into b, the row lit and not the pane, the tree following the drag.
+        let at = scene.on_tree(&b_row);
+        scene.start(&files, at);
+        assert_eq!(scene.offer(), (Some(Op::Move), Some(("Mover para %1".into(), "b".into()))));
+        let seen = scene.read(|s| (s.drop_row.clone(), s.panes[0].drop_over, s.autoscroll.as_ref().map(|d| d.pane)));
+        assert_eq!(seen, (Some(DropRow::Tree(0, b_key)), false, Some(0)));
+        // Ctrl held over it: a copy, the row still lit.
+        scene.rt.drag_files_to_with(Some(at), Mods { ctrl: true, ..Mods::default() }, both());
+        scene.rt.frame(1.0 / 60.0);
+        scene.rt.frame(1.0 / 60.0);
+        assert_eq!(scene.offer().0, Some(Op::Copy));
+        assert!(matches!(scene.read(|s| s.drop_row.clone()), Some(DropRow::Tree(0, _))));
+
+        // Este Computador takes nothing: refused, with the reason, and the row isn't lit.
+        let computer = scene.on_tree("t:computer");
+        scene.drag_to(computer);
+        assert_eq!(scene.rt.drop_hovered().as_deref(), Some("t:computer"));
+        assert_eq!(scene.offer().0, None);
+        let (lit, status) = scene.read(|s| (s.drop_row.clone(), s.status.clone()));
+        assert!(lit.is_none() && status.starts_with("Solte numa pasta"), "{lit:?} {status}");
+        // Nor below the rows, where the pane's folder doesn't take it either.
+        let tree = scene.rect(&ui::tree_key(0));
+        scene.drag_to((computer.0, tree[1] + tree[3] - 4.0));
+        assert_eq!(scene.rt.drop_hovered().as_deref(), Some("tree-wrap-0"));
+        assert_eq!(scene.offer().0, None);
+
+        // Let go over b: the file moves there.
+        scene.drag_to(at);
+        assert_eq!(scene.offer().0, Some(Op::Move));
+        scene.rt.drop_files_with(files.clone(), Some(at), Mods::default(), both(), Some(Op::Move));
+        scene.rt.frame(1.0 / 60.0);
+        assert!(scene.transfer_ends_well(), "the move ends well");
+        assert!(b.join("nota.txt").exists() && !a.join("nota.txt").exists(), "moved");
+        assert_eq!(scene.read(|s| (s.drop_row.clone(), s.autoscroll.is_none())), (None, true), "the drag is over");
+    }
+
+    /// The mouse wheel turned during a drag scrolls the tree under it. The folder lit before is
+    /// unlit, as it's no longer under the pointer; the drag's next move lights and names the one
+    /// that is (on Windows the app moves the pointer a point for that). Let go with the pointer
+    /// still, the files go to the folder under it, as its own plan says. Windows only: elsewhere
+    /// nothing takes the wheel during a drag (see `dragwheel`).
+    #[cfg(windows)]
+    #[test]
+    fn the_wheel_scrolls_the_tree_under_a_drag() {
+        use rune::DragOperation as Op;
+        let mut scene = DropScene::new("tree-wheel", 60);
+        let dados = scene.a.parent().unwrap().to_path_buf();
+        let (r10, r13) = (scene.tree_row(&dados.join("Pasta 10")), scene.tree_row(&dados.join("Pasta 13")));
+        let at = scene.on_tree(&r10);
+        let files = vec![scene.a.join("nota.txt")];
+        scene.start(&files, at);
+        assert_eq!(scene.offer().1.map(|d| d.1).as_deref(), Some("Pasta 10"));
+        let before = scene.rect(&r10)[1];
+
+        // A notch toward the user: three rows down, the pointer held still.
+        scene.read(|s| s.outbox.send(Msg::DragWheel { delta: -120 }).unwrap());
+        scene.frames();
+        assert_eq!(scene.rect(&r10)[1], before - 3.0 * ROW_H, "the tree scrolled three rows");
+        assert_eq!(scene.read(|s| s.drop_row.clone()), None, "Pasta 10 isn't lit any more");
+        // Let go there: the files go to Pasta 13, under the pointer now.
+        scene.rt.drop_files_with(files.clone(), Some(at), Mods::default(), both(), Some(Op::Move));
+        // Rune holds a drop on a view that just changed until it's drawn again.
+        scene.rt.frame(1.0 / 60.0);
+        scene.rt.frame(1.0 / 60.0);
+        assert!(scene.transfer_ends_well(), "the move ends well");
+        assert!(dados.join("Pasta 13").join("nota.txt").exists(), "moved into Pasta 13");
+
+        // Another drag, scrolled the same way: its next move lights Pasta 16 and names it.
+        let files = vec![scene.a.join("outra.txt")];
+        scene.frames();
+        let at = scene.on_tree(&r13);
+        scene.start(&files, at);
+        scene.read(|s| s.outbox.send(Msg::DragWheel { delta: -120 }).unwrap());
+        scene.frames();
+        scene.drag_to(at);
+        let key16 = scene.tree_row(&dados.join("Pasta 16")).trim_start_matches("t:").to_string();
+        assert_eq!(scene.read(|s| s.drop_row.clone()), Some(DropRow::Tree(0, key16)), "the row under the pointer is lit");
+        assert_eq!(scene.offer().1.map(|d| d.1).as_deref(), Some("Pasta 16"), "and named");
+        scene.rt.drag_files_leave();
+    }
+
+    /// The list's folders take drops too, in every view: files let go on a folder go into it,
+    /// lit while the drag is on it; on a file or between the items the drag is the pane's. A
+    /// folder being dragged doesn't take its own drag.
+    #[test]
+    fn files_dragged_onto_a_folder_of_the_list_go_into_it() {
+        use rune::DragOperation as Op;
+        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::MediumIcons] {
+            let mut scene = DropScene::new(&format!("list-drop-{mode:?}"), 0);
+            let a = scene.a.clone();
+            scene.rt.update(|s, _| set_view_mode(s, 0, mode));
+            scene.frames();
+            let sub = scene.rt.find(&row_key("sub")).unwrap_or_else(|| panic!("{mode:?}: sub not drawn"));
+            let files = vec![a.join("nota.txt")];
+
+            scene.start(&files, sub);
+            assert_eq!(scene.offer(), (Some(Op::Move), Some(("Mover para %1".into(), "sub".into()))), "{mode:?}");
+            assert_eq!(scene.read(|s| s.drop_row.clone()), Some(DropRow::List(0, "sub".into())), "{mode:?}");
+            // On a file: the pane's, where these files are already.
+            let other = scene.rt.find(&row_key("outra.txt")).unwrap();
+            scene.drag_to(other);
+            assert_eq!((scene.rt.drop_hovered().as_deref(), scene.offer().0), (Some("pane-0"), None), "{mode:?}");
+            assert_eq!(scene.read(|s| s.drop_row.clone()), None, "{mode:?}");
+
+            scene.drag_to(sub);
+            scene.rt.drop_files_with(files.clone(), Some(sub), Mods::default(), both(), Some(Op::Move));
+            scene.rt.frame(1.0 / 60.0);
+            assert!(scene.transfer_ends_well(), "{mode:?}: the move ends well");
+            assert!(a.join("sub").join("nota.txt").exists() && !a.join("nota.txt").exists(), "{mode:?}: moved into sub");
+            scene.rt.drag_files_leave();
+            scene.frames();
+
+            // The folder itself, dragged: its row passes the drag on to the pane.
+            let sub = scene.rt.find(&row_key("sub")).unwrap();
+            scene.start(&[a.join("sub")], sub);
+            assert_eq!(scene.rt.drop_hovered().as_deref(), Some("pane-0"), "{mode:?}");
+            assert_eq!(scene.offer().0, None, "{mode:?}");
+            scene.rt.drag_files_leave();
+        }
+    }
+
+    /// A drag of Drive or server items, which Rune's routing doesn't see, lands by the app's
+    /// own map of the window: on each folder of the list, in every view, the folder; on a file
+    /// or back on the list it came from, nothing; on the tree's folders, the folder; on Este
+    /// Computador or below the rows, nowhere. On Windows the drop goes there, as the pointer said.
+    #[test]
+    fn a_drive_drag_lands_where_the_map_says() {
+        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::MediumIcons] {
+            let mut scene = DropScene::new(&format!("drive-map-{mode:?}"), 0);
+            let (a, b) = (scene.a.clone(), scene.b.clone());
+            scene.rt.update(|s, _| set_view_mode(s, 0, mode));
+            scene.frames();
+            let points: Vec<(String, (f32, f32))> = ["sub", "nota.txt", "outra.txt"].iter().map(|id| (id.to_string(), scene.rt.find(&row_key(id)).unwrap())).collect();
+            let (b_row, computer) = (scene.on_tree(&scene.tree_row(&b)), scene.on_tree("t:computer"));
+            let tree = scene.rect(&ui::tree_key(0));
+            let below = (computer.0, tree[1] + tree[3] - 4.0);
+            let ids = vec!["nota.txt".to_string()];
+            let seen = scene.read(|s| {
+                let map = drop_map(s, 0, &ids);
+                let rows: Vec<(String, Landing)> = points.iter().map(|(id, at)| (id.clone(), map.at(*at, false))).collect();
+                (rows, map.at(b_row, false), map.at(b_row, true), map.at(computer, false), map.at(below, false))
+            });
+            let into = |to: PathBuf| Landing::Into { pane: 0, to: Location::Local(to), moves: false };
+            let (rows, on_b, on_b_ctrl, on_computer, under) = seen;
+            assert_eq!(rows, vec![("sub".into(), into(a.join("sub"))), ("nota.txt".into(), Landing::Stay), ("outra.txt".into(), Landing::Stay)], "{mode:?}");
+            assert_eq!((on_b, on_b_ctrl), (into(b.clone()), into(b.clone())), "{mode:?}");
+            assert!(matches!(on_computer, Landing::Refused(Some(_))), "{mode:?}: {on_computer:?}");
+            assert_eq!(under, Landing::Refused(None), "{mode:?}");
+            // The folder dragged leaves its own row to the pane: nothing.
+            let sub = points[0].1;
+            assert_eq!(scene.read(|s| drop_map(s, 0, &["sub".into()]).at(sub, false)), Landing::Stay, "{mode:?}");
+
+            #[cfg(windows)]
+            {
+                // Two folders on disk aren't one place to it (see `actions::moves_in_place`): copies.
+                scene.rt.update(|s, _| drive_drag_ended(s, 0, vec!["outra.txt".into()], dragout::Ended::InApp { at: sub, copy: false }));
+                assert!(scene.transfer_ends_well(), "{mode:?}: the copy into sub ends well");
+                scene.rt.update(|s, _| drive_drag_ended(s, 0, vec!["outra.txt".into()], dragout::Ended::InApp { at: b_row, copy: false }));
+                assert!(scene.transfer_ends_well(), "{mode:?}: the copy into b ends well");
+                assert!(a.join("sub").join("outra.txt").exists() && b.join("outra.txt").exists() && a.join("outra.txt").exists(), "{mode:?}: copied");
+                let before = scene.read(|s| s.transfers.len());
+                scene.rt.update(|s, _| drive_drag_ended(s, 0, vec!["outra.txt".into()], dragout::Ended::InApp { at: computer, copy: false }));
+                assert_eq!(scene.read(|s| (s.transfers.len(), s.status.clone())).0, before, "{mode:?}: nothing on Este Computador");
+            }
+        }
+    }
+
+    /// The drop can arrive after the drag's end forgot whose drag it was (`State::last_drag`):
+    /// a move the drag reported is still this app's own, the only kind offered one, and moves,
+    /// on another pane, a folder of the tree and a folder of the list alike.
+    #[test]
+    fn a_move_still_moves_when_the_drag_ended_first() {
+        use rune::DragOperation as Op;
+        // On another pane.
+        let root = std::env::temp_dir().join(format!("openexplorer-drop-after-end-{}", std::process::id()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("nota.txt"), "oi").unwrap();
+        let mut s = init();
+        s.panes[0] = Pane::new(Location::Local(a.clone()));
+        s.panes[1] = Pane::new(Location::Local(b.clone()));
+        let files = vec![a.join("nota.txt")];
+        dropped(&mut s, 1, &files, Mods::default(), both(), Some(Op::Move));
+        let done = s.inbox.recv_timeout(std::time::Duration::from_secs(10)).expect("the move answers");
+        assert!(matches!(done, Msg::Undo(undo::Answer::Did { result: Ok(_), .. })), "the move ends well");
+        assert!(b.join("nota.txt").exists() && !a.join("nota.txt").exists(), "moved, not copied");
+        let _ = std::fs::remove_dir_all(&root);
+
+        // On a folder of the tree, then on a folder of the list.
+        let mut scene = DropScene::new("drop-after-end", 0);
+        let (a, b) = (scene.a.clone(), scene.b.clone());
+        let to_b = scene.on_tree(&scene.tree_row(&b));
+        let to_sub = scene.rt.find(&row_key("sub")).unwrap();
+        for (name, at, into) in [("nota.txt", to_b, b.clone()), ("outra.txt", to_sub, a.join("sub"))] {
+            let files = vec![a.join(name)];
+            scene.start(&files, at);
+            scene.rt.update(|s, _| s.last_drag = None);
+            scene.rt.drop_files_with(files.clone(), Some(at), Mods::default(), both(), Some(Op::Move));
+            scene.rt.frame(1.0 / 60.0);
+            scene.rt.frame(1.0 / 60.0);
+            assert!(scene.transfer_ends_well(), "{name}: the move ends well");
+            assert!(into.join(name).exists() && !a.join(name).exists(), "{name}: moved, not copied");
+            scene.frames();
+        }
+    }
+
+    /// A drag of Drive or server items tells the app where it goes over the window: the wheel
+    /// then scrolls the tree under it, as for a drag of files, and the pointer and the drop
+    /// follow the folder that comes under it, from the map made as the drag started. Off the
+    /// window, or once it ends, nothing scrolls.
+    #[cfg(windows)]
+    #[test]
+    fn the_wheel_scrolls_under_a_drive_drag() {
+        let mut scene = DropScene::new("drive-wheel", 60);
+        let dados = scene.a.parent().unwrap().to_path_buf();
+        let at = scene.on_tree(&scene.tree_row(&dados.join("Pasta 10")));
+        let ids = vec!["nota.txt".to_string()];
+        let map = scene.read(|s| drop_map(s, 0, &ids));
+        let into = |n: &str| Landing::Into { pane: 0, to: Location::Local(dados.join(n)), moves: false };
+        assert_eq!(map.at(at, false), into("Pasta 10"));
+
+        scene.read(|s| s.outbox.send(Msg::DriveDragAt { at: Some(at) }).unwrap());
+        scene.frames();
+        assert_eq!(scene.read(|s| s.autoscroll.as_ref().map(|d| (d.pane, d.at))), Some((0, at)), "the drag is heard");
+        scene.read(|s| s.outbox.send(Msg::DragWheel { delta: -120 }).unwrap());
+        scene.frames();
+        assert_eq!(map.at(at, false), into("Pasta 13"), "three rows on, under the pointer");
+
+        scene.read(|s| s.outbox.send(Msg::DriveDragAt { at: None }).unwrap());
+        scene.frames();
+        assert!(scene.read(|s| s.autoscroll.is_none()), "off the window");
+        scene.read(|s| s.outbox.send(Msg::DriveDragAt { at: Some(at) }).unwrap());
+        scene.frames();
+        scene.rt.update(|s, _| drive_drag_ended(s, 0, ids.clone(), dragout::Ended::Cancelled));
+        assert!(scene.read(|s| s.autoscroll.is_none()), "ended");
+    }
+
+    /// The map a drag of Drive or server items reads is made again once a pane shows something
+    /// else during the drag: a folder that arrives in the list takes the drop and says so.
+    #[test]
+    fn a_drive_drag_map_follows_what_the_panes_show() {
+        let mut scene = DropScene::new("drive-map-live", 0);
+        let a = scene.a.clone();
+        scene.rt.update(|s, _| {
+            *s.drive_map.borrow_mut() = Some(DriveMap { from: 0, ids: vec!["nota.txt".into()], shown: shown_key(s), map: drop_map(s, 0, &["nota.txt".into()]) });
+        });
+        std::fs::create_dir_all(a.join("nova")).unwrap();
+        scene.rt.update(|s, _| load(s, 0));
+        for _ in 0..100 {
+            scene.frames();
+            if scene.rt.find(&row_key("nova")).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let at = scene.rt.find(&row_key("nova")).expect("the new folder is listed");
+        let landing = scene.read(|s| s.drive_map.borrow().as_ref().map(|d| d.map.at(at, false)));
+        assert_eq!(landing, Some(Landing::Into { pane: 0, to: Location::Local(a.join("nova")), moves: false }));
+    }
+
+    /// A drop that does nothing after the drag's end said the files moved takes those words
+    /// back: nothing moved.
+    #[test]
+    fn a_refused_drop_takes_back_what_the_drag_end_said() {
+        let mut s = init();
+        s.status = t!("common.drag_ended_moved").into();
+        dropped_into(&mut s, 0, Location::Computer, &[PathBuf::from("nota.txt")], DropPlan::Refuse(None));
+        assert_eq!(s.status, "");
+        s.status = "Outra coisa".into();
+        dropped_into(&mut s, 0, Location::Computer, &[PathBuf::from("nota.txt")], DropPlan::Refuse(None));
+        assert_eq!(s.status, "Outra coisa", "anything else stays");
+    }
+
     /// Files dragged out of a pane are looked for a while; once one is gone (Explorer moved it,
     /// saying nothing moved) the pane is read again, and after a while they aren't looked for.
     #[test]
@@ -5719,7 +6686,8 @@ mod tests {
         assert!(s.drag_left.is_none(), "given up after a while");
     }
 
-    /// A drop the feedback made a move moves the files, and both folders are read again.
+    /// This app's own files let go on another pane on the same disk move, and both folders
+    /// are read again.
     #[test]
     fn a_dropped_move_moves_the_files() {
         let root = std::env::temp_dir().join(format!("openexplorer-drop-move-{}", std::process::id()));
@@ -5732,7 +6700,7 @@ mod tests {
         s.panes[1] = Pane::new(Location::Local(b.clone()));
         let files = vec![a.join("nota.txt")];
         s.last_drag = Some((0, files.clone()));
-        dropped(&mut s, 1, &files, Some(rune::DragOperation::Move));
+        dropped(&mut s, 1, &files, Mods::default(), rune::DragOperations::COPY.with(rune::DragOperation::Move), Some(rune::DragOperation::Move));
         assert!(s.last_drag.is_none(), "the drag is over");
         let done = s.inbox.recv_timeout(std::time::Duration::from_secs(10)).expect("the move answers");
         assert!(matches!(done, Msg::Undo(undo::Answer::Did { result: Ok(_), .. })), "the move ends well");
@@ -5792,6 +6760,55 @@ mod tests {
         let ops: Vec<_> = s.transfers.iter().map(|t| t.op).collect();
         assert_eq!(ops, [transfers::Op::Copy]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A Drive or server folder dragged onto its own row of the tree, or a row under it, stays:
+    /// a folder doesn't go into itself. Its siblings, and a name that only starts the same, do.
+    #[test]
+    fn a_dragged_folder_doesnt_go_into_itself() {
+        let folder = |id: &str, name: &str| Entry {
+            id: id.into(),
+            name: name.into(),
+            is_dir: true,
+            size: None,
+            modified: None,
+            target: None,
+            mime: None,
+            md5: None,
+            starred: false,
+            drive_origin: None,
+        };
+        let mut s = init();
+        let drive = |path: &[(&str, &str)]| Location::Drive { email: "voce@gmail.com".into(), space: Space::MyDrive, path: path.iter().map(|(i, n)| (i.to_string(), n.to_string())).collect() };
+        s.panes[0] = Pane::new(drive(&[]));
+        s.panes[0].set_entries(Ok(vec![folder("x", "Fotos"), folder("w", "Música")]));
+        let ids = std::collections::HashSet::from(["x"]);
+        assert!(into_itself(&s, 0, &ids, &drive(&[("x", "Fotos")])));
+        assert!(into_itself(&s, 0, &ids, &drive(&[("x", "Fotos"), ("y", "2024")])));
+        assert!(!into_itself(&s, 0, &ids, &drive(&[("w", "Música")])));
+
+        let server = openexplorer_remote::Server {
+            id: "nas".into(),
+            name: "NAS".into(),
+            protocol: openexplorer_remote::Protocol::Dav,
+            brand: None,
+            host: "127.0.0.1".into(),
+            port: 28095,
+            user: String::new(),
+            root: "/".into(),
+            key: None,
+            host_key: None,
+            cert: None,
+            connections: 4,
+            implicit: false,
+        };
+        let at = |path: &[&str]| Location::Server { server: Box::new(server.clone()), path: path.iter().map(|p| p.to_string()).collect(), find: None };
+        s.panes[0] = Pane::new(at(&["Casa"]));
+        s.panes[0].set_entries(Ok(vec![folder("Fotos", "Fotos")]));
+        let ids = std::collections::HashSet::from(["Fotos"]);
+        assert!(into_itself(&s, 0, &ids, &at(&["Casa", "Fotos", "2024"])));
+        assert!(!into_itself(&s, 0, &ids, &at(&["Casa", "Fotos antigas"])));
+        assert!(!into_itself(&s, 0, &ids, &at(&["Casa"])));
     }
 
     /// The mouse's side buttons step through a pane's history as Voltar and Avançar do; the
@@ -6162,6 +7179,129 @@ mod tests {
             rt.frame(1.0 / 60.0);
         });
         println!("hover, one row a frame: {best:.0} µs best, {median:.0} µs median of 9 runs of 300");
+    }
+
+    /// The list's bars keep gutters of their own: no row shows under the vertical bar or the
+    /// horizontal one, with columns wider than the pane.
+    #[test]
+    fn no_row_shows_under_the_scroll_bars() {
+        let mut s = init();
+        s.panes[0].set_entries(Ok(entries(0, 500)));
+        s.layout.columns[0] = [500.0, 200.0, 200.0, 200.0];
+        let mut rt = rune::Runtime::new(s, ui::view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        for i in 0..6 {
+            rt.update_if(|s, tx| poll(s, f64::from(i), tx));
+            rt.frame(1.0 / 60.0);
+        }
+        let els = rt.elements();
+        let in_bars = |key: &str| els.iter().find(|e| e.path.contains("bars-viewport-0") && e.key.as_deref() == Some(key)).map(|e| e.rect);
+        let (v, h) = (in_bars("v-gutter").expect("the vertical gutter"), in_bars("h-gutter").expect("the horizontal gutter"));
+        let rows: Vec<_> = els.iter().filter(|e| e.path.contains("viewport-0/") && e.role == "row").collect();
+        assert!(rows.len() > 10);
+        for r in rows {
+            let [x, y, w, hh] = r.visible;
+            if w <= 0.0 || hh <= 0.0 {
+                continue;
+            }
+            assert!(x + w <= v[0] + 0.5, "{:?} shows under the vertical bar at {v:?}: {:?}", r.key, r.visible);
+            assert!(y + hh <= h[1] + 0.5, "{:?} shows under the horizontal bar at {h:?}: {:?}", r.key, r.visible);
+        }
+    }
+
+    /// The list's thumb dragged: a nudge after a rest moves the list exactly as far as a pixel of
+    /// thumb is worth; in a running drag every step reads as a quarter of a row the way the thumb
+    /// went, and the list stays within half a row of where the thumb puts it.
+    #[test]
+    fn a_thumb_drag_steps_the_way_the_thumb_goes() {
+        let mut s = init();
+        s.panes[0].set_entries(Ok(entries(0, 2272)));
+        s.panes[0].view_mode = model::ViewMode::ExtraLargeIcons;
+        let scroll = s.views[0].scroll.clone();
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        let thumb = rt.elements().into_iter().find(|e| e.path.contains("bars-viewport-0") && e.key.as_deref() == Some("v-thumb")).expect("the list's thumb").rect;
+        let (x, mut y) = (thumb[0] + thumb[2] / 2.0, thumb[1] + thumb[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 240.0);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 240.0);
+        let pitch = 268.0 + 8.0;
+        let mut step = |rt: &mut rune::Runtime<State>, rest: f64| {
+            rt.frame(rest);
+            let before = scroll.get().y;
+            y += 1.0;
+            rt.pointer_move(x, y);
+            rt.frame(1.0 / 240.0);
+            scroll.get().y - before
+        };
+        // A nudge: what a pixel of thumb is worth here, past half a row so the drag steers.
+        let pixel = step(&mut rt, 0.3);
+        assert!(pixel > pitch / 2.0, "{pixel}");
+        let start = scroll.get().y;
+        for n in 1..=20 {
+            let moved = step(&mut rt, 1.0 / 240.0);
+            let reads = (moved / pitch).rem_euclid(1.0);
+            assert!((reads - 0.25).abs() < 0.01, "step {n}: {moved} reads {reads}");
+            let off = scroll.get().y - (start + n as f32 * pixel);
+            assert!(off.abs() <= pitch / 2.0 + 0.5, "step {n}: {off} from the thumb");
+        }
+        let nudged = step(&mut rt, 0.3);
+        assert!((nudged - pixel).abs() < 0.01, "a nudge after the drag moved {nudged}, a pixel is {pixel}");
+        rt.pointer_up(x, y);
+    }
+
+    /// What scrolling Details costs on the frames that bring new rows in: Rune mounts them
+    /// without running the view when every virtual list in the window allows it. 2 000 items in
+    /// both panes, notches 40 ms apart at 240 Hz, 10 runs of 6 notches. Run it with
+    /// `cargo test --release -p openexplorer -- --ignored --exact --nocapture tests::wheel_rows_entering_cost`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn wheel_rows_entering_cost() {
+        static VIEWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let (mut entering, mut others, mut views) = (Vec::new(), Vec::new(), 0);
+        for _ in 0..10 {
+            let mut s = init();
+            for p in 0..2 {
+                s.panes[p].set_entries(Ok(entries(0, 2000)));
+            }
+            let view = |s: &State, cx: &mut rune::Cx<State>| {
+                VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                ui::view(s, cx)
+            };
+            let mut rt = rune::Runtime::new(s, view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+            rt.check_live_only(false);
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+            let mut rect = [0.0; 4];
+            rt.update(|s, _| rect = s.views[0].rect);
+            rt.frame(1.0 / 60.0);
+            let v0 = VIEWS.load(std::sync::atomic::Ordering::Relaxed);
+            for f in 0..60 {
+                if f % 10 == 0 {
+                    rt.wheel_event(rune::WheelEvent::new(0.0, -400.0 / 3.0).at(rect[0] + 100.0, rect[1] + 200.0).notch(true));
+                }
+                let c0 = rt.stats.commits;
+                let started = std::time::Instant::now();
+                rt.frame(1.0 / 240.0);
+                let cost = started.elapsed().as_secs_f64() * 1e6;
+                if rt.stats.commits > c0 { entering.push(cost) } else { others.push(cost) }
+            }
+            views += VIEWS.load(std::sync::atomic::Ordering::Relaxed) - v0;
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        println!(
+            "Details, rows entering: {} frames, median {:.0} µs, worst {:.0} µs; {views} view runs; other frames median {:.0} µs",
+            entering.len(),
+            median(&mut entering),
+            entering.last().copied().unwrap_or(0.0),
+            median(&mut others)
+        );
     }
 
     /// Transferring local files into a folder with collisions prompts via Dialog::Conflict,
@@ -6949,7 +8089,9 @@ mod tests {
             s.drive_names = [(s.local_drives[0].0.clone(), name.to_string())].into();
             s.layout.tree[0] = width;
             let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, scale));
-            for _ in 0..6 {
+            // As the window does: a bar that comes or goes wakes `poll`, which builds it.
+            for i in 0..6 {
+                rt.update_if(|s, tx| poll(s, f64::from(i), tx));
                 rt.frame(1.0 / 60.0);
             }
             let view = rt.presented("tree-scroll-0").unwrap().0;

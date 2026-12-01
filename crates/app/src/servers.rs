@@ -298,6 +298,12 @@ pub(crate) fn measure(c: &mut dyn Conn, path: &str, stop: &dyn Fn() -> bool) -> 
 /// it went. `prepare` runs first, on one connection, and gives what the rows share. A worker
 /// takes a run of rows that `joins` (up to the connection's [`Conn::batches`]) for one `step`,
 /// which gives each its result; the others one at a time.
+///
+/// The system sleeping can end a worker's connection without a word: once it woke (the pool's
+/// [`Pool::wakes`] moved on), the worker takes a new connection before its next rows, as it
+/// does after a failed row whose connection no longer answers; and a row that failed across
+/// the sleep goes again, once, on the new one, if `again` says doing it twice is safe (`step`
+/// must then do it to the same place).
 #[allow(clippy::too_many_arguments)]
 fn transfer<P: Send + Sync + 'static>(
     s: &State,
@@ -308,6 +314,7 @@ fn transfer<P: Send + Sync + 'static>(
     batch: transfers::Batch,
     prepare: impl FnOnce(&mut dyn Conn, &transfers::Batch) -> Result<P, String> + Send + 'static,
     joins: impl Fn(&P, usize) -> bool + Send + Sync + 'static,
+    again: impl Fn(&P, usize) -> bool + Send + Sync + 'static,
     step: impl Fn(&mut dyn Conn, &P, &[(usize, &Progress)]) -> Vec<Result<(), String>> + Send + Sync + 'static,
 ) {
     let workers = at_once.min(server.limit().saturating_sub(1)).min(batch.rows().len()).max(1);
@@ -321,39 +328,9 @@ fn transfer<P: Send + Sync + 'static>(
                 for _ in 0..workers {
                     let slots = &slots;
                     scope.spawn(|| {
-                        let done = || next.load(std::sync::atomic::Ordering::Relaxed) >= batch.rows().len() || batch.rows().iter().all(|p| p.over());
-                        if done() {
-                            return;
-                        }
-                        let ran = with(&pool, &server, |c| {
-                            // The slot comes once the connection is held: a worker waiting for
-                            // the server's pool (two batches on one server) holds none, so it
-                            // doesn't keep another transfer from starting.
-                            let Some(_slot) = slots.acquire_unless(done) else { return Ok(()) };
-                            let most = c.batches().0.max(1);
-                            // A row taken that doesn't join the run before it starts the next.
-                            let mut held = None;
-                            while let Some(first) = held.take().or_else(|| batch.next(&next)) {
-                                let mut rows = vec![first];
-                                while joins(&shared, first.0) && rows.len() < most {
-                                    match batch.next(&next) {
-                                        Some(r) if joins(&shared, r.0) => rows.push(r),
-                                        other => {
-                                            held = other;
-                                            break;
-                                        }
-                                    }
-                                }
-                                for ((_, p), r) in rows.iter().zip(step(c, &shared, &rows)) {
-                                    if p.stage() != Stage::Skipped {
-                                        p.end(r);
-                                    }
-                                }
-                            }
-                            Ok(())
-                        });
+                        let lease = |work: &mut dyn FnMut(&mut dyn Conn) -> Result<bool, String>| with(&pool, &server, |c| work(c));
                         // A worker that couldn't log in leaves its rows to the others.
-                        if let Err(e) = ran {
+                        if let Err(e) = worker(&lease, &|| pool.wakes(), &patience, slots, &batch, &next, &shared, &joins, &again, &step) {
                             failed.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(e);
                         }
                     });
@@ -366,6 +343,137 @@ fn transfer<P: Send + Sync + 'static>(
         });
         emit(Msg::Done { reload, result });
     });
+}
+
+/// How many times, and how far apart, a worker logs in again when it can't just after a wake:
+/// the network takes a few seconds to come back, Wi-Fi more.
+const LOGINS_AFTER_A_WAKE: u32 = 15;
+const BETWEEN_LOGINS: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether a worker tries to log in again after its `n`th failure following a wake, having
+/// waited a moment.
+fn patience(n: u32) -> bool {
+    n <= LOGINS_AFTER_A_WAKE && {
+        std::thread::sleep(BETWEEN_LOGINS);
+        true
+    }
+}
+
+/// How a worker of [`transfer`] gets a connection: it runs `work` on one, which says whether to
+/// go on over a new one.
+type Lease<'a> = dyn Fn(&mut dyn FnMut(&mut dyn Conn) -> Result<bool, String>) -> Result<bool, String> + 'a;
+
+/// What a worker of [`transfer`] does with a run of rows on a connection: each one's result.
+type RunRows<'a, P> = dyn Fn(&mut dyn Conn, &P, &[(usize, &Progress)]) -> Vec<Result<(), String>> + 'a;
+
+/// One worker of [`transfer`]: takes rows in turn over a connection from `lease`, and over a new
+/// one once `wakes` moved on (the system slept) or after a failed row whose connection no
+/// longer answers. A row that failed across a sleep goes again, once, if `again` allows. A
+/// login failing right after a wake is tried again while `patience` allows (the network may not
+/// be back yet); else an error is a connection that couldn't be made.
+#[allow(clippy::too_many_arguments)]
+fn worker<P>(
+    lease: &Lease,
+    wakes: &dyn Fn() -> u64,
+    patience: &dyn Fn(u32) -> bool,
+    slots: &crate::work::Slots,
+    batch: &transfers::Batch,
+    next: &std::sync::atomic::AtomicUsize,
+    shared: &P,
+    joins: &dyn Fn(&P, usize) -> bool,
+    again: &dyn Fn(&P, usize) -> bool,
+    step: &RunRows<P>,
+) -> Result<(), String> {
+    let done = || next.load(Ordering::Relaxed) >= batch.rows().len() || batch.rows().iter().all(|p| p.over());
+    if done() {
+        return Ok(());
+    }
+    // Nothing left that anyone wants: every row over or cancelled.
+    let wanted = || !batch.rows().iter().all(|p| p.over() || p.cancelled());
+    // A row taken that doesn't join the run before it starts the next; and rows that failed
+    // across a sleep, to go again on a new connection.
+    let mut held = None;
+    let mut redo: Vec<(usize, &Progress)> = Vec::new();
+    // The last connection ended for a wake, and how many logins failed since.
+    let (mut woke, mut tries) = (false, 0);
+    loop {
+        // The wake count when the last connection was had: a wake while waiting for one isn't
+        // what ended it.
+        let mut since = wakes();
+        // Whether to go on over a new connection.
+        let ran = lease(&mut |c| {
+            since = wakes();
+            // The slot comes once the connection is held: a worker waiting for the server's pool
+            // (two batches on one server) holds none, so it doesn't keep another transfer from
+            // starting.
+            let Some(_slot) = slots.acquire_unless(|| redo.is_empty() && held.is_none() && done()) else { return Ok(false) };
+            if !redo.is_empty() {
+                let rows = std::mem::take(&mut redo);
+                for ((_, p), r) in rows.iter().zip(step(c, shared, &rows)) {
+                    if p.stage() != Stage::Skipped {
+                        p.end(r);
+                    }
+                }
+            }
+            let most = c.batches().0.max(1);
+            loop {
+                let Some(first) = held.take().or_else(|| batch.next(next)) else { return Ok(false) };
+                // The system slept since this connection was made: this row and the next go over
+                // a new one.
+                if wakes() != since {
+                    held = Some(first);
+                    return Ok(true);
+                }
+                let mut rows = vec![first];
+                while joins(shared, first.0) && rows.len() < most {
+                    match batch.next(next) {
+                        Some(r) if joins(shared, r.0) => rows.push(r),
+                        other => {
+                            held = other;
+                            break;
+                        }
+                    }
+                }
+                let results = step(c, shared, &rows);
+                let slept = wakes() != since;
+                let mut broken = false;
+                for ((i, p), r) in rows.iter().zip(results) {
+                    if p.stage() == Stage::Skipped {
+                        continue;
+                    }
+                    let lost = r.as_ref().is_err_and(|e| *e != CANCELLED) && !p.cancelled();
+                    if lost && slept && again(shared, *i) {
+                        // From the start: what got through before counts again.
+                        p.sub_bytes(p.bytes.load(Ordering::Relaxed));
+                        redo.push((*i, *p));
+                        continue;
+                    }
+                    broken |= lost && !slept;
+                    p.end(r);
+                }
+                if slept || broken && !c.alive() {
+                    return Ok(true);
+                }
+            }
+        });
+        match ran {
+            Ok(true) => (woke, tries) = (wakes() != since, 0),
+            Ok(false) => return Ok(()),
+            // Just woke: the network may not be back yet. Unless nothing is left to do.
+            Err(_) if woke && wanted() && patience(tries + 1) => tries += 1,
+            // Couldn't log in: the rows it was holding end so; the others are left to the other
+            // workers.
+            Err(e) => {
+                for (_, p) in redo.drain(..) {
+                    p.end(Err(e.clone()));
+                }
+                if let Some((_, p)) = held.take() {
+                    p.end(Err(e.clone()));
+                }
+                return Err(e);
+            }
+        }
+    }
 }
 
 fn child_place(place: &str, name: &str) -> String {
@@ -387,121 +495,133 @@ pub fn download(s: &mut State, from: &Location, items: Vec<Entry>, dst: PathBuf,
     let resolver = (then != Then::Open).then(|| crate::actions::make_resolver(s, Op::Download, may_have_more, &batch));
     let src_root = end(from, None).text;
     let sizes: Vec<(bool, Option<u64>, String)> = items.iter().zip(&paths).map(|(e, p)| (e.is_dir, e.size, p.clone())).collect();
+    // A file cut short by a sleep is fetched again into the same place; a folder isn't, its
+    // conflicts having been settled item by item.
+    let files: Vec<bool> = items.iter().map(|e| !e.is_dir).collect();
     let prepare = move |c: &mut dyn Conn, batch: &transfers::Batch| {
         for (p, (is_dir, size, path)) in batch.rows().iter().zip(&sizes) {
             p.size(if *is_dir { measure(c, path, &|| p.cancelled()) } else { size.unwrap_or(0) });
         }
         // Each item as it is now, whatever Recortar does to the others meanwhile.
         let paths = pin_all(c, &paths);
-        // The names the rows took in `dst`, before their files are made.
-        Ok((std::sync::Mutex::new(HashSet::<PathBuf>::new()), paths))
+        // The names the rows took in `dst`, before their files are made, and where each row
+        // went: one going again lands where it was going, not beside it.
+        Ok((std::sync::Mutex::new(HashSet::<PathBuf>::new()), paths, std::sync::Mutex::new(HashMap::<usize, (PathBuf, bool)>::new())))
     };
-    let one = move |c: &mut dyn Conn, (claimed, paths): &(std::sync::Mutex<HashSet<PathBuf>>, Vec<String>), i: usize, p: &Progress| {
+    type Shared = (std::sync::Mutex<HashSet<PathBuf>>, Vec<String>, std::sync::Mutex<HashMap<usize, (PathBuf, bool)>>);
+    let one = move |c: &mut dyn Conn, (claimed, paths, placed): &Shared, i: usize, p: &Progress| {
         let e = &items[i];
         let raw_name = ops::windows_name(&e.name);
         let desired = dst.join(&raw_name);
-        let (local, created) = match &resolver {
-            None => {
-                let mut claimed = claimed.lock().unwrap_or_else(|e| e.into_inner());
-                let local = ops::unique_where(&dst, &raw_name, &|p| claimed.contains(p));
-                claimed.insert(local.clone());
-                (local, true)
-            }
-            Some(res) => {
-                if e.is_dir {
-                    if desired.is_dir() {
-                        claimed.lock().unwrap_or_else(|e| e.into_inner()).insert(desired.clone());
-                        (desired, false)
-                    } else if desired.exists() {
-                        let free = conflict::numbered_local(&dst, &raw_name, true, &|p| claimed.lock().unwrap_or_else(|e| e.into_inner()).contains(p));
-                        let renamed = free.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| raw_name.clone());
-                        let dst_info = FileInfo::local(&desired).unwrap_or_else(|| FileInfo {
-                            name: raw_name.clone(),
-                            place: dst.display().to_string(),
-                            is_dir: false,
-                            size: None,
-                            modified: None,
-                            kind: conflict::kind_of(&raw_name, false, None),
-                        });
-                        match res.resolve(FileInfo::entry(e, src_root.clone()), dst_info, renamed, || p.cancelled()) {
-                            Decision::Cancel => return Err(CANCELLED.into()),
-                            Decision::Skip => {
-                                p.skip();
-                                return Ok(());
+        let before = placed.lock().unwrap_or_else(|e| e.into_inner()).get(&i).cloned();
+        let (local, created) = if let Some(before) = before {
+            before
+        } else {
+            let chosen = match &resolver {
+                None => {
+                    let mut claimed = claimed.lock().unwrap_or_else(|e| e.into_inner());
+                    let local = ops::unique_where(&dst, &raw_name, &|p| claimed.contains(p));
+                    claimed.insert(local.clone());
+                    (local, true)
+                }
+                Some(res) => {
+                    if e.is_dir {
+                        if desired.is_dir() {
+                            claimed.lock().unwrap_or_else(|e| e.into_inner()).insert(desired.clone());
+                            (desired, false)
+                        } else if desired.exists() {
+                            let free = conflict::numbered_local(&dst, &raw_name, true, &|p| claimed.lock().unwrap_or_else(|e| e.into_inner()).contains(p));
+                            let renamed = free.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| raw_name.clone());
+                            let dst_info = FileInfo::local(&desired).unwrap_or_else(|| FileInfo {
+                                name: raw_name.clone(),
+                                place: dst.display().to_string(),
+                                is_dir: false,
+                                size: None,
+                                modified: None,
+                                kind: conflict::kind_of(&raw_name, false, None),
+                            });
+                            match res.resolve(FileInfo::entry(e, src_root.clone()), dst_info, renamed, || p.cancelled()) {
+                                Decision::Cancel => return Err(CANCELLED.into()),
+                                Decision::Skip => {
+                                    p.skip();
+                                    return Ok(());
+                                }
+                                Decision::KeepBoth | Decision::Replace => {
+                                    let mut g = claimed.lock().unwrap_or_else(|e| e.into_inner());
+                                    let free = conflict::numbered_local(&dst, &raw_name, true, &|p| g.contains(p));
+                                    g.insert(free.clone());
+                                    (free, true)
+                                }
                             }
-                            Decision::KeepBoth | Decision::Replace => {
-                                let mut g = claimed.lock().unwrap_or_else(|e| e.into_inner());
+                        } else {
+                            let mut g = claimed.lock().unwrap_or_else(|e| e.into_inner());
+                            if !g.contains(&desired) {
+                                g.insert(desired.clone());
+                                (desired, true)
+                            } else {
                                 let free = conflict::numbered_local(&dst, &raw_name, true, &|p| g.contains(p));
                                 g.insert(free.clone());
                                 (free, true)
                             }
                         }
                     } else {
-                        let mut g = claimed.lock().unwrap_or_else(|e| e.into_inner());
-                        if !g.contains(&desired) {
-                            g.insert(desired.clone());
+                        let (exists_on_disk, renamed_name) = {
+                            let mut g = claimed.lock().unwrap_or_else(|e| e.into_inner());
+                            if !desired.exists() && !g.contains(&desired) {
+                                g.insert(desired.clone());
+                                (false, String::new())
+                            } else {
+                                let free = conflict::numbered_local(&dst, &raw_name, false, &|p| g.contains(p));
+                                let rn = free.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| raw_name.clone());
+                                (desired.exists(), rn)
+                            }
+                        };
+                        if !exists_on_disk && renamed_name.is_empty() {
                             (desired, true)
-                        } else {
-                            let free = conflict::numbered_local(&dst, &raw_name, true, &|p| g.contains(p));
+                        } else if !exists_on_disk {
+                            let mut g = claimed.lock().unwrap_or_else(|e| e.into_inner());
+                            let free = conflict::numbered_local(&dst, &raw_name, false, &|p| g.contains(p));
                             g.insert(free.clone());
                             (free, true)
-                        }
-                    }
-                } else {
-                    let (exists_on_disk, renamed_name) = {
-                        let mut g = claimed.lock().unwrap_or_else(|e| e.into_inner());
-                        if !desired.exists() && !g.contains(&desired) {
-                            g.insert(desired.clone());
-                            (false, String::new())
                         } else {
-                            let free = conflict::numbered_local(&dst, &raw_name, false, &|p| g.contains(p));
-                            let rn = free.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| raw_name.clone());
-                            (desired.exists(), rn)
-                        }
-                    };
-                    if !exists_on_disk && renamed_name.is_empty() {
-                        (desired, true)
-                    } else if !exists_on_disk {
-                        let mut g = claimed.lock().unwrap_or_else(|e| e.into_inner());
-                        let free = conflict::numbered_local(&dst, &raw_name, false, &|p| g.contains(p));
-                        g.insert(free.clone());
-                        (free, true)
-                    } else {
-                        let dst_info = FileInfo::local(&desired).unwrap_or_else(|| FileInfo {
-                            name: raw_name.clone(),
-                            place: dst.display().to_string(),
-                            is_dir: false,
-                            size: None,
-                            modified: None,
-                            kind: conflict::kind_of(&raw_name, false, None),
-                        });
-                        match res.resolve(FileInfo::entry(e, src_root.clone()), dst_info, renamed_name, || p.cancelled()) {
-                            Decision::Cancel => return Err(CANCELLED.into()),
-                            Decision::Skip => {
-                                p.skip();
-                                return Ok(());
-                            }
-                            Decision::Replace if !desired.is_dir() => {
-                                let mut g = claimed.lock().unwrap_or_else(|e| e.into_inner());
-                                if g.contains(&desired) {
+                            let dst_info = FileInfo::local(&desired).unwrap_or_else(|| FileInfo {
+                                name: raw_name.clone(),
+                                place: dst.display().to_string(),
+                                is_dir: false,
+                                size: None,
+                                modified: None,
+                                kind: conflict::kind_of(&raw_name, false, None),
+                            });
+                            match res.resolve(FileInfo::entry(e, src_root.clone()), dst_info, renamed_name, || p.cancelled()) {
+                                Decision::Cancel => return Err(CANCELLED.into()),
+                                Decision::Skip => {
+                                    p.skip();
+                                    return Ok(());
+                                }
+                                Decision::Replace if !desired.is_dir() => {
+                                    let mut g = claimed.lock().unwrap_or_else(|e| e.into_inner());
+                                    if g.contains(&desired) {
+                                        let free = conflict::numbered_local(&dst, &raw_name, false, &|p| g.contains(p));
+                                        g.insert(free.clone());
+                                        (free, true)
+                                    } else {
+                                        g.insert(desired.clone());
+                                        (desired, false)
+                                    }
+                                }
+                                Decision::KeepBoth | Decision::Replace => {
+                                    let mut g = claimed.lock().unwrap_or_else(|e| e.into_inner());
                                     let free = conflict::numbered_local(&dst, &raw_name, false, &|p| g.contains(p));
                                     g.insert(free.clone());
                                     (free, true)
-                                } else {
-                                    g.insert(desired.clone());
-                                    (desired, false)
                                 }
-                            }
-                            Decision::KeepBoth | Decision::Replace => {
-                                let mut g = claimed.lock().unwrap_or_else(|e| e.into_inner());
-                                let free = conflict::numbered_local(&dst, &raw_name, false, &|p| g.contains(p));
-                                g.insert(free.clone());
-                                (free, true)
                             }
                         }
                     }
                 }
-            }
+            };
+            placed.lock().unwrap_or_else(|e| e.into_inner()).insert(i, chosen.clone());
+            chosen
         };
         let mut kept = false;
         let place = if e.is_dir { child_place(&src_root, &e.name) } else { src_root.clone() };
@@ -518,8 +638,8 @@ pub fn download(s: &mut State, from: &Location, items: Vec<Entry>, dst: PathBuf,
             Then::Open => ops::open(&local),
         }
     };
-    let step = move |c: &mut dyn Conn, shared: &(std::sync::Mutex<HashSet<PathBuf>>, Vec<String>), rows: &[(usize, &Progress)]| rows.iter().map(|(i, p)| one(c, shared, *i, p)).collect();
-    transfer(s, server, reload, at_once, slots, batch, prepare, |_, _| false, step);
+    let step = move |c: &mut dyn Conn, shared: &Shared, rows: &[(usize, &Progress)]| rows.iter().map(|(i, p)| one(c, shared, *i, p)).collect();
+    transfer(s, server, reload, at_once, slots, batch, prepare, |_, _| false, move |_, i| files[i], step);
 }
 
 /// A file or a folder and all it holds, from `path` on the server to `local`, `depth` folders
@@ -654,6 +774,7 @@ pub fn upload(s: &mut State, sources: Vec<PathBuf>, to: &Location, remove: bool,
     let dst_place = dest.text;
     let measured = sources.clone();
     let listed = dir.clone();
+    let (by_path, files): (bool, Vec<bool>) = (server.protocol.by_path(), sources.iter().map(|p| !p.is_dir()).collect());
     let prepare = move |c: &mut dyn Conn, batch: &transfers::Batch| {
         // Each row's size, and which are files small enough to go in one batch with others.
         let largest = c.batches().1;
@@ -667,11 +788,13 @@ pub fn upload(s: &mut State, sources: Vec<PathBuf>, to: &Location, remove: bool,
         // file, and an upload under the other spelling would replace it.
         let existing: HashMap<String, Item> = c.list(&listed)?.into_iter().map(|i| (i.name.to_lowercase(), i)).collect();
         let taken: HashSet<String> = existing.keys().cloned().collect();
-        Ok((std::sync::Mutex::new((existing, taken)), small))
+        Ok((std::sync::Mutex::new((existing, taken)), small, Went::default()))
     };
     // What the folder holds already, and the names taken there since.
     type Taken = std::sync::Mutex<(HashMap<String, Item>, HashSet<String>)>;
-    let step = move |c: &mut dyn Conn, (state, _): &(Taken, Vec<bool>), rows: &[(usize, &Progress)]| {
+    // Where each row went: its target, whether a folder, merged into, replacing a file.
+    type Went = std::sync::Mutex<HashMap<usize, (String, bool, bool, bool)>>;
+    let step = move |c: &mut dyn Conn, (state, _, went): &(Taken, Vec<bool>, Went), rows: &[(usize, &Progress)]| {
         enum Action {
             /// `replace`: the target is a file already on the server that this one overwrites, so
             /// a cancelled or failed send never removes it (it isn't the upload's to remove).
@@ -682,51 +805,62 @@ pub fn upload(s: &mut State, sources: Vec<PathBuf>, to: &Location, remove: bool,
         let mut actions = Vec::with_capacity(rows.len());
         let mut to_batch: Vec<(usize, String, PathBuf, bool)> = Vec::new();
         for (i, p) in rows {
-            let src = &sources[*i];
-            let is_dir = src.is_dir();
-            let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let key = name.to_lowercase();
-            let ex = {
-                let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
-                let ex = g.0.get(&key).cloned();
-                if ex.is_none() && !g.1.contains(&key) {
-                    g.1.insert(key.clone());
-                }
-                ex
-            };
-            let act = match ex {
-                None => Action::Send { idx: *i, target: child(&dir, &name), is_dir, merge: false, replace: false },
-                Some(ex) if is_dir && ex.is_dir => {
-                    Action::Send { idx: *i, target: child(&dir, &ex.name), is_dir: true, merge: true, replace: false }
-                }
-                Some(ex) => {
-                    let renamed = {
-                        let g = state.lock().unwrap_or_else(|e| e.into_inner());
-                        free_name(&name, is_dir, &g.1)
-                    };
-                    let src_info = FileInfo::local(src).unwrap_or_else(|| FileInfo {
-                        name: name.clone(),
-                        place: src.parent().map(|p| p.display().to_string()).unwrap_or_default(),
-                        is_dir,
-                        size: None,
-                        modified: None,
-                        kind: conflict::kind_of(&name, is_dir, None),
-                    });
-                    match resolver.resolve(src_info, FileInfo::remote(&ex, dst_place.clone()), renamed, || p.cancelled()) {
-                        Decision::Cancel => Action::Cancel,
-                        Decision::Skip => Action::Skip,
-                        Decision::Replace if !is_dir && !ex.is_dir => {
-                            Action::Send { idx: *i, target: child(&dir, &ex.name), is_dir: false, merge: false, replace: true }
+            // A row going again (cut short by a sleep) goes where it was going: its conflict
+            // isn't asked about again, nor another name taken.
+            let before = went.lock().unwrap_or_else(|e| e.into_inner()).get(i).cloned();
+            let act = match before {
+                Some((target, is_dir, merge, replace)) => Action::Send { idx: *i, target, is_dir, merge, replace },
+                None => {
+                    let src = &sources[*i];
+                    let is_dir = src.is_dir();
+                    let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let key = name.to_lowercase();
+                    let ex = {
+                        let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
+                        let ex = g.0.get(&key).cloned();
+                        if ex.is_none() && !g.1.contains(&key) {
+                            g.1.insert(key.clone());
                         }
-                        Decision::KeepBoth | Decision::Replace => {
-                            let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
-                            let free = free_name(&name, is_dir, &g.1);
-                            g.1.insert(free.to_lowercase());
-                            Action::Send { idx: *i, target: child(&dir, &free), is_dir, merge: false, replace: false }
+                        ex
+                    };
+                    match ex {
+                        None => Action::Send { idx: *i, target: child(&dir, &name), is_dir, merge: false, replace: false },
+                        Some(ex) if is_dir && ex.is_dir => {
+                            Action::Send { idx: *i, target: child(&dir, &ex.name), is_dir: true, merge: true, replace: false }
+                        }
+                        Some(ex) => {
+                            let renamed = {
+                                let g = state.lock().unwrap_or_else(|e| e.into_inner());
+                                free_name(&name, is_dir, &g.1)
+                            };
+                            let src_info = FileInfo::local(src).unwrap_or_else(|| FileInfo {
+                                name: name.clone(),
+                                place: src.parent().map(|p| p.display().to_string()).unwrap_or_default(),
+                                is_dir,
+                                size: None,
+                                modified: None,
+                                kind: conflict::kind_of(&name, is_dir, None),
+                            });
+                            match resolver.resolve(src_info, FileInfo::remote(&ex, dst_place.clone()), renamed, || p.cancelled()) {
+                                Decision::Cancel => Action::Cancel,
+                                Decision::Skip => Action::Skip,
+                                Decision::Replace if !is_dir && !ex.is_dir => {
+                                    Action::Send { idx: *i, target: child(&dir, &ex.name), is_dir: false, merge: false, replace: true }
+                                }
+                                Decision::KeepBoth | Decision::Replace => {
+                                    let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
+                                    let free = free_name(&name, is_dir, &g.1);
+                                    g.1.insert(free.to_lowercase());
+                                    Action::Send { idx: *i, target: child(&dir, &free), is_dir, merge: false, replace: false }
+                                }
+                            }
                         }
                     }
                 }
             };
+            if let Action::Send { idx, target, is_dir, merge, replace } = &act {
+                went.lock().unwrap_or_else(|e| e.into_inner()).insert(*idx, (target.clone(), *is_dir, *merge, *replace));
+            }
             if let Action::Send { idx, target, is_dir: false, replace, .. } = &act
                 && rows.len() > 1
             {
@@ -792,7 +926,11 @@ pub fn upload(s: &mut State, sources: Vec<PathBuf>, to: &Location, remove: bool,
             })
             .collect()
     };
-    transfer(s, &server, reload, at_once, slots, batch, prepare, |(_, small): &(_, Vec<bool>), i| small[i], step);
+    // A file cut short by a sleep is sent again where a second sending replaces the first (a
+    // file server's path), not where it would be a second file. A folder isn't: what of it
+    // arrived would be taken for conflicts.
+    let again = move |_: &(Taken, Vec<bool>, Went), i: usize| by_path && files[i];
+    transfer(s, &server, reload, at_once, slots, batch, prepare, |(_, small, _): &(_, Vec<bool>, _), i| small[i], again, step);
 }
 
 /// `name`, or the first "nome (2).ext" whose lowercase isn't in `taken` (lowercased names).
@@ -2579,6 +2717,115 @@ pub(crate) mod tests {
         fetch(&mut Resends(vec![10, 20, 5, 30]), "/x.bin", false, None, &dir.join("y.bin"), true, "", None, &mut false, &p, 0).unwrap();
         assert_eq!(p.bytes.load(Ordering::Relaxed), 30);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A sleep between rows or during one: the worker goes on over a new connection, and a row
+    /// cut by it goes again, once, where that's safe; elsewhere it fails as it would. A row that
+    /// failed on a connection that still answers keeps that connection.
+    #[test]
+    fn after_a_sleep_a_worker_takes_a_new_connection_and_sends_a_cut_file_again() {
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+        let mut list = Vec::new();
+        let end = || transfers::End::local(Path::new(r"C:\x"));
+        let batch = transfers::queue(&mut list, None, Op::Upload, (0..5).map(|_| (end(), end())));
+        let (wakes, logins) = (AtomicU64::new(0), AtomicUsize::new(0));
+        let ran = std::sync::Mutex::new(Vec::new());
+        let lease = |work: &mut dyn FnMut(&mut dyn Conn) -> Result<bool, String>| {
+            logins.fetch_add(1, SeqCst);
+            work(&mut Resends(Vec::new()))
+        };
+        let step = |_: &mut dyn Conn, _: &(), rows: &[(usize, &Progress)]| -> Vec<Result<(), String>> {
+            rows.iter()
+                .map(|(i, p)| {
+                    let login = logins.load(SeqCst);
+                    ran.lock().unwrap().push((*i, login));
+                    // Going again, it starts from nothing: what the first try sent isn't counted twice.
+                    assert_eq!(p.bytes.load(SeqCst), 0, "row {i}");
+                    p.add_bytes(10);
+                    match (*i, login) {
+                        // Came through a sleep: the next row goes over a new connection.
+                        (0, _) => {
+                            wakes.fetch_add(1, SeqCst);
+                            Ok(())
+                        }
+                        // Cut by one: sent again over the next connection, where it arrives.
+                        (1, 2) | (2, 3) => {
+                            wakes.fetch_add(1, SeqCst);
+                            Err("the connection was reset".into())
+                        }
+                        (3, _) => Err("permission denied".into()),
+                        _ => Ok(()),
+                    }
+                })
+                .collect()
+        };
+        let slots = crate::work::Slots::new(1);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        // Row 2 isn't safe to do twice.
+        worker(&lease, &|| wakes.load(SeqCst), &|_| false, &slots, &batch, &next, &(), &|_, _| false, &|_, i| i != 2, &step).unwrap();
+        assert_eq!(*ran.lock().unwrap(), [(0, 1), (1, 2), (1, 3), (2, 3), (3, 4), (4, 4)]);
+        let stages: Vec<Stage> = batch.rows().iter().map(|p| p.stage()).collect();
+        assert_eq!(stages, [Stage::Done, Stage::Done, Stage::Failed, Stage::Failed, Stage::Done]);
+        assert_eq!(batch.rows()[2].error(), "the connection was reset");
+    }
+
+    /// Just after a wake the network may not be back: logging in again is tried while patience
+    /// lasts, and the cut row goes once it works. Past it, the rows held end with why; and no
+    /// longer once every row was cancelled meanwhile.
+    #[test]
+    fn after_a_wake_logging_in_is_tried_again_while_the_network_comes_back() {
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+        for (patient, cancel) in [(true, false), (false, false), (true, true)] {
+            let mut list = Vec::new();
+            let end = || transfers::End::local(Path::new(r"C:\x"));
+            let batch = transfers::queue(&mut list, None, Op::Download, (0..2).map(|_| (end(), end())));
+            let (wakes, attempts) = (AtomicU64::new(0), AtomicUsize::new(0));
+            let lease = |work: &mut dyn FnMut(&mut dyn Conn) -> Result<bool, String>| {
+                let n = attempts.fetch_add(1, SeqCst) + 1;
+                // The first works; the next two, right after the wake, don't.
+                if n == 2 || n == 3 {
+                    return Err("no network".to_string());
+                }
+                work(&mut Resends(Vec::new()))
+            };
+            let step = |_: &mut dyn Conn, _: &(), rows: &[(usize, &Progress)]| -> Vec<Result<(), String>> {
+                rows.iter()
+                    .map(|(i, _)| {
+                        if *i == 0 && attempts.load(SeqCst) == 1 {
+                            wakes.fetch_add(1, SeqCst);
+                            return Err("the connection was reset".into());
+                        }
+                        Ok(())
+                    })
+                    .collect()
+            };
+            let tried = AtomicUsize::new(0);
+            let patience = |n: u32| {
+                tried.store(n as usize, SeqCst);
+                if cancel {
+                    batch.rows().iter().for_each(|p| p.cancel());
+                }
+                patient && n <= 5
+            };
+            let (slots, next) = (crate::work::Slots::new(1), std::sync::atomic::AtomicUsize::new(0));
+            let done = worker(&lease, &|| wakes.load(SeqCst), &patience, &slots, &batch, &next, &(), &|_, _| false, &|_, _| true, &step);
+            let stages: Vec<Stage> = batch.rows().iter().map(|p| p.stage()).collect();
+            if cancel {
+                assert_eq!(done, Err("no network".to_string()));
+                assert_eq!(tried.load(SeqCst), 1, "not tried again once all was cancelled");
+                assert_eq!(stages[0], Stage::Cancelled);
+            } else if patient {
+                assert_eq!(done, Ok(()));
+                assert_eq!((attempts.load(SeqCst), tried.load(SeqCst)), (4, 2));
+                assert_eq!(stages, [Stage::Done, Stage::Done]);
+            } else {
+                assert_eq!(done, Err("no network".to_string()));
+                assert_eq!(stages[0], Stage::Failed);
+                assert_eq!(batch.rows()[0].error(), "no network");
+                // Never taken: left to the other workers, or to the batch's end.
+                assert_eq!(stages[1], Stage::Waiting);
+            }
+        }
     }
 
     fn server(protocol: Protocol, host: &str, root: &str) -> Server {

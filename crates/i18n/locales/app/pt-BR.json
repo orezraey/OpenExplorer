@@ -709,6 +709,7 @@
   "main.sign_in_in_the_browser": "Faça o login no navegador que abriu. Esperando o Google…",
   "main.these_are_the_computers_disks": "Aqui estão os discos do computador: solte os arquivos numa pasta de um deles.",
   "main.these_are_the_computers_shared": "Aqui estão as pastas compartilhadas do computador: solte os arquivos numa delas.",
+  "main.this_folder_takes_no_items": "Esta pasta não recebe itens",
   "main.uploaded_simulated_done_skipped_already": "Enviados (simulado): {{done}} · ignorados (já existem): {{skipped}}",
   "main.youre_already_on_the_latest": "Você já está na versão mais recente (v{{version}}).",
   "media_rename.active_match": "Correspondência",

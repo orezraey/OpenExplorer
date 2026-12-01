@@ -709,6 +709,7 @@
   "main.sign_in_in_the_browser": "Sign in in the browser that opened. Waiting for Google…",
   "main.these_are_the_computers_disks": "These are the computer's disks: drop the files in a folder on one of them.",
   "main.these_are_the_computers_shared": "These are the computer's shared folders: drop the files in one of them.",
+  "main.this_folder_takes_no_items": "This folder doesn't take items",
   "main.uploaded_simulated_done_skipped_already": "Uploaded (simulated): {{done}} · skipped (already there): {{skipped}}",
   "main.youre_already_on_the_latest": "You're already on the latest version (v{{version}}).",
   "media_rename.active_match": "Active match",

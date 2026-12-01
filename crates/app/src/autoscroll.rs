@@ -1,16 +1,18 @@
 //! Scrolling a pane's file list and tree while files are dragged near their top or bottom edge,
 //! so what's out of view can be seen without letting go: faster the nearer the edge, as
 //! vercel-labs/ui's `createAutoScroll` does (a band of 48 points, at most 18 points a frame).
-//! A drop still lands in the folder the pane shows, wherever on the pane it falls: rows and
-//! tree folders don't take drops of their own.
+//! A drop on a folder of the list or the tree lands in it, elsewhere on the list in the folder
+//! the pane shows: scrolling brings the folder to drop in into view. The folder lit is unlit
+//! once it scrolls from under the pointer (see `drag_scrolled` in main.rs).
 //!
 //! Rune scrolls a viewport by itself only for a text selection held at its edge, and its tab
 //! strip's drag scroll follows its own pointer drags; a drag of files is an OLE drag the pane
-//! hears through `on_drop_move`, which reports where the drag goes but not a pointer held
-//! still. So the pane notes where the drag is, and `poll` steps the scroll each frame while it
-//! sits in a band that has more to show, as the tab strip's (`rune_kit` `auto_scroll`) does:
-//! the viewport reports where it drew and how far it has scrolled, and each step asks for the
-//! new offset with `Tx::scroll_to_y`.
+//! hears through `on_drop_move_within` (over the tree's folders too, drop targets of their
+//! own), which reports where the drag goes but not a pointer held still. So the pane notes
+//! where the drag is, and `poll` steps the scroll each frame while it sits in a band that has
+//! more to show, as the tab strip's (`rune_kit` `auto_scroll`) does: the viewport reports where
+//! it drew and how far it has scrolled, and each step asks for the new offset with
+//! `Tx::scroll_to_y`.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -74,41 +76,51 @@ impl Watch {
         scroll.drawn_rect_into(&self.rect).chain_scroll_offset(move |at| pos.set(at))
     }
 
+    /// Where `at` (window points) falls in the viewport's content, its scroll counted; `None`
+    /// off the viewport.
+    pub fn content_at(&self, at: (f32, f32)) -> Option<(f32, f32)> {
+        let ([x, y, w, h], pos) = (self.rect.get(), self.pos.get());
+        (w > 0.0 && (x..x + w).contains(&at.0) && (y..y + h).contains(&at.1)).then(|| (at.0 - x + pos.offset[0], at.1 - y + pos.offset[1]))
+    }
+
     /// One step of `dt` seconds of the viewport keyed `key` for a drag at `at` (window
     /// points), whose rows start `top` points below the viewport's top (under a header that
-    /// stays). True while the drag sits in a band of an end with more to show.
-    fn step(&self, key: &str, at: (f32, f32), top: f32, dt: f32, tx: &mut Tx) -> bool {
+    /// stays). Whether the drag sits in a band of an end with more to show, and whether this
+    /// step scrolled.
+    fn step(&self, key: &str, at: (f32, f32), top: f32, dt: f32, tx: &mut Tx) -> (bool, bool) {
         let ([x, y, w, h], mut pos) = (self.rect.get(), self.pos.get());
         if w <= 0.0 || !(x..=x + w).contains(&at.0) || !(y..=y + h).contains(&at.1) {
-            return false;
+            return (false, false);
         }
         let v = velocity(at.1, y + top, y + h, EDGE, SPEED);
         let to = step(pos.offset[1], pos.max[1], v, dt);
         let can = (v < 0.0 && pos.offset[1] > 0.0) || (v > 0.0 && pos.offset[1] < pos.max[1]);
-        if to != pos.offset[1] {
+        let moved = to != pos.offset[1];
+        if moved {
             // Noted at once, so the next step goes on from here before the viewport reports.
             pos.offset[1] = to;
             self.pos.set(pos);
             tx.scroll_to_y(key, to);
         }
-        can
+        (can, moved)
     }
 
     /// The viewport keyed `key` scrolled `by` points (negative toward its start) for a wheel
-    /// turned at `at` (window points). False when `at` isn't over it.
+    /// turned at `at` (window points): whether it scrolled, `None` when `at` isn't over it.
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn scroll_by(&self, key: &str, at: (f32, f32), by: f32, tx: &mut Tx) -> bool {
+    fn scroll_by(&self, key: &str, at: (f32, f32), by: f32, tx: &mut Tx) -> Option<bool> {
         let ([x, y, w, h], mut pos) = (self.rect.get(), self.pos.get());
         if w <= 0.0 || !(x..=x + w).contains(&at.0) || !(y..=y + h).contains(&at.1) {
-            return false;
+            return None;
         }
         let to = (pos.offset[1] + by).clamp(0.0, pos.max[1].max(0.0));
-        if to != pos.offset[1] {
+        let moved = to != pos.offset[1];
+        if moved {
             pos.offset[1] = to;
             self.pos.set(pos);
             tx.scroll_to_y(key, to);
         }
-        true
+        Some(moved)
     }
 }
 
@@ -145,17 +157,18 @@ pub fn left(drag: &mut Option<Drag>, p: usize) {
 
 /// A frame's step of the drag's scrolling, from `poll`: the list keyed `list` (rows under a
 /// header `header` tall) or the tree keyed `tree`, whichever the drag is over. While the drag
-/// stays in a band with more to show it asks for the next frame.
-pub fn tick(drag: &mut Option<Drag>, panes: &[Pane], keys: impl Fn(usize) -> (String, String), header: f32, now: f64, tx: &mut Tx) {
-    let Some(d) = drag else { return };
+/// stays in a band with more to show it asks for the next frame. Whether it scrolled.
+pub fn tick(drag: &mut Option<Drag>, panes: &[Pane], keys: impl Fn(usize) -> (String, String), header: f32, now: f64, tx: &mut Tx) -> bool {
+    let Some(d) = drag else { return false };
     let dt = (now - d.last).clamp(0.0, LONGEST_STEP) as f32;
     d.last = now;
     let (list, tree) = keys(d.pane);
     let pane = &panes[d.pane];
-    let going = pane.list.step(&list, d.at, header, dt, tx) | pane.tree.step(&tree, d.at, 0.0, dt, tx);
-    if going {
+    let ((list_going, list_moved), (tree_going, tree_moved)) = (pane.list.step(&list, d.at, header, dt, tx), pane.tree.step(&tree, d.at, 0.0, dt, tx));
+    if list_going || tree_going {
         tx.wake_after(FRAME);
     }
+    list_moved || tree_moved
 }
 
 /// Rows a notch of the wheel scrolls, as Windows' default ("3 lines at a time").
@@ -164,16 +177,14 @@ pub const WHEEL_ROWS: f32 = 3.0;
 
 /// The mouse wheel turned during the drag (`dragwheel`), `delta` in Windows' units (120 a notch,
 /// positive away from the user): the list or tree under the drag scrolls as the wheel would
-/// scroll it, [`WHEEL_ROWS`] rows of `row` points a notch.
+/// scroll it, [`WHEEL_ROWS`] rows of `row` points a notch. Whether it scrolled.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn wheel(drag: &Option<Drag>, panes: &[Pane], keys: impl Fn(usize) -> (String, String), delta: i32, row: f32, tx: &mut Tx) {
-    let Some(d) = drag else { return };
+pub fn wheel(drag: &Option<Drag>, panes: &[Pane], keys: impl Fn(usize) -> (String, String), delta: i32, row: f32, tx: &mut Tx) -> bool {
+    let Some(d) = drag else { return false };
     let (list, tree) = keys(d.pane);
     let by = -(delta as f32 / 120.0) * WHEEL_ROWS * row;
     let pane = &panes[d.pane];
-    if !pane.list.scroll_by(&list, d.at, by, tx) {
-        pane.tree.scroll_by(&tree, d.at, by, tx);
-    }
+    pane.list.scroll_by(&list, d.at, by, tx).or_else(|| pane.tree.scroll_by(&tree, d.at, by, tx)).unwrap_or(false)
 }
 
 #[cfg(test)]

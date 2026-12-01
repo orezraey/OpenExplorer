@@ -432,6 +432,42 @@ impl Shared {
         }
     }
 
+    /// The system woke from sleep, and the connections may not have come through it: a router
+    /// or Telegram ends them without a word, and a request on one then waits for grammers to
+    /// notice, a minute or more. Each extra connection is probed out of the round (and dropped
+    /// if it doesn't answer, its parts asked again over another); the account's own, `main`, is
+    /// asked the same in each DC it goes to, and its connection there ended if no answer comes
+    /// within [`FIRST_ANSWER`]: the requests on it are then asked again over a new one, all but a
+    /// message being sent, which [`Shared::patient_send`] never repeats. One that answers, as
+    /// after a short sleep, is left as it is.
+    fn woke(self: &Arc<Self>, main: SenderPoolHandle) {
+        let (probe, mut dcs) = self.lanes.woke();
+        for (dc, lane) in probe {
+            self.probe(dc, lane);
+        }
+        let home = self.session.home();
+        if !dcs.contains(&home) {
+            dcs.push(home);
+        }
+        for dc in dcs {
+            let main = main.clone();
+            tokio::spawn(async move {
+                let asked = main.invoke_in_dc(dc, &tl::functions::help::GetNearestDc {});
+                match tokio::time::timeout(FIRST_ANSWER, asked).await {
+                    Ok(Ok(_) | Err(InvocationError::Rpc(_))) => {}
+                    Ok(Err(e)) => {
+                        note(format!("DC {dc}: the account's connection didn't come through a sleep ({e}): connecting again"));
+                        main.disconnect_from_dc(dc);
+                    }
+                    Err(_) => {
+                        note(format!("DC {dc}: the account's connection didn't answer after a sleep: connecting again"));
+                        main.disconnect_from_dc(dc);
+                    }
+                }
+            });
+        }
+    }
+
     /// Asks `lane`, a connection to `dc` being made or one whose request was cut, something
     /// small: once it answers, parts go over it; if it doesn't within [`FIRST_ANSWER`], it's
     /// dropped. Any answer of Telegram's counts but that the key isn't known there.
@@ -1143,6 +1179,11 @@ impl Backend for Real {
 
     fn connections_open(&self) -> Vec<(i32, usize)> {
         self.shared.lanes.open()
+    }
+
+    fn reconnect(&self) {
+        let _in = self.conn.rt.enter();
+        self.shared.woke(self.conn.main.clone());
     }
 
     fn tune(&self, tuning: Tuning) {

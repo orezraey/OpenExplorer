@@ -30,6 +30,9 @@ pub trait Link: Send + Sync {
     fn quit(&self);
 }
 
+/// A connection to a DC to ask whether it still answers, and the DC.
+pub type Probe<L> = (i32, Arc<Lane<L>>);
+
 /// Which address of the DC a connection goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -231,6 +234,24 @@ impl<L: Link + Clone> Lanes<L> {
         !lane.main && lane.ready.swap(false, Ordering::SeqCst)
     }
 
+    /// The system woke from sleep: every extra connection may have gone without a word, so each
+    /// leaves the round as one whose request was cut does ([`Lanes::falter`]), until it answers
+    /// its probe. Gives those to probe (ones already out of the round are being probed), by DC,
+    /// and the DCs the account's own connection goes to, for `real` to ask it too.
+    pub fn woke(&self) -> (Vec<Probe<L>>, Vec<i32>) {
+        let st = self.state();
+        let mut probe = Vec::new();
+        let mut dcs = Vec::new();
+        for ((dc, kind), lanes) in st.lanes.iter() {
+            if *kind == Kind::General && !dcs.contains(dc) {
+                dcs.push(*dc);
+            }
+            probe.extend(lanes.iter().filter(|l| self.falter(l)).map(|l| (*dc, l.clone())));
+        }
+        dcs.sort();
+        (probe, dcs)
+    }
+
     /// Drops an extra connection that broke; its DC takes one fewer to that address for a
     /// while: a rest, and twice as long each time one in a row went without ever answering (up
     /// to [`LONGEST_REST`] rests). Whether it was still there: every request on it comes here,
@@ -395,6 +416,30 @@ mod tests {
         // The account's own never leaves it.
         let main = l.pick(1, false);
         assert!(main.main && !l.falter(&main) && l.pick(1, false).main);
+    }
+
+    /// After a sleep no extra connection carries a part until it answered again: the parts go
+    /// over the account's own meanwhile, which is asked too, and none is ended unasked.
+    #[test]
+    fn after_a_sleep_each_connection_answers_before_it_carries_parts_again() {
+        let l = lanes(4, 1);
+        let media = open(&l, 1, Kind::Media).remove(0);
+        let general = open(&l, 1, Kind::General);
+        let other = open(&l, 4, Kind::General);
+        // One already out of the round is being probed: it isn't asked twice.
+        assert!(l.falter(&other[0]));
+        let (probe, dcs) = l.woke();
+        assert_eq!(dcs, [1, 4], "the account's own connection is asked in each DC it goes to");
+        assert_eq!(probe.len(), 1 + general.len() + other.len() - 1);
+        assert!(probe.iter().all(|(dc, lane)| !lane.main && !lane.is_ready() && (*dc == 1 || *dc == 4)));
+        assert!(probe.iter().any(|(_, lane)| Arc::ptr_eq(lane, &media)));
+        assert!(send(&l, 1, true, 8).iter().chain(&send(&l, 4, false, 8)).all(|x| x.main));
+        assert_eq!(l.open(), [(1, 5), (4, 4)], "nothing ended: a connection that came through the sleep goes on");
+        assert!(probe.iter().all(|(_, lane)| lane.link.0.load(Ordering::SeqCst) == 0));
+        // A second wake (a dark wake, then the user's) finds them being probed already.
+        assert!(l.woke().0.is_empty());
+        l.answered(1, &media);
+        assert_eq!(l.pick(1, true).kind, Kind::Media);
     }
 
     #[test]

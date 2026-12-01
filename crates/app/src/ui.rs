@@ -47,8 +47,10 @@ pub(crate) fn kit(dark: bool) -> Kit {
 /// rows and boxes that hold it. And the `Kit` controls that take its hover default (text
 /// fields, check boxes, selects, toasts) hover with `hover`, also in the layer of menus and
 /// dialogs, which a window's `hover_motion_within` doesn't reach: the app's 80 ms glide, or at
-/// once. Its `Button` and `Menu` take none.
+/// once. Its `Button` and `Menu` take none. Enter presses the focused button, as on Windows: Tab
+/// to Cancel in Delete and Enter cancels, where it used to press the dialog's default button.
 pub(crate) fn window_kit(s: &State, cx: &mut Cx<State>, hover: Anim) -> Kit {
+    cx.press_on_return();
     let zoom = cx.system_text_scale();
     cx.zoom(zoom);
     TEXT_ZOOM.with(|z| z.set(zoom));
@@ -2076,7 +2078,7 @@ fn transfers(s: &State, k: &Kit) -> El {
         .on_secondary_press(|s: &mut State, at: rune::PointerPress, _: &mut Tx| s.transfer_menu = Some((None, at)))
         .child(top)
         // As in the file list: the bar runs below the header, beside the rows.
-        .child(crate::scrollbars::xy_bars(k, "queue-viewport", col().key("queue-viewport").w_full().h_full().scroll_xy().child(table), QUEUE_HEADER_H, s.waker.clone()).w_full().grow(1.0).min_h(0.0));
+        .child(crate::scrollbars::xy_bars(k, "queue-viewport", col().key("queue-viewport").w_full().h_full().scroll_xy().child(table), QUEUE_HEADER_H, 22.0, s.waker.clone()).w_full().grow(1.0).min_h(0.0));
     // The strip above the queue drags up and down to change its height. On a window too
     // short for it, the queue gives way rather than the panes.
     let edge = splitter(k, "queue-edge", 6.0, Split::Up, |s: &mut State| &mut s.layout.queue_h, layout::QUEUE_H, layout::clamp_queue_h);
@@ -2238,7 +2240,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     let paste_item = MenuItem::new(t!("ui.paste")).icon(&icons::M_PASTE).disabled(!can_paste).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some(to) = paste_loc.clone() {
-            actions::paste_into(s, p, to);
+            actions::paste_into(s, to);
         }
     });
 
@@ -2522,11 +2524,11 @@ pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, 
             let go = danger_button(k, "confirm", t!("ui.remove_account"), actions::confirm_remove_account).default_button();
             small_dialog(k, "remove-account", &title, &note, &icons::TAB_ACCOUNTS, k.c.icon_muted, Vec::new(), el(), vec![cancel, go], 400.0, close, layer);
         }
-        Dialog::NewFolder { error, .. } | Dialog::Rename { error, .. } => {
+        Dialog::NewFolder { error, loc, .. } | Dialog::Rename { error, loc, .. } => {
             let is_rename = matches!(d, Dialog::Rename { .. });
             // Rune's own field, so it can take the dialog's first focus (`autofocus`); Enter
             // confirms.
-            let field = rune::text_input(&s.name_edit, k.ty.ui_compact)
+            let field = name_limit(rune::text_input(&s.name_edit, k.ty.ui_compact), loc)
                 .single_line()
                 .key("name-input")
                 .label(t!("common.name"))
@@ -2589,8 +2591,8 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
         let notes = rune_kit::Markdown::new(rel.notes.clone())
             .style(release_notes_style(k))
             .selectable(true)
-            // The notes come from the release's body on GitHub, which the signature doesn't
-            // cover: only web links open, never a file or another app's scheme.
+            // The English notes come from the release's body on GitHub, which the signature
+            // doesn't cover: only web links open, never a file or another app's scheme.
             .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
                 if url.starts_with("https://") || url.starts_with("http://") {
                     let _ = tx.open_url(url);
@@ -2934,7 +2936,9 @@ fn account_pick_body(
     let tile_open = k.alpha(k.c.text_base, if k.dark { 0.11 } else { 0.08 });
     let item_hover = k.alpha(k.c.text_base, 0.05);
 
-    let mut scroll_inner = opt_page(k, "catalog-sections", f.category.label());
+    // The arrows move between the cards by where they're drawn, as Tab does in order; the
+    // search field keeps its own.
+    let mut scroll_inner = opt_page(k, "catalog-sections", f.category.label()).directional_focus();
 
     if variants.is_empty() {
         let trimmed = f.filter.text.trim().trim_matches('"');
@@ -3790,6 +3794,17 @@ fn item_list(s: &State, k: &Kit, loc: &Location, items: &[crate::model::Entry]) 
     list
 }
 
+/// A name field for an item of `loc`, kept to the longest name the place takes: on Windows' own
+/// disks 255 characters, so typing stops there and a paste is cut to fit. Clouds and servers
+/// keep their own limits, which their answers report; Linux and macOS count bytes, not
+/// characters, so they keep the check the system does.
+fn name_limit(field: El, loc: &Location) -> El {
+    if cfg!(windows) && loc.is_local() { field.max_len(WINDOWS_NAME_MAX) } else { field }
+}
+
+/// The characters a file or folder name holds on Windows' own disks.
+const WINDOWS_NAME_MAX: usize = 255;
+
 /// The colours and font of the in-place rename field, copied out of the kit so the row builder
 /// can hold them.
 #[derive(Clone, Copy)]
@@ -3804,7 +3819,12 @@ struct RenameLook {
 /// The name field of an item renamed in place. It's a light modal: focus stays in it, a click
 /// anywhere else renames (as leaving the field does in Explorer), Enter renames, Esc cancels.
 fn rename_field(s: &State, look: RenameLook) -> El {
-    let field = rune::text_input(&s.name_edit, look.font)
+    let field = rune::text_input(&s.name_edit, look.font);
+    let field = match &s.renaming {
+        Some((p, _)) => name_limit(field, &s.panes[*p].loc),
+        None => field,
+    };
+    let field = field
         .single_line()
         .key("rename-input")
         .label(t!("ui.new_name"))
@@ -5881,36 +5901,23 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
         card = card.child(solid(new_tab_picker(s, k, p, layer)));
     } else {
         card = card
-            .on_drop_files(move |s: &mut State, files: &[PathBuf], tx: &mut Tx| {
-                crate::autoscroll::left(&mut s.autoscroll, p);
-                #[cfg(windows)]
-                crate::dragwheel::stop();
-                dropped(s, p, files, tx.drop_operation())
-            })
+            .on_drop_files(move |s: &mut State, files: &[PathBuf], tx: &mut Tx| dropped(s, p, files, tx.drag_mods(), tx.drag_operations(), tx.drop_operation()))
             // Copiar, Mover or Enviar para this folder, or why not here, under the drag's picture.
             .drop_feedback(move |s: &State, info: &rune::DropInfo<'_>| crate::drop_feedback(s, p, info))
-            .on_drop_hover(move |s: &mut State, over, tx: &mut Tx| {
-                // Lit only where the drop would do something. Where it can't, the status bar
-                // says why: only Windows writes it under the drag's picture.
-                let paths = tx.drag_paths().unwrap_or_default();
-                let plan = over.then(|| crate::drop_plan(s, p, paths, tx.drag_mods(), tx.drag_operations()));
-                s.panes[p].drop_over = plan.is_some_and(|plan| !matches!(plan, crate::DropPlan::Refuse(_)));
-                if let Some(crate::DropPlan::Refuse(Some(why))) = plan {
-                    s.status = format!("{why}.");
-                    s.drop_note = Some(s.status.clone());
-                } else if let Some(note) = s.drop_note.take()
-                    && s.status == note
-                {
-                    s.status.clear();
-                }
+            .on_drop_hover(move |s: &mut State, over, tx: &mut Tx| pane_drop_hover(s, p, over, tx))
+            // Ctrl and Shift change what the drop does, and so whether it's lit.
+            .on_drop_move(move |s: &mut State, _: rune::PointerEvent, tx: &mut Tx| pane_drop_hover(s, p, true, tx))
+            // The drag left the pane, its tree's folders included, or dropped.
+            .on_drop_hover_within(move |s: &mut State, over, _: &mut Tx| {
                 if !over {
                     crate::autoscroll::left(&mut s.autoscroll, p);
                     #[cfg(windows)]
                     crate::dragwheel::stop();
                 }
             })
-            // Held near the top or bottom of the list or the tree, the drag scrolls it.
-            .on_drop_move(move |s: &mut State, at: rune::PointerEvent, tx: &mut Tx| {
+            // Held near the top or bottom of the list or the tree, the drag scrolls it, also
+            // over the tree's folders, which take the drop themselves.
+            .on_drop_move_within(move |s: &mut State, at: rune::PointerEvent, tx: &mut Tx| {
                 // The wheel scrolls the list or tree under the drag too (Windows sends it to the
                 // program the drag came from otherwise).
                 #[cfg(windows)]
@@ -5954,6 +5961,15 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
         return wrap.child(card.border_sides([1.0, 1.0, 1.0, 1.0], border).corners([k.radius.sm; 4]));
     }
     wrap.child(tab_strip(s, k, p, border)).child(card)
+}
+
+/// A file drag came over (`over`) or left pane `p`'s folder: lit only where the drop would do
+/// something; where it can't, the status bar says why.
+fn pane_drop_hover(s: &mut State, p: usize, over: bool, tx: &Tx) {
+    let paths = tx.drag_paths().unwrap_or_default();
+    let plan = over.then(|| crate::drop_plan(s, p, paths, tx.drag_mods(), tx.drag_operations()));
+    s.panes[p].drop_over = plan.is_some_and(|plan| !matches!(plan, crate::DropPlan::Refuse(_)));
+    crate::drop_note(s, plan);
 }
 
 /// Action strip directly beneath the navigation bar: split view-mode button (click icon to cycle,
@@ -6807,6 +6823,10 @@ fn tree_line(s: &State, k: &Kit, p: usize, line: &crate::tree::Line) -> El {
     let (go, flip, here) = (node.clone(), node.clone(), line.key());
     let (ctx_node, ctx_here) = (node.clone(), here.clone());
     let keyboard = s.tree.focused[p] && crate::tree::cursor(s, p) == Some(here.as_str());
+    // A file drag over the row lands in its folder, lit as a pane is (see `crate::drop_plan`).
+    let drop_on = crate::drop_row_of(s, p, false) == Some(here.as_str());
+    let (drop_to, feedback_to, hover_to, move_to) = (node.to.clone(), node.to.clone(), node.to.clone(), node.to.clone());
+    let (name, hover_key, move_key) = (node.label.clone(), here.clone(), here.clone());
     let mut item = row()
         .key(format!("t:{}", line.key()))
         .role("treeitem")
@@ -6820,9 +6840,18 @@ fn tree_line(s: &State, k: &Kit, p: usize, line: &crate::tree::Line) -> El {
     if node.opens && !empty {
         item = item.expanded(open);
     }
-    if keyboard {
+    if drop_on {
+        item = item.border(1.5, k.c.text_accent).radius(k.radius.sm);
+    } else if keyboard {
         item = item.border(1.5, k.c.border_focus).radius(k.radius.sm);
     }
+    let fill = if drop_on {
+        k.alpha(k.c.text_accent, if k.dark { 0.32 } else { 0.22 })
+    } else if on {
+        k.alpha(k.c.text_accent, if k.dark { 0.24 } else { 0.16 })
+    } else {
+        Color::TRANSPARENT
+    };
     item
         .w_full()
         .h(ROW_H)
@@ -6830,8 +6859,18 @@ fn tree_line(s: &State, k: &Kit, p: usize, line: &crate::tree::Line) -> El {
         .pr(6.0)
         .gap(4.0)
         .center_y()
-        .fill(if on { k.alpha(k.c.text_accent, if k.dark { 0.24 } else { 0.16 }) } else { Color::TRANSPARENT })
+        .fill(fill)
         .hover(if on { k.alpha(k.c.text_accent, 0.24) } else { k.alpha(k.c.text_base, 0.05) })
+        .on_drop_files(move |s: &mut State, files: &[PathBuf], tx: &mut Tx| {
+            if let Some(to) = &drop_to {
+                let plan = crate::landing_plan(s, Some(to), files, tx.drag_mods(), tx.drag_operations(), tx.drop_operation());
+                crate::dropped_into(s, p, to.clone(), files, plan);
+            }
+        })
+        .drop_feedback(move |s: &State, info: &rune::DropInfo<'_>| crate::folder_drop_feedback(s, feedback_to.as_ref(), &name, info))
+        .on_drop_hover(move |s: &mut State, over, tx: &mut Tx| crate::folder_drop_hover(s, crate::DropRow::Tree(p, hover_key.clone()), hover_to.as_ref(), over, tx))
+        // Ctrl and Shift change what the drop does, and so whether it's lit.
+        .on_drop_move(move |s: &mut State, _: rune::PointerEvent, tx: &mut Tx| crate::folder_drop_hover(s, crate::DropRow::Tree(p, move_key.clone()), move_to.as_ref(), true, tx))
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State| {
             crate::tree::set_cursor(s, p, here.clone());
@@ -6891,6 +6930,10 @@ fn tree(s: &State, k: &Kit, p: usize) -> El {
         .h_full()
         .fill(tree_bg)
         .clip_rounded(0.0)
+        // A drag over the tree lands only in its folders (see `tree_line`): off them, over a
+        // heading or below the rows, it's refused rather than landing in the pane's folder.
+        .on_drop_files(|_: &mut State, _: &[PathBuf], _: &mut Tx| {})
+        .drop_feedback(|_: &State, _: &rune::DropInfo<'_>| rune::DropFeedback::none())
         .child(tree_view(s, k, p, |viewport| s.edges[p].tree.on(viewport)))
 }
 
@@ -6913,7 +6956,7 @@ pub(crate) fn tree_view(s: &State, k: &Kit, p: usize, wrap: impl FnOnce(El) -> E
         .pb(6.0)
         .growth(GrowthSpec::default())
         .virtual_rows(n, ROW_H, move |_: &State, i| Cow::Owned(format!("t:{}", keys[i].key())), move |s: &State, i| tree_line(s, &kit, p, &lines[i]))
-        .virtual_rows_version((s.tree.version, s.panes[p].moves, s.accounts.len(), s.servers.list.len()));
+        .virtual_rows_version((s.tree.version, s.panes[p].moves, s.accounts.len(), s.servers.list.len(), crate::drop_row_of(s, p, false).map(str::to_string)));
     let at = crate::tree::cursor(s, p).map(|c| format!("t:{c}")).unwrap_or_default();
     // Opening or closing a node lands at once, as in Explorer, rather than sliding its rows.
     let key = tree_key(p);
@@ -6932,9 +6975,14 @@ pub(crate) fn tree_view(s: &State, k: &Kit, p: usize, wrap: impl FnOnce(El) -> E
         .w_full()
         .h_full()
         .scroll_xy()
-        .child(rows);
+        // The rows sit in a box of their own, not straight in the viewport: Rune brings rows into
+        // a scrolling list without running the view only while no virtual list in the window is
+        // the direct child of a viewport that scrolls sideways too, so a tree's rows there made
+        // every Details row a scroll brought in rebuild the whole window, at more than twice the
+        // cost (`wheel_rows_entering_cost`).
+        .child(col().key("tree-content").w_full().min_w(min_w).child(rows));
     // The bars sit in gutters of their own, so scrolled folder names clip cleanly before them.
-    crate::scrollbars::xy_bars(k, &key, wrap(viewport), 0.0, s.waker.clone()).w_full().h_full()
+    crate::scrollbars::xy_bars(k, &key, wrap(viewport), 0.0, ROW_H, s.waker.clone()).w_full().h_full()
 }
 // ---------------------------------------------------------------------------------------------
 // File list
@@ -7039,6 +7087,35 @@ fn list_rows_for(viewport_h: f32) -> usize {
     ((viewport_h - 8.0) / ROW_H).floor().max(1.0) as usize
 }
 
+/// Folder `e` of pane `p`'s list takes a file drag let go on it, into the folder a double click
+/// opens, as Explorer's folders do; anywhere else on the list the drag lands in the folder the
+/// pane shows. Lit with `lit` (fill, edge) while it's the drop's target. A folder being dragged
+/// passes its own drag on to the pane.
+fn folder_drop(el: El, s: &State, p: usize, e: &crate::model::Entry, lit: (Color, Color)) -> El {
+    if !e.is_dir {
+        return el;
+    }
+    let to = crate::folder_in(&s.panes[p].loc, e);
+    let el = if crate::drop_row_of(s, p, true) == Some(e.id.as_str()) { el.fill(lit.0).outline(1.5, -1.5, lit.1) } else { el };
+    let (drop_to, feedback_to, hover_to, move_to) = (to.clone(), to.clone(), to.clone(), to.clone());
+    let (name, id, move_id, own) = (shown(&e.name), e.id.clone(), e.id.clone(), std::ffi::OsString::from(&e.name));
+    el.on_drop_files(move |s: &mut State, files: &[PathBuf], tx: &mut Tx| {
+        let plan = crate::landing_plan(s, Some(&drop_to), files, tx.drag_mods(), tx.drag_operations(), tx.drop_operation());
+        crate::dropped_into(s, p, drop_to.clone(), files, plan)
+    })
+        .accepts_drag(move |s: &State, paths: &[PathBuf]| {
+            // This pane's own drag names its items by their paths (the simulated drive's are
+            // copies in the temp folder): one named as this folder is this folder.
+            let ours = s.last_drag.as_ref().is_some_and(|(from, dragged)| *from == p && dragged.as_slice() == paths);
+            let carried = paths.iter().any(|f| matches!(&to, Location::Local(dir) if f == dir) || (ours && f.file_name() == Some(own.as_os_str())));
+            !carried
+        })
+        .drop_feedback(move |s: &State, info: &rune::DropInfo<'_>| crate::folder_drop_feedback(s, Some(&feedback_to), &name, info))
+        .on_drop_hover(move |s: &mut State, over, tx: &mut Tx| crate::folder_drop_hover(s, crate::DropRow::List(p, id.clone()), Some(&hover_to), over, tx))
+        // Ctrl and Shift change what the drop does, and so whether it's lit.
+        .on_drop_move(move |s: &mut State, _: rune::PointerEvent, tx: &mut Tx| crate::folder_drop_hover(s, crate::DropRow::List(p, move_id.clone()), Some(&move_to), true, tx))
+}
+
 fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
     let (id_press, id_open, id_drag, id_start, id_menu) = (id.to_string(), id.to_string(), id.to_string(), id.to_string(), id.to_string());
     el.on_press_tx(move |s: &mut State, tx: &mut Tx| {
@@ -7072,6 +7149,11 @@ fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
     .on_drag_end(move |s: &mut State, outcome: DragOutcome, tx: &mut Tx| {
         // From here on a drag of the same files comes from another app, which may only copy.
         let dragged = s.last_drag.take();
+        // Let go on this app, whose drop came first and took the drag (`dropped_into`): what
+        // the files went through is the drop's to say, as its transfer does.
+        if dragged.is_none() {
+            return;
+        }
         s.status = match outcome {
             DragOutcome::Cancelled => t!("ui.drag_canceled").into(),
             DragOutcome::Copied => t!("ui.drag_ended_copied").into(),
@@ -7103,6 +7185,8 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
     let zebra = s.settings.zebra_stripes;
 
     let selected = k.alpha(k.c.text_accent, if k.dark { 0.26 } else { 0.18 });
+    // A folder a file drag is over, lit as the tree's folders are.
+    let drop_lit = (k.alpha(k.c.text_accent, if k.dark { 0.32 } else { 0.22 }), k.c.text_accent);
     let hover = k.alpha(k.c.text_base, if k.dark { 0.065 } else { 0.05 });
     let zebra_bg = k.alpha(k.c.text_base, if k.dark { 0.028 } else { 0.024 });
     let ring = k.c.border_focus;
@@ -7231,7 +7315,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                     };
                     cells.push(c);
                 }
-                wire_entry_interactions(r.children(cells), p, &e.id)
+                wire_entry_interactions(folder_drop(r.children(cells), s, p, e, drop_lit), p, &e.id)
             };
             col()
                 .key("rows")
@@ -7239,7 +7323,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                 .pb(2.0 * row_h)
                 .growth(GrowthSpec::default())
                 .virtual_rows(n, row_h, move |s: &State, i| Cow::Owned(row_key(&s.panes[p].entries[i].id)), build)
-                .virtual_rows_version((pane.version, mode, w.map(f32::to_bits), order, row_h.to_bits(), s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone()))))
+                .virtual_rows_version((pane.version, mode, w.map(f32::to_bits), order, row_h.to_bits(), s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
         }
         ViewMode::List => {
             let radius = k.radius.sm;
@@ -7277,7 +7361,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                         }
                     }
                 });
-                wire_entry_interactions(r, p, &e.id)
+                wire_entry_interactions(folder_drop(r, s, p, e, drop_lit), p, &e.id)
             };
             if n <= LIST_HORIZ_MAX {
                 // Windows Explorer List view: flows top-to-bottom per column and left-to-right
@@ -7345,7 +7429,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                         .pb(2.0 * ROW_H)
                     .growth(GrowthSpec::default())
                     .virtual_rows(vrows, ROW_H, move |_, row_idx| Cow::Owned(format!("lr-{row_idx}")), build)
-                    .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone()))))
+                    .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
             }
         }
         ViewMode::ExtraLargeIcons | ViewMode::LargeIcons | ViewMode::MediumIcons => {
@@ -7406,7 +7490,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                     let tile = tile
                         .child(entry_icon(s, &pane.loc, e, icon_size))
                         .child(col().w_full().grow(1.0).min_h(0.0).clip_soft(0.0).child(label_el));
-                    line = line.child(wire_entry_interactions(tile, p, &e.id));
+                    line = line.child(wire_entry_interactions(folder_drop(tile, s, p, e, drop_lit), p, &e.id));
                 }
                 line
             };
@@ -7417,11 +7501,15 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                 .pb(2.0 * GRID_PAD)
                 .growth(GrowthSpec::default())
                 .virtual_rows(grid_rows, row_h, move |_, row_idx| Cow::Owned(format!("gr-{row_idx}")), build)
-                .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone()))))
+                .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
         }
     };
 
-    let notice = |msg: String, color| col().key("notice").w_full().grow(1.0).padding(16.0).child(text(msg).font(k.ty.text_small).color(color).wrap());
+    // A size in an error ("larger than 2 GB") keeps its number and unit on one line.
+    let notice = |msg: String, color| {
+        let sizes = crate::model::size_spans(&msg);
+        col().key("notice").w_full().grow(1.0).padding(16.0).child(text(msg).font(k.ty.text_small).color(color).wrap().no_wrap_ranges(sizes))
+    };
     let body = if let Some(consent) = crate::onedrive::bin_notice(s, k, p) {
         consent
     } else if let Some(err) = &pane.error {
@@ -7791,7 +7879,15 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         .child(table);
     let key = list_key(p);
     let viewport = s.edges[p].list.on(viewport);
-    col().key("list").w(0.0).grow(1.0).h_full().min_w(0.0).child(crate::scrollbars::xy_bars(k, &key, viewport, header_h, s.waker.clone()).w_full().h_full())
+    // How far apart the rows are that scroll up and down, for the thumb's steps
+    // (`scrollbars::steer`): List's columns scroll sideways until it runs in rows.
+    let pitch = match mode {
+        ViewMode::Details => s.zoom[p].row_height(),
+        ViewMode::List if n > LIST_HORIZ_MAX => ROW_H,
+        ViewMode::List => 0.0,
+        _ => mode.tile_metrics().1 + GRID_GAP,
+    };
+    col().key("list").w(0.0).grow(1.0).h_full().min_w(0.0).child(crate::scrollbars::xy_bars(k, &key, viewport, header_h, pitch, s.waker.clone()).w_full().h_full())
 }
 
 // ---------------------------------------------------------------------------------------------
