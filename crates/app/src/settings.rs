@@ -28,14 +28,6 @@ impl Theme {
         }
     }
 
-    pub fn icon(self) -> &'static Icon {
-        match self {
-            Theme::Auto => &crate::icons::THEME_AUTO,
-            Theme::Light => &crate::icons::THEME_LIGHT,
-            Theme::Dark => &crate::icons::THEME_DARK,
-        }
-    }
-
     /// Whether to draw dark, given whether Windows is.
     pub fn dark(self, system_dark: bool) -> bool {
         match self {
@@ -411,6 +403,10 @@ impl Settings {
     }
 
     pub fn save(&self) {
+        // Tests change settings as the dialog does; the settings of whoever runs them stay.
+        if cfg!(test) {
+            return;
+        }
         let Ok(text) = serde_json::to_vec_pretty(self) else { return };
         let _ = std::fs::create_dir_all(openexplorer_gdrive::config_dir());
         let _ = std::fs::write(file(), text);
@@ -490,6 +486,13 @@ pub struct OptionsView {
     pub log_bytes: u64,
     /// The Cache page: what the caches take, and clearing them.
     pub cache: crate::caches::Page,
+    /// The text of Transferências' Uploads simultâneos and Downloads simultâneos, as typed.
+    pub uploads: TextEdit,
+    pub downloads: TextEdit,
+    /// The menu open over the page, by the key of the field it hangs from.
+    pub menu: Option<&'static str>,
+    /// What Pesquisar opções has: the sections listed are those it finds.
+    pub search: TextEdit,
     /// The language list is open.
     pub language_open: bool,
 }
@@ -497,9 +500,29 @@ pub struct OptionsView {
 pub const MAX_LOG_LINES: usize = 300;
 
 impl OptionsView {
-    pub fn open(tab: OptionsTab) -> OptionsView {
+    pub fn open(tab: OptionsTab, settings: &Settings) -> OptionsView {
         let (log_lines, log_bytes) = openexplorer_gdrive::read_log(MAX_LOG_LINES);
-        OptionsView { tab, log_filter: TextEdit::new(""), log_lines, log_bytes, cache: Default::default(), language_open: false }
+        let mut view = OptionsView {
+            tab,
+            log_filter: TextEdit::new(""),
+            log_lines,
+            log_bytes,
+            cache: Default::default(),
+            uploads: TextEdit::default(),
+            downloads: TextEdit::default(),
+            menu: None,
+            search: TextEdit::default(),
+            language_open: false,
+        };
+        view.show_counts(settings);
+        view
+    }
+
+    /// The transfers at once in `settings` into their fields, as when Restaurar padrões puts
+    /// them back.
+    pub fn show_counts(&mut self, settings: &Settings) {
+        self.uploads = TextEdit::new(settings.uploads.to_string());
+        self.downloads = TextEdit::new(settings.downloads.to_string());
     }
 
     pub fn refresh_logs(&mut self) {
@@ -604,6 +627,10 @@ mod tests {
             ],
             log_bytes: 120,
             cache: Default::default(),
+            uploads: TextEdit::default(),
+            downloads: TextEdit::default(),
+            menu: None,
+            search: TextEdit::default(),
             language_open: false,
         };
         assert_eq!(view.filtered_logs(), ["10:01:02.500 Erro ao conectar SFTP nas.local"]);

@@ -42,6 +42,8 @@ pub enum RuleKind {
 }
 
 impl RuleKind {
+    /// Every rule; the rule editor's groups are checked against it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Self; 18] = [
         Self::Insert,
         Self::Delete,
@@ -76,12 +78,12 @@ impl RuleKind {
             Self::Serialize => t!("rules_rename.serialize"),
             Self::Random => t!("rules_rename.random"),
             Self::Padding => t!("rules_rename.padding"),
-            Self::CleanUp => t!("rules_rename.clean_up"),
+            Self::CleanUp => t!("rules_rename.clean_up_2"),
             Self::Translit => "Translit",
-            Self::ReformatDate => t!("rules_rename.reformat_date"),
-            Self::Regex => t!("rules_rename.regular_expressions"),
+            Self::ReformatDate => t!("rules_rename.reformat_date_2"),
+            Self::Regex => t!("rules_rename.regular_expressions_2"),
             Self::PascalScript => "Script Pascal",
-            Self::UserInput => t!("rules_rename.user_input"),
+            Self::UserInput => t!("rules_rename.user_input_2"),
             Self::Mapping => t!("rules_rename.mapping"),
         }
     }
@@ -1081,8 +1083,10 @@ pub struct RuleEditorState {
     pub show_help: bool,
     pub show_date_find_dd: bool,
     pub show_date_rep_dd: bool,
-    pub show_num_sys_dd: bool,
-    pub show_time_unit_dd: bool,
+    /// The editor's menu open (Onde, Ocorrências, Sistema de numeração…), by its key.
+    pub menu: Option<&'static str>,
+    /// Pesquisar regras, over the rules down the left.
+    pub search: TextEdit,
     /// Table editor inputs for `Mapping`:
     pub map_key: TextEdit,
     pub map_val: TextEdit,
@@ -1110,8 +1114,8 @@ impl RuleEditorState {
             show_help: false,
             show_date_find_dd: false,
             show_date_rep_dd: false,
-            show_num_sys_dd: false,
-            show_time_unit_dd: false,
+            menu: None,
+            search: TextEdit::new(""),
             map_key: TextEdit::new(""),
             map_val: TextEdit::new(""),
         };
@@ -1136,8 +1140,7 @@ impl RuleEditorState {
         self.show_help = false;
         self.show_date_find_dd = false;
         self.show_date_rep_dd = false;
-        self.show_num_sys_dd = false;
-        self.show_time_unit_dd = false;
+        self.menu = None;
         self.load_edits_from_config();
     }
 
@@ -1349,6 +1352,8 @@ pub struct RulesState {
     pub selected: Option<usize>,
     pub all_selected: bool,
     pub col_widths: [f32; 3],
+    /// The rule under the pointer, whose row shows its buttons.
+    pub hovered: Option<usize>,
     pub preview_cols: [f32; 4],
     pub stack_menu: Option<(Option<usize>, rune::PointerPress)>,
     pub comment_edit: TextEdit,
@@ -1384,6 +1389,7 @@ impl RulesState {
             selected: None,
             all_selected: false,
             col_widths: DEFAULT_RULE_COLS,
+            hovered: None,
             preview_cols: DEFAULT_PREVIEW_COLS,
             stack_menu: None,
             comment_edit: TextEdit::new(""),

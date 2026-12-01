@@ -1,11 +1,18 @@
-//! Open Explorer's icons: SVG bodies on a 16-point grid. File-type and place icons carry their
-//! own colours; the toolbar ones draw in `currentColor`, so they follow the text colour.
+//! Open Explorer's icons. File-type and place icons are SVG bodies on a 16-point grid that carry
+//! their own colours; the toolbar's, the menus' and the rest of the interface's are Lucide's, on
+//! its 24-point grid, in `currentColor`, so they follow the text colour.
 
 use rune::Icon;
 
 macro_rules! icon {
     ($id:ident, $name:literal, $body:expr) => {
         pub static $id: Icon = Icon { name: concat!("oe-", $name), view: 16.0, body: $body };
+    };
+}
+
+macro_rules! icon24 {
+    ($id:ident, $name:literal, $body:expr) => {
+        pub static $id: Icon = Icon { name: concat!("oe-", $name), view: 24.0, body: $body };
     };
 }
 
@@ -32,9 +39,61 @@ macro_rules! brand_icon32 {
 // transparent margin around it, fills the square: it reads at 18 points.
 brand_icon32!(APP_ICON, "app-icon", include_str!("../assets/app-icon.svgfrag"));
 
+// The icons drawn with `icon24!` are Lucide's (lucide-react 0.577.0, the icon named in the
+// comment over each), on Lucide's 24-point grid, in `currentColor`. Their licence:
+//
+// ISC License
+//
+// Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather
+// (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2026.
+//
+// Permission to use, copy, modify, and/or distribute this software for any purpose with or
+// without fee is hereby granted, provided that the above copyright notice and this permission
+// notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
+// SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL
+// THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY
+// DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF
+// CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE
+// OR PERFORMANCE OF THIS SOFTWARE.
+//
+// The MIT License (MIT) (for portions derived from Feather)
+//
+// Copyright (c) 2013-2026 Cole Bemis
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+// and associated documentation files (the "Software"), to deal in the Software without
+// restriction, including without limitation the rights to use, copy, modify, merge, publish,
+// distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all copies or
+// substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+// BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+// NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+// Opções' sections down its left (Geral takes the toolbar's gear).
+// Lucide `sparkles`.
+icon24!(OPT_ANIMATIONS, "opt-animations", r##"<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 2v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M22 4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="4" cy="20" r="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `arrow-up-down`.
+icon24!(OPT_TRANSFERS, "opt-transfers", r##"<path d="m21 16-4 4-4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17 20V4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m3 8 4-4 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 4v16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `database`.
+icon24!(OPT_CACHE, "opt-cache", r##"<ellipse cx="12" cy="5" rx="9" ry="3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 5V19A9 3 0 0 0 21 19V5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12A9 3 0 0 0 21 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `file-text`.
+icon24!(OPT_LOGS, "opt-logs", r##"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 2v5a1 1 0 0 0 1 1h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 9H8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 13H8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 17H8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `flask-conical`.
+icon24!(OPT_EXPERIMENTAL, "opt-experimental", r##"<path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.453 15h11.094" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 2h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+
 // The copy arrows between the panes, in `currentColor`.
-icon!(COPY_RIGHT, "copy-right", r##"<path d="M4.5 1.5L11.5 8L4.5 14.5Z" fill="currentColor"/>"##);
-icon!(COPY_LEFT, "copy-left", r##"<path d="M11.5 1.5L4.5 8L11.5 14.5Z" fill="currentColor"/>"##);
+// Lucide `chevrons-right`.
+icon24!(COPY_RIGHT, "copy-right", r##"<path d="m6 17 5-5-5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m13 17 5-5-5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `chevrons-left`.
+icon24!(COPY_LEFT, "copy-left", r##"<path d="m11 17-5-5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m18 17-5-5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
 
 // The arrows at the ends of a scroll bar, in `currentColor`.
 icon!(SCROLL_UP, "scroll-up", r##"<path d="M8 4L13 11H3Z" fill="currentColor"/>"##);
@@ -43,24 +102,20 @@ icon!(SCROLL_LEFT, "scroll-left", r##"<path d="M4 8L11 3V13Z" fill="currentColor
 icon!(SCROLL_RIGHT, "scroll-right", r##"<path d="M12 8L5 3V13Z" fill="currentColor"/>"##);
 
 // The search field's magnifier, in `currentColor`.
-icon!(SEARCH, "search", r##"<circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.4 10.4L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"##);
+// Lucide `search`.
+icon24!(SEARCH, "search", r##"<path d="m21 21-4.34-4.34" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="11" cy="11" r="8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
 
-// Opções, in the toolbar and sidebar: gear, transfers, logs and theme icons, in `currentColor`.
-icon!(SETTINGS, "settings", r##"<circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.5V3.2M8 12.8V14.5M1.5 8H3.2M12.8 8H14.5M3.4 3.4L4.6 4.6M11.4 11.4L12.6 12.6M3.4 12.6L4.6 11.4M11.4 4.6L12.6 3.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.3"/>"##);
-icon!(OPT_TRANSFERS, "opt-transfers", r##"<path d="M5.2 13V3M2.8 5.4L5.2 3L7.6 5.4M10.8 3V13M8.4 10.6L10.8 13L13.2 10.6" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"##);
-icon!(OPT_ANIMATIONS, "opt-animations", r##"<path d="M8.5 2L9.7 5.3L13 6.5L9.7 7.7L8.5 11L7.3 7.7L4 6.5L7.3 5.3Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M3.5 10.5L4.1 12.1L5.7 12.7L4.1 13.3L3.5 14.9L2.9 13.3L1.3 12.7L2.9 12.1Z" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round"/>"##);
-icon!(OPT_CACHE, "opt-cache", r##"<ellipse cx="8" cy="3.9" rx="5.3" ry="1.9" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.7 3.9V12.1C2.7 13.15 5.07 14 8 14C10.93 14 13.3 13.15 13.3 12.1V3.9M2.7 8C2.7 9.05 5.07 9.9 8 9.9C10.93 9.9 13.3 9.05 13.3 8" fill="none" stroke="currentColor" stroke-width="1.3"/>"##);
-icon!(OPT_LOGS, "opt-logs", r##"<rect x="2.5" y="1.8" width="11" height="12.4" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.2 5.2H10.8M5.2 8H10.8M5.2 10.8H8.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"##);
-icon!(OPT_EXPERIMENTAL, "opt-experimental", r##"<path d="M6 2.2H10M6.8 2.2V6L3.1 12.2C2.7 12.9 3.2 13.8 4 13.8H12C12.8 13.8 13.3 12.9 12.9 12.2L9.2 6V2.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.6 10.2H11.4" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>"##);
-icon!(THEME_AUTO, "theme-auto", r##"<rect x="1.8" y="2.8" width="12.4" height="8.4" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 2.8V11.2" stroke="currentColor" stroke-width="1.1"/><path d="M5.2 13.4H10.8M8 11.2V13.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"##);
-icon!(THEME_LIGHT, "theme-light", r##"<circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.8V3.2M8 12.8V14.2M1.8 8H3.2M12.8 8H14.2M3.6 3.6L4.6 4.6M11.4 11.4L12.4 12.4M3.6 12.4L4.6 11.4M11.4 4.6L12.4 3.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"##);
-icon!(THEME_DARK, "theme-dark", r##"<path d="M12.8 9.9A5.4 5.4 0 0 1 6.1 3.2A5.5 5.5 0 1 0 12.8 9.9Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"##);
+// Opções, in the toolbar and as Geral down its left.
+// Lucide `settings`.
+icon24!(SETTINGS, "settings", r##"<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
 
 // An upload, in the transfer queue: an arrow up out of a tray.
-icon!(UPLOAD, "upload", r##"<path d="M8 10.5V2.5M4.75 5.5L8 2.25L11.25 5.5M2.5 10V13.5H13.5V10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `upload`.
+icon24!(UPLOAD, "upload", r##"<path d="M12 3v12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m17 8-5-5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
 
 // A download, in the transfer queue: an arrow down into a tray.
-icon!(DOWNLOAD, "download", r##"<path d="M8 2.5V10.5M4.75 7.5L8 10.75L11.25 7.5M2.5 10V13.5H13.5V10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `download`.
+icon24!(DOWNLOAD, "download", r##"<path d="M12 15V3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m7 10 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
 
 // Places and folders.
 icon!(FOLDER, "folder", r##"<path d="M0.5 3.2C0.5 2.4 1.15 1.8 1.95 1.8H6.1L7.6 3.5H14.05C14.85 3.5 15.5 4.1 15.5 4.9V12.5C15.5 13.3 14.85 14 14.05 14H1.95C1.15 14 0.5 13.3 0.5 12.5Z" fill="#E6A100"/><path d="M0.5 5.3H6.3L7.5 4.3H14.05C14.85 4.3 15.5 4.9 15.5 5.7V12.3C15.5 13.05 14.85 13.6 14.05 13.6H1.95C1.15 13.6 0.5 13.05 0.5 12.3Z" fill="#FFE07D"/><path d="M1.4 13.1H14.6" stroke="#D99400" stroke-width="0.9" stroke-linecap="round"/>"##);
@@ -109,41 +164,92 @@ page!(APP, "app", "#3E5BA9", r##"<rect x="5.6" y="9" width="4.8" height="3.4" rx
 page!(TORRENT, "torrent", "#3E8E7E", r##"<path d="M8 8.8V11.6M6.7 10.5L8 11.8L9.3 10.5" stroke="#FFFFFF" stroke-width="0.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"##);
 
 // Toolbar, in the text colour.
-icon!(BACK, "back", r#"<path d="M13 8H3.5M7.5 4L3.5 8L7.5 12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
-icon!(FORWARD, "forward", r#"<path d="M3 8H12.5M8.5 4L12.5 8L8.5 12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
-icon!(UP, "up", r#"<path d="M8 13V3.5M4 7.5L8 3.5L12 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
-icon!(REFRESH, "refresh", r#"<path d="M13 8A5 5 0 1 1 11.5 4.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/><path d="M11.8 1.8V4.8H8.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
-icon!(CHEVRON_DOWN, "chevron-down", r#"<path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
-icon!(CHEVRON, "chevron", r#"<path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
-icon!(PLUS, "plus", r#"<path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#);
-icon!(TOGGLE_TREE, "toggle-tree", r#"<rect x="2" y="3" width="12" height="10" rx="1.8" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M6.2 3V13" stroke="currentColor" stroke-width="1.25"/>"#);
-icon!(VIEW_MONITOR, "view-monitor", r#"<rect x="1.8" y="2.6" width="12.4" height="8.4" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.2 13.4H10.8M8 11V13.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#);
-icon!(VIEW_ONE_PANE, "view-one-pane", r#"<rect x="2" y="3" width="12" height="10" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/>"#);
-icon!(VIEW_TWO_PANES, "view-two-panes", r#"<rect x="2" y="3" width="12" height="10" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 3V13" stroke="currentColor" stroke-width="1.25"/>"#);
-icon!(VIEW_FOUR_PANES, "view-four-panes", r#"<rect x="2" y="3" width="12" height="10" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 3V13M2 8H14" stroke="currentColor" stroke-width="1.25"/>"#);
-icon!(VM_EXTRA_LARGE, "vm-extra-large", r#"<rect x="2" y="2.5" width="12" height="11" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="5.7" cy="6.1" r="1.1" fill="currentColor"/><path d="M2.6 11.4L6.1 8.1L8.8 10.6L10.9 8.7L13.4 11.4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>"#);
-icon!(VM_LARGE, "vm-large", r#"<rect x="2" y="2.5" width="5.2" height="5.2" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="8.8" y="2.5" width="5.2" height="5.2" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.6 10.4H6.6M2.6 12.6H5.6M9.4 10.4H13.4M9.4 12.6H12.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#);
-icon!(VM_MEDIUM, "vm-medium", r#"<rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1.1" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="9" y="2.2" width="4.8" height="4.8" rx="1.1" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="2.2" y="9" width="4.8" height="4.8" rx="1.1" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="9" y="9" width="4.8" height="4.8" rx="1.1" fill="none" stroke="currentColor" stroke-width="1.3"/>"#);
-icon!(VM_LIST, "vm-list", r#"<circle cx="3.2" cy="4.2" r="1" fill="currentColor"/><circle cx="3.2" cy="8" r="1" fill="currentColor"/><circle cx="3.2" cy="11.8" r="1" fill="currentColor"/><path d="M6.2 4.2H13.4M6.2 8H13.4M6.2 11.8H13.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#);
-icon!(VM_DETAILS, "vm-details", r#"<path d="M2.4 4H13.6M2.4 8H13.6M2.4 12H13.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#);
-icon!(EXTERNAL_LINK, "external-link", r#"<path d="M9.5 2.5H13.5V6.5M13.2 2.8L7.5 8.5M6.5 4H3.5C2.95 4 2.5 4.45 2.5 5V12.5C2.5 13.05 2.95 13.5 3.5 13.5H11C11.55 13.5 12 13.05 12 12.5V9.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
+// Lucide `arrow-left`.
+icon24!(BACK, "back", r##"<path d="m12 19-7-7 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 12H5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `arrow-right`.
+icon24!(FORWARD, "forward", r##"<path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m12 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `arrow-up`.
+icon24!(UP, "up", r##"<path d="m5 12 7-7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 19V5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `arrow-down`.
+icon24!(DOWN, "down", r##"<path d="M12 5v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m19 12-7 7-7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `eraser`.
+icon24!(ERASER, "eraser", r##"<path d="M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m5.082 11.09 8.828 8.828" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `scan-search`.
+icon24!(SCAN_SEARCH, "scan-search", r##"<path d="M3 7V5a2 2 0 0 1 2-2h2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17 3h2a2 2 0 0 1 2 2v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 17v2a2 2 0 0 1-2 2h-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 21H5a2 2 0 0 1-2-2v-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m16 16-1.9-1.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `bookmark`.
+icon24!(BOOKMARK, "bookmark", r##"<path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `rotate-cw`.
+icon24!(REFRESH, "refresh", r##"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 3v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `tag`.
+icon24!(TAG, "tag", r##"<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `file-check`.
+icon24!(FILE_CHECK, "file-check", r##"<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 2v5a1 1 0 0 0 1 1h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m9 15 2 2 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `clock`.
+icon24!(CLOCK, "clock", r##"<circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 6v6l4 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `info`.
+icon24!(INFO, "info", r##"<circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 16v-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 8h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `chevron-down`.
+icon24!(CHEVRON_DOWN, "chevron-down", r##"<path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `chevron-right`.
+icon24!(CHEVRON, "chevron", r##"<path d="m9 18 6-6-6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `plus`.
+icon24!(PLUS, "plus", r##"<path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 5v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `minus`.
+icon24!(MINUS, "minus", r##"<path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `panel-left`.
+icon24!(TOGGLE_TREE, "toggle-tree", r##"<rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 3v18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `monitor`.
+icon24!(VIEW_MONITOR, "view-monitor", r##"<rect width="20" height="14" x="2" y="3" rx="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="8" x2="16" y1="21" y2="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="12" x2="12" y1="17" y2="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `square`.
+icon24!(VIEW_ONE_PANE, "view-one-pane", r##"<rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `columns-2`.
+icon24!(VIEW_TWO_PANES, "view-two-panes", r##"<rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 3v18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `grid-2x2`.
+icon24!(VIEW_FOUR_PANES, "view-four-panes", r##"<path d="M12 3v18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="3" y="3" width="18" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `image`.
+icon24!(VM_EXTRA_LARGE, "vm-extra-large", r##"<rect width="18" height="18" x="3" y="3" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="9" r="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `layout-grid`.
+icon24!(VM_LARGE, "vm-large", r##"<rect width="7" height="7" x="3" y="3" rx="1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect width="7" height="7" x="14" y="3" rx="1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect width="7" height="7" x="14" y="14" rx="1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect width="7" height="7" x="3" y="14" rx="1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `grid-3x3`.
+icon24!(VM_MEDIUM, "vm-medium", r##"<rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 9h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 15h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 3v18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 3v18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `list`.
+icon24!(VM_LIST, "vm-list", r##"<path d="M3 5h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 19h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 5h13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 12h13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 19h13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `table`.
+icon24!(VM_DETAILS, "vm-details", r##"<path d="M12 3v18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 9h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 15h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `external-link`.
+icon24!(EXTERNAL_LINK, "external-link", r##"<path d="M15 3h6v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 14 21 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
 
 // Category tabs and titlebar in the "Registrar conta" window and Central de Contas, in `currentColor`.
-icon!(TAB_EXPLORE, "tab-explore", r#"<path d="M1.8 4C1.8 3.34 2.34 2.8 3 2.8H6.1L7.5 4.3H13C13.66 4.3 14.2 4.84 14.2 5.5V12.2C14.2 12.86 13.66 13.4 13 13.4H3C2.34 13.4 1.8 12.86 1.8 12.2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#);
-icon!(TAB_ACCOUNTS, "tab-accounts", r#"<circle cx="6.2" cy="5.2" r="2.4" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M1.8 13.2C2.1 10.9 3.8 9.5 6.2 9.5C8.6 9.5 10.3 10.9 10.6 13.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/><circle cx="11.3" cy="5.6" r="1.8" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M11.4 9.6C12.9 9.8 14 10.9 14.2 12.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#);
-icon!(TAB_SYNC, "tab-sync", r#"<path d="M13 6.5A5.2 5.2 0 0 0 3.4 5.2M3 9.5A5.2 5.2 0 0 0 12.6 10.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/><path d="M11.2 4.2L13.3 6.6L10.4 7.2M4.8 11.8L2.7 9.4L5.6 8.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
-icon!(SYNC_SWAP, "sync-swap", r#"<path d="M3 5.5H13M10.2 3L13 5.5L10.2 8M13 10.5H3M5.8 8L3 10.5L5.8 13" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
-icon!(SYNC_COMPARE, "sync-compare", r#"<rect x="2" y="2.8" width="4.6" height="10.4" rx="1.2" stroke="currentColor" stroke-width="1.3" fill="none"/><rect x="9.4" y="2.8" width="4.6" height="10.4" rx="1.2" stroke="currentColor" stroke-width="1.3" fill="none"/>"#);
-icon!(SYNC_SAVE, "sync-save", r#"<path d="M3 2.5H11.2L13.5 4.8V12.8C13.5 13.2 13.2 13.5 12.8 13.5H3.2C2.8 13.5 2.5 13.2 2.5 12.8V3.2C2.5 2.8 2.8 2.5 3 2.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M5 2.5V6H10.5V2.5M5 13.5V9.2H11V13.5" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#);
-icon!(PERSON_PLUS, "person-plus", r#"<circle cx="6.3" cy="5.2" r="2.5" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M1.8 13.4C2.1 10.9 3.9 9.5 6.3 9.5C8.7 9.5 10.5 10.9 10.8 13.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/><path d="M12.6 5.2V9.6M10.4 7.4H14.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#);
-icon!(GLOBE, "globe", r#"<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.3" fill="none"/><ellipse cx="8" cy="8" rx="2.8" ry="6" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M2.3 6.1H13.7M2.3 9.9H13.7" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/>"#);
-icon!(OPEN_LEFT_PANE, "open-left-pane", r#"<rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.6" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M3.4 2.6H8V13.4H3.4C2.52 13.4 1.8 12.68 1.8 11.8V4.2C1.8 3.32 2.52 2.6 3.4 2.6Z" fill="currentColor" fill-opacity="0.32"/><path d="M8 2.6V13.4" stroke="currentColor" stroke-width="1.25"/>"#);
-icon!(OPEN_RIGHT_PANE, "open-right-pane", r#"<rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.6" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M8 2.6H12.6C13.48 2.6 14.2 3.32 14.2 4.2V11.8C14.2 12.68 13.48 13.4 12.6 13.4H8Z" fill="currentColor" fill-opacity="0.32"/><path d="M8 2.6V13.4" stroke="currentColor" stroke-width="1.25"/>"#);
-icon!(TITLE_REGISTER, "title-register", r#"<path d="M2.2 13.2H4.2M2.2 9.6A3.6 3.6 0 0 1 5.8 13.2M2.2 6.2A7 7 0 0 1 9.2 13.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/><path d="M2.2 4.2V3.6C2.2 2.94 2.74 2.4 3.4 2.4H12.6C13.26 2.4 13.8 2.94 13.8 3.6V11.8C13.8 12.46 13.26 13 12.6 13H11.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
-icon!(CAT_ALL, "cat-all", r#"<rect x="2" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" fill="none"/><rect x="9" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" fill="none"/><rect x="2" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" fill="none"/><rect x="9" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" fill="none"/>"#);
-icon!(CAT_PERSONAL, "cat-personal", r#"<circle cx="8" cy="5.2" r="2.7" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M3 13.6C3.3 11 5.2 9.5 8 9.5C10.8 9.5 12.7 11 13 13.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/>"#);
-icon!(CAT_BUSINESS, "cat-business", r#"<path d="M2.5 13.8V3.2C2.5 2.76 2.86 2.4 3.3 2.4H9.2C9.64 2.4 10 2.76 10 3.2V13.8M10 6.8H12.7C13.14 6.8 13.5 7.16 13.5 7.6V13.8M1.8 13.8H14.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M4.8 5.2H5.8M6.8 5.2H7.8M4.8 7.6H5.8M6.8 7.6H7.8M4.8 10H5.8M6.8 10H7.8M11.4 9.2H12.1M11.4 11.4H12.1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#);
-icon!(CAT_NAS, "cat-nas", r#"<rect x="3" y="2.2" width="10" height="5.2" rx="1" stroke="currentColor" stroke-width="1.3" fill="none"/><rect x="3" y="8.6" width="10" height="5.2" rx="1" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M5.2 4.8H8.4M5.2 11.2H8.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="10.8" cy="4.8" r="0.75" fill="currentColor"/><circle cx="10.8" cy="11.2" r="0.75" fill="currentColor"/>"#);
+// Lucide `folder`.
+icon24!(TAB_EXPLORE, "tab-explore", r##"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `users`.
+icon24!(TAB_ACCOUNTS, "tab-accounts", r##"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 3.128a4 4 0 0 1 0 7.744" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M22 21v-2a4 4 0 0 0-3-3.87" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `refresh-cw`.
+icon24!(TAB_SYNC, "tab-sync", r##"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 3v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 16H3v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `arrow-left-right`.
+icon24!(SYNC_SWAP, "sync-swap", r##"<path d="M8 3 4 7l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 7h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m16 21 4-4-4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 17H4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `git-compare`.
+icon24!(SYNC_COMPARE, "sync-compare", r##"<circle cx="18" cy="18" r="3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="6" r="3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M13 6h3a2 2 0 0 1 2 2v7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 18H8a2 2 0 0 1-2-2V9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `save`.
+icon24!(SYNC_SAVE, "sync-save", r##"<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 3v4a1 1 0 0 0 1 1h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `user-plus`.
+icon24!(PERSON_PLUS, "person-plus", r##"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="19" x2="19" y1="8" y2="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="22" x2="16" y1="11" y2="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `globe`.
+icon24!(GLOBE, "globe", r##"<circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 12h20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `panel-left-open`.
+icon24!(OPEN_LEFT_PANE, "open-left-pane", r##"<rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 3v18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m14 9 3 3-3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `panel-right-open`.
+icon24!(OPEN_RIGHT_PANE, "open-right-pane", r##"<rect width="18" height="18" x="3" y="3" rx="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 3v18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m10 15-3-3 3-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `rss`.
+icon24!(TITLE_REGISTER, "title-register", r##"<path d="M4 11a9 9 0 0 1 9 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 4a16 16 0 0 1 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5" cy="19" r="1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `layout-grid`.
+icon24!(CAT_ALL, "cat-all", r##"<rect width="7" height="7" x="3" y="3" rx="1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect width="7" height="7" x="14" y="3" rx="1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect width="7" height="7" x="14" y="14" rx="1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect width="7" height="7" x="3" y="14" rx="1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `user`.
+icon24!(CAT_PERSONAL, "cat-personal", r##"<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `building-2`.
+icon24!(CAT_BUSINESS, "cat-business", r##"<path d="M10 12h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 8h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 21v-3a2 2 0 0 0-4 0v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 10H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `server`.
+icon24!(CAT_NAS, "cat-nas", r##"<rect width="20" height="8" x="2" y="2" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="6" x2="6.01" y1="6" y2="6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="6" x2="6.01" y1="18" y2="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
 
 // Providers in the unified "Adicionar conta" picker and tree (32-point canvas).
 icon32!(
@@ -232,20 +338,34 @@ icon32!(
 );
 
 // Context menu, in the text colour.
-icon!(M_OPEN, "m-open", r#"<path d="M1.5 13.5V3.5H6L7.5 5H13.5V7.5" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" fill="none"/><path d="M1.5 13.5L3.5 7.5H15L13 13.5H1.5Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" fill="none"/>"#);
-icon!(M_SHOW_IN_FOLDER, "m-show-in-folder", r#"<path d="M1.5 13.5V3.5H6L7.5 5H14.5V13.5H1.5Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" fill="none"/><path d="M4.5 9.3H10.5M8.5 7.3L10.5 9.3L8.5 11.3" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
-icon!(M_CUT, "m-cut", r#"<circle cx="4.5" cy="12" r="2" stroke="currentColor" stroke-width="1.1" fill="none"/><circle cx="11.5" cy="12" r="2" stroke="currentColor" stroke-width="1.1" fill="none"/><path d="M6 10.6L12 2.5M10 10.6L4 2.5" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>"#);
-icon!(M_COPY, "m-copy", r#"<rect x="5.5" y="5.5" width="8" height="9" rx="1.2" stroke="currentColor" stroke-width="1.1" fill="none"/><path d="M10.5 3.5V2.7C10.5 2.04 9.96 1.5 9.3 1.5H3.7C3.04 1.5 2.5 2.04 2.5 2.7V10.3C2.5 10.96 3.04 11.5 3.7 11.5H5.5" stroke="currentColor" stroke-width="1.1" fill="none"/>"#);
-icon!(M_PASTE, "m-paste", r#"<rect x="3" y="3" width="10" height="11.5" rx="1.2" stroke="currentColor" stroke-width="1.1" fill="none"/><rect x="5.5" y="1.5" width="5" height="3" rx="0.8" stroke="currentColor" stroke-width="1.1" fill="none"/><path d="M5.5 8H10.5M5.5 10.5H9" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>"#);
-icon!(M_DELETE, "m-delete", r#"<path d="M2.5 4H13.5M6 4V2.5H10V4M3.8 4L4.6 14H11.4L12.2 4" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M6.6 6.5V11.5M9.4 6.5V11.5" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>"#);
-icon!(M_RENAME, "m-rename", r#"<path d="M10.5 2.5L13.5 5.5L5.5 13.5H2.5V10.5Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" fill="none"/><path d="M9 4L12 7" stroke="currentColor" stroke-width="1.1"/>"#);
-icon!(M_NEW_FOLDER, "m-new-folder", r#"<path d="M1.5 13V3.5H6L7.5 5H14.5V8" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" fill="none"/><path d="M1.5 13H8.5" stroke="currentColor" stroke-width="1.1"/><path d="M12 9.5V14.5M9.5 12H14.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#);
-icon!(M_STAR, "m-star", r#"<path d="M8 1.8L9.8 5.7L14 6.2L10.9 9L11.7 13.2L8 11.1L4.3 13.2L5.1 9L2 6.2L6.2 5.7Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" fill="none"/>"#);
-icon!(M_RESTORE, "m-restore", r#"<path d="M2.5 8A5.5 5.5 0 1 0 4.1 4.1" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" fill="none"/><path d="M2.3 1.8V4.6H5.1" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
-icon!(M_EMPTY_TRASH, "m-empty-trash", r#"<path d="M2.5 4H13.5M6 4V2.5H10V4M3.8 4L4.6 14H11.4L12.2 4" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M6.3 7L9.7 11M9.7 7L6.3 11" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>"#);
-icon!(M_PROPERTIES, "m-properties", r#"<rect x="2" y="2" width="12" height="12" rx="1.5" stroke="currentColor" stroke-width="1.1" fill="none"/><path d="M5 5.5H11M5 8H11M5 10.5H8.5" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>"#);
-icon!(M_LINK, "m-link", r#"<path d="M6.8 9.2L9.2 6.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><path d="M7.4 4.6L8.6 3.4C9.8 2.2 11.6 2.2 12.7 3.3C13.8 4.4 13.8 6.2 12.6 7.4L11.4 8.6M8.6 11.4L7.4 12.6C6.2 13.8 4.4 13.8 3.3 12.7C2.2 11.6 2.2 9.8 3.4 8.6L4.6 7.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#);
-icon!(M_SHARE, "m-share", r#"<circle cx="6" cy="5.5" r="2.5" stroke="currentColor" stroke-width="1.1" fill="none"/><path d="M1.5 13.5C1.8 11.2 3.6 9.6 6 9.6C7.3 9.6 8.4 10 9.2 10.8" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" fill="none"/><path d="M12.5 9V14M10 11.5H15" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#);
+// Lucide `folder-open`.
+icon24!(M_OPEN, "m-open", r##"<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `folder-search`.
+icon24!(M_SHOW_IN_FOLDER, "m-show-in-folder", r##"<path d="M10.7 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v4.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m21 21-1.9-1.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="17" cy="17" r="3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `scissors`.
+icon24!(M_CUT, "m-cut", r##"<circle cx="6" cy="6" r="3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.12 8.12 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 4 8.12 15.88" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="18" r="3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.8 14.8 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `copy`.
+icon24!(M_COPY, "m-copy", r##"<rect width="14" height="14" x="8" y="8" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `clipboard-paste`.
+icon24!(M_PASTE, "m-paste", r##"<path d="M11 14h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 4h2a2 2 0 0 1 2 2v1.344" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m17 18 4-4-4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="8" y="2" width="8" height="4" rx="1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `trash-2`.
+icon24!(M_DELETE, "m-delete", r##"<path d="M10 11v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 11v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 6h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `pencil`.
+icon24!(M_RENAME, "m-rename", r##"<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m15 5 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `folder-plus`.
+icon24!(M_NEW_FOLDER, "m-new-folder", r##"<path d="M12 10v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 13h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `star`.
+icon24!(M_STAR, "m-star", r##"<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `rotate-ccw`.
+icon24!(M_RESTORE, "m-restore", r##"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 3v5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `trash`.
+icon24!(M_EMPTY_TRASH, "m-empty-trash", r##"<path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 6h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `info`.
+icon24!(M_PROPERTIES, "m-properties", r##"<circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 16v-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 8h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `link`.
+icon24!(M_LINK, "m-link", r##"<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
+// Lucide `share-2`.
+icon24!(M_SHARE, "m-share", r##"<circle cx="18" cy="5" r="3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="19" r="3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
 
 #[cfg(test)]
 mod tests {

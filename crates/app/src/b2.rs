@@ -13,12 +13,13 @@ use openexplorer_b2 as b2;
 use openexplorer_i18n::{t, tn, tr};
 use openexplorer_remote::{Protocol, Server};
 use rune::{El, ScrollSpec, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::actions::{Dialog, selected};
 use crate::model::{Entry, Location};
 use crate::servers::{Address, Form, folder, path_of};
 use crate::undo::{Rec, Step};
+use crate::ui::{acct_group, acct_line, acct_lock, opt_card, opt_divider};
 use crate::{Msg, Part, State, background, catch_panic};
 
 /// The keys' list, beside the app's other settings.
@@ -904,31 +905,45 @@ pub fn unfinished_dialog(k: &Kit, d: &Unfinished, layer: &mut Vec<El>) {
         let sizes = crate::model::size_spans(&s);
         text(s).font(k.ty.text_small).color(k.c.text_muted).wrap().no_wrap_ranges(sizes).w_full().min_w(0.0)
     };
-    let mut inner = col().key("content").w_full().px(16.0).gap(12.0).child(small(
+    let mut content = col().w_full().px(20.0).pt(6.0).pb(18.0).gap(12.0).child(small(
         t!("b2.large_uploads_that_stopped_midway")
         .into(),
     ));
     match d.rows.as_ref().map(|r| r.as_deref()) {
-        None => inner = inner.child(small(t!("b2.asking_b2").into())),
-        Some(Err(e)) => inner = inner.child(text(e.to_string()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0)),
-        Some(Ok([])) => inner = inner.child(small(t!("b2.no_unfinished_uploads_in_this").into())),
+        None => content = content.child(small(t!("b2.asking_b2").into())),
+        Some(Err(e)) => content = content.child(text(e.to_string()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0)),
+        Some(Ok([])) => content = content.child(small(t!("b2.no_unfinished_uploads_in_this").into())),
         Some(Ok(rows)) => {
-            let mut list = col().w_full().gap(10.0);
-            for r in rows {
+            // One upload to a row of a card: its name and how far it got, then what can be done.
+            let mut list = col().w_full();
+            for (i, r) in rows.iter().enumerate() {
                 let (id, again) = (r.id.clone(), r.id.clone());
+                if i > 0 {
+                    list = list.child(crate::ui::opt_divider(k));
+                }
                 let mut line = row()
                     .key(format!("u:{}", r.id))
                     .w_full()
+                    .px(14.0)
+                    .py(10.0)
                     .gap(8.0)
                     .center_y()
-                    .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(r.name.clone()).font(k.ty.text_small_medium).color(k.c.text_base).wrap().w_full().min_w(0.0)).child(small(unfinished_detail(r))));
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .w(0.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(text(r.name.clone()).font(k.ty.text_small_medium).color(k.c.text_base).truncate().min_w(0.0))
+                            .child(text(unfinished_detail(r)).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0)),
+                    );
                 if r.local.is_some() && !r.sending {
                     line = line.child(Button::new(t!("b2.resume")).variant(ButtonVariant::Neutral).disabled(d.busy).on_press(move |s: &mut State| resume_upload(s, &again)).build(k).cursor(rune::Cursor::Pointer));
                 }
                 line = line.child(Button::new(t!("b2.cancel_upload")).variant(ButtonVariant::Neutral).disabled(d.busy || r.sending).on_press(move |s: &mut State| cancel_uploads(s, vec![id.clone()])).build(k).cursor(rune::Cursor::Pointer));
                 list = list.child(line);
             }
-            inner = inner.child(col().key("unfinished-rows").w_full().max_h(320.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list));
+            content = content.child(crate::ui::opt_card(k, "unfinished-card").child(col().key("unfinished-rows").w_full().max_h(320.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list)));
         }
     }
     let cancellable = match &d.rows {
@@ -940,20 +955,16 @@ pub fn unfinished_dialog(k: &Kit, d: &Unfinished, layer: &mut Vec<El>) {
     } else {
         t!("b2.cancel_all").to_string()
     };
-    let actions = row()
-        .key("actions")
-        .w_full()
-        .px(16.0)
-        .pt(12.0)
-        .pb(16.0)
-        .gap(8.0)
-        .center_y()
-        .child(Button::new(t!("common.refresh")).variant(ButtonVariant::Neutral).disabled(d.busy).on_press(list_unfinished).build(k).cursor(rune::Cursor::Pointer))
-        .child(rune::el().grow(1.0))
-        .child(Button::new(all).variant(ButtonVariant::Danger).disabled(d.busy || cancellable == 0).on_press(cancel_all_uploads).build(k).cursor(rune::Cursor::Pointer))
-        .child(Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer).default_button());
+    let foot = crate::ui::dialog_foot(
+        Button::new(t!("common.refresh")).icon(&crate::icons::REFRESH).variant(ButtonVariant::Neutral).disabled(d.busy).on_press(list_unfinished).build(k).cursor(rune::Cursor::Pointer),
+        vec![
+            Button::new(all).variant(ButtonVariant::Danger).disabled(d.busy || cancellable == 0).on_press(cancel_all_uploads).build(k).cursor(rune::Cursor::Pointer),
+            Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer).default_button(),
+        ],
+        k,
+    );
     let title = tr!("b2.unfinished_uploads_bucket", bucket = d.bucket);
-    Modal::new("b2-unfinished", title).open(true).child(col().w_full().child(inner).child(actions)).width(620.0).fit().on_close(close).build(k, layer);
+    crate::ui::page_dialog(k, "b2-unfinished", &title, 620.0, crate::ui::dialog_head(k, &title, close), content, foot, close, layer);
 }
 
 /// The headless scene `b2-unfinished`: a bucket's dialog with an upload of this computer, one
@@ -1016,14 +1027,13 @@ pub fn summary() -> (&'static str, &'static str) {
 }
 
 /// The key ID and application key fields, what the key needs, and Conectar.
-pub fn form(k: &Kit, f: &Form, banner: El, eye: El, close: fn(&mut State, &mut Tx)) -> (El, El) {
+pub fn form(k: &Kit, f: &Form, banner: El, eye: El, close: fn(&mut State, &mut Tx), layer: &mut Vec<El>) -> (El, El) {
     fn part(s: &mut State, pick: fn(&mut Form) -> &mut rune::TextEdit) -> &mut rune::TextEdit {
         match &mut s.account_form {
             Some(f) => pick(f),
             None => &mut s.name_edit,
         }
     }
-    let labeled = |key: &'static str, label: &'static str, input: El| col().key(key).w_full().gap(4.0).child(text(label).font(k.ty.text_small_medium).color(k.c.text_base)).child(input);
     let id_input = rune_kit::TextInput::new(&f.user)
         .width(None)
         .label(t!("b2.key_id_keyid"))
@@ -1039,15 +1049,38 @@ pub fn form(k: &Kit, f: &Form, banner: El, eye: El, close: fn(&mut State, &mut T
         .on_edit(|s: &mut State| part(s, |f| &mut f.password))
         .on_submit(|s: &mut State, _: &mut Tx| submit(s))
         .build(k);
-    let note = |s: &'static str| text(s).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
     let mut inner = col()
         .w_full()
-        .gap(12.0)
+        .gap(16.0)
         .child(banner)
-        .child(note(t!("b2.make_a_key_under_application")))
-        .child(labeled("b2-key-id", t!("b2.key_id_keyid"), id_input))
-        .child(labeled("b2-key", t!("b2.application_key_applicationkey"), key_input))
-        .child(note(t!("b2.open_explorer_keeps_the_key")));
+        .child(acct_group(
+            k,
+            t!("b2.application_key"),
+            Some(crate::tips::tip(
+                k,
+                f.tip.as_ref(),
+                crate::ui::account_tip,
+                "b2-key",
+                crate::tips::Body::new(t!("b2.make_a_key"))
+                    .wide()
+                    .step(t!("b2.on_the_backblaze_website_open_application"))
+                    .step(t!("b2.give_it_all_buckets_or_just"))
+                    .step(t!("b2.to_see_and_download_tick"))
+                    .codes(["listBuckets", "listFiles", "readFiles"])
+                    .step(t!("b2.to_upload_make_folders_rename_and"))
+                    .codes(["writeFiles"])
+                    .step(t!("b2.for_delete_every_version_also"))
+                    .codes(["deleteFiles"])
+                    .step(t!("b2.copy_the_keyid_and_the_applicationkey"))
+                    .link(t!("b2.open_application_keys"), "https://secure.backblaze.com/app_keys.htm"),
+                layer,
+            )),
+            opt_card(k, "b2-card")
+                .child(acct_line(k, "b2-key-id", t!("b2.key_id"), id_input))
+                .child(opt_divider(k))
+                .child(acct_line(k, "b2-key", t!("b2.key"), key_input)),
+        ))
+        .child(acct_lock(k, t!("b2.the_key_is_kept_in_the")));
     let checking = f.checking.is_some();
     if let Some(e) = &f.error {
         inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
@@ -1062,7 +1095,6 @@ pub fn form(k: &Kit, f: &Form, banner: El, eye: El, close: fn(&mut State, &mut T
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(Button::new(t!("common.back")).icon(&crate::icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(crate::servers::back_to_pick).build(k).cursor(rune::Cursor::Pointer))
         .child(rune::el().grow(1.0))
         .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
         .child(connect);

@@ -6,11 +6,12 @@
 use openexplorer_gdrive::share::valid_email;
 use openexplorer_gdrive::{Access, Drive, Role, Sharing};
 use openexplorer_i18n::{t, tr};
-use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, Dialog as Modal, Kit, SegmentedControl, Switch};
+use rune::{Cursor, El, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::actions::{Dialog, selected};
 use crate::model::{Entry, Location, Space};
+use crate::ui::{Dropdown, OptChoice, opt_card, opt_divider, opt_group};
 use crate::{Msg, State, drive_task};
 
 /// The open Compartilhar dialog.
@@ -28,6 +29,8 @@ pub struct Share {
     pub role: Role,
     /// Whether Google e-mails a person added.
     pub notify: bool,
+    /// The role menu open: `role-new` for the one added, `role-{id}` for a person's.
+    pub menu: Option<String>,
 }
 
 impl Share {
@@ -155,7 +158,7 @@ pub fn ask_share(s: &mut State, p: usize, _: &mut Tx) {
     let id = item.id.clone();
     let key = item.id.clone();
     drive_task(s, &email, t!("sharing.share"), move |d| d.sharing(&id), move |r| Msg::Share { item: key, update: Update::Loaded(r) });
-    s.dialog = Some(Dialog::Share(Box::new(Share { email, item, sharing: None, busy: false, error: None, role: Role::Reader, notify: true })));
+    s.dialog = Some(Dialog::Share(Box::new(Share { email, item, sharing: None, busy: false, error: None, role: Role::Reader, notify: true, menu: None })));
 }
 
 fn share_mut(s: &mut State) -> Option<&mut Share> {
@@ -227,23 +230,65 @@ fn close(s: &mut State) {
     s.dialog = None;
 }
 
-fn role_index(r: Role) -> Option<usize> {
-    Role::GRANTED.iter().position(|g| *g == r)
+/// Esc, the X or a press outside: an open role menu closes first.
+fn close_or_menu(s: &mut State) {
+    match share_mut(s) {
+        Some(sh) if sh.menu.is_some() => sh.menu = None,
+        _ => close(s),
+    }
 }
 
-fn roles(k: &Kit, key: String, current: Role, enabled: bool, pick: impl Fn(&mut State, Role) + Clone + 'static) -> El {
-    let labels = Role::GRANTED.map(Role::label);
-    let mut seg = SegmentedControl::new(&labels, role_index(current)).fit().on_pick(move |s: &mut State, i: usize, _: &mut Tx| pick(s, Role::GRANTED[i]));
-    if !enabled {
-        for i in 0..labels.len() {
-            seg = seg.segment_state(i, rune_kit::State::Disabled);
-        }
+fn toggle_menu(s: &mut State, key: &str) {
+    if let Some(sh) = share_mut(s) {
+        sh.menu = if sh.menu.as_deref() == Some(key) { None } else { Some(key.to_string()) };
     }
-    seg.build(k).key(key)
+}
+
+fn close_menu(s: &mut State) {
+    if let Some(sh) = share_mut(s) {
+        sh.menu = None;
+    }
+}
+
+/// A role menu: Leitor, Comentarista, Editor, and Remover acesso under them for a person.
+#[allow(clippy::too_many_arguments)]
+fn roles(k: &Kit, sh: &Share, key: String, current: Role, enabled: bool, pick: impl Fn(&mut State, Role) + Clone + 'static, remove: Option<String>, menus: &mut Vec<El>) -> El {
+    let mut choices: Vec<OptChoice> = Role::GRANTED
+        .iter()
+        .map(|&r| {
+            let pick = pick.clone();
+            OptChoice::new(format!("{key}-{r:?}"), r.label(), r == current, move |s: &mut State, _: &mut Tx| pick(s, r))
+        })
+        .collect();
+    if let Some(id) = remove {
+        choices.push(OptChoice::new(format!("remove-{id}"), t!("sharing.remove_access"), false, move |s: &mut State, _: &mut Tx| crate::sharing::remove(s, id.clone())).danger());
+    }
+    let open = sh.menu.as_deref() == Some(key.as_str());
+    let toggle_key = key.clone();
+    Dropdown::new(key, t!("sharing.role"), open, choices, move |s| toggle_menu(s, &toggle_key), close_menu).disabled(!enabled).build(k, menus)
+}
+
+/// A person's initials on a tint of its own, picked from the name.
+fn avatar(k: &Kit, name: &str) -> El {
+    let initials: String = name
+        .split(|c: char| c.is_whitespace() || c == '.' || c == '@' || c == '_')
+        .filter(|w| !w.is_empty())
+        .take(2)
+        .filter_map(|w| w.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect();
+    let hue = name.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360;
+    let hue = hue as f32;
+    row()
+        .size(28.0, 28.0)
+        .center()
+        .radius(14.0)
+        .fill(rune::oklch(if k.dark { 0.34 } else { 0.93 }, 0.06, hue))
+        .child(text(initials).font(k.ty.text_xsmall_medium).color(rune::oklch(if k.dark { 0.88 } else { 0.42 }, 0.12, hue)))
 }
 
 /// One person, group or domain with access, and what can be done about it.
-fn person_row(k: &Kit, sh: &Share, p: &openexplorer_gdrive::Permission) -> El {
+fn person_row(k: &Kit, sh: &Share, p: &openexplorer_gdrive::Permission, menus: &mut Vec<El>) -> El {
     let me = p.email.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(&sh.email));
     let (name, sub) = match (p.access, &p.name, &p.email) {
         (Access::Domain, ..) => (p.who(), t!("sharing.domain").to_string()),
@@ -251,6 +296,7 @@ fn person_row(k: &Kit, sh: &Share, p: &openexplorer_gdrive::Permission) -> El {
         (_, Some(n), Some(e)) if n != e => (n.clone(), e.clone()),
         _ => (p.who(), String::new()),
     };
+    let face = avatar(k, &name);
     let name = if me { tr!("sharing.name_you", name) } else { name };
     let sub = if p.deleted { t!("common.deleted_account").to_string() } else { sub };
     let mut who = col().w(0.0).grow(1.0).min_w(0.0).gap(1.0).child(text(name).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0));
@@ -258,7 +304,7 @@ fn person_row(k: &Kit, sh: &Share, p: &openexplorer_gdrive::Permission) -> El {
         who = who.child(text(sub).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0));
     }
     let fixed = p.role == Role::Owner || p.inherited || me || role_index(p.role).is_none();
-    let mut line = row().key(format!("perm-{}", p.id)).w_full().h(40.0).gap(10.0).center_y().child(who);
+    let mut line = row().key(format!("perm-{}", p.id)).w_full().min_h(50.0).px(14.0).py(8.0).gap(10.0).center_y().child(face).child(who);
     if fixed {
         let mut label = p.role.label().to_string();
         if p.inherited {
@@ -266,78 +312,74 @@ fn person_row(k: &Kit, sh: &Share, p: &openexplorer_gdrive::Permission) -> El {
         }
         line = line.child(text(label).font(k.ty.text_small).color(k.c.text_muted));
     } else {
-        let enabled = sh.can_change();
         let id = p.id.clone();
-        line = line.child(roles(k, format!("role-{}", p.id), p.role, enabled, move |s, r| set_role(s, id.clone(), r)));
-        let id = p.id.clone();
-        line = line.child(Button::new(t!("common.remove")).variant(ButtonVariant::GhostMuted).disabled(!enabled).on_press(move |s: &mut State| remove(s, id.clone())).build(k).cursor(rune::Cursor::Pointer).key(format!("remove-{}", p.id)));
+        line = line.child(roles(k, sh, format!("role-{}", p.id), p.role, sh.can_change(), move |s, r| set_role(s, id.clone(), r), Some(p.id.clone()), menus));
     }
     line
 }
 
+fn role_index(r: Role) -> Option<usize> {
+    Role::GRANTED.iter().position(|g| *g == r)
+}
+
 pub fn share_dialog(s: &State, k: &Kit, sh: &Share, layer: &mut Vec<El>) {
     let can = sh.can_change();
+    let mut menus: Vec<El> = Vec::new();
     let muted = |t: &str| text(t.to_string()).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
-    let heading = |t: &str| text(t.to_string()).font(k.ty.text_small_medium).color(k.c.text_base);
 
     // Add a person: e-mail, role, notify.
-    let field = rune::text_input(&s.name_edit, k.ty.ui_compact)
-        .single_line()
-        .key("share-email")
+    let field = rune_kit::TextInput::new(&s.name_edit)
+        .width(None)
         .label(t!("sharing.email"))
-        .placeholder(t!("sharing.email_of_a_person_or"), k.c.text_muted)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .color(k.c.text_base)
-        .caret(k.c.text_base, k.selection())
+        .placeholder(t!("sharing.email_of_a_person_or"))
         .on_edit(|s: &mut State| &mut s.name_edit)
         .on_submit(|s: &mut State, _: &mut Tx| add_person(s))
-        .autofocus();
-    let input = row().key("email").w(0.0).grow(1.0).min_w(0.0).h(32.0).px(10.0).center_y().radius(k.radius.sm).fill(k.c.bg_base).border(1.0, k.c.border_base).child(field);
+        .build(k)
+        .key("share-email");
     let add = row()
         .key("add")
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(input)
-        .child(Button::new(t!("common.share")).variant(ButtonVariant::Submit).disabled(!can).on_press(add_person).build(k).cursor(rune::Cursor::Pointer).key("share-add"));
-    let options = row()
-        .key("add-options")
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .child(roles(k, "role-new".into(), sh.role, !sh.busy, |s, r| {
+        .child(row().grow(1.0).w(0.0).min_w(0.0).child(field))
+        .child(roles(k, sh, "role-new".into(), sh.role, !sh.busy, |s, r| {
             if let Some(sh) = share_mut(s) {
                 sh.role = r;
             }
-        }))
-        .child(
-            Checkbox::new(sh.notify)
-                .label(t!("sharing.notify_by_email"))
-                .on_toggle(|s: &mut State| {
-                    if let Some(sh) = share_mut(s) {
-                        sh.notify = !sh.notify;
-                    }
-                })
-                .build(k)
-                .key("notify"),
-        );
-    let mut body = col().key("content").w_full().px(16.0).pb(16.0).gap(10.0).child(add).child(options);
+        }, None, &mut menus))
+        .child(Button::new(t!("common.share")).variant(ButtonVariant::Submit).disabled(!can).on_press(add_person).build(k).cursor(Cursor::Pointer).key("share-add"));
+    let flip_notify = |s: &mut State| {
+        if let Some(sh) = share_mut(s) {
+            sh.notify = !sh.notify;
+        }
+    };
+    let notify = row()
+        .key("notify")
+        .px(2.0)
+        .gap(8.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .on_press(flip_notify)
+        .child(crate::ui::opt_switch(k, "sw-notify".into(), t!("sharing.notify_by_email"), sh.notify, flip_notify))
+        .child(text(t!("sharing.notify_by_email")).font(k.ty.text_small).color(k.c.text_base));
+    let mut content = col().w_full().px(20.0).pt(8.0).pb(18.0).gap(12.0).child(add).child(notify);
 
     match &sh.sharing {
-        None => body = body.child(muted(t!("sharing.loading_who_has_access"))),
-        Some(Err(e)) => body = body.child(text(e.clone()).font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0)),
+        None => content = content.child(muted(t!("sharing.loading_who_has_access"))),
+        Some(Err(e)) => content = content.child(text(e.clone()).font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0)),
         Some(Ok(sharing)) => {
             if !sharing.can_share {
-                body = body.child(muted(t!("sharing.this_account_cant_change_this")));
+                content = content.child(muted(t!("sharing.this_account_cant_change_this")));
             }
-            body = body.child(el().w_full().h(1.0).fill(k.c.border_weak)).child(heading(t!("sharing.people_with_access")));
             let mut people = col().key("people").w_full();
-            for p in sharing.permissions.iter().filter(|p| p.access != Access::Anyone) {
-                people = people.child(person_row(k, sh, p));
+            for (i, p) in sharing.permissions.iter().filter(|p| p.access != Access::Anyone).enumerate() {
+                if i > 0 {
+                    people = people.child(opt_divider(k));
+                }
+                people = people.child(person_row(k, sh, p, &mut menus));
             }
-            body = body.child(people.max_h(220.0).scroll(rune::ScrollSpec { stick_bottom: false }));
+            let people = opt_card(k, "people-card").child(col().w_full().max_h(230.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(people));
+            content = content.child(opt_group(k, Some(t!("sharing.people_with_access")), people, None));
 
             // Anyone with the link.
             let anyone = sharing.anyone();
@@ -346,67 +388,89 @@ pub fn share_dialog(s: &State, k: &Kit, sh: &Share, layer: &mut Vec<El>) {
                 Some(p) => tr!("sharing.can_open_it_without_signing", role = p.role.label().to_lowercase()),
                 None => t!("sharing.off_only_the_people_above").into(),
             };
-            let switch = Switch::new(open).label(t!("common.anyone_with_the_link")).hide_label().disabled(!can).on_toggle(move |s: &mut State| set_link(s, !open)).build(k).key("link-switch");
-            let words = col()
-                .w(0.0)
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(text(t!("common.anyone_with_the_link")).font(k.ty.text_small).color(k.c.text_base))
-                .child(text(note).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0));
-            let mut link_row = row().key("link").w_full().gap(10.0).center_y().child(switch).child(words);
+            let flip = move |s: &mut State| set_link(s, !open);
+            let mut switch = crate::ui::opt_switch(k, "link-switch".into(), t!("common.anyone_with_the_link"), open, flip);
+            if !can {
+                switch = switch.opacity(0.5);
+            }
+            let link_head = row()
+                .key("link")
+                .w_full()
+                .px(14.0)
+                .py(10.0)
+                .gap(12.0)
+                .center_y()
+                .child(row().size(30.0, 30.0).center().radius(8.0).fill(crate::ui::opt_page_color(k)).child(icon(&crate::icons::M_LINK, 15.0).color(k.c.icon_muted)))
+                .child(
+                    col()
+                        .w(0.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(text(t!("common.anyone_with_the_link")).font(k.ty.text_small).color(k.c.text_base))
+                        .child(text(note).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0)),
+                )
+                .child(switch);
+            let mut link_card = opt_card(k, "link-card").child(link_head);
             if let Some(url) = sharing.link.clone() {
-                link_row = link_row.child(
-                    Button::new(t!("common.copy_link"))
-                        .variant(ButtonVariant::Neutral)
-                        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                            crate::actions::copy_and_say(s, tx, url.clone(), t!("sharing.link_copied"));
-                        })
-                        .build(k).cursor(rune::Cursor::Pointer)
-                        .key("copy-link"),
+                let shown = url.trim_start_matches("https://").to_string();
+                link_card = link_card.child(opt_divider(k)).child(
+                    row()
+                        .w_full()
+                        .px(14.0)
+                        .py(8.0)
+                        .gap(10.0)
+                        .center_y()
+                        .child(text(shown).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().grow(1.0).w(0.0).min_w(0.0))
+                        .child(
+                            Button::new(t!("common.copy_link"))
+                                .icon(&crate::icons::M_COPY)
+                                .variant(ButtonVariant::Neutral)
+                                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                                    crate::actions::copy_and_say(s, tx, url.clone(), t!("sharing.link_copied"));
+                                })
+                                .build(k)
+                                .cursor(Cursor::Pointer)
+                                .key("copy-link"),
+                        ),
                 );
             }
-            body = body.child(el().w_full().h(1.0).fill(k.c.border_weak)).child(heading(t!("sharing.link_access"))).child(link_row);
+            content = content.child(opt_group(k, Some(t!("sharing.link_access")), link_card, None));
         }
     }
     if let Some(e) = &sh.error {
-        body = body.child(text(e.clone()).font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0).key("share-error"));
+        content = content.child(text(e.clone()).font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0).key("share-error"));
     }
     let status = if sh.busy { t!("sharing.saving") } else { "" };
-    body = body.child(
-        row()
-            .key("actions")
-            .w_full()
-            .pt(8.0)
-            .gap(8.0)
-            .center_y()
-            .child(text(status).font(k.ty.text_small).color(k.c.text_muted).grow(1.0))
-            .child(Button::new(t!("common.done")).variant(ButtonVariant::Submit).on_press(close).build(k).cursor(rune::Cursor::Pointer)),
+    let foot = crate::ui::dialog_foot(
+        text(status).font(k.ty.text_small).color(k.c.text_muted),
+        vec![Button::new(t!("common.done")).variant(ButtonVariant::Submit).on_press(close).build(k).cursor(Cursor::Pointer).key("share-done")],
+        k,
     );
-    Modal::new("share", tr!("sharing.share_name", name = sh.item.name)).open(true).child(body).width(600.0).fit().on_close(close).build(k, layer);
+    // With a menu open, a press anywhere else in the dialog only closes it.
+    let mut content = content;
+    if sh.menu.is_some() {
+        content = content.child(rune_kit::scrim("share-menu-scrim", close_menu));
+    }
+    let title = tr!("sharing.share_name_2", name = sh.item.name);
+    crate::ui::page_dialog(k, "share", &title, 600.0, crate::ui::dialog_head(k, &title, close), content, foot, close_or_menu, layer);
+    layer.extend(menus);
 }
 
 pub fn public_dialog(k: &Kit, m: &MakePublic, layer: &mut Vec<El>) {
     let note = tr!("sharing.only_people_who_already_have", name = m.item.name);
-    let body = col()
-        .key("content")
-        .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(12.0)
-        .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-        .child(
-            row()
-                .key("actions")
-                .w_full()
-                .pt(8.0)
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer))
-                .child(Button::new(t!("sharing.copy_without_changing")).variant(ButtonVariant::Neutral).on_press_tx(|s: &mut State, tx: &mut Tx| copy_as_is(s, tx)).build(k).cursor(rune::Cursor::Pointer))
-                .child(Button::new(t!("sharing.allow_and_copy")).variant(ButtonVariant::Submit).on_press(make_public).build(k).cursor(rune::Cursor::Pointer)),
-        );
-    Modal::new("make-public", t!("sharing.turn_on_the_link")).open(true).child(body).width(480.0).fit().on_close(close).build(k, layer);
+    let content = col().w_full().px(20.0).pt(6.0).pb(18.0).child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+    let foot = crate::ui::dialog_foot(
+        el(),
+        vec![
+            Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer),
+            Button::new(t!("sharing.copy_without_changing")).variant(ButtonVariant::Neutral).on_press_tx(|s: &mut State, tx: &mut Tx| copy_as_is(s, tx)).build(k).cursor(Cursor::Pointer),
+            Button::new(t!("sharing.allow_and_copy")).variant(ButtonVariant::Submit).on_press(make_public).build(k).cursor(Cursor::Pointer).default_button(),
+        ],
+        k,
+    );
+    let title = t!("sharing.turn_on_the_link");
+    crate::ui::page_dialog(k, "make-public", title, 480.0, crate::ui::dialog_head(k, title, close), content, foot, close, layer);
 }
 
 #[cfg(test)]
@@ -455,7 +519,7 @@ mod tests {
     #[test]
     fn a_bad_email_is_refused_before_any_call() {
         let mut s = state();
-        s.dialog = Some(Dialog::Share(Box::new(Share { email: "voce@gmail.com".into(), item: item(), sharing: Some(Ok(sharing(false, true))), busy: false, error: None, role: Role::Reader, notify: true })));
+        s.dialog = Some(Dialog::Share(Box::new(Share { email: "voce@gmail.com".into(), item: item(), sharing: Some(Ok(sharing(false, true))), busy: false, error: None, role: Role::Reader, notify: true, menu: None })));
         s.name_edit = rune::TextEdit::new("ana@");
         add_person(&mut s);
         let Some(Dialog::Share(sh)) = &s.dialog else { panic!() };
@@ -466,7 +530,7 @@ mod tests {
     fn a_failed_change_keeps_the_list_and_shows_googles_reason() {
         let mut s = state();
         let before = sharing(false, true);
-        s.dialog = Some(Dialog::Share(Box::new(Share { email: "voce@gmail.com".into(), item: item(), sharing: Some(Ok(before.clone())), busy: true, error: None, role: Role::Reader, notify: true })));
+        s.dialog = Some(Dialog::Share(Box::new(Share { email: "voce@gmail.com".into(), item: item(), sharing: Some(Ok(before.clone())), busy: true, error: None, role: Role::Reader, notify: true, menu: None })));
         s.name_edit = rune::TextEdit::new("ana@exemplo.com");
         update(&mut s, "f1", Update::Saved { result: Err("Compartilhar: HTTP 403: Sharing is restricted".into()), added: true });
         let Some(Dialog::Share(sh)) = &s.dialog else { panic!() };

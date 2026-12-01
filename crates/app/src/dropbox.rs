@@ -14,14 +14,15 @@ use openexplorer_dropbox::store::StoredAccount;
 use openexplorer_dropbox::{self as dropbox, Account, AppConfig, Changes, Quota};
 use openexplorer_i18n::{t, tn, tr};
 use openexplorer_remote::Server;
-use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, Dialog as Modal, Kit};
+use rune::{El, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::actions::{Dialog, selected};
 use crate::model::{Entry, Location};
 use crate::servers::{Form, folder, path_of};
+use crate::ui::{acct_connected, acct_group, acct_line, acct_ready, opt_card};
 use crate::undo::{self, Step};
-use crate::{Msg, State, background, catch_panic, icons};
+use crate::{Msg, State, background, catch_panic};
 
 /// The accounts' list, beside the app's other settings.
 pub fn store() -> dropbox::store::Store {
@@ -252,30 +253,22 @@ pub fn remove(s: &mut State, server: &Server) -> bool {
 }
 
 /// The Dropbox step of Registrar conta: the App key when none is set, then the browser.
-pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State, &mut Tx)) -> (El, El) {
+/// What connecting a Dropbox account does, behind the (i) of its banner.
+pub fn intro() -> &'static str {
+    t!("dropbox.when_you_continue_the_browser")
+}
+
+pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State, &mut Tx), layer: &mut Vec<El>) -> (El, El) {
     fn key_edit(s: &mut State) -> &mut rune::TextEdit {
         match &mut s.account_form {
             Some(f) => &mut f.client_id,
             None => &mut s.name_edit,
         }
     }
-    let note = |words: &str| text(words.to_string()).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
-    let mut inner = col().w_full().gap(12.0).child(banner).child(note(t!("dropbox.when_you_continue_the_browser")));
+    let mut inner = col().w_full().gap(16.0).child(banner);
     let connected: Vec<&str> = s.servers.list.iter().filter(|sv| sv.is_dropbox()).map(|sv| sv.user.as_str()).collect();
     if !connected.is_empty() {
-        inner = inner.child(
-            row()
-                .key("connected-dropbox")
-                .w_full()
-                .px(10.0)
-                .py(7.0)
-                .gap(6.0)
-                .center_y()
-                .radius(k.radius.sm)
-                .fill(k.alpha(k.c.text_accent, if k.dark { 0.10 } else { 0.06 }))
-                .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
-                .child(text(tr!("common.already_connected_names", names = connected.join(", "))).font(k.ty.text_xsmall).color(k.c.text_base).truncate().min_w(0.0).grow(1.0)),
-        );
+        inner = inner.child(acct_connected(k, "connected-dropbox", &connected));
     }
     if f.custom_oauth {
         let port = AppConfig::load().map(|c| c.port).unwrap_or(dropbox::DEFAULT_PORT);
@@ -285,55 +278,29 @@ pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut Sta
             .placeholder(t!("dropbox.your_apps_app_key_settings"))
             .on_edit(key_edit)
             .on_submit(submit);
-        let console = Button::new(t!("dropbox.open_app_console"))
-            .icon(&icons::EXTERNAL_LINK)
+        let how = crate::tips::Body::new(t!("dropbox.make_the_dropbox_app"))
+            .wide()
+            .step(t!("dropbox.in_the_app_console_make_an"))
+            .step(t!("dropbox.on_permissions_tick_these_then_click"))
+            .codes(["files.metadata.read", "files.metadata.write", "files.content.read", "files.content.write", "sharing.read", "sharing.write", "account_info.read"])
+            .step(t!("dropbox.on_settings_oauth_2_redirect_uris"))
+            .codes([format!("http://localhost:{port}")])
+            .step(t!("dropbox.copy_the_app_key_here_the"))
+            .link(t!("dropbox.open_app_console"), "https://www.dropbox.com/developers/apps");
+        let tip = crate::tips::tip(k, f.tip.as_ref(), crate::ui::account_tip, "dropbox-app", how, layer);
+        let card = opt_card(k, "dropbox-app").child(acct_line(k, "dropbox-key", t!("dropbox.app_key"), key_input.build(k)));
+        inner = inner.child(acct_group(k, t!("dropbox.dropbox_app"), Some(tip), card));
+    } else {
+        let change = Button::new(t!("dropbox.change_app_key"))
             .variant(ButtonVariant::Neutral)
-            .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                if let Err(e) = tx.open_url("https://www.dropbox.com/developers/apps") {
-                    crate::fail(s, tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)));
+            .on_press(|s: &mut State| {
+                if let Some(f) = &mut s.account_form {
+                    f.custom_oauth = true;
+                    f.client_id.focused = true;
                 }
             })
             .build(k).cursor(rune::Cursor::Pointer);
-        let how = tr!("dropbox.create_an_app_with_create", port);
-        inner = inner.child(
-            col()
-                .key("dropbox-app")
-                .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .radius(k.radius.md)
-                .fill(k.c.bg_base)
-                .border(1.0, k.c.border_weak)
-                .child(row().w_full().center_y().child(text(t!("dropbox.dropbox_app")).font(k.ty.text_small_medium).color(k.c.text_base).grow(1.0)).child(console))
-                .child(text(how).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(col().w_full().gap(4.0).child(text(t!("dropbox.app_key")).font(k.ty.text_xsmall_medium).color(k.c.text_base)).child(key_input.build(k))),
-        );
-    } else {
-        inner = inner.child(
-            row()
-                .key("dropbox-ready")
-                .w_full()
-                .px(12.0)
-                .py(8.0)
-                .gap(8.0)
-                .center_y()
-                .radius(k.radius.md)
-                .fill(k.c.bg_base)
-                .border(1.0, k.c.border_weak)
-                .child(icon(k.glyph.lock, 15.0).color(k.c.success.fg))
-                .child(text(t!("dropbox.dropbox_app_set_up_and")).font(k.ty.text_xsmall).color(k.c.text_muted).grow(1.0).min_w(0.0))
-                .child(
-                    Button::new(t!("dropbox.change_app_key"))
-                        .variant(ButtonVariant::GhostMuted)
-                        .on_press(|s: &mut State| {
-                            if let Some(f) = &mut s.account_form {
-                                f.custom_oauth = true;
-                                f.client_id.focused = true;
-                            }
-                        })
-                        .build(k).cursor(rune::Cursor::Pointer),
-                ),
-        );
+        inner = inner.child(acct_ready(k, "dropbox-ready", t!("dropbox.dropbox_app_set_up"), t!("dropbox.ready_to_connect"), change));
     }
     if let Some(e) = &f.error {
         inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
@@ -343,7 +310,6 @@ pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut Sta
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(Button::new(t!("common.back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).on_press(crate::servers::back_to_pick).build(k).cursor(rune::Cursor::Pointer))
         .child(el().grow(1.0))
         .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
         .child(Button::new(t!("common.connect_in_browser")).variant(ButtonVariant::Submit).on_press_tx(submit).build(k).cursor(rune::Cursor::Pointer).default_button());
@@ -523,60 +489,75 @@ fn deleted_detail(d: &dropbox::Deleted) -> String {
 pub fn deleted_dialog(k: &Kit, v: &DeletedView, layer: &mut Vec<El>) {
     let close = |s: &mut State| s.dialog = None;
     let muted = |words: String| text(words).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
-    let mut body = col().key("content").w_full().px(16.0).pb(16.0).gap(10.0).child(muted(
+    let accent = k.c.bg_icon_button_contrast;
+    let mut content = col().w_full().px(20.0).pt(6.0).pb(18.0).gap(12.0).child(muted(
         t!("dropbox.items_deleted_from_this_folder")
         .into(),
     ));
     let picked = v.picked.iter().filter(|p| **p).count();
     match &v.items {
-        None => body = body.child(muted(t!("dropbox.looking_for_the_deleted_items").into())),
-        Some(Err(e)) => body = body.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0)),
-        Some(Ok(items)) if items.is_empty() => body = body.child(muted(t!("dropbox.nothing_deleted_here").into())),
+        None => content = content.child(muted(t!("dropbox.looking_for_the_deleted_items").into())),
+        Some(Err(e)) => content = content.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0)),
+        Some(Ok(items)) if items.is_empty() => content = content.child(muted(t!("dropbox.nothing_deleted_here").into())),
         Some(Ok(items)) => {
+            // The items in a card, a box to tick on each, Todos over them.
             let all = picked == items.len();
-            body = body.child(
-                Checkbox::new(all)
-                    .label(tr!("dropbox.all_items_count", items_count = items.len()))
-                    .on_toggle(move |s: &mut State| {
-                        if let Some(v) = view_mut(s) {
-                            v.picked.iter_mut().for_each(|p| *p = !all);
-                        }
-                    })
-                    .build(k)
-                    .key("all"),
-            );
-            let mut list = col().key("deleted").w_full().gap(6.0);
+            let head = row()
+                .key("all")
+                .w_full()
+                .px(14.0)
+                .py(9.0)
+                .center_y()
+                .child(crate::rules_ui::instant_checkbox(k, accent, "all-box".into(), all, &tr!("dropbox.all_count", number = items.len()), move |s: &mut State| {
+                    if let Some(v) = view_mut(s) {
+                        v.picked.iter_mut().for_each(|p| *p = !all);
+                    }
+                }));
+            let mut list = col().key("deleted").w_full();
             for (i, d) in items.iter().enumerate() {
                 let on = v.picked.get(i).copied().unwrap_or(false);
+                if i > 0 {
+                    list = list.child(crate::ui::opt_divider(k));
+                }
                 list = list.child(
-                    Checkbox::new(on)
-                        .label(d.name.clone())
-                        .description(deleted_detail(d))
-                        .on_toggle(move |s: &mut State| {
+                    row()
+                        .key(format!("deleted-{i}"))
+                        .w_full()
+                        .px(14.0)
+                        .py(8.0)
+                        .gap(10.0)
+                        .center_y()
+                        .child(crate::rules_ui::instant_checkbox(k, accent, format!("deleted-box-{i}"), on, "", move |s: &mut State| {
                             if let Some(p) = view_mut(s).and_then(|v| v.picked.get_mut(i)) {
                                 *p = !*p;
                             }
-                        })
-                        .build(k)
-                        .key(format!("deleted-{i}")),
+                        }))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .w(0.0)
+                                .min_w(0.0)
+                                .gap(1.0)
+                                .child(text(d.name.clone()).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0))
+                                .child(text(deleted_detail(d)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0)),
+                        ),
                 );
             }
-            body = body.child(col().key("deleted-scroll").w_full().max_h(320.0).min_h(0.0).shrink().child(list.scroll(ScrollSpec { stick_bottom: false })));
+            let card = crate::ui::opt_card(k, "deleted-card").child(head).child(crate::ui::opt_divider(k)).child(col().key("deleted-scroll").w_full().max_h(300.0).min_h(0.0).shrink().child(list.scroll(ScrollSpec { stick_bottom: false })));
+            content = content.child(card);
         }
     }
     let label = if picked > 0 { tr!("dropbox.restore_picked", picked) } else { t!("common.restore").into() };
-    body = body.child(
-        row()
-            .key("actions")
-            .w_full()
-            .pt(8.0)
-            .gap(8.0)
-            .justify_end()
-            .child(Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer))
-            .child(Button::new(label).variant(ButtonVariant::Submit).disabled(picked == 0).on_press(restore_picked).build(k).cursor(rune::Cursor::Pointer).default_button()),
+    let foot = crate::ui::dialog_foot(
+        el(),
+        vec![
+            Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer),
+            Button::new(label).variant(ButtonVariant::Submit).disabled(picked == 0).on_press(restore_picked).build(k).cursor(rune::Cursor::Pointer).default_button(),
+        ],
+        k,
     );
     let title = tr!("dropbox.deleted_items_of_place", place = v.place);
-    Modal::new("dropbox-deleted", title).open(true).child(body).width(520.0).fit().on_close(close).build(k, layer);
+    crate::ui::page_dialog(k, "dropbox-deleted", &title, 520.0, crate::ui::dialog_head(k, &title, close), content, foot, close, layer);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -629,24 +610,9 @@ pub fn remove_link(s: &mut State, p: usize, _: &mut Tx) {
 pub fn link_dialog(k: &Kit, m: &MakeLink, layer: &mut Vec<El>) {
     let note = tr!("dropbox.name_has_no_link_yet", name = m.item.name);
     let close = |s: &mut State| s.dialog = None;
-    let body = col()
-        .key("content")
-        .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(12.0)
-        .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-        .child(
-            row()
-                .key("actions")
-                .w_full()
-                .pt(8.0)
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer))
-                .child(Button::new(t!("common.make_link_and_copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button()),
-        );
-    Modal::new("dropbox-link", t!("dropbox.make_a_shared_link")).open(true).child(body).width(480.0).fit().on_close(close).build(k, layer);
+    let cancel = Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer);
+    let make = Button::new(t!("common.make_link_and_copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button();
+    crate::ui::small_dialog(k, "dropbox-link", t!("dropbox.make_a_shared_link"), &note, &crate::icons::M_LINK, k.c.text_accent, Vec::new(), rune::el(), vec![cancel, make], 420.0, close, layer);
 }
 
 // ---------------------------------------------------------------------------------------------

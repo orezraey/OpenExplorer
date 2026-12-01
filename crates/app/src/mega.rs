@@ -9,8 +9,8 @@
 use openexplorer_i18n::{t, tr};
 use openexplorer_mega::{self as mega, Account, Area, Changes, Node, Refused};
 use openexplorer_remote::Server;
-use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit};
+use rune::{El, Tx};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::actions::{Dialog, selected};
 use crate::model::{Entry, Location};
@@ -415,24 +415,9 @@ pub fn remove_link(s: &mut State, p: usize, _: &mut Tx) {
 pub fn link_dialog(k: &Kit, m: &MakeLink, layer: &mut Vec<El>) {
     let note = tr!("mega.name_has_no_public_link_yet_making", name = m.item.name);
     let close = |s: &mut State| s.dialog = None;
-    let body = col()
-        .key("content")
-        .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(12.0)
-        .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-        .child(
-            row()
-                .key("actions")
-                .w_full()
-                .pt(8.0)
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer))
-                .child(Button::new(t!("common.make_link_and_copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button()),
-        );
-    Modal::new("mega-link", t!("mega.make_a_public_link")).open(true).child(body).width(480.0).fit().on_close(close).build(k, layer);
+    let cancel = Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer);
+    let make = Button::new(t!("common.make_link_and_copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button();
+    crate::ui::small_dialog(k, "mega-link", t!("mega.make_a_public_link"), &note, &crate::icons::M_LINK, k.c.text_accent, Vec::new(), rune::el(), vec![cancel, make], 420.0, close, layer);
 }
 
 // ---------------------------------------------------------------------------------------------

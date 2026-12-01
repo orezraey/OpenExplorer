@@ -18,12 +18,13 @@ use std::collections::HashMap;
 use openexplorer_i18n::{t, tr};
 use openexplorer_onedrive::{self as od, Account, Changes, Kind, Quota, StoredAccount};
 use openexplorer_remote::Server;
-use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit};
+use rune::{El, TextEdit, Tx, col, icon, row, text};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::actions::{Dialog, selected};
 use crate::model::{Entry, Location};
 use crate::servers::{Form, folder, path_of};
+use crate::ui::{acct_connected, acct_group, acct_line, opt_card};
 use crate::undo::{self, Step};
 use crate::{Msg, State, background, catch_panic};
 
@@ -357,17 +358,21 @@ pub fn remove(s: &mut State, server: &Server) -> bool {
 }
 
 /// The OneDrive step of Registrar conta: what's needed, then the browser.
-pub fn configure(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State, &mut Tx)) -> (El, El) {
-    let muted = |words: String| text(words).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
-    let intro = match f.onedrive_tenant {
+/// What connecting a OneDrive account does, for the account kind chosen, behind the (i) of its
+/// banner.
+pub fn intro(f: &Form) -> &'static str {
+    match f.onedrive_tenant {
         Some("consumers") => t!("onedrive.when_you_continue_the_browser"),
         Some("organizations") => t!("onedrive.when_you_continue_the_browser_opens_microsofts"),
         _ => t!("onedrive.when_you_continue_the_browser_opens_microsofts_page_so_you"),
-    };
-    let mut inner = col().key("onedrive-content").w_full().gap(12.0).child(banner).child(muted(intro.into()));
+    }
+}
+
+pub fn configure(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State, &mut Tx), layer: &mut Vec<El>) -> (El, El) {
+    let mut inner = col().key("onedrive-content").w_full().gap(16.0).child(banner);
     let connected: Vec<&str> = s.servers.onedrive.accounts.iter().map(|a| a.email.as_str()).collect();
     if !connected.is_empty() {
-        inner = inner.child(muted(tr!("common.already_connected_names", names = connected.join(", "))));
+        inner = inner.child(acct_connected(k, "connected-onedrive", &connected));
     }
     if f.custom_oauth {
         let input = rune_kit::TextInput::new(&f.client_id)
@@ -376,28 +381,22 @@ pub fn configure(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State,
             .placeholder("00000000-0000-0000-0000-000000000000")
             .on_edit(client_field)
             .on_submit(|s: &mut State, tx: &mut Tx| submit(s, tx));
-        let portal = Button::new(t!("onedrive.open_the_entra_portal"))
-            .icon(&crate::icons::EXTERNAL_LINK)
-            .variant(ButtonVariant::Neutral)
-            .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                if let Err(e) = tx.open_url(PORTAL) {
-                    crate::fail(s, tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)));
-                }
-            })
-            .build(k).cursor(rune::Cursor::Pointer);
-        inner = inner.child(
-            col()
-                .key("onedrive-client")
-                .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .radius(k.radius.md)
-                .fill(k.c.bg_base)
-                .border(1.0, k.c.border_weak)
-                .child(row().w_full().center_y().child(text(t!("onedrive.app_registration")).font(k.ty.text_small_medium).color(k.c.text_base).grow(1.0)).child(portal))
-                .child(text(od::registration_help()).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(input.build(k)),
-        );
+        let how = crate::tips::Body::new(t!("onedrive.register_the_app"))
+            .wide()
+            .step(t!("onedrive.in_the_microsoft_entra_portal_open"))
+            .step(t!("onedrive.account_types_accounts_in_any_organizational"))
+            .step(t!("onedrive.add_the_platform_mobile_and_desktop"))
+            .codes(["http://localhost"])
+            .step(t!("onedrive.turn_on_allow_public_client_flows"))
+            .step(t!("onedrive.add_these_microsoft_graph_delegated_permissions"))
+            .codes(["Files.ReadWrite.All", "offline_access", "User.Read"])
+            .step(t!("onedrive.for_work_or_school_accounts_recycle"))
+            .codes(["AllSites.Write"])
+            .step(t!("onedrive.copy_the_application_client_id_here"))
+            .link(t!("onedrive.open_the_entra_portal"), PORTAL);
+        let tip = crate::tips::tip(k, f.tip.as_ref(), crate::ui::account_tip, "od-app", how, layer);
+        let card = opt_card(k, "onedrive-client").child(acct_line(k, "od-client-id", t!("onedrive.application_id"), input.build(k)));
+        inner = inner.child(acct_group(k, t!("onedrive.app_registration"), Some(tip), card));
     }
     if let Some(e) = &f.error {
         inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
@@ -407,7 +406,6 @@ pub fn configure(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State,
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(Button::new(t!("common.back")).icon(&crate::icons::BACK).variant(ButtonVariant::Neutral).on_press(crate::servers::back_to_pick).build(k).cursor(rune::Cursor::Pointer))
         .child(rune::el().grow(1.0))
         .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
         .child(Button::new(t!("common.connect_in_browser")).variant(ButtonVariant::Submit).on_press_tx(submit).build(k).cursor(rune::Cursor::Pointer).default_button());
@@ -549,21 +547,40 @@ pub fn bin_notice(s: &State, k: &Kit, p: usize) -> Option<El> {
         }
     });
     let grant = Button::new(t!("onedrive.authorize_in_browser")).variant(ButtonVariant::Submit).on_press_tx(move |s: &mut State, tx: &mut Tx| authorize_bin(s, p, tx));
+    // A round lock by the title, as the app's small dialogs badge theirs.
+    let badge = row()
+        .size(28.0, 28.0)
+        .center()
+        .radius(14.0)
+        .fill(k.alpha(k.c.text_accent, if k.dark { 0.18 } else { 0.10 }))
+        .child(icon(k.glyph.lock, 14.0).color(k.c.text_accent));
+    let head = row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(badge)
+        .child(text(t!("onedrive.this_accounts_recycle_bin_needs")).font(k.ty.text_small_medium).color(k.c.text_base).wrap().grow(1.0).w(0.0).min_w(0.0));
+    let mut card = crate::ui::opt_surface(k, col().key("onedrive-bin-consent-card").w_full())
+        .padding(16.0)
+        .gap(12.0)
+        .child(head)
+        .child(small(od::bin::consent_help(), k.c.text_muted));
+    // Microsoft's own words, quieter, in a box of their own.
+    if !why.is_empty() {
+        card = card.child(
+            col()
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .radius(7.0)
+                .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
+                .child(text(tr!("onedrive.microsoft_said_why", why)).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().selectable(true).w_full().min_w(0.0)),
+        );
+    }
+    card = card.child(row().gap(8.0).pt(2.0).child(grant.build(k).cursor(rune::Cursor::Pointer)).child(portal.build(k).cursor(rune::Cursor::Pointer)));
     // As wide as the pane shows, not the columns (which may run past it): the words wrap.
     let shown_w = s.views[p].rect[2];
-    Some(
-        col()
-            .key("onedrive-bin-consent")
-            .w_full()
-            .max_w(if shown_w > 0.0 { shown_w.max(320.0) } else { 460.0 })
-            .grow(1.0)
-            .padding(16.0)
-            .gap(12.0)
-            .child(text(t!("onedrive.this_accounts_recycle_bin_needs")).font(k.ty.text_small_medium).color(k.c.text_base))
-            .child(small(od::bin::consent_help(), k.c.text_muted))
-            .children((!why.is_empty()).then(|| small(tr!("onedrive.microsoft_said_why", why), k.c.text_faint)))
-            .child(row().gap(8.0).child(grant.build(k).cursor(rune::Cursor::Pointer)).child(portal.build(k).cursor(rune::Cursor::Pointer))),
-    )
+    Some(col().key("onedrive-bin-consent").w_full().max_w(if shown_w > 0.0 { shown_w.max(320.0) } else { 460.0 }).grow(1.0).padding(16.0).child(card))
 }
 
 /// The Lixeira's Data and Tipo columns: when each item was deleted, and where from.
@@ -650,24 +667,9 @@ pub fn remove_link(s: &mut State, p: usize, _: &mut Tx) {
 pub fn link_dialog(k: &Kit, m: &MakeLink, layer: &mut Vec<El>) {
     let note = tr!("onedrive.name_has_no_link_yet", name = m.item.name);
     let close = |s: &mut State| s.dialog = None;
-    let body = col()
-        .key("content")
-        .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(12.0)
-        .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-        .child(
-            row()
-                .key("actions")
-                .w_full()
-                .pt(8.0)
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer))
-                .child(Button::new(t!("common.make_link_and_copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button()),
-        );
-    Modal::new("onedrive-link", t!("onedrive.make_a_sharing_link")).open(true).child(body).width(480.0).fit().on_close(close).build(k, layer);
+    let cancel = Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer);
+    let make = Button::new(t!("common.make_link_and_copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button();
+    crate::ui::small_dialog(k, "onedrive-link", t!("onedrive.make_a_sharing_link"), &note, &crate::icons::M_LINK, k.c.text_accent, Vec::new(), rune::el(), vec![cancel, make], 420.0, close, layer);
 }
 
 // ---------------------------------------------------------------------------------------------

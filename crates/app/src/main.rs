@@ -43,6 +43,7 @@ mod sharing;
 mod places;
 mod power;
 mod relay;
+mod rule_editor;
 mod rules_meta;
 mod rules_rename;
 mod rules_script;
@@ -54,6 +55,7 @@ mod sync;
 mod sync_ui;
 mod sysicons;
 mod tabs;
+mod tips;
 mod telegram;
 mod transfers;
 mod tray;
@@ -214,6 +216,8 @@ struct State {
     /// Number of rows per column in multi-column List view mode (updated from viewport height).
     list_rows: [usize; MAX_PANES],
     accounts_filter: Option<servers::Provider>,
+    /// The account card under the pointer in Contas, which shows its edit and remove buttons.
+    accounts_hovered: Option<String>,
     accounts_search: rune::TextEdit,
     sync: sync::SyncState,
     panes: [Pane; MAX_PANES],
@@ -593,6 +597,7 @@ impl State {
             grid_cols: [1; MAX_PANES],
             list_rows: [1; MAX_PANES],
             accounts_filter: None,
+            accounts_hovered: None,
             accounts_search: rune::TextEdit::new(""),
             sync: sync::SyncState::load(),
             panes: std::array::from_fn(|_| Pane::new(loc.clone())),
@@ -1123,6 +1128,7 @@ fn init() -> State {
         grid_cols: [1; MAX_PANES],
         list_rows: [1; MAX_PANES],
         accounts_filter: None,
+        accounts_hovered: None,
         accounts_search: rune::TextEdit::new(""),
         sync: sync::SyncState::load(),
         panes,
@@ -1318,7 +1324,7 @@ fn setup_account_window(_: &mut State, waker: Waker) {
     *ACCOUNT_WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
 }
 
-fn poll_account_window(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
+fn poll_account_window(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.is_placeholder {
         return false;
     }
@@ -1337,7 +1343,8 @@ fn poll_account_window(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         s.account_titled = Some(editing);
         tx.set_title(ui::account_window_title(editing));
     }
-    std::mem::take(&mut s.account_dirty)
+    let tipped = s.account_form.as_mut().is_some_and(|f| tips::poll(&mut f.tip, now, tx));
+    std::mem::take(&mut s.account_dirty) || tipped
 }
 
 fn account_window_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
@@ -1346,6 +1353,11 @@ fn account_window_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape && ev.mods == Mods::default() {
         if let Some(f) = &mut s.account_form {
+            // An open tip goes first, pinned or not.
+            if f.tip.is_some() {
+                f.tip = None;
+                return true;
+            }
             if f.open_group.is_some() {
                 f.open_group = None;
                 return true;
@@ -1364,6 +1376,33 @@ fn account_window_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
 
 fn init_batch_rename_window() -> State {
     State::placeholder()
+}
+
+/// A scene of the Renomear window in `mode`, over a few made-up files with a search typed.
+fn batch_rename_scene(s: &mut State, mode: batch_rename::Mode) {
+    *s = init();
+    let file = |name: &str| Entry {
+        id: name.into(),
+        name: name.into(),
+        is_dir: false,
+        size: Some(1024),
+        modified: None,
+        mime: None,
+        target: None,
+        starred: false,
+        md5: None,
+        drive_origin: None,
+    };
+    let items = ["PAD-Relatório-Parte I.pdf", "PAD-Relatório-Parte II.pdf", "Foto 2026-01-03.jpg", "notas.txt"].map(file).to_vec();
+    let mut br = batch_rename::BatchRename::new(Location::Local(PathBuf::from("C:/tmp")), items, Vec::new());
+    br.mode = mode;
+    br.search = rune::TextEdit::new("PAD-");
+    if mode == batch_rename::Mode::Rules {
+        use rules_rename::{Rule, RuleConfig, RuleKind};
+        br.rules.rules = [RuleKind::Replace, RuleKind::Serialize, RuleKind::Case].map(|kind| Rule::new(RuleConfig::default_for(kind))).to_vec();
+        br.rules.selected = Some(1);
+    }
+    s.batch_rename = Some(Box::new(br));
 }
 
 fn setup_batch_rename_window(_: &mut State, waker: Waker) {
@@ -1490,6 +1529,45 @@ fn init_rule_editor_window() -> State {
     State::placeholder()
 }
 
+/// A scene of the rule editor: adding a rule of `kind`, in Renomear's Avançado.
+/// Compartilhar on a file shared with a few people and the link, without a network.
+fn share_scene(s: &mut State) {
+    s.accounts.push(StoredAccount { email: "voce@gmail.com".into(), name: "Você".into(), client_id: String::new() });
+    s.quotas.insert("voce@gmail.com".into(), Some(Quota { limit: None, usage: 734_003_200, in_drive: 600_000_000, in_trash: 0 }));
+    s.panes[1].go(Location::drive("voce@gmail.com", Space::MyDrive));
+    s.panes[1].set_entries(Ok(MockDrive::new().list(&["Documentos".into()])));
+    let item = s.panes[1].entries.iter().find(|e| !e.is_dir).cloned().unwrap_or_else(|| s.panes[1].entries[0].clone());
+    let file = serde_json::json!({"webViewLink": "https://drive.google.com/file/d/x/view", "capabilities": {"canShare": true}});
+    let perms = serde_json::json!({"permissions": [
+        {"id": "1", "type": "user", "role": "owner", "emailAddress": "voce@gmail.com", "displayName": "Você"},
+        {"id": "2", "type": "user", "role": "writer", "emailAddress": "ana@exemplo.com", "displayName": "Ana Souza"},
+        {"id": "3", "type": "user", "role": "commenter", "emailAddress": "bruno@exemplo.com"},
+        {"id": "4", "type": "group", "role": "reader", "emailAddress": "equipe@exemplo.com", "displayName": "Equipe"},
+        {"id": "anyoneWithLink", "type": "anyone", "role": "reader"}
+    ]});
+    s.name_edit = rune::TextEdit::new("carla@exemplo.com");
+    s.dialog = Some(actions::Dialog::Share(Box::new(sharing::Share {
+        email: "voce@gmail.com".into(),
+        item,
+        sharing: Some(openexplorer_gdrive::Sharing::parse(&file, &perms)),
+        busy: false,
+        error: Some("Compartilhar: HTTP 403: Sharing is restricted to members of this organization.".into()),
+        role: openexplorer_gdrive::Role::Writer,
+        notify: true,
+        menu: None,
+    })));
+}
+
+fn rule_editor_scene(s: &mut State, kind: rules_rename::RuleKind) {
+    // The window's own state stands in for the main window's until it opens: a scene draws
+    // from a whole one.
+    *s = init();
+    let mut br = batch_rename::BatchRename::new(Location::Local(PathBuf::from("C:/tmp")), Vec::new(), Vec::new());
+    br.mode = batch_rename::Mode::Rules;
+    br.rules.editor = rules_rename::RuleEditorState::from_config(rules_rename::RuleConfig::default_for(kind));
+    s.batch_rename = Some(Box::new(br));
+}
+
 fn setup_rule_editor_window(_: &mut State, waker: Waker) {
     *RULE_EDITOR_WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
 }
@@ -1500,7 +1578,7 @@ fn poll_rule_editor_window(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     }
     if std::mem::take(&mut s.rule_editor_place_on_open) {
         if let Some((rw, rh)) = s.settings.rule_editor_size {
-            tx.resize_window_instant(((rw as f32).max(700.0), (rh as f32).max(440.0)));
+            tx.resize_window_instant(((rw as f32).max(720.0), (rh as f32).max(460.0)));
         }
         tx.center_window();
     }
@@ -1526,17 +1604,11 @@ fn rule_editor_window_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
                 br.rules.tag_cat_open = false;
                 return true;
             }
-            if br.rules.editor.show_scripts_menu
-                || br.rules.editor.show_date_find_dd
-                || br.rules.editor.show_date_rep_dd
-                || br.rules.editor.show_num_sys_dd
-                || br.rules.editor.show_time_unit_dd
-            {
+            if br.rules.editor.show_scripts_menu || br.rules.editor.show_date_find_dd || br.rules.editor.show_date_rep_dd || br.rules.editor.menu.is_some() {
                 br.rules.editor.show_scripts_menu = false;
                 br.rules.editor.show_date_find_dd = false;
                 br.rules.editor.show_date_rep_dd = false;
-                br.rules.editor.show_num_sys_dd = false;
-                br.rules.editor.show_time_unit_dd = false;
+                br.rules.editor.menu = None;
                 return true;
             }
             if br.rules.editor.meta_target.is_some() {
@@ -4468,7 +4540,7 @@ fn clash_scene(s: &mut State, many: bool) {
 
 /// Opções open on Cache, its sizes fixed, then `then` applied to the page.
 fn cache_scene(s: &mut State, then: fn(&mut caches::Page)) {
-    let mut v = settings::OptionsView::open(settings::OptionsTab::Cache);
+    let mut v = settings::OptionsView::open(settings::OptionsTab::Cache, &s.settings);
     v.cache.usage = Some(caches::Usage { drive: 3_565_158, mega: 48_211_968, dropbox: 1_204_224, b2: 1_204_224, onedrive: 1_310_720, telegram: 524_288 });
     then(&mut v.cache);
     s.dialog = Some(actions::Dialog::Options(Box::new(v)));
@@ -4701,15 +4773,88 @@ fn main() {
             // The same server searched for "praia".
             ("server-search", |s| server_scene(s, Some("praia"))),
             // Opções open on each sidebar tab.
-            ("options", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General))))),
+            ("options", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))))),
+            ("options-animations", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Animations, &s.settings))))),
             // With the language list open.
             ("options-language", |s| {
-                let mut v = settings::OptionsView::open(settings::OptionsTab::General);
+                let mut v = settings::OptionsView::open(settings::OptionsTab::General, &s.settings);
                 v.language_open = true;
                 s.dialog = Some(actions::Dialog::Options(Box::new(v)));
             }),
-            ("options-transfers", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers))))),
-            ("options-experimental", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Experimental))))),
+            ("options-search", |s| {
+                let mut view = settings::OptionsView::open(settings::OptionsTab::Animations, &s.settings);
+                view.search = rune::TextEdit::new("zebra");
+                s.dialog = Some(actions::Dialog::Options(Box::new(view)));
+            }),
+            ("options-menu", |s| {
+                let mut view = settings::OptionsView::open(settings::OptionsTab::General, &s.settings);
+                view.menu = Some("theme");
+                s.dialog = Some(actions::Dialog::Options(Box::new(view)));
+            }),
+            ("options-transfers", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers, &s.settings))))),
+            ("options-experimental", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Experimental, &s.settings))))),
+            // Sincronizar › Opções, its list of modes drawn as Opções' list of sections.
+            ("sync-options", |s| {
+                s.main_tab = MainTab::Sync;
+                sync::open_options(s);
+            }),
+            ("sync-filter", |s| {
+                s.main_tab = MainTab::Sync;
+                sync::open_options(s);
+                sync::open_filter(s);
+            }),
+            ("sync", |s| s.main_tab = MainTab::Sync),
+            // A folder chosen on the left, and where to browse from open on the right.
+            ("sync-browse-menu", |s| {
+                s.main_tab = MainTab::Sync;
+                s.sync.pairs[0].left = Some(sync::SyncLocation::Local(std::env::temp_dir()));
+                s.sync.open_menu = Some(sync::ToolbarMenu::BrowseQuick(s.sync.pairs[0].id, sync::Side::Right));
+            }),
+            // Salvar sincronização.
+            ("sync-save", |s| {
+                s.main_tab = MainTab::Sync;
+                sync::open_save(s);
+            }),
+            ("sync-compared", |s| {
+                use sync::{CompareRow, RowStatus, SideMeta, SyncAction};
+                s.main_tab = MainTab::Sync;
+                let side = |i: usize| SideMeta {
+                    id: format!("IMG_{:04}.jpg", 2000 + i),
+                    size: Some(2_400_000 + 37_000 * i as u64),
+                    modified: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_780_000_000 + 3600 * i as u64)),
+                    md5: None,
+                    drive_file: None,
+                };
+                let rows = (0..40)
+                    .map(|i| {
+                        let action = [SyncAction::None, SyncAction::CopyRight, SyncAction::DeleteRight, SyncAction::None, SyncAction::CopyLeft][i % 5];
+                        CompareRow {
+                            id: i,
+                            pair_index: 0,
+                            rel_path: format!("Celular/IMG_{:04}.jpg", 2000 + i),
+                            is_dir: false,
+                            left: (action != SyncAction::CopyLeft).then(|| side(i)),
+                            right: (action != SyncAction::CopyRight).then(|| side(i)),
+                            action,
+                            enabled: action != SyncAction::None,
+                            status: RowStatus::Pending,
+                        }
+                    })
+                    .collect();
+                s.sync.set_rows(rows);
+            }),
+            ("sync-options-menu", |s| {
+                s.main_tab = MainTab::Sync;
+                sync::open_options(s);
+                if let Some(actions::Dialog::SyncOptions(o)) = &mut s.dialog {
+                    o.draft.mode = sync::SyncMode::Custom;
+                    o.open_dropdown = Some(sync::OptionsDropdown::LeftOnly);
+                }
+            }),
+            ("sync-actions-menu", |s| {
+                s.main_tab = MainTab::Sync;
+                s.sync.open_menu = Some(sync::ToolbarMenu::ActionFilter);
+            }),
             // Opções › Cache with fixed sizes (not the real folders'), as measured, asking to
             // clear, and after a clear that left a file in use.
             ("options-cache", |s| cache_scene(s, |_| {})),
@@ -4721,7 +4866,7 @@ fn main() {
                 })
             }),
             ("options-logs", |s| {
-                let mut v = settings::OptionsView::open(settings::OptionsTab::Logs);
+                let mut v = settings::OptionsView::open(settings::OptionsTab::Logs, &s.settings);
                 if v.log_lines.is_empty() {
                     v.log_lines = vec![
                         "22:14:03.118 conta Google conectada: voce@gmail.com".into(),
@@ -4807,6 +4952,21 @@ fn main() {
                 for _ in 0..37 {
                     p(4).item_done();
                 }
+            }),
+            // The right-click menu on an item of a Drive folder, without a network.
+            ("menu-item", |s| {
+                s.accounts.push(StoredAccount { email: "voce@gmail.com".into(), name: "Você".into(), client_id: String::new() });
+                s.panes[1].go(Location::drive("voce@gmail.com", Space::MyDrive));
+                s.panes[1].set_entries(Ok(view_sample()));
+                s.panes[1].selected = ["f2".to_string()].into();
+                s.menu = Some((1, rune::PointerPress { x: 900.0, y: 160.0 }));
+            }),
+            // The right-click menu over a folder's empty space.
+            ("menu-folder", |s| {
+                s.accounts.push(StoredAccount { email: "voce@gmail.com".into(), name: "Você".into(), client_id: String::new() });
+                s.panes[1].go(Location::drive("voce@gmail.com", Space::MyDrive));
+                s.panes[1].set_entries(Ok(view_sample()));
+                s.menu = Some((1, rune::PointerPress { x: 900.0, y: 160.0 }));
             }),
             // Lixeira of an account with its menu open on an item, without a network.
             ("trash", |s| {
@@ -4920,30 +5080,13 @@ fn main() {
                 }
             }),
             // Compartilhar on a file shared with a few people and the link, without a network.
-            ("share", |s| {
-                s.accounts.push(StoredAccount { email: "voce@gmail.com".into(), name: "Você".into(), client_id: String::new() });
-                s.quotas.insert("voce@gmail.com".into(), Some(Quota { limit: None, usage: 734_003_200, in_drive: 600_000_000, in_trash: 0 }));
-                s.panes[1].go(Location::drive("voce@gmail.com", Space::MyDrive));
-                s.panes[1].set_entries(Ok(MockDrive::new().list(&["Documentos".into()])));
-                let item = s.panes[1].entries.iter().find(|e| !e.is_dir).cloned().unwrap_or_else(|| s.panes[1].entries[0].clone());
-                let file = serde_json::json!({"webViewLink": "https://drive.google.com/file/d/x/view", "capabilities": {"canShare": true}});
-                let perms = serde_json::json!({"permissions": [
-                    {"id": "1", "type": "user", "role": "owner", "emailAddress": "voce@gmail.com", "displayName": "Você"},
-                    {"id": "2", "type": "user", "role": "writer", "emailAddress": "ana@exemplo.com", "displayName": "Ana Souza"},
-                    {"id": "3", "type": "user", "role": "commenter", "emailAddress": "bruno@exemplo.com"},
-                    {"id": "4", "type": "group", "role": "reader", "emailAddress": "equipe@exemplo.com", "displayName": "Equipe"},
-                    {"id": "anyoneWithLink", "type": "anyone", "role": "reader"}
-                ]});
-                s.name_edit = rune::TextEdit::new("carla@exemplo.com");
-                s.dialog = Some(actions::Dialog::Share(Box::new(sharing::Share {
-                    email: "voce@gmail.com".into(),
-                    item,
-                    sharing: Some(openexplorer_gdrive::Sharing::parse(&file, &perms)),
-                    busy: false,
-                    error: Some("Compartilhar: HTTP 403: Sharing is restricted to members of this organization.".into()),
-                    role: openexplorer_gdrive::Role::Writer,
-                    notify: true,
-                })));
+            ("share", share_scene),
+            // Compartilhar with a person's role menu open.
+            ("share-menu", |s| {
+                share_scene(s);
+                if let Some(actions::Dialog::Share(sh)) = &mut s.dialog {
+                    sh.menu = Some("role-2".into());
+                }
             }),
             // The question Copiar link asks on a private item.
             ("make-public", |s| {
@@ -5003,6 +5146,30 @@ fn main() {
                 s.updater.download = updater::DownloadState::Downloading { received: 11_200_000, total: 18_400_000 };
                 s.dialog = Some(actions::Dialog::Update);
             }),
+            // Nova pasta, with a name that is taken; Propriedades of a file; Fechar o Open
+            // Explorer? with a copy under way.
+            ("new-folder", |s| {
+                s.name_edit = rune::TextEdit::new("Documentos");
+                s.dialog = Some(actions::Dialog::NewFolder { pane: 0, loc: s.panes[0].loc.clone(), error: Some("Já existe um item chamado \"Documentos\" aqui.".into()) });
+            }),
+            ("properties", |s| {
+                let loc = s.panes[0].loc.clone();
+                let item = s.panes[0].entries.iter().find(|e| !e.is_dir).or(s.panes[0].entries.first()).cloned();
+                if let Some(item) = item {
+                    actions::properties_of(s, 0, loc, vec![item]);
+                }
+            }),
+            ("quit", |s| {
+                use transfers::{End, Op};
+                let batch = transfers::queue(&mut s.transfers, None, Op::Copy, [(End::local(&PathBuf::from(r"D:\Desenhos\Episódio 05.mkv")), End::local(&PathBuf::from(r"C:\Users\voce\Vídeos")))]);
+                // The copy stays under way while the scene shows.
+                std::mem::forget(batch);
+                s.quit_asked = true;
+            }),
+            // Remover conta on a Google Drive account.
+            ("remove-account", |s| {
+                s.dialog = Some(actions::Dialog::RemoveAccount { target: actions::AccountTarget::GoogleDrive("voce@gmail.com".into()), provider: "Google Drive".into(), who: "voce@gmail.com".into() });
+            }),
             ("update-ready", |s| {
                 s.updater.support = Ok(updater::InstallKind::WindowsInstalled { install_dir: PathBuf::from(r"C:\Program Files\OpenExplorer") });
                 s.updater.release = Some(updater::Release {
@@ -5059,6 +5226,49 @@ fn main() {
             ("add-gdrive", |s| {
                 let mut f = servers::Form::for_variant(servers::ProviderVariant::GoogleDriveCustom);
                 f.custom_oauth = true;
+                s.open_account_form(f);
+            }),
+            // Google Drive and Dropbox with their app already set up, as most people see them.
+            ("add-gdrive-ready", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::GoogleDrive);
+                f.custom_oauth = false;
+                s.open_account_form(f);
+            }),
+            // Tips: Telegram's app steps pressed open, Dropbox's under the pointer, Drive's
+            // banner's.
+            ("telegram-tip", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::Telegram);
+                f.tip = Some(tips::Tip::pinned("tg-app"));
+                s.open_account_form(f);
+            }),
+            ("dropbox-tip", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::Dropbox);
+                f.custom_oauth = true;
+                f.tip = Some(tips::Tip::hovered("dropbox-app"));
+                s.open_account_form(f);
+            }),
+            ("gdrive-about", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::GoogleDrive);
+                f.custom_oauth = false;
+                f.tip = Some(tips::Tip::hovered("about"));
+                s.open_account_form(f);
+            }),
+            ("b2-tip", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::B2);
+                f.tip = Some(tips::Tip::pinned("b2-key"));
+                s.open_account_form(f);
+            }),
+            ("onedrive-tip", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::OneDrive);
+                f.custom_oauth = true;
+                let mut tip = tips::Tip::pinned("od-app");
+                tip.copied = Some(("User.Read".into(), None));
+                f.tip = Some(tip);
+                s.open_account_form(f);
+            }),
+            ("dropbox-ready", |s| {
+                let mut f = servers::Form::for_provider(servers::Provider::Dropbox);
+                f.custom_oauth = false;
                 s.open_account_form(f);
             }),
             ("add-nextcloud", |s| {
@@ -5253,6 +5463,65 @@ fn main() {
         setup: Some(setup_batch_rename_window),
         poll: Some(poll_batch_rename_window),
         on_key: Some(batch_rename_window_key),
+        scenes: &[
+            ("rename-simple", |s| batch_rename_scene(s, batch_rename::Mode::Simple)),
+            ("rename-media", |s| batch_rename_scene(s, batch_rename::Mode::Media)),
+            ("rename-rules", |s| batch_rename_scene(s, batch_rename::Mode::Rules)),
+            ("rename-media-match", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Media);
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(media_rename::MediaPopup::MatchMenu);
+                }
+            }),
+            ("rename-media-presets", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Media);
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(media_rename::MediaPopup::PresetsMenu);
+                }
+            }),
+            ("rename-media-format", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Media);
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(media_rename::MediaPopup::EditFormat);
+                }
+            }),
+            ("rename-media-preferences", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Media);
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(media_rename::MediaPopup::Preferences);
+                }
+            }),
+            ("rename-media-select", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Media);
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(media_rename::MediaPopup::SelectMatch);
+                }
+            }),
+            ("rename-media-analyze", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Media);
+                if let Some(b) = &mut s.batch_rename {
+                    b.media.popup = Some(media_rename::MediaPopup::Analyze);
+                }
+            }),
+            ("rename-rules-presets", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Rules);
+                if let Some(b) = &mut s.batch_rename {
+                    b.rules.popup = Some(rules_rename::RulesPopup::Presets);
+                }
+            }),
+            ("rename-rules-analyze", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Rules);
+                if let Some(b) = &mut s.batch_rename {
+                    b.rules.popup = Some(rules_rename::RulesPopup::Analyze);
+                }
+            }),
+            ("rename-rules-comment", |s| {
+                batch_rename_scene(s, batch_rename::Mode::Rules);
+                if let Some(b) = &mut s.batch_rename {
+                    b.rules.popup = Some(rules_rename::RulesPopup::Comment(1));
+                }
+            }),
+        ],
         ..AppSpec::new(batch_rename::window_title(), (860.0, 620.0), init_batch_rename_window, batch_rename::batch_rename_window_view)
     })
     .windowless()
@@ -5269,15 +5538,54 @@ fn main() {
     let (batch_rename_handle, _) = main_app.window(rune::windows::WindowSpec::from_app("batch-rename", batch_rename_app));
     let ed_init_size = initial
         .rule_editor_size
-        .map(|(w, h)| ((w as f32).max(700.0), (h as f32).max(440.0)))
-        .unwrap_or((840.0, 520.0));
+        .map(|(w, h)| ((w as f32).max(720.0), (h as f32).max(460.0)))
+        .unwrap_or((900.0, 620.0));
     let rule_editor_app = rune::App::new(AppSpec::<State> {
-        min_size: Some((700.0, 440.0)),
+        min_size: Some((720.0, 460.0)),
         families: initial.font.families(),
         setup: Some(setup_rule_editor_window),
         poll: Some(poll_rule_editor_window),
         on_key: Some(rule_editor_window_key),
-        ..AppSpec::new(rules_ui::editor_window_title(None), ed_init_size, init_rule_editor_window, rules_ui::rule_editor_window_view)
+        scenes: &[
+            ("rule-padding", |s| rule_editor_scene(s, rules_rename::RuleKind::Padding)),
+            ("rule-serialize", |s| rule_editor_scene(s, rules_rename::RuleKind::Serialize)),
+            ("rule-meta-tags", |s| {
+                rule_editor_scene(s, rules_rename::RuleKind::Insert);
+                if let Some(b) = &mut s.batch_rename {
+                    b.rules.editor.meta_target = Some(rules_rename::MetaTagTarget::InsertText);
+                }
+            }),
+            ("rule-insert", |s| rule_editor_scene(s, rules_rename::RuleKind::Insert)),
+            ("rule-delete", |s| rule_editor_scene(s, rules_rename::RuleKind::Delete)),
+            ("rule-remove", |s| rule_editor_scene(s, rules_rename::RuleKind::Remove)),
+            ("rule-replace", |s| rule_editor_scene(s, rules_rename::RuleKind::Replace)),
+            ("rule-rearrange", |s| rule_editor_scene(s, rules_rename::RuleKind::Rearrange)),
+            ("rule-extension", |s| rule_editor_scene(s, rules_rename::RuleKind::Extension)),
+            ("rule-strip", |s| rule_editor_scene(s, rules_rename::RuleKind::Strip)),
+            ("rule-case", |s| rule_editor_scene(s, rules_rename::RuleKind::Case)),
+            ("rule-random", |s| rule_editor_scene(s, rules_rename::RuleKind::Random)),
+            ("rule-clean-up", |s| rule_editor_scene(s, rules_rename::RuleKind::CleanUp)),
+            ("rule-translit", |s| rule_editor_scene(s, rules_rename::RuleKind::Translit)),
+            ("rule-reformat-date", |s| rule_editor_scene(s, rules_rename::RuleKind::ReformatDate)),
+            ("rule-regex", |s| rule_editor_scene(s, rules_rename::RuleKind::Regex)),
+            ("rule-pascal-script", |s| rule_editor_scene(s, rules_rename::RuleKind::PascalScript)),
+            ("rule-user-input", |s| rule_editor_scene(s, rules_rename::RuleKind::UserInput)),
+            ("rule-mapping", |s| rule_editor_scene(s, rules_rename::RuleKind::Mapping)),
+            // Serializar with its numbering menu open, and the search narrowing the rules.
+            ("rule-serialize-menu", |s| {
+                rule_editor_scene(s, rules_rename::RuleKind::Serialize);
+                if let Some(b) = &mut s.batch_rename {
+                    b.rules.editor.menu = Some("ser-sys");
+                }
+            }),
+            ("rule-search", |s| {
+                rule_editor_scene(s, rules_rename::RuleKind::Replace);
+                if let Some(b) = &mut s.batch_rename {
+                    b.rules.editor.search = rune::TextEdit::new("re");
+                }
+            }),
+        ],
+        ..AppSpec::new(rule_editor::editor_window_title(None), ed_init_size, init_rule_editor_window, rule_editor::rule_editor_window_view)
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
@@ -5733,7 +6041,8 @@ mod tests {
     #[test]
     fn options_list_the_languages() {
         let mut s = init();
-        s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General))));
+        let view = settings::OptionsView::open(settings::OptionsTab::General, &s.settings);
+        s.dialog = Some(actions::Dialog::Options(Box::new(view)));
         let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(false, 1.0));
         rt.frame(0.016);
         let place = |rt: &rune::Runtime<State>, key: &str| rt.elements().iter().position(|e| !e.exiting && e.key.as_deref() == Some(key));
@@ -7324,18 +7633,171 @@ mod tests {
 
         // The auto-clear option lives in Options -> Transfers, not General.
         rt.update(|s, _| {
-            s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General))));
+            s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))));
         });
         rt.frame(1.0 / 60.0);
         assert!(!rt.elements().into_iter().any(|e| e.key.as_deref() == Some("opt-clear-done")));
 
         rt.update(|s, _| {
-            s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers))));
+            s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers, &s.settings))));
         });
         rt.frame(1.0 / 60.0);
         assert!(rt.elements().into_iter().any(|e| e.key.as_deref() == Some("opt-clear-done")));
 
         drop(batch);
+    }
+
+    /// Pesquisar opções keeps the sections that hold what is typed, in their name or a setting's,
+    /// whatever the case and accents; nothing typed keeps them all.
+    #[test]
+    fn options_search_finds_the_sections_that_hold_it() {
+        use settings::OptionsTab::*;
+        assert_eq!(ui::found_tabs(""), settings::OptionsTab::ALL.to_vec());
+        assert_eq!(ui::found_tabs("  ZEBRA "), vec![Animations]);
+        assert_eq!(ui::found_tabs("mega"), vec![Cache]);
+        assert_eq!(ui::found_tabs("Ctrl+C"), vec![Animations]);
+        assert!(ui::found_tabs("xyzzy").is_empty());
+        assert_eq!(ui::fold("Ação Rápida Ç"), "acao rapida c");
+    }
+
+    /// Opções' choices among a few open in a menu under their field: choosing one takes it and
+    /// closes the menu, and Esc or a press outside closes the menu alone, leaving Opções open.
+    /// With the field focused, ↑ and ↓ choose too.
+    #[test]
+    fn options_choices_open_in_a_menu() {
+        let mut s = init();
+        s.settings = settings::Settings::default();
+        s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))));
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        rt.frame(1.0 / 60.0);
+        let click = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0 / 60.0);
+        };
+        let shown = |rt: &mut rune::Runtime<State>| {
+            let mut out = (None, settings::TextFont::System, settings::OptionsTab::Logs);
+            rt.update(|s, _| {
+                let Some(actions::Dialog::Options(opt)) = &s.dialog else { panic!("Opções closed") };
+                out = (opt.menu, s.settings.font, opt.tab);
+            });
+            out
+        };
+        use settings::{OptionsTab::General, TextFont::*};
+        assert!(rt.find("font-Inter").is_none());
+
+        // Opened, then Inter chosen.
+        click(&mut rt, "font-trigger");
+        assert_eq!(shown(&mut rt), (Some("font"), System, General));
+        click(&mut rt, "font-Inter");
+        assert_eq!(shown(&mut rt), (None, Inter, General));
+        assert!(rt.find("font-Inter").is_none());
+
+        // Esc closes the menu, not Opções.
+        click(&mut rt, "font-trigger");
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(shown(&mut rt), (None, Inter, General));
+
+        // So does a press outside it, on another section, which stays as it was.
+        click(&mut rt, "font-trigger");
+        click(&mut rt, "opt-tab-Animations");
+        assert_eq!(shown(&mut rt), (None, Inter, General));
+
+        // With the field focused, ↑ and ↓ choose, without opening the menu; Esc, closing the
+        // menu, leaves the focus on the field.
+        click(&mut rt, "font-trigger");
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        for (key, font) in [(Key::Up, System), (Key::Up, System), (Key::Down, Inter)] {
+            rt.key(KeyEvent { key, mods: Mods::default() });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(shown(&mut rt), (None, font, General));
+        }
+    }
+
+    /// Opções › Transferências takes the transfers at once typed, as the rule editor takes its
+    /// numbers: one past the bounds counts as the bound and shows so once the field is left, text
+    /// that is no number changes nothing, and ▲ ▼ step within the bounds.
+    #[test]
+    fn transfers_at_once_are_typed_or_stepped() {
+        let mut s = init();
+        s.settings = settings::Settings::default();
+        s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers, &s.settings))));
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        rt.frame(1.0 / 60.0);
+        let click = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        let press = |rt: &mut rune::Runtime<State>, key: Key| {
+            rt.key(KeyEvent { key, mods: Mods::default() });
+            rt.frame(1.0 / 60.0);
+        };
+        let typed = |rt: &mut rune::Runtime<State>, what: &str| {
+            for ch in what.chars() {
+                rt.key(KeyEvent { key: Key::Text(ch.to_string()), mods: Mods::default() });
+            }
+            rt.frame(1.0 / 60.0);
+        };
+        let shown = |rt: &mut rune::Runtime<State>| {
+            let mut out = (0, 0, String::new(), String::new());
+            rt.update(|s, _| {
+                let Some(actions::Dialog::Options(opt)) = &s.dialog else { panic!("Opções closed") };
+                out = (s.settings.uploads, s.settings.downloads, opt.uploads.text.clone(), opt.downloads.text.clone());
+            });
+            out
+        };
+        assert_eq!(shown(&mut rt), (4, 4, "4".into(), "4".into()));
+
+        // 4 erased and 7 typed in its place.
+        click(&mut rt, "uploads");
+        press(&mut rt, Key::End);
+        press(&mut rt, Key::Backspace);
+        typed(&mut rt, "7");
+        assert_eq!(shown(&mut rt), (7, 4, "7".into(), "4".into()));
+        // No number: nothing changes.
+        typed(&mut rt, "x");
+        assert_eq!(shown(&mut rt).0, 7);
+        press(&mut rt, Key::Backspace);
+        press(&mut rt, Key::Backspace);
+        // 50, past the bounds: 10 is taken, and shows once Tab leaves the field.
+        typed(&mut rt, "50");
+        assert_eq!(shown(&mut rt), (10, 4, "50".into(), "4".into()));
+        press(&mut rt, Key::Tab);
+        assert_eq!(shown(&mut rt), (10, 4, "10".into(), "4".into()));
+        // Left empty, the field shows again the number in use: 1, which erasing 10 went by.
+        click(&mut rt, "uploads");
+        press(&mut rt, Key::End);
+        press(&mut rt, Key::Backspace);
+        press(&mut rt, Key::Backspace);
+        assert_eq!(shown(&mut rt), (1, 4, String::new(), "4".into()));
+        press(&mut rt, Key::Tab);
+        assert_eq!(shown(&mut rt), (1, 4, "1".into(), "4".into()));
+        // And back to 10.
+        click(&mut rt, "uploads");
+        press(&mut rt, Key::End);
+        press(&mut rt, Key::Backspace);
+        typed(&mut rt, "10");
+        assert_eq!(shown(&mut rt), (10, 4, "10".into(), "4".into()));
+
+        // ▲ and ▼, and ▲ at the most changes nothing.
+        click(&mut rt, "downloads-up");
+        assert_eq!(shown(&mut rt), (10, 5, "10".into(), "5".into()));
+        click(&mut rt, "downloads-dn");
+        click(&mut rt, "downloads-dn");
+        assert_eq!(shown(&mut rt), (10, 3, "10".into(), "3".into()));
+        click(&mut rt, "uploads-up");
+        assert_eq!(shown(&mut rt), (10, 3, "10".into(), "3".into()));
+
+        // Opened again, Opções shows what was kept.
+        rt.update(|s, _| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers, &s.settings)))));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(shown(&mut rt), (10, 3, "10".into(), "3".into()));
     }
 
     fn f_my_template() -> DriveFile {
@@ -7649,7 +8111,7 @@ mod tests {
         assert!(tests(0) && !tests(PICKER_PANE));
     }
     /// Sincronizar's folder field takes a path pasted in it and Enter, as Air Explorer's; the
-    /// toolbar and the foot fit a window 1280 wide, the foot telling the items and the size.
+    /// toolbar and the foot fit the window, the foot telling the items and the size.
     #[test]
     fn a_path_pasted_in_sincronizar_sets_the_side() {
         let root = std::env::temp_dir().join("openexplorer-sync-paste");
@@ -7676,18 +8138,21 @@ mod tests {
         rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
         frames(&mut rt);
         rt.update(|s, _| assert_eq!(s.sync.pairs[0].left, Some(sync::SyncLocation::Local(root.join("Fotos")))));
-        // Everything on the toolbar shows, the search last, inside the window.
+        // The search ends the toolbar inside the window, and the foot shows the items and the
+        // size whole, at 1280 and at the window's narrowest.
         let rect = |rt: &rune::Runtime<State>, key: &str| rt.presented(key).unwrap_or_else(|| panic!("{key} not drawn")).0;
-        let (bar, view) = (rect(&rt, "sync-toolbar"), rect(&rt, "sync-tools-view"));
-        assert!(view[0] + view[2] <= bar[0] + bar[2] + 0.5, "{view:?} in {bar:?}");
-        assert_eq!(view[1], rect(&rt, "sync-tools-setup")[1], "one line at 1280");
-        assert!(rect(&rt, "sync-tools-run")[0] + rect(&rt, "sync-tools-run")[2] < view[0], "the groups don't overlap");
-        assert!(rt.presented("sync-footer-items").is_some() && rt.presented("sync-footer-size").is_some());
-        // At the window's narrowest the right group takes a line of its own, inside the window.
-        rt.set_viewport((900.0, 700.0), 1.0);
-        frames(&mut rt);
-        let (bar, view) = (rect(&rt, "sync-toolbar"), rect(&rt, "sync-tools-view"));
-        assert!(view[0] + view[2] <= bar[0] + bar[2] + 0.5 && view[1] > rect(&rt, "sync-tools-setup")[1], "{view:?} in {bar:?}");
+        for (w, h) in [(1280.0, 800.0), (900.0, 700.0)] {
+            rt.set_viewport((w, h), 1.0);
+            frames(&mut rt);
+            let (bar, search) = (rect(&rt, "sync-toolbar"), rect(&rt, "sync-search"));
+            assert!(search[0] + search[2] <= bar[0] + bar[2] + 0.5 && bar[0] + bar[2] <= w, "{search:?} in {bar:?} at {w}");
+            let head = rect(&rt, "sync-header");
+            assert!(head[0] + head[2] <= w, "{head:?} at {w}");
+            for key in ["sync-footer-items", "sync-footer-size"] {
+                let r = rect(&rt, key);
+                assert!(r[2] >= 120.0 && r[0] + r[2] <= w, "{key} {r:?} at {w}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
     /// Procurar's menu starts from Este Computador or an account connected, named as Air

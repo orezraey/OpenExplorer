@@ -1,0 +1,111 @@
+# The look of Open Explorer
+
+The parts every screen is made of, with the helpers that draw them (`crates/app/src`). Use the
+helper; copy its values only when none fits, and then add the new part here.
+
+## Surfaces
+
+| Part | Look | Helper |
+|---|---|---|
+| Page | the page colour of Options | `ui::opt_page_fill`, `ui::opt_page_color` |
+| Card | grey a step off the page, radius 10, no border | `ui::opt_card(k, key)`, `ui::opt_surface(k, el)` |
+| Line between rows | 1 pt, inset 16 pt from the card's edges | `ui::opt_divider(k)` |
+| Group | small grey label over a card, optional note under it | `ui::opt_group(k, label, card, note)` |
+| Page title | 18 pt semibold, groups 22 pt apart | `ui::opt_page`, `ui::opt_page_about` |
+| Pop-up (menu, tip, list) | white in light, a step lighter than the page in dark, radius 10, faint 1 pt line, soft shadow | `ui::popup_surface(k, el)` |
+
+Cards hold rows; rows never get their own borders. A list in a dialog is a card of rows with
+dividers, not boxed items.
+
+## Rows
+
+| Row | Helper |
+|---|---|
+| Name and description left, a control right | `ui::opt_control_row(k, key, title, desc, control)` |
+| A switch row | `ui::opt_switch_row`, the switch alone `ui::opt_switch(k, key, title, on, toggle)` |
+| A form field: label left (150 pt), box right | `ui::acct_line(k, key, label, control)` |
+| A sidebar item (Options, rule editor) | `ui::opt_nav_item`, `ui::opt_nav_row` |
+
+Rows are 16 pt in from the card's sides. Words: `k.ty.text_small` for names, `text_xsmall`
+muted for descriptions.
+
+## Controls
+
+- **A choice among a few**: a dropdown, never buttons side by side. `ui::Dropdown::new(key,
+  title, open, choices, toggle, close).build(k, menus)` with `ui::OptChoice`
+  (`.danger()` for one that removes). Field 28 pt high, radius 7, white (light) with a faint
+  border, chevron at the right; its menu has a check on the chosen one.
+- **On/off**: a switch (`opt_switch`), not a checkbox, in settings and filters.
+- **Buttons**: `rune_kit::Button` — `Submit` for the one main action (one per view),
+  `Neutral` for the rest; `ui::danger_button` for what can't be undone. A dialog's buttons sit
+  at the bottom right.
+- **Icons**: Lucide line icons from `icons.rs` (`icon24!`), 14–16 pt in rows, muted grey
+  (`k.c.icon_muted`) unless they carry meaning. An icon button: `rules_ui::icon_btn`.
+- **Text fields**: `rune_kit::TextInput`; inside a box drawn by the screen use `.plain()` and
+  let the box take the focus ring (`k.c.border_focus`) and the error ring (`k.c.danger.fg`).
+
+## Dialogs
+
+| Kind | Look | Helper |
+|---|---|---|
+| Small (confirm, delete, new folder, quit, update) | 380–460 pt, a round badge (icon on a tint of its colour) by the title and note, cards under, buttons bottom right | `ui::small_dialog(k, key, title, note, glyph, ink, extra, lead, buttons, width, close, layer)`; deletes: `confirm_delete` |
+| Page dialog (forms, lists, editors) | head with title (15 pt semibold) and an X, content, a foot under a line with the buttons | `ui::page_dialog(k, key, label, width, ui::dialog_head(..), content, ui::dialog_foot(lead, buttons, k), close, layer)` |
+| Headless body (a sidebar edge to edge, as Options) | | `ui::bare_modal` |
+| Batch rename's dialogs | page dialog with 20 pt sides | `rules_ui::rename_dialog`, `rules_ui::rename_button` |
+
+Delete dialogs are small (380 pt): the user found large ones heavy. Esc and a press outside
+close every dialog.
+
+## Menus
+
+- **Right-click menus**: `rune_kit::context_menu`, through `spaced(..)` and built with
+  `menu_kit(k)` (ui.rs): white, radius 12, rows 28 pt with radius 7, faint border and
+  separators, Lucide icons, shortcuts at the right in grey. Keep rows at 28 pt.
+- **A menu under a button** (Match, Presets, a field's choices): `rules_ui::rename_menu`
+  with `rename_menu_row` (name, a grey hint at the right, a check on the chosen one),
+  `rename_menu_label` for group names and `rename_menu_line` between groups. Never a modal
+  dialog for what is a list of choices.
+
+## Pills, chips and dots
+
+Colours are macOS's system ones, vivid, the dark theme's a step lighter:
+`ui::tone(k, Tone::Blue | Red | Green | Orange | Grey)` gives the colour (dots, icons), the
+pill's fill and the words' colour on that fill.
+
+| Part | Look | Helper |
+|---|---|---|
+| Status pill (an action or state in a table cell) | capsule 20 pt high, radius 10, tone fill, medium-weight words in the tone's ink | as in `sync_ui` (Ação) and the queue's Estado (fixed 170 pt, live words) |
+| Count chip | capsule 22 pt, translucent macOS grey, an icon or dot in a tone, medium words | `ui::count_chip(k, key, glyph, words)`, `ui::tone_dot(k, tone)` |
+| Small tag | Rune's `Badge` (Neutral, Accent, Subtle) for a count or label beside a title | `rune_kit::Badge` |
+
+Meaning of the tones: blue copy/done/info, green running/copy back/success, red delete/error,
+orange cancelled/warning, grey waiting/skipped/neutral.
+
+## Tips (instructions out of the way)
+
+Long instructions (how to create an app key, which permissions to tick) go behind an (i)
+icon, not on the screen: `tips::tip(k, open, slot, key, tips::Body::new(title).about(..)
+.step(..).codes([..]).link(label, url), layer)`. Resting the pointer shows it, a press pins
+it (X or Esc closes), and names to type exactly (permissions, scopes) are monospace chips
+that copy on a press. A short sentence can stay on the screen with `ui::acct_note`; a
+security note with `ui::acct_lock`.
+
+## Colour, size and spacing
+
+- Colours from the kit (`k.c.*`) or `ui::tone`; translucent fills with `k.alpha(colour, a)`.
+  Never a hard-coded grey: they break the dark theme.
+- Radii: cards 10, dialogs `k.radius.md`, fields and dropdowns 7, menus 12, menu rows 7,
+  pills 10–11.
+- Dialog sides 18–20 pt, card rows 16 pt; groups 16–22 pt apart.
+- Text: titles 15–18 pt semibold, rows `text_small`, descriptions and captions
+  `text_xsmall`/`caption()` muted. Two weights in a view: regular and one emphasis.
+- Empty space is part of the design, but a screen that is mostly blank rows was rejected
+  (the queue's first proposal): fill the width with what matters, keep heights tight.
+
+## What the user rejected (don't bring back)
+
+- Pills in Rune's square `Badge` look, colored text without a fill, status dots alone.
+- Dull, greyish colours in pills: use the macOS tones.
+- A progress bar other than the boxed rounded one of the transfer queue.
+- Big delete dialogs; long texts on the screen instead of tips.
+- Full-width pills in wide columns (the queue's Estado uses a fixed width).

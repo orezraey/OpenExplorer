@@ -19,6 +19,7 @@ use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::model::Location;
 use crate::servers::{Form, folder};
+use crate::ui::{acct_group, acct_line, acct_lock, acct_note, opt_card, opt_divider};
 use crate::{Msg, State, background, catch_panic};
 
 /// The accounts' list, beside the app's other settings.
@@ -113,6 +114,7 @@ fn drop_pending() {
 pub fn prepare(f: &mut Form) {
     f.host = TextEdit::new("telegram.org");
     f.telegram = Stage::Start;
+    f.tip = None;
     f.client_id = TextEdit::new("");
     f.client_secret = TextEdit::new("").secure();
     f.client_id.focused = true;
@@ -134,6 +136,7 @@ fn cancel(s: &mut State, _: &mut Tx) {
 fn restart(s: &mut State) {
     if let Some(f) = &mut s.account_form {
         f.telegram = Stage::Start;
+        f.tip = None;
         f.checking = None;
         f.error = None;
     }
@@ -227,12 +230,14 @@ fn stepped(s: &mut State, attempt: u64, result: Result<Outcome, String>) {
         }
         Ok(Outcome::CodeSent) => {
             f.telegram = Stage::Code;
+            f.tip = None;
             f.code = TextEdit::new("");
             f.code.focused = true;
             f.error = None;
         }
         Ok(Outcome::Password(hint)) => {
             f.telegram = Stage::Password { hint };
+            f.tip = None;
             f.password = TextEdit::new("").secure();
             f.password.focused = true;
             f.error = None;
@@ -461,90 +466,78 @@ pub fn summary() -> (&'static str, &'static str) {
 }
 
 /// The step of the login the window is at: its fields, what to do, and the button.
-pub fn form(k: &Kit, f: &Form, banner: El, eye: El) -> (El, El) {
+/// What connecting a Telegram account does, behind the (i) of its banner.
+pub fn intro() -> &'static str {
+    t!("telegram.open_explorer_uses_the_telegram")
+}
+
+pub fn form(k: &Kit, f: &Form, banner: El, eye: El, layer: &mut Vec<El>) -> (El, El) {
     fn part(s: &mut State, pick: fn(&mut Form) -> &mut TextEdit) -> &mut TextEdit {
         match &mut s.account_form {
             Some(f) => pick(f),
             None => &mut s.name_edit,
         }
     }
-    let labeled = |key: &'static str, label: &'static str, input: El| col().key(key).w_full().gap(4.0).child(text(label).font(k.ty.text_small_medium).color(k.c.text_base)).child(input);
-    let note = |words: String| text(words).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
+    let note = |words: &str| acct_note(k, words);
     let checking = f.checking.is_some();
-    let mut inner = col().w_full().gap(12.0).child(banner);
+    let mut inner = col().w_full().gap(16.0).child(banner);
     let label = match &f.telegram {
         Stage::Start => {
-            let site = Button::new(t!("telegram.open_my_telegram_org"))
-                .icon(&crate::icons::EXTERNAL_LINK)
-                .variant(ButtonVariant::Neutral)
-                .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                    if let Err(e) = tx.open_url("https://my.telegram.org/apps") {
-                        crate::fail(s, tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)));
-                    }
-                })
-                .build(k).cursor(rune::Cursor::Pointer);
             let api_id = rune_kit::TextInput::new(&f.client_id)
                 .width(None)
+                .label("api_id")
                 .placeholder("1234567")
                 .on_edit(|s: &mut State| part(s, |f| &mut f.client_id))
                 .on_submit(|s: &mut State, _: &mut Tx| submit(s))
                 .build(k);
             let api_hash = rune_kit::TextInput::new(&f.client_secret)
                 .width(None)
+                .label("api_hash")
                 .placeholder(t!("telegram.32_letters_and_digits"))
                 .on_edit(|s: &mut State| part(s, |f| &mut f.client_secret))
                 .on_submit(|s: &mut State, _: &mut Tx| submit(s))
                 .build(k);
             let phone = rune_kit::TextInput::new(&f.user)
                 .width(None)
+                .label(t!("telegram.the_accounts_phone"))
                 .placeholder("+55 11 99999-8888")
                 .on_edit(|s: &mut State| part(s, |f| &mut f.user))
                 .on_submit(|s: &mut State, _: &mut Tx| submit(s))
                 .build(k);
+            let how = crate::tips::Body::new(t!("telegram.make_your_telegram_app"))
+                .step(t!("telegram.sign_in_at_my_telegram_org"))
+                .step(t!("telegram.open_api_development_tools"))
+                .step(t!("telegram.create_an_app_any_name_without"))
+                .step(t!("telegram.copy_the_api_id_and_the"))
+                .link(t!("telegram.open_my_telegram_org"), "https://my.telegram.org/apps");
+            let tip = crate::tips::tip(k, f.tip.as_ref(), crate::ui::account_tip, "tg-app", how, layer);
+            let app = opt_card(k, "telegram-app")
+                .child(acct_line(k, "tg-api-id", "api_id", api_id))
+                .child(opt_divider(k))
+                .child(acct_line(k, "tg-api-hash", "api_hash", api_hash));
+            let account = opt_card(k, "tg-account").child(acct_line(k, "tg-phone", t!("telegram.phone"), phone));
             inner = inner
-                .child(note(
-                    t!("telegram.open_explorer_uses_the_telegram")
-                    .into(),
-                ))
-                .child(
-                    col()
-                        .key("telegram-app")
-                        .w_full()
-                        .padding(12.0)
-                        .gap(8.0)
-                        .radius(k.radius.md)
-                        .fill(k.c.bg_base)
-                        .border(1.0, k.c.border_weak)
-                        .child(row().w_full().center_y().child(text(t!("telegram.your_telegram_app")).font(k.ty.text_small_medium).color(k.c.text_base).grow(1.0)).child(site))
-                        .child(
-                            text(t!("telegram.sign_in_at_my_telegram"))
-                            .font(k.ty.caption())
-                            .color(k.c.text_muted)
-                            .wrap()
-                            .w_full()
-                            .min_w(0.0),
-                        )
-                        .child(labeled("tg-api-id", "api_id", api_id))
-                        .child(labeled("tg-api-hash", "api_hash", api_hash)),
-                )
-                .child(labeled("tg-phone", t!("telegram.the_accounts_phone"), phone));
+                .child(acct_group(k, t!("telegram.your_telegram_app"), Some(tip), app))
+                .child(acct_group(k, t!("ui.account"), None, account));
             t!("telegram.send_code")
         }
         Stage::Code => {
             let code = rune_kit::TextInput::new(&f.code)
                 .width(None)
+                .label(t!("telegram.code"))
                 .placeholder("12345")
                 .on_edit(|s: &mut State| part(s, |f| &mut f.code))
                 .on_submit(|s: &mut State, _: &mut Tx| submit(s))
                 .build(k);
             inner = inner
-                .child(note(tr!("telegram.telegram_sent_a_code_for", trim = f.user.text.trim())))
-                .child(labeled("tg-code", t!("telegram.code"), code));
+                .child(note(&tr!("telegram.telegram_sent_a_code_for", trim = f.user.text.trim())))
+                .child(opt_card(k, "tg-code-card").child(acct_line(k, "tg-code", t!("telegram.code"), code)));
             t!("telegram.sign_in")
         }
         Stage::Password { hint } => {
             let pw = rune_kit::TextInput::new(&f.password)
                 .width(None)
+                .label(t!("common.password"))
                 .revealed(f.reveal_password)
                 .trailing(eye)
                 .on_edit(|s: &mut State| part(s, |f| &mut f.password))
@@ -555,13 +548,13 @@ pub fn form(k: &Kit, f: &Form, banner: El, eye: El) -> (El, El) {
             } else {
                 tr!("telegram.this_account_has_two_step_verification_enter", hint)
             };
-            inner = inner.child(note(words)).child(labeled("tg-password", t!("common.password"), pw));
+            inner = inner.child(note(&words)).child(opt_card(k, "tg-password-card").child(acct_line(k, "tg-password", t!("common.password"), pw)));
             t!("telegram.sign_in")
         }
     };
-    inner = inner.child(note(
-        t!("telegram.the_session_is_kept_in")
-        .into(),
+    inner = inner.child(acct_lock(
+        k,
+        t!("telegram.the_session_is_kept_in_windows"),
     ));
     if let Some(e) = &f.error {
         inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
@@ -571,8 +564,9 @@ pub fn form(k: &Kit, f: &Form, banner: El, eye: El) -> (El, El) {
     } else {
         Button::new(label).variant(ButtonVariant::Submit).on_press(submit).build(k).cursor(rune::Cursor::Pointer).default_button()
     };
+    // At the first step "Todas as nuvens", at the page's top, goes back; after it, Recomeçar.
     let back = if f.telegram == Stage::Start {
-        Button::new(t!("common.back")).icon(&crate::icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(crate::servers::back_to_pick).build(k).cursor(rune::Cursor::Pointer)
+        rune::el()
     } else {
         Button::new(t!("telegram.start_over")).icon(&crate::icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(restart).build(k).cursor(rune::Cursor::Pointer)
     };

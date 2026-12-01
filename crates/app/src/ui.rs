@@ -3,9 +3,10 @@
 
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use rune::{Align, Anim, Color, Cursor, Cx, Drag, DragOutcome, El, GrowthSpec, Icon, KeyEvent, LiveRegion, Phase, ScrollSpec, Span, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit, MenuItem, Toast, ToastRegion, context_menu};
+use rune_kit::{Button, ButtonVariant, Kit, MenuItem, Toast, ToastRegion, context_menu};
 
 use crate::conflict::{self, Choice};
 use crate::model::{Kind, Location, SortCol, Space, ViewMode, crumbs, format_bytes, format_long, format_size, format_size_exact, format_time, format_time_secs, shown};
@@ -17,6 +18,7 @@ use openexplorer_i18n::{Key, key, t, tn, tr};
 use crate::sysicons::{self, IconKey};
 use crate::transfers;
 use crate::layout::{self, clamp_col, clamp_tree};
+use crate::rules_ui::number_field;
 
 const ROW_H: f32 = crate::ROW_H;
 
@@ -192,35 +194,20 @@ pub(crate) fn notice_toast(s: &State, k: &Kit, layer: &mut Vec<El>) {
 // ---------------------------------------------------------------------------------------------
 // Opções
 
-/// A number with − and + beside it inside a pill box, modernized from Air Explorer's spin boxes.
-fn stepper(k: &Kit, key: &str, value: u8, set: fn(&mut State, i32)) -> El {
-    let btn = |label: &str, delta: i32, enabled: bool| {
-        let ink = if enabled { k.c.text_base } else { k.c.text_faint };
-        let b = row()
-            .key(format!("{key}-{delta}"))
-            .role("button")
-            .label(if delta < 0 { t!("ui.decrease") } else { t!("ui.increase") })
-            .size(26.0, 26.0)
-            .center()
-            .radius(k.radius.sm)
-            .child(text(label.to_string()).font(k.ty.text_small_medium).color(ink));
-        if enabled {
-            k.interactive(b).focusable(true).focus_ring(2.0, 1.0, k.c.border_focus).cursor(Cursor::Pointer).on_press(move |s: &mut State| set(s, delta))
-        } else {
-            b.disabled(true)
-        }
-    };
-    row()
-        .key(key.to_string())
-        .padding(2.0)
-        .gap(2.0)
-        .center_y()
-        .radius(k.radius.md)
-        .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
-        .border(1.0, k.c.border_weak)
-        .child(btn("−", -1, value > 1))
-        .child(text(value.to_string()).font(k.ty.text_small_medium).color(k.c.text_base).w(30.0).align(Align::Center))
-        .child(btn("+", 1, value < crate::settings::MAX_AT_ONCE))
+/// The text of Transferências' Uploads simultâneos field, while Opções is open.
+fn uploads_text(s: &mut State) -> Option<&mut rune::TextEdit> {
+    match &mut s.dialog {
+        Some(Dialog::Options(opt)) => Some(&mut opt.uploads),
+        _ => None,
+    }
+}
+
+/// The text of Transferências' Downloads simultâneos field, while Opções is open.
+fn downloads_text(s: &mut State) -> Option<&mut rune::TextEdit> {
+    match &mut s.dialog {
+        Some(Dialog::Options(opt)) => Some(&mut opt.downloads),
+        _ => None,
+    }
 }
 
 fn change_settings(s: &mut State, f: impl FnOnce(&mut crate::settings::Settings)) {
@@ -275,12 +262,16 @@ fn reset_settings(s: &mut State, tx: &mut Tx) {
     if s.settings.clear_completed {
         s.transfers.retain(|t| !matches!(t.progress.stage(), Stage::Done | Stage::Skipped));
     }
+    if let Some(Dialog::Options(opt)) = &mut s.dialog {
+        opt.show_counts(&s.settings);
+    }
     s.status = t!("ui.options_restored_to_their_defaults").into();
 }
 
 fn set_options_tab(s: &mut State, tab: crate::settings::OptionsTab) {
     if let Some(Dialog::Options(opt)) = &mut s.dialog {
         opt.tab = tab;
+        opt.menu = None;
         if tab == crate::settings::OptionsTab::Logs {
             opt.refresh_logs();
         }
@@ -290,11 +281,670 @@ fn set_options_tab(s: &mut State, tab: crate::settings::OptionsTab) {
     }
 }
 
-/// The Opções body's height: 530 points, or less in a window too short for that (the dialog
+/// The Opções dialog's height: 608 points, or less in a window too short for that (the dialog
 /// doesn't scroll as a whole), keeping the footer's Concluído in view. `window_h` is the
-/// window's height once known; the layer around the dialog pads 16 points, its header takes 48.
+/// window's height once known; the layer around the dialog pads 16 points. It has no header:
+/// its sections' panel runs from top to bottom, as in the reference.
 fn options_height(window_h: Option<f32>) -> f32 {
-    window_h.map_or(530.0, |h| (h - 2.0 * 16.0 - 48.0).clamp(240.0, 530.0))
+    window_h.map_or(608.0, |h| (h - 2.0 * 16.0).clamp(240.0, 608.0))
+}
+
+/// A dialog without the kit's header, its body edge to edge: Opções, whose sections' panel
+/// runs from top to bottom. It closes as the kit's do (Esc, a press outside), through `close`;
+/// `label` names it for screen readers. Keyed `{key}-dialog`.
+pub(crate) fn bare_modal(k: &Kit, key: &str, label: &str, width: f32, body: El, close: impl Fn(&mut State) + Clone + 'static, layer: &mut Vec<El>) {
+    let panel = col()
+        .key(format!("{key}-dialog"))
+        .role("dialog")
+        .label(label.to_string())
+        .w_full()
+        .max_w(width)
+        .shrink()
+        .min_h(0.0)
+        .radius(k.radius.md)
+        .clip_rounded(k.radius.md)
+        .fill(k.c.layer_01)
+        // A faint edge, so a dark dialog stands clear of the dark window under it.
+        .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.14 } else { 0.06 }))
+        // Inside the edge, so the body's own fill doesn't paint over it.
+        .padding(1.0)
+        .child(body)
+        .token_motion(k.motion.overlay);
+    let panel = k.elevate(panel, &k.elevation.overlay).modal(true, close);
+    layer.push(el().key(format!("{key}-scrim")).absolute(0.0, 0.0).w_full().h_full().fill(k.c.scrim).token_motion(k.motion.overlay).a11y_hidden());
+    layer.push(col().key(format!("{key}-layer")).absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(panel));
+}
+
+/// A dialog's title, in the size Opções' pages use under theirs.
+pub(crate) fn dialog_title(k: &Kit, title: &str) -> El {
+    text(title.to_string()).font(rune::TextStyle { size: 15.0, weight: 600.0, line_height: 21.0, ..k.ty.body_medium }).color(k.c.text_base).wrap().w_full().min_w(0.0)
+}
+
+/// A dialog's head: its title and an X that closes it.
+pub(crate) fn dialog_head(k: &Kit, title: &str, close: impl Fn(&mut State) + 'static) -> El {
+    row()
+        .key("dialog-head")
+        .w_full()
+        .pl(20.0)
+        .pr(12.0)
+        .pt(14.0)
+        .pb(4.0)
+        .gap(8.0)
+        .center_y()
+        .child(row().grow(1.0).w(0.0).min_w(0.0).child(dialog_title(k, title)))
+        .child(
+            row()
+                .key("dialog-close")
+                .role("button")
+                .label(t!("common.close"))
+                .focusable(true)
+                .focus_ring(2.0, 1.0, k.c.border_focus)
+                .size(28.0, 28.0)
+                .center()
+                .radius(7.0)
+                .hover(k.alpha(k.c.text_base, 0.06))
+                .cursor(Cursor::Pointer)
+                .on_press(close)
+                .child(icon(k.glyph.close, 13.0).color(k.c.icon_muted)),
+        )
+}
+
+/// A dialog's foot: a line over it, `lead` on the left and `buttons` on the right.
+pub(crate) fn dialog_foot(lead: El, buttons: Vec<El>, k: &Kit) -> El {
+    row()
+        .key("actions")
+        .w_full()
+        .px(18.0)
+        .py(12.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], opt_line(k))
+        .child(row().grow(1.0).w(0.0).min_w(0.0).child(lead))
+        .children(buttons)
+}
+
+/// A dialog in the app's look: the page's colour, its head, `content` and its foot.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn page_dialog(k: &Kit, key: &str, label: &str, width: f32, head: El, content: El, foot: El, close: impl Fn(&mut State) + Clone + 'static, layer: &mut Vec<El>) {
+    let body = opt_page_fill(k, col().key("content").w_full().min_h(0.0).shrink()).child(head).child(content).child(foot);
+    bare_modal(k, key, label, width, body, close, layer);
+}
+
+/// A red button for what can't be undone: Excluir permanentemente, Esvaziar lixeira.
+pub(crate) fn danger_button(k: &Kit, key: &'static str, label: &str, on_press: impl Fn(&mut State) + 'static) -> El {
+    danger_button_tx(k, key, label, move |s: &mut State, _: &mut Tx| on_press(s))
+}
+
+/// [`danger_button`] whose press gets the change's [`Tx`].
+pub(crate) fn danger_button_tx(k: &Kit, key: &'static str, label: &str, on_press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    // A full red in both themes: the dark theme's danger ink is too pale to carry white words.
+    let fill = if k.dark { rune::oklch(0.56, 0.19, 25.0) } else { k.c.danger.fg };
+    row()
+        .key(key)
+        .role("button")
+        .label(label.to_string())
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .h(28.0)
+        .px(12.0)
+        .center()
+        .radius(7.0)
+        .fill(fill)
+        .hover_fill(k.alpha(fill, 0.88))
+        .instant_changes()
+        .cursor(Cursor::Pointer)
+        .on_press_tx(on_press)
+        .child(text(label.to_string()).font(k.ty.text_small_medium).color(Color::WHITE))
+}
+
+/// A dialog body's height: `most`, or less in a window too short for it, as [`options_height`]
+/// works it out. Sincronizar › Opções takes it too.
+pub(crate) fn dialog_body_height(window_h: Option<f32>, most: f32) -> f32 {
+    window_h.map_or(most, |h| (h - 2.0 * 16.0 - 48.0).clamp(240.0, most))
+}
+
+// Opções' look: down the left, its sections, the chosen one on a quiet fill; on the right, the
+// page's title over groups, each a small label over a card of rows, words on the left and the
+// control on the right.
+
+/// An Opções section down the left: its icon, if any, and name, the chosen one on a neutral
+/// fill. Sincronizar › Opções lists its modes with it too.
+pub(crate) fn opt_nav_item(k: &Kit, key: String, label: &str, glyph: Option<&'static rune::Icon>, active: bool) -> El {
+    opt_nav_row(k, key, label, glyph.map(|g| icon(g, 16.0).color(k.c.icon_muted)), active, false)
+}
+
+/// [`opt_nav_item`] led by any element, such as an account's coloured logo. `strong`: every
+/// name in full ink, not only the chosen one's (the accounts in Contas, read at a glance).
+pub(crate) fn opt_nav_row(k: &Kit, key: String, label: &str, lead: Option<El>, active: bool, strong: bool) -> El {
+    let on_fill = k.alpha(k.c.text_base, if k.dark { 0.09 } else { 0.07 });
+    let mut item = row()
+        .key(key)
+        .w_full()
+        .h(34.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(k.radius.md)
+        .instant_changes()
+        .transition_motion(Anim::INSTANT, Anim::INSTANT)
+        .cursor(Cursor::Pointer)
+        .fill(if active { on_fill } else { Color::TRANSPARENT })
+        .hover_fill(if active { on_fill } else { k.alpha(k.c.text_base, 0.05) });
+    if let Some(lead) = lead {
+        item = item.child(lead);
+    }
+    item.child(text(label.to_string()).font(k.ty.text_small).color(if active || strong { k.c.text_base } else { k.c.text_muted }).truncate().grow(1.0).w(0.0).min_w(0.0))
+}
+
+// Opções' greys, as the reference's: the sections' panel a step darker than the page beside it,
+// the cards a step off the page, a line between the panel and the page.
+
+/// The panel the sections sit on, down the left of Opções and Sincronizar › Opções.
+pub(crate) fn opt_nav_fill(k: &Kit) -> Color {
+    rune::oklch(if k.dark { 0.173 } else { 0.9702 }, 0.0, 0.0)
+}
+
+/// The page beside the sections.
+pub(crate) fn opt_page_fill(k: &Kit, el: El) -> El {
+    el.fill(opt_page_color(k))
+}
+
+/// [`opt_page_fill`]'s colour.
+pub(crate) fn opt_page_color(k: &Kit) -> Color {
+    rune::oklch(if k.dark { 0.1913 } else { 0.9911 }, 0.0, 0.0)
+}
+
+/// The line between the sections' panel and the page.
+pub(crate) fn opt_line(k: &Kit) -> Color {
+    rune::oklch(if k.dark { 0.2562 } else { 0.9189 }, 0.0, 0.0)
+}
+
+/// An Opções page's title.
+fn opt_title(k: &Kit, title: &str) -> El {
+    text(title.to_string()).font(rune::TextStyle { size: 18.0, weight: 600.0, line_height: 24.0, ..k.ty.body_medium }).color(k.c.text_base)
+}
+
+/// A card of Opções rows.
+pub(crate) fn opt_card(k: &Kit, key: &'static str) -> El {
+    opt_surface(k, col().key(key).w_full())
+}
+
+/// What an Opções card is drawn on: a step off the page behind it, lighter in the dark and
+/// greyer in the light, without a border.
+pub(crate) fn opt_surface(k: &Kit, el: El) -> El {
+    el.radius(10.0).clip_rounded(10.0).fill(k.alpha(k.c.text_base, if k.dark { 0.065 } else { 0.04 }))
+}
+
+/// The line between two rows of a card, short of its edges.
+pub(crate) fn opt_divider(k: &Kit) -> El {
+    row().w_full().px(16.0).child(el().w_full().h(1.0).fill(k.alpha(k.c.text_base, if k.dark { 0.04 } else { 0.055 })))
+}
+
+/// A row's words: its name over what it does, if anything is said.
+pub(crate) fn opt_words(k: &Kit, head: El, desc: &str) -> El {
+    let words = col().grow(1.0).w(0.0).min_w(0.0).gap(3.0).child(head);
+    if desc.is_empty() {
+        return words;
+    }
+    words.child(text(desc.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0))
+}
+
+/// A row's name.
+pub(crate) fn opt_row_title(k: &Kit, title: &str) -> El {
+    text(title.to_string()).font(k.ty.text_small).color(k.c.text_base)
+}
+
+/// A group of an Opções page: its label, if any, over its card, and a note under it, if any.
+pub(crate) fn opt_group(k: &Kit, label: Option<&str>, card: El, note: Option<&str>) -> El {
+    let small = |words: &str| text(words.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0);
+    let mut group = col().w_full().gap(8.0);
+    if let Some(label) = label {
+        group = group.child(row().w_full().px(2.0).child(text(label.to_string()).font(k.ty.text_xsmall_medium).color(k.c.text_muted)));
+    }
+    group = group.child(card);
+    if let Some(note) = note {
+        group = group.child(row().w_full().px(2.0).child(small(note)));
+    }
+    group
+}
+
+/// An Opções page: its title over its groups.
+pub(crate) fn opt_page(k: &Kit, key: &'static str, title: &str) -> El {
+    col().key(key).w_full().gap(22.0).child(opt_title(k, title))
+}
+
+/// [`opt_page`] with a line under the title saying what the page is about.
+pub(crate) fn opt_page_about(k: &Kit, key: &'static str, title: &str, about: &str) -> El {
+    col().key(key).w_full().gap(22.0).child(
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(opt_title(k, title))
+            .child(text(about.to_string()).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0)),
+    )
+}
+
+/// A row of a card: its name and what it does on the left, `control` on the right.
+pub(crate) fn opt_control_row(k: &Kit, key: &'static str, title: &str, desc: &str, control: El) -> El {
+    row().key(key).w_full().px(16.0).py(13.0).gap(16.0).center_y().child(opt_words(k, opt_row_title(k, title), desc)).child(control)
+}
+
+/// A field of an account's form as a row of a card: its name on the left, the box on the right.
+pub(crate) fn acct_line(k: &Kit, key: &'static str, label: &str, control: El) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .px(16.0)
+        .py(8.0)
+        .gap(12.0)
+        .center_y()
+        .child(text(label.to_string()).font(k.ty.text_small).color(k.c.text_base).w(150.0).shrink().min_w(0.0))
+        .child(row().grow(1.0).w(0.0).min_w(0.0).child(control))
+}
+
+/// Where the account window keeps its tip.
+pub(crate) fn account_tip(s: &mut State) -> Option<&mut Option<crate::tips::Tip>> {
+    s.account_form.as_mut().map(|f| &mut f.tip)
+}
+
+/// A group of an account's form: its label, with the (i) of its tip if it has one, over its card.
+pub(crate) fn acct_group(k: &Kit, label: &str, tip: Option<El>, card: El) -> El {
+    let mut head = row().w_full().h(20.0).px(2.0).gap(4.0).center_y().child(text(label.to_string()).font(k.ty.text_xsmall_medium).color(k.c.text_muted));
+    if let Some(tip) = tip {
+        head = head.child(tip);
+    }
+    col().w_full().gap(6.0).child(head).child(card)
+}
+
+/// A line under an account's form saying where its secret is kept, by a padlock.
+pub(crate) fn acct_lock(k: &Kit, words: &str) -> El {
+    row()
+        .key("lock-note")
+        .w_full()
+        .px(2.0)
+        .gap(6.0)
+        .child(row().h(16.0).center_y().child(icon(k.glyph.lock, 12.0).color(k.c.icon_muted)))
+        .child(text(words.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().grow(1.0).w(0.0).min_w(0.0))
+}
+
+/// A paragraph of an account's form, between its cards.
+pub(crate) fn acct_note(k: &Kit, words: &str) -> El {
+    row().w_full().px(2.0).child(text(words.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0))
+}
+
+/// The accounts of a cloud already connected, one to a row of a card.
+pub(crate) fn acct_connected(k: &Kit, key: &'static str, names: &[&str]) -> El {
+    let mut card = opt_card(k, key);
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            card = card.child(opt_divider(k));
+        }
+        card = card.child(
+            row()
+                .w_full()
+                .px(16.0)
+                .py(10.0)
+                .gap(10.0)
+                .center_y()
+                .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
+                .child(text(name.to_string()).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0).grow(1.0)),
+        );
+    }
+    opt_group(k, Some(t!("ui.already_connected")), card, None)
+}
+
+/// A card saying a cloud's app is set up, with the button that changes it.
+pub(crate) fn acct_ready(k: &Kit, key: &'static str, title: &str, desc: &str, change: El) -> El {
+    opt_card(k, key).child(
+        row()
+            .w_full()
+            .px(16.0)
+            .py(13.0)
+            .gap(12.0)
+            .center_y()
+            .child(icon(k.glyph.lock, 16.0).color(k.c.success.fg))
+            .child(opt_words(k, opt_row_title(k, title), desc))
+            .child(change),
+    )
+}
+
+/// A row of a card that turns something on or off: its name (and a badge) and what it does on
+/// the left, a switch on the right. A press anywhere on the row flips it; the switch is keyed
+/// `sw-{key}`.
+pub(crate) fn opt_switch_row(
+    k: &Kit,
+    key: &'static str,
+    title: &str,
+    desc: &str,
+    badge: Option<(&str, rune_kit::BadgeVariant)>,
+    on: bool,
+    toggle: impl Fn(&mut State) + Clone + 'static,
+) -> El {
+    let mut head = row().gap(6.0).center_y().child(opt_row_title(k, title));
+    if let Some((b_label, b_var)) = badge {
+        head = head.child(rune_kit::Badge::new(b_label).variant(b_var).build(k));
+    }
+    let words = opt_words(k, head, desc);
+    row()
+        .key(key)
+        .w_full()
+        .px(16.0)
+        .py(13.0)
+        .gap(16.0)
+        .center_y()
+        .hover(k.alpha(k.c.text_base, 0.025))
+        .cursor(Cursor::Pointer)
+        .on_press(toggle.clone())
+        .child(words)
+        .child(opt_switch(k, format!("sw-{key}"), title, on, toggle))
+}
+
+/// The switch of an Opções row, keyed `key`: an accent track with the knob on the right when on,
+/// a grey one with it on the left when off. The rule editor's rows use it too.
+pub(crate) fn opt_switch(k: &Kit, key: String, title: &str, on: bool, toggle: impl Fn(&mut State) + 'static) -> El {
+    // Custom high-contrast toggle switch so the OFF track stands out clearly on the cards in
+    // both light and dark themes.
+    let track_bg = if on { k.c.text_accent } else { k.alpha(k.c.text_base, if k.dark { 0.22 } else { 0.16 }) };
+    let track_border = if on { k.c.text_accent } else { k.alpha(k.c.text_base, 0.22) };
+    let knob = el()
+        .size(16.0, 16.0)
+        .radius(8.0)
+        .fill(k.c.white)
+        .box_shadow(rune::Shadow { y: 1.0, blur: 2.0, color: k.dark_a(0.25), ..Default::default() });
+    let mut sw = row()
+        .key(key)
+        .role("switch")
+        .label(title.to_string())
+        .checked(on)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .w(36.0)
+        .h(20.0)
+        .px(2.0)
+        .center_y()
+        .radius(10.0)
+        .fill(track_bg)
+        .border(1.0, track_border)
+        .cursor(Cursor::Pointer)
+        .token_motion(k.motion.control)
+        .on_press(toggle);
+    if on {
+        sw = sw.justify_end();
+    }
+    sw.child(knob)
+}
+
+/// Opens the Opções menu hanging from the field `key`, or closes it if it is the one open.
+fn toggle_opt_menu(s: &mut State, key: &'static str) {
+    if let Some(Dialog::Options(opt)) = &mut s.dialog {
+        opt.menu = if opt.menu == Some(key) { None } else { Some(key) };
+    }
+}
+
+/// Closes the Opções menu open, if any.
+fn close_opt_menu(s: &mut State) {
+    if let Some(Dialog::Options(opt)) = &mut s.dialog {
+        opt.menu = None;
+    }
+}
+
+/// An option of an Opções menu: its key, its name, whether it is the one in use, and what
+/// choosing it does.
+pub(crate) struct OptChoice {
+    key: String,
+    name: &'static str,
+    chosen: bool,
+    choose: Choose,
+    /// Red, under a line, without a check: Remover acesso.
+    danger: bool,
+}
+
+/// What choosing an option of an Opções menu does.
+type Choose = Rc<dyn Fn(&mut State, &mut Tx)>;
+
+impl OptChoice {
+    pub(crate) fn new(key: String, name: &'static str, chosen: bool, choose: impl Fn(&mut State, &mut Tx) + 'static) -> OptChoice {
+        OptChoice { key, name, chosen, choose: Rc::new(choose), danger: false }
+    }
+
+    /// Drawn red, under a line, after the others: an action that takes something away.
+    pub(crate) fn danger(mut self) -> OptChoice {
+        self.danger = true;
+        self
+    }
+}
+
+/// An Opções menu's choices among a few: [`Dropdown::new`] the menu's own, as an Opções page
+/// keeps them (one open at a time, by its key).
+fn opt_dropdown(k: &Kit, key: &'static str, title: &str, open: bool, choices: Vec<OptChoice>, menus: &mut Vec<El>) -> El {
+    Dropdown::new(key, title, open, choices, move |s| toggle_opt_menu(s, key), close_opt_menu).build(k, menus)
+}
+
+/// A choice among a few: a field showing the chosen one's name and, pressed, a menu of its
+/// choices under it, its right edge on the field's, the chosen one on a quiet fill with a check.
+/// With the field focused, ↑ and ↓ take the one before or after, and Esc closes the menu.
+/// `toggle` opens or closes it and `close` closes it; the field is keyed `{key}-trigger`, the
+/// menu `{key}-menu`. Opções and Sincronizar's dialogs use it.
+pub(crate) struct Dropdown<'a> {
+    key: String,
+    title: &'a str,
+    open: bool,
+    disabled: bool,
+    width: Option<f32>,
+    choices: Vec<OptChoice>,
+    toggle: Rc<dyn Fn(&mut State)>,
+    close: Rc<dyn Fn(&mut State)>,
+}
+
+impl<'a> Dropdown<'a> {
+    pub(crate) fn new(
+        key: impl Into<String>,
+        title: &'a str,
+        open: bool,
+        choices: Vec<OptChoice>,
+        toggle: impl Fn(&mut State) + 'static,
+        close: impl Fn(&mut State) + 'static,
+    ) -> Self {
+        Dropdown { key: key.into(), title, open, disabled: false, width: None, choices, toggle: Rc::new(toggle), close: Rc::new(close) }
+    }
+
+    /// Dimmed, and neither opens nor takes keys.
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// The field this wide, its name cut short if it must; otherwise it fits its name.
+    pub(crate) fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// The field; the menu, while open, goes into `menus`, which the dialog draws over itself
+    /// (and closes on a press outside).
+    pub(crate) fn build(self, k: &Kit, menus: &mut Vec<El>) -> El {
+        let Dropdown { key, title, open, disabled, width, choices, toggle, close } = self;
+        let open = open && !disabled;
+        let trigger = format!("{key}-trigger");
+        let current = choices.iter().find(|c| c.chosen).map_or("", |c| c.name);
+        let order: Vec<Choose> = choices.iter().map(|c| c.choose.clone()).collect();
+        let at = choices.iter().position(|c| c.chosen);
+        let mut name = text(current.to_string()).font(k.ty.text_small).color(k.c.text_base);
+        if width.is_some() {
+            name = name.truncate().grow(1.0).w(0.0).min_w(0.0);
+        }
+        let mut field = row()
+            .key(trigger.clone())
+            .role("button")
+            .label(format!("{title}: {current}"))
+            .h(28.0)
+            .pl(10.0)
+            .pr(7.0)
+            .gap(4.0)
+            .center_y()
+            .radius(7.0)
+            .instant_changes()
+            .transition_motion(Anim::INSTANT, Anim::INSTANT)
+            .fill(match (k.dark, open) {
+                (false, false) => k.c.bg_base,
+                (false, true) => k.alpha(k.c.text_base, 0.05),
+                (true, open) => k.alpha(k.c.text_base, if open { 0.09 } else { 0.06 }),
+            })
+            .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.12 }))
+            .child(name)
+            .child(icon(k.glyph.chevron_down, 16.0).color(k.c.icon_base));
+        if let Some(width) = width {
+            field = field.w(width);
+        }
+        if disabled {
+            return field.opacity(0.5);
+        }
+        let shut = close.clone();
+        let field = field
+            .focusable(true)
+            .focus_ring(2.0, 1.0, k.c.border_focus)
+            .hover_fill(k.alpha(k.c.text_base, if k.dark { 0.09 } else { 0.05 }))
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut State| toggle(s))
+            .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+                let next = match (ev.key.clone(), at) {
+                    // Esc closes the menu here, where the focus stays, before the dialog takes it.
+                    (rune::Key::Escape, _) if open => {
+                        shut(s);
+                        return true;
+                    }
+                    (rune::Key::Down, Some(i)) => i + 1,
+                    (rune::Key::Up, Some(i)) => i.saturating_sub(1),
+                    (rune::Key::Down | rune::Key::Up, None) => 0,
+                    _ => return false,
+                };
+                if let Some(choose) = order.get(next).filter(|_| Some(next) != at) {
+                    choose(s, tx);
+                }
+                true
+            });
+        if !open {
+            return field;
+        }
+        let lit = k.alpha(k.c.text_base, if k.dark { 0.08 } else { 0.06 });
+        let mut menu = col().key(format!("{key}-menu")).role("listbox").label(title.to_string()).min_w(width.unwrap_or(160.0).max(120.0)).padding(5.0).gap(2.0);
+        for choice in choices {
+            let (choose, close) = (choice.choose, close.clone());
+            if choice.danger {
+                menu = menu.child(row().w_full().px(6.0).py(3.0).child(el().w_full().h(1.0).fill(k.alpha(k.c.text_base, 0.08)))).child(
+                    row()
+                        .key(choice.key)
+                        .role("menuitem")
+                        .label(choice.name)
+                        .w_full()
+                        .h(32.0)
+                        .px(10.0)
+                        .center_y()
+                        .radius(7.0)
+                        .instant_changes()
+                        .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                        .hover_fill(k.alpha(k.c.danger.fg, if k.dark { 0.16 } else { 0.08 }))
+                        .cursor(Cursor::Pointer)
+                        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                            close(s);
+                            choose(s, tx);
+                        })
+                        .child(text(choice.name).font(k.ty.text_small).color(k.c.danger.fg)),
+                );
+                continue;
+            }
+            menu = menu.child(
+                row()
+                    .key(choice.key)
+                    .role("option")
+                    .label(choice.name)
+                    .checked(choice.chosen)
+                    .w_full()
+                    .h(32.0)
+                    .pl(10.0)
+                    .pr(8.0)
+                    .gap(20.0)
+                    .center_y()
+                    .radius(7.0)
+                    .instant_changes()
+                    .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                    .fill(if choice.chosen { lit } else { Color::TRANSPARENT })
+                    .hover_fill(if choice.chosen { lit } else { k.alpha(k.c.text_base, 0.05) })
+                    .cursor(Cursor::Pointer)
+                    .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                        close(s);
+                        choose(s, tx);
+                    })
+                    .child(text(choice.name).font(k.ty.text_small).color(k.c.text_base))
+                    .child(el().grow(1.0))
+                    .child(icon(k.glyph.check_small, 14.0).color(k.c.icon_base).opacity(if choice.chosen { 1.0 } else { 0.0 })),
+            );
+        }
+        let surface = popup_surface(k, menu);
+        menus.push(rune_kit::popover::anchored(k, surface, &trigger, rune_kit::Placement::BottomEnd, 6.0));
+        field
+    }
+}
+
+/// The colours the app's pills take: macOS's system ones, vivid, the dark theme's a step
+/// lighter, as Finder and Mail draw their tags and counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tone {
+    Blue,
+    Red,
+    Green,
+    Orange,
+    Grey,
+}
+
+/// A tone's colour (for a dot or an icon), a pill's fill of it, and its words on that fill.
+pub(crate) fn tone(k: &Kit, t: Tone) -> (Color, Color, Color) {
+    let (base, ink, a) = match (t, k.dark) {
+        (Tone::Blue, false) => ("#007AFF", "#0068DA", 0.14),
+        (Tone::Blue, true) => ("#0A84FF", "#4DA3FF", 0.24),
+        (Tone::Red, false) => ("#FF3B30", "#D70015", 0.14),
+        (Tone::Red, true) => ("#FF453A", "#FF6961", 0.24),
+        (Tone::Green, false) => ("#34C759", "#1F8A3B", 0.18),
+        (Tone::Green, true) => ("#30D158", "#4CD964", 0.22),
+        (Tone::Orange, false) => ("#FF9500", "#C93400", 0.16),
+        (Tone::Orange, true) => ("#FF9F0A", "#FFB340", 0.24),
+        (Tone::Grey, false) => ("#787880", "#8E8E93", 0.12),
+        (Tone::Grey, true) => ("#787880", "#98989D", 0.24),
+    };
+    let hex = |h: &str| rune::color::hex(h).unwrap_or(k.c.text_base);
+    let base = hex(base);
+    (base, k.alpha(base, a), hex(ink))
+}
+
+/// A count chip in macOS's look: a capsule of its translucent grey, `glyph` (an icon or a dot)
+/// and its words.
+pub(crate) fn count_chip(k: &Kit, key: &'static str, glyph: El, words: String) -> El {
+    let (_, fill, _) = tone(k, Tone::Grey);
+    let ink = rune::color::hex(if k.dark { "#EBEBF5" } else { "#3C3C43" }).unwrap_or(k.c.text_muted);
+    row()
+        .key(key)
+        .h(22.0)
+        .px(9.0)
+        .gap(5.0)
+        .center_y()
+        .radius(11.0)
+        .fill(fill)
+        .child(glyph)
+        .child(text(words).font(rune::TextStyle { weight: 500.0, ..k.ty.caption() }).color(ink))
+}
+
+/// A tone's dot, for a [`count_chip`].
+pub(crate) fn tone_dot(k: &Kit, t: Tone) -> El {
+    el().size(6.0, 6.0).radius(3.0).fill(tone(k, t).0)
+}
+
+/// What a menu or a tip over a page is drawn on: a step lighter than the page in the dark, white
+/// in the light, a faint line around it and a soft shadow under it.
+pub(crate) fn popup_surface(k: &Kit, el: El) -> El {
+    el.radius(10.0)
+        .fill(if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base })
+        .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }))
+        .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(if k.dark { 0.40 } else { 0.14 }), ..Default::default() })
 }
 
 /// The interface's language as a list, which holds any number of them: Automatic, then each
@@ -332,46 +982,28 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
     use crate::settings::{OptionsTab, Settings, TextFont, TextRender, Theme, at_once};
     let st = s.settings;
 
-    // Left sidebar navigation (Geral, Transferências, Logs + Restaurar padrões).
-    let sidebar_bg = if k.dark { k.alpha(k.c.white, 0.018) } else { k.alpha(k.c.black, 0.022) };
-    let mut nav = col()
-        .key("opt-sidebar")
-        .w(188.0)
-        .h_full()
-        .padding(10.0)
-        .gap(4.0)
-        .fill(sidebar_bg)
-        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak);
-
-    for tab in OptionsTab::ALL {
+    // Down the left, as the reference's: Voltar, Pesquisar opções, the sections it finds, and
+    // Restaurar padrões under them.
+    let found = found_tabs(&opt.search.text);
+    let mut sections = col().key("opt-sections").w_full().gap(2.0);
+    if found.is_empty() {
+        sections = sections.child(
+            row().w_full().px(10.0).py(8.0).child(text(t!("ui.no_option_found")).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0)),
+        );
+    }
+    for tab in found {
         let on = opt.tab == tab;
-        let fill = if on { k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.11 }) } else { Color::TRANSPARENT };
-        let border = if on { k.alpha(k.c.text_accent, 0.45) } else { Color::TRANSPARENT };
-        let icon_ink = if on { k.c.text_accent } else { k.c.icon_muted };
-        let text_ink = if on { k.c.text_base } else { k.c.text_muted };
-        let mut item = k
-            .interactive(
-                row()
-                    .key(format!("opt-tab-{tab:?}"))
-                    .role("tab")
-                    .label(tab.label())
-                    .checked(on)
-                    .focusable(true)
-                    .focus_ring(2.0, 1.0, k.c.border_focus)
-                    .w_full()
-                    .h(36.0)
-                    .px(10.0)
-                    .gap(9.0)
-                    .center_y()
-                    .radius(k.radius.md)
-                    .fill(fill)
-                    .border(1.0, border)
-                    .cursor(Cursor::Pointer),
-            )
-            .on_press(move |s: &mut State| set_options_tab(s, tab))
-            .child(icon(tab.icon(), 15.0).color(icon_ink))
-            .child(text(tab.label()).font(if on { k.ty.text_small_medium } else { k.ty.text_small }).color(text_ink).grow(1.0));
-
+        let mut item = opt_nav_item(k, format!("opt-tab-{tab:?}"), tab.label(), Some(tab.icon()), on)
+            .role("tab")
+            .label(tab.label())
+            .checked(on)
+            .focusable(true)
+            .focus_ring(2.0, 1.0, k.c.border_focus)
+            // The page shows at once, as a rule's settings do in the rule editor.
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                set_options_tab(s, tab);
+            });
         if tab == OptionsTab::Logs && !opt.log_lines.is_empty() {
             item = item.child(
                 row()
@@ -379,12 +1011,84 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                     .px(5.0)
                     .center()
                     .radius(8.0)
-                    .fill(if on { k.alpha(k.c.text_accent, 0.20) } else { k.alpha(k.c.text_base, 0.07) })
-                    .child(text(opt.log_lines.len().to_string()).font(k.ty.caption()).color(if on { k.c.text_accent } else { k.c.text_faint })),
+                    .fill(k.alpha(k.c.text_base, 0.08))
+                    .child(text(opt.log_lines.len().to_string()).font(k.ty.caption()).color(k.c.text_muted)),
             );
         }
-        nav = nav.child(item);
+        sections = sections.child(item);
     }
+    // The panel takes the whole column, top to bottom and edge to edge.
+    let back = row()
+        .key("opt-back")
+        .role("button")
+        .label(t!("common.back"))
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .w_full()
+        .h(34.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(k.radius.md)
+        .instant_changes()
+        .transition_motion(Anim::INSTANT, Anim::INSTANT)
+        .cursor(Cursor::Pointer)
+        .hover_fill(k.alpha(k.c.text_base, 0.05))
+        .on_press(close)
+        .child(icon(&icons::BACK, 16.0).color(k.c.icon_muted))
+        .child(text(t!("common.back")).font(k.ty.text_small).color(k.c.text_muted));
+    let mut search = rune_kit::TextInput::new(&opt.search)
+        .plain()
+        .width(None)
+        .height(28.0)
+        .label(t!("ui.search_options"))
+        .leading_icon(&icons::SEARCH)
+        .placeholder(t!("ui.search_options"))
+        .on_edit(|s: &mut State| match &mut s.dialog {
+            Some(Dialog::Options(opt)) => &mut opt.search,
+            _ => &mut s.name_edit,
+        })
+        // The page shown is always one the search finds.
+        .on_change(|s: &mut State, _: &mut Tx| {
+            let Some(Dialog::Options(opt)) = &s.dialog else { return };
+            let found = found_tabs(&opt.search.text);
+            if let Some(&first) = found.first()
+                && !found.contains(&opt.tab)
+            {
+                set_options_tab(s, first);
+            }
+        });
+    if !opt.search.text.is_empty() {
+        search = search.clear_button().on_action(|s: &mut State, _: &mut Tx| {
+            if let Some(Dialog::Options(opt)) = &mut s.dialog {
+                opt.search = rune::TextEdit::new("");
+                opt.search.focused = true;
+            }
+        });
+    }
+    let search = row()
+        .key("opt-search")
+        .w_full()
+        .h(30.0)
+        .pl(2.0)
+        .center_y()
+        .radius(k.radius.md)
+        .fill(rune::oklch(if k.dark { 0.2002 } else { 0.9491 }, 0.0, 0.0))
+        .border(1.0, rune::oklch(if k.dark { 0.2645 } else { 0.8234 }, 0.0, 0.0))
+        .child(search.build(k));
+    let mut nav = col()
+        .key("opt-sidebar")
+        .w(220.0)
+        .h_full()
+        .px(6.0)
+        .pt(10.0)
+        .pb(8.0)
+        .gap(2.0)
+        .fill(opt_nav_fill(k))
+        .border_sides([0.0, 1.0, 0.0, 0.0], opt_line(k))
+        .child(back)
+        .child(col().w_full().px(2.0).pt(4.0).pb(10.0).child(search))
+        .child(sections);
 
     let modified = st != Settings::default();
     nav = nav.child(el().grow(1.0)).child(
@@ -396,187 +1100,48 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
             .key("reset-options"),
     );
 
-    // Reusable card & row builders for clean grouped settings.
-    let card_box = |key: &'static str| col().key(key).w_full().radius(k.radius.lg).fill(k.c.bg_base).border(1.0, k.c.border_weak);
-    let divider = || el().w_full().h(1.0).fill(k.c.border_weak);
-    let section_head = |title: &str, sub: &str| {
-        col()
-            .w_full()
-            .gap(2.0)
-            .child(text(title.to_string()).font(k.ty.body_medium).color(k.c.text_base))
-            .child(text(sub.to_string()).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-    };
+    // The cards and rows the pages are made of.
+    let card_box = |key: &'static str| opt_card(k, key);
+    let divider = || opt_divider(k);
     let switch_row = |key: &'static str, title: &str, desc: &str, badge: Option<(&str, rune_kit::BadgeVariant)>, on: bool, toggle: fn(&mut State)| {
-        let mut head = row().gap(6.0).center_y().child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base));
-        if let Some((b_label, b_var)) = badge {
-            head = head.child(rune_kit::Badge::new(b_label).variant(b_var).build(k));
-        }
-        let words = col()
-            .grow(1.0)
-            .w(0.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(head)
-            .child(text(desc.to_string()).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0));
-        // Custom high-contrast toggle switch so the OFF track stands out clearly on bg_base cards
-        // in both light and dark themes.
-        let track_bg = if on { k.c.text_accent } else { k.alpha(k.c.text_base, if k.dark { 0.22 } else { 0.16 }) };
-        let track_border = if on { k.c.text_accent } else { k.alpha(k.c.text_base, 0.22) };
-        let knob = el()
-            .size(16.0, 16.0)
-            .radius(8.0)
-            .fill(k.c.white)
-            .box_shadow(rune::Shadow { y: 1.0, blur: 2.0, color: k.dark_a(0.25), ..Default::default() });
-        let mut sw = row()
-            .key(format!("sw-{key}"))
-            .role("switch")
-            .label(title.to_string())
-            .checked(on)
-            .focusable(true)
-            .focus_ring(2.0, 1.0, k.c.border_focus)
-            .w(36.0)
-            .h(20.0)
-            .px(2.0)
-            .center_y()
-            .radius(10.0)
-            .fill(track_bg)
-            .border(1.0, track_border)
-            .cursor(Cursor::Pointer)
-            .token_motion(k.motion.control)
-            .on_press(toggle);
-        if on {
-            sw = sw.justify_end();
-        }
-        row()
-            .key(key)
-            .w_full()
-            .px(14.0)
-            .py(11.0)
-            .gap(14.0)
-            .center_y()
-            .hover(k.alpha(k.c.text_base, 0.022))
-            .cursor(Cursor::Pointer)
-            .on_press(toggle)
-            .child(words)
-            .child(sw.child(knob))
+        opt_switch_row(k, key, title, desc, badge, on, toggle)
     };
+    let control_row = |key: &'static str, title: &str, desc: &str, control: El| opt_control_row(k, key, title, desc, control);
 
-    let seg_track = |key: &'static str| {
-        row()
-            .key(key)
-            .padding(2.0)
-            .gap(2.0)
-            .center_y()
-            .radius(k.radius.md)
-            .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
-            .border(1.0, k.c.border_weak)
-    };
-    let seg_btn = |key: String, label: &str, on: bool| {
-        let fill = if on { k.alpha(k.c.text_accent, if k.dark { 0.22 } else { 0.12 }) } else { Color::TRANSPARENT };
-        let border = if on { k.alpha(k.c.text_accent, 0.50) } else { Color::TRANSPARENT };
-        k.interactive(
-            row()
-                .key(key)
-                .role("radio")
-                .label(label.to_string())
-                .checked(on)
-                .focusable(true)
-                .focus_ring(2.0, 1.0, k.c.border_focus)
-                .h(28.0)
-                .px(9.0)
-                .center()
-                .radius(k.radius.sm)
-                .fill(fill)
-                .border(1.0, border)
-                .cursor(Cursor::Pointer),
-        )
-        .child(text(label.to_string()).font(if on { k.ty.text_small_medium } else { k.ty.text_small }).color(if on { k.c.text_base } else { k.c.text_muted }))
-    };
-    let make_font_pills = |track_key: &'static str, prefix: &'static str| {
-        let mut pills = seg_track(track_key);
-        for f in TextFont::ALL {
-            let on = st.font == f;
-            pills = pills.child(seg_btn(format!("{prefix}-{f:?}"), f.label(), on).on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                change_settings(s, |c| c.font = f);
-                let (sans, mono) = f.families();
-                tx.set_font_families(sans, mono);
-            }));
-        }
-        pills
-    };
+    // The menus open over the page; the dialog draws them over itself.
+    let mut menus: Vec<El> = Vec::new();
+    let menu_open = |key: &str| opt.menu == Some(key);
     // The language list goes over the dialog, so after it.
-    let mut menus = Vec::new();
     let language = language_pick(st.language, opt.language_open, window_h, k, &mut menus);
-    let make_render_pills = |track_key: &'static str, prefix: &'static str| {
-        let mut pills = seg_track(track_key);
-        for &r in TextRender::available() {
-            let on = st.text_render == r;
-            pills = pills.child(seg_btn(format!("{prefix}-{r:?}"), r.label(), on).on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                change_settings(s, |c| c.text_render = r);
-                tx.set_font_smoothing(r.smoothing());
-            }));
-        }
-        pills
-    };
-
-    let control_row = |key: &'static str, title: &str, desc: &str, control: El| {
-        row()
-            .key(key)
-            .w_full()
-            .px(14.0)
-            .py(11.0)
-            .gap(12.0)
-            .center_y()
-            .child(
-                col()
-                    .grow(1.0)
-                    .w(0.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base))
-                    .child(text(desc.to_string()).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0)),
-            )
-            .child(control)
-    };
 
     // Right tab content.
     let page: El = match opt.tab {
         OptionsTab::General => {
-            // Theme picker pills with icons.
-            let mut theme_pills = row().key("theme-pills").w_full().gap(8.0);
-            for th in Theme::ALL {
-                let on = st.theme == th;
-                let fill = if on { k.alpha(k.c.text_accent, if k.dark { 0.18 } else { 0.10 }) } else { k.alpha(k.c.text_base, 0.025) };
-                let border = if on { k.alpha(k.c.text_accent, 0.55) } else { k.c.border_weak };
-                let pill = k
-                    .interactive(
-                        row()
-                            .key(format!("th-{th:?}"))
-                            .role("radio")
-                            .label(th.label())
-                            .checked(on)
-                            .focusable(true)
-                            .focus_ring(2.0, 1.0, k.c.border_focus)
-                            .grow(1.0)
-                            .w(0.0)
-                            .h(34.0)
-                            .gap(7.0)
-                            .center()
-                            .radius(k.radius.md)
-                            .fill(fill)
-                            .border(1.0, border)
-                            .cursor(Cursor::Pointer),
-                    )
-                    .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            let themes = Theme::ALL
+                .iter()
+                .map(|&th| {
+                    OptChoice::new(format!("th-{th:?}"), th.label(), st.theme == th, move |s: &mut State, tx: &mut Tx| {
                         change_settings(s, |c| c.theme = th);
                         if s.settings.mica || s.acrylic {
                             tx.set_color_scheme(th.color_scheme());
                         }
                     })
-                    .child(icon(th.icon(), 15.0).color(if on { k.c.text_accent } else { k.c.icon_muted }))
-                    .child(text(th.label()).font(if on { k.ty.text_small_medium } else { k.ty.text_small }).color(if on { k.c.text_base } else { k.c.text_muted }));
-                theme_pills = theme_pills.child(pill);
-            }
+                })
+                .collect();
+            let theme_title = t!("ui.app_theme");
+            let theme_menu = opt_dropdown(k, "theme", theme_title, menu_open("theme"), themes, &mut menus);
+            let fonts = TextFont::ALL
+                .iter()
+                .map(|&f| {
+                    OptChoice::new(format!("font-{f:?}"), f.label(), st.font == f, move |s: &mut State, tx: &mut Tx| {
+                        change_settings(s, |c| c.font = f);
+                        let (sans, mono) = f.families();
+                        tx.set_font_families(sans, mono);
+                    })
+                })
+                .collect();
+            let font_title = t!("ui.interface_font");
+            let font_menu = opt_dropdown(k, "font", font_title, menu_open("font"), fonts, &mut menus);
 
             let font_desc = if cfg!(windows) {
                 t!("ui.uses_windows_own_font_segoe")
@@ -587,30 +1152,16 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
             };
 
             let appearance = card_box("card-theme")
-                .child(
-                    col()
-                        .w_full()
-                        .px(14.0)
-                        .py(12.0)
-                        .gap(9.0)
-                        .child(
-                            col()
-                                .w_full()
-                                .gap(2.0)
-                                .child(text(t!("ui.app_theme")).font(k.ty.text_small_medium).color(k.c.text_base))
-                                .child(text(t!("ui.choose_how_the_windows_look")).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full()),
-                        )
-                        .child(theme_pills),
-                )
-                .child(divider())
-                .child(control_row("row-font", t!("ui.interface_font"), font_desc, make_font_pills("font-pills", "font")))
-                .child(divider())
                 .child(control_row(
-                    "row-language",
-                    t!("ui.language"),
-                    t!("ui.automatic_follows_windows_language"),
-                    language,
-                ));
+                    "row-theme",
+                    theme_title,
+                    t!("ui.choose_how_the_windows_look"),
+                    theme_menu,
+                ))
+                .child(divider())
+                .child(control_row("row-font", font_title, font_desc, font_menu))
+                .child(divider())
+                .child(control_row("row-language", t!("ui.language"), t!("ui.automatic_follows_windows_language"), language));
 
             let purge_badge = st.skip_recycle_bin.then_some((t!("ui.permanent"), rune_kit::BadgeVariant::Accent));
             let files_card = card_box("card-files")
@@ -684,14 +1235,10 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .child(divider())
                 .child(control_row("row-update-check", &version_title, &update_desc, update_btn));
 
-            col()
-                .key("page-general")
-                .w_full()
-                .gap(12.0)
-                .child(section_head(t!("common.general"), t!("ui.appearance_interface_font_and_how")))
-                .child(appearance)
-                .child(files_card)
-                .child(updates_card)
+            opt_page(k, "page-general", t!("common.general"))
+                .child(opt_group(k, Some(t!("ui.appearance")), appearance, None))
+                .child(opt_group(k, Some(t!("ui.files")), files_card, None))
+                .child(opt_group(k, Some(t!("ui.updates")), updates_card, None))
         }
         OptionsTab::Animations => {
             let master_badge = Some(if st.animations {
@@ -755,33 +1302,25 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 |s| change_settings(s, |c| c.zebra_stripes = !c.zebra_stripes),
             ));
 
-            col()
-                .key("page-animations")
-                .w_full()
-                .gap(12.0)
-                .child(section_head(
-                    t!("common.animations"),
-                    t!("ui.fluid_visual_effects_for_browsing"),
-                ))
-                .child(master_card)
-                .child(effects_card)
-                .child(visual_card)
+            opt_page(k, "page-animations", t!("common.animations"))
+                .child(opt_group(k, None, master_card, None))
+                .child(opt_group(k, Some(t!("ui.effects")), effects_card, None))
+                .child(opt_group(k, Some(t!("ui.file_list")), visual_card, None))
         }
         OptionsTab::Experimental => {
             let banner = row()
                 .key("exp-banner")
                 .w_full()
-                .px(12.0)
-                .py(10.0)
-                .gap(8.0)
+                .px(14.0)
+                .py(11.0)
+                .gap(10.0)
                 .center_y()
-                .radius(k.radius.md)
+                .radius(10.0)
                 .fill(k.alpha(k.c.warning.fg, if k.dark { 0.10 } else { 0.07 }))
-                .border(1.0, k.alpha(k.c.warning.fg, 0.28))
                 .child(rune_kit::Badge::new("Experimental").variant(rune_kit::BadgeVariant::Accent).build(k))
                 .child(
                     text(t!("ui.features_being_tried_out_and_advanced_options"))
-                        .font(k.ty.caption())
+                        .font(k.ty.text_xsmall)
                         .color(k.c.text_muted)
                         .wrap()
                         .grow(1.0)
@@ -821,20 +1360,30 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 crate::settings::Material::MicaAlt => t!("ui.like_mica_with_the_wallpapers"),
                 crate::settings::Material::Acrylic => t!("ui.blurs_what_lies_behind_the"),
             };
-            let mut material_pills = seg_track("material-pills");
-            for m in crate::settings::Material::ALL {
-                material_pills = material_pills.child(seg_btn(format!("material-{m:?}"), m.label(), st.material == m).on_press(move |s: &mut State| {
-                    change_settings(s, |c| c.material = m);
-                }));
-            }
-            let material_row = control_row("row-material", t!("ui.effect"), material_desc, material_pills);
+            let materials = crate::settings::Material::ALL
+                .iter()
+                .map(|&m| {
+                    OptChoice::new(format!("material-{m:?}"), m.label(), st.material == m, move |s: &mut State, _: &mut Tx| {
+                        change_settings(s, |c| c.material = m);
+                    })
+                })
+                .collect();
+            let material_title = t!("ui.effect");
+            let material_menu = opt_dropdown(k, "material", material_title, menu_open("material"), materials, &mut menus);
+            let material_row = control_row("row-material", material_title, material_desc, material_menu);
+            let renders = TextRender::available()
+                .iter()
+                .map(|&r| {
+                    OptChoice::new(format!("render-{r:?}"), r.label(), st.text_render == r, move |s: &mut State, tx: &mut Tx| {
+                        change_settings(s, |c| c.text_render = r);
+                        tx.set_font_smoothing(r.smoothing());
+                    })
+                })
+                .collect();
+            let render_title = t!("ui.text_sharpness_and_rendering");
+            let render_menu = opt_dropdown(k, "render", render_title, menu_open("render"), renders, &mut menus);
             let exp_card = card_box("card-experimental")
-                .child(control_row(
-                    "row-render",
-                    t!("ui.text_sharpness_and_rendering"),
-                    render_desc,
-                    make_render_pills("render-pills", "render"),
-                ))
+                .child(control_row("row-render", render_title, render_desc, render_menu))
                 .child(divider())
                 .child(switch_row(
                     "opt-mica",
@@ -883,31 +1432,33 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 exp_card
             };
 
-            col()
-                .key("page-experimental")
-                .w_full()
-                .gap(12.0)
-                .child(section_head("Experimental", t!("ui.features_being_tried_out_and")))
-                .child(banner)
-                .child(exp_card)
+            opt_page(k, "page-experimental", "Experimental").child(banner).child(opt_group(k, None, exp_card, None))
         }
         OptionsTab::Transfers => {
-            // `control_row`, a little roomier around the steppers.
-            let count_row = |key: &'static str, title: &str, desc: &str, control: El| control_row(key, title, desc, control).py(12.0).gap(14.0);
+            let count_row = control_row;
+            // Typed or stepped as the rule editor's numbers are.
+            let most = i64::from(crate::settings::MAX_AT_ONCE);
+            let uploads_label = t!("ui.simultaneous_uploads");
+            let downloads_label = t!("ui.simultaneous_downloads");
 
             let concurrency = card_box("card-concurrency")
                 .child(count_row(
                     "row-uploads",
-                    t!("ui.simultaneous_uploads"),
-                    t!("ui.files_uploaded_at_the_same"),
-                    stepper(k, "uploads", st.uploads, |s, d| change_settings(s, |c| c.uploads = at_once(i32::from(c.uploads) + d))),
+                    uploads_label,
+                    // The bounds kept on one line.
+                    t!("ui.files_uploaded_at_the_same_time"),
+                    number_field(k, "uploads", uploads_label, st.uploads.into(), 1, most, &opt.uploads, uploads_text, |s, n| {
+                        change_settings(s, |c| c.uploads = at_once(n as i32))
+                    }),
                 ))
                 .child(divider())
                 .child(count_row(
                     "row-downloads",
-                    t!("ui.simultaneous_downloads"),
-                    t!("ui.files_downloaded_at_the_same"),
-                    stepper(k, "downloads", st.downloads, |s, d| change_settings(s, |c| c.downloads = at_once(i32::from(c.downloads) + d))),
+                    downloads_label,
+                    t!("ui.files_downloaded_at_the_same_time"),
+                    number_field(k, "downloads", downloads_label, st.downloads.into(), 1, most, &opt.downloads, downloads_text, |s, n| {
+                        change_settings(s, |c| c.downloads = at_once(n as i32))
+                    }),
                 ));
 
             let speed_card = card_box("card-segmented").child(switch_row(
@@ -928,45 +1479,14 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 toggle_clear_completed,
             ));
 
-            let info_box = row()
-                .key("transfer-note")
-                .w_full()
-                .px(12.0)
-                .py(9.0)
-                .radius(k.radius.md)
-                .fill(k.alpha(k.c.text_accent, if k.dark { 0.08 } else { 0.05 }))
-                .border(1.0, k.alpha(k.c.text_accent, 0.22))
-                .child(
-                    text(t!("ui.changes_to_simultaneous_transfers_and"))
-                        .font(k.ty.caption())
-                        .color(k.c.text_muted)
-                        .wrap()
-                        .w_full()
-                        .min_w(0.0),
-                );
+            let note = t!("ui.changes_to_simultaneous_transfers_and");
 
-            col()
-                .key("page-transfers")
-                .w_full()
-                .gap(12.0)
-                .child(section_head(
-                    t!("common.transfers"),
-                    t!("ui.set_how_many_transfers_run"),
-                ))
-                .child(concurrency)
-                .child(speed_card)
-                .child(queue_card)
-                .child(info_box)
+            opt_page(k, "page-transfers", t!("common.transfers"))
+                .child(opt_group(k, Some(t!("ui.at_the_same_time")), concurrency, Some(note)).key("transfer-note"))
+                .child(opt_group(k, Some(t!("ui.large_downloads")), speed_card, None))
+                .child(opt_group(k, Some(t!("ui.queue")), queue_card, None))
         }
-        OptionsTab::Cache => cache_page(
-            k,
-            &opt.cache,
-            card_box("card-cache"),
-            section_head(
-                "Cache",
-                t!("ui.local_copies_of_google_drive"),
-            ),
-        ),
+        OptionsTab::Cache => cache_page(k, &opt.cache),
         OptionsTab::Logs => {
             let visible = opt.filtered_logs();
             let size_badge = if opt.log_bytes > 0 { format_size(opt.log_bytes) } else { t!("ui.empty").into() };
@@ -976,7 +1496,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .w_full()
                 .gap(6.0)
                 .center_y()
-                .child(text("Logs").font(k.ty.body_medium).color(k.c.text_base))
+                .child(opt_title(k, "Logs"))
                 .child(rune_kit::Badge::new(size_badge).variant(rune_kit::BadgeVariant::Subtle).standard().build(k))
                 .child(el().grow(1.0))
                 .child(
@@ -1054,15 +1574,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 } else {
                     t!("ui.no_log_line_matches_the")
                 };
-                col()
-                    .key("log-empty")
-                    .w_full()
-                    .grow(1.0)
-                    .center()
-                    .padding(20.0)
-                    .radius(k.radius.md)
-                    .fill(k.c.bg_base)
-                    .border(1.0, k.c.border_weak)
+                opt_surface(k, col().key("log-empty").w_full().grow(1.0).center().padding(20.0))
                     .child(text(empty_msg).font(k.ty.text_small).color(k.c.text_muted).align(Align::Center))
             } else {
                 let mut lines_col = col().key("log-lines").w_full().padding(10.0).pr(18.0).gap(4.0);
@@ -1091,15 +1603,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                     );
                     lines_col = lines_col.child(entry);
                 }
-                col()
-                    .key("log-box")
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .radius(k.radius.md)
-                    .fill(k.c.bg_base)
-                    .border(1.0, k.c.border_weak)
-                    .clip_rounded(k.radius.md)
+                opt_surface(k, col().key("log-box").w_full().grow(1.0).min_h(0.0))
                     .child(crate::scrollbars::v_bar(k, "log-scroll", col().key("log-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(lines_col)).w_full().h_full())
             };
 
@@ -1107,7 +1611,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .key("page-logs")
                 .w_full()
                 .h_full()
-                .gap(10.0)
+                .gap(12.0)
                 .child(tools)
                 .child(filter_input.build(k))
                 .child(viewer)
@@ -1115,9 +1619,9 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
     };
 
     let main_scroll: El = if opt.tab == OptionsTab::Logs {
-        col().key("opt-main-body").w_full().grow(1.0).min_h(0.0).padding(16.0).child(page)
+        col().key("opt-main-body").w_full().grow(1.0).min_h(0.0).px(28.0).pt(30.0).pb(16.0).child(page)
     } else {
-        let page = col().key("opt-main-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().padding(16.0).child(page));
+        let page = col().key("opt-main-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(28.0).pt(30.0).pb(28.0).child(page));
         crate::scrollbars::v_bar(k, "opt-main-scroll", page).w_full().grow(1.0)
     };
 
@@ -1128,9 +1632,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
         .px(16.0)
         .gap(8.0)
         .center_y()
+        .justify_end()
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
-        .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
-        .child(text(t!("ui.changes_are_saved_automatically")).font(k.ty.caption()).color(k.c.text_faint).grow(1.0))
         // Reiniciar, while a setting waits for a new window: Mica turned on in a window made
         // without it.
         .child(if s.settings.mica && cfg!(windows) && !crate::STARTED_WITH_MICA.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1141,41 +1644,132 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
         .child(Button::new(t!("common.done")).variant(ButtonVariant::Submit).on_press(close).build(k).cursor(Cursor::Pointer).default_button());
 
     let right_col = col().key("opt-right").grow(1.0).w(0.0).h_full().min_w(0.0).child(main_scroll).child(footer);
+    let right_col = opt_page_fill(k, right_col);
 
-    let body = row()
-        .key("opt-split")
-        .w_full()
-        .h(options_height(window_h))
-        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
-        .child(nav)
-        .child(right_col);
+    let mut body = row().key("opt-split").w_full().h(options_height(window_h)).child(nav).child(right_col);
+    // With a menu open, a press anywhere else in the dialog closes it and does nothing more.
+    // The scrim lies inside the dialog: put among the menus, after the dialog, a press on it
+    // went on to what lay under it (a section down the left).
+    if opt.menu.is_some() {
+        body = body.child(rune_kit::scrim("opt-menu-scrim", close_opt_menu));
+    }
 
-    Modal::new("options", t!("common.options")).open(true).child(body).width(750.0).fit().on_close(close).build(k, layer);
-    layer.append(&mut menus);
+    // Without the kit's header, so the sections' panel and its line run from top to bottom.
+    // Esc or a press outside with a menu open closes the menu.
+    bare_modal(
+        k,
+        "options",
+        t!("common.options"),
+        840.0,
+        body,
+        |s: &mut State| match &mut s.dialog {
+            Some(Dialog::Options(opt)) if opt.menu.is_some() => opt.menu = None,
+            _ => close(s),
+        },
+        layer,
+    );
+    layer.extend(menus);
+}
+
+/// The Opções sections that Pesquisar opções finds for `query`: those whose name, or the name of
+/// one of their settings, holds it, whatever the case and accents. All of them for no query.
+pub(crate) fn found_tabs(query: &str) -> Vec<crate::settings::OptionsTab> {
+    use crate::settings::OptionsTab;
+    let query = fold(query.trim());
+    OptionsTab::ALL
+        .into_iter()
+        .filter(|&tab| query.is_empty() || std::iter::once(tab.label()).chain(tab_terms(tab).iter().copied()).any(|term| fold(term).contains(&query)))
+        .collect()
+}
+
+/// `s` in lower case, without the accents Portuguese puts on its letters.
+pub(crate) fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect()
+}
+
+/// The names of what an Opções section holds, as its page shows them: what Pesquisar opções
+/// looks through besides the section's own name.
+fn tab_terms(tab: crate::settings::OptionsTab) -> Vec<&'static str> {
+    use crate::settings::OptionsTab;
+    match tab {
+        OptionsTab::General => vec![
+            t!("ui.appearance"),
+            t!("ui.app_theme"),
+            t!("ui.interface_font"),
+            t!("ui.language"),
+            t!("ui.files"),
+            t!("ui.show_hidden_files"),
+            t!("ui.dont_move_local_files_to"),
+            t!("ui.updates"),
+            t!("ui.update_automatically"),
+            t!("ui.check_for_updates"),
+        ],
+        OptionsTab::Animations => vec![
+            t!("ui.enable_animations"),
+            t!("ui.effects"),
+            t!("ui.fluid_hover_highlight"),
+            t!("ui.copy_cut_icon_animation_ctrl"),
+            t!("ui.smooth_list_zoom_ctrl_scroll"),
+            t!("ui.smooth_selection_sort_tree_transitions"),
+            t!("ui.file_list"),
+            t!("ui.alternating_row_stripes_zebra"),
+        ],
+        OptionsTab::Transfers => vec![
+            t!("ui.at_the_same_time"),
+            t!("ui.simultaneous_uploads"),
+            t!("ui.simultaneous_downloads"),
+            t!("ui.large_downloads"),
+            t!("ui.download_large_files_in_parallel"),
+            t!("ui.queue"),
+            t!("ui.clear_finished_automatically"),
+        ],
+        OptionsTab::Cache => vec![
+            t!("ui.space_used_by_the_cache"),
+            t!("ui.clear_cache"),
+            t!("ui.google_drive_listings"),
+            t!("ui.mega_accounts"),
+            t!("ui.dropbox_accounts"),
+            t!("ui.backblaze_b2_listings"),
+            t!("ui.onedrive_accounts"),
+            t!("ui.telegram_accounts"),
+        ],
+        OptionsTab::Logs => vec![t!("ui.filter_log")],
+        OptionsTab::Experimental => vec![
+            t!("ui.text_sharpness_and_rendering"),
+            t!("ui.windows_11_translucent_background"),
+            t!("ui.effect"),
+            t!("ui.highlighter_on_search_results"),
+            t!("ui.acrylic_background"),
+            t!("ui.resize_without_lag"),
+        ],
+    }
 }
 
 /// Opções › Cache: what each cache takes, and Limpar cache with its confirmation and what it
-/// couldn't delete. `card` and `head` are the page's card and title, as the other pages draw them.
-fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
+/// couldn't delete, drawn as the other pages are.
+fn cache_page(k: &Kit, page: &crate::caches::Page) -> El {
     let usage = page.usage;
     let size = |n: Option<u64>| match n {
         Some(n) => format_size(n),
         None => t!("ui.measuring").into(),
     };
     let ink = |known: bool| if known { k.c.text_base } else { k.c.text_faint };
-    let words = |title: &str, desc: String| {
-        col()
-            .grow(1.0)
-            .w(0.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base))
-            .child(text(desc).font(k.ty.caption()).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0))
-    };
+    let words = |title: &str, desc: String| opt_words(k, opt_row_title(k, title), &desc);
     let line = |key: &'static str, title: &str, desc: String, bytes: Option<u64>| {
-        row().key(key).w_full().px(14.0).py(11.0).gap(12.0).center_y().child(words(title, desc)).child(text(size(bytes)).font(k.ty.text_small).color(ink(bytes.is_some())))
+        row().key(key).w_full().px(16.0).py(12.0).gap(16.0).center_y().child(words(title, desc)).child(text(size(bytes)).font(k.ty.text_small).color(ink(bytes.is_some())))
     };
-    let divider = || el().w_full().h(1.0).fill(k.c.border_weak);
+    let divider = || opt_divider(k);
 
     let total_note = if page.clearing {
         t!("ui.clearing")
@@ -1187,9 +1781,9 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
     let total = row()
         .key("cache-total")
         .w_full()
-        .px(14.0)
-        .py(12.0)
-        .gap(12.0)
+        .px(16.0)
+        .py(13.0)
+        .gap(16.0)
         .center_y()
         .child(words(t!("ui.space_used_by_the_cache"), total_note.into()))
         .child(text(size(usage.map(crate::caches::Usage::total))).font(k.ty.body_medium).color(ink(usage.is_some())));
@@ -1203,13 +1797,13 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
     let actions = row()
         .key("cache-actions")
         .w_full()
-        .px(14.0)
-        .py(11.0)
-        .gap(12.0)
+        .px(16.0)
+        .py(12.0)
+        .gap(16.0)
         .center_y()
         .child(
             text(t!("ui.accounts_sessions_and_settings_arent"))
-                .font(k.ty.caption())
+                .font(k.ty.text_xsmall)
                 .color(k.c.text_muted)
                 .wrap()
                 .grow(1.0)
@@ -1218,7 +1812,7 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
         )
         .child(clear.build(k).cursor(Cursor::Pointer).key("cache-clear"));
 
-    let card = card
+    let card = opt_card(k, "card-cache")
         .child(total)
         .child(divider())
         .child(line("cache-drive", t!("ui.google_drive_listings"), crate::cache::root().display().to_string(), usage.map(|u| u.drive)))
@@ -1232,7 +1826,8 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
         .child(divider())
         .child(actions);
 
-    let mut out = col().key("page-cache").w_full().gap(12.0).child(head).child(card);
+    let note = t!("ui.local_copies_of_google_drive");
+    let mut out = opt_page(k, "page-cache", "Cache").child(opt_group(k, None, card, Some(note)));
 
     if page.confirming {
         let ask = col()
@@ -1240,12 +1835,11 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
             .role("alertdialog")
             .label(t!("ui.clear_the_cache"))
             .w_full()
-            .px(14.0)
-            .py(12.0)
+            .px(16.0)
+            .py(13.0)
             .gap(10.0)
-            .radius(k.radius.md)
+            .radius(10.0)
             .fill(k.alpha(k.c.warning.fg, if k.dark { 0.10 } else { 0.07 }))
-            .border(1.0, k.alpha(k.c.warning.fg, 0.30))
             .child(text(t!("ui.clear_the_cache")).font(k.ty.text_small_medium).color(k.c.text_base))
             .child(
                 text(t!("ui.google_drive_folders_and_mega"))
@@ -1272,11 +1866,10 @@ fn cache_page(k: &Kit, page: &crate::caches::Page, card: El, head: El) -> El {
                 .key("cache-error")
                 .role("alert")
                 .w_full()
-                .px(12.0)
-                .py(10.0)
-                .radius(k.radius.md)
+                .px(16.0)
+                .py(11.0)
+                .radius(10.0)
                 .fill(k.alpha(k.c.danger.fg, if k.dark { 0.10 } else { 0.06 }))
-                .border(1.0, k.alpha(k.c.danger.fg, 0.30))
                 .child(text(e.clone()).font(k.ty.caption()).color(k.c.danger.fg).selectable(true).selection_color(k.selection()).wrap_anywhere().w_full().min_w(0.0)),
         );
     }
@@ -1298,8 +1891,15 @@ const QUEUE_LABELS: [Key; 8] = [
     key!("ui.time_left"),
 ];
 
+/// A row of the queue, and its column header.
+const QUEUE_ROW_H: f32 = 24.0;
+const QUEUE_HEADER_H: f32 = 24.0;
+/// The first column: the row's Cancelar or Remover da lista, in view however wide the others
+/// are made.
+const QUEUE_ACTION_W: f32 = 30.0;
+
 fn queue_cell(w: f32) -> El {
-    row().w(w).h_full().px(6.0).gap(5.0).center_y().clip_soft(0.0)
+    row().w(w).h_full().px(6.0).gap(6.0).center_y().clip_soft(0.0)
 }
 
 /// Origem or Destino: the disk's (or Drive's) icon and the path.
@@ -1311,10 +1911,12 @@ fn queue_end(s: &State, k: &Kit, w: f32, end: &transfers::End) -> El {
     queue_cell(w).child(glyph).child(text(end.text.clone()).font(k.ty.text_xsmall).color(k.c.text_base).truncate().shrink().min_w(0.0).help_when_truncated(end.text.clone()))
 }
 
-/// The bar with its percentage over it, as in Air Explorer: both live values of the row, so
-/// a transfer moving on redraws them without building the view again.
-fn queue_bar(k: &Kit, shown: &transfers::Shown) -> El {
-    let fill = el().key("fill").w_full().h_full().fill(k.alpha(k.c.text_accent, 0.35)).live_rect(&shown.fill);
+/// The bar with its percentage over it, as in Air Explorer, in rounded corners and a soft
+/// edge: both live values of the row, so a transfer moving on redraws them without building
+/// the view again.
+fn queue_bar(k: &Kit, shown: &transfers::Shown, failed: bool) -> El {
+    let ink = if failed { k.c.danger.fg } else { k.c.text_accent };
+    let fill = el().key("fill").w_full().h_full().radius(3.0).fill(k.alpha(ink, if k.dark { 0.45 } else { 0.30 })).live_rect(&shown.fill);
     row()
         .key("bar")
         .role("progressbar")
@@ -1325,155 +1927,166 @@ fn queue_bar(k: &Kit, shown: &transfers::Shown) -> El {
         .grow(1.0)
         .max_w(transfers::BAR_MAX)
         .h(transfers::BAR_H)
-        .border(1.0, k.c.border_base)
-        .fill(k.c.bg_base)
-        .clip_soft(0.0)
+        .radius(4.0)
+        .clip_rounded(4.0)
+        .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.16 } else { 0.14 }))
+        .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.025 }))
         .child(fill)
         .child(row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().child(text(shown.percent.get().to_string()).w_full().align(Align::Center).font(k.ty.text_xsmall).color(k.c.text_base).live_text(&shown.percent)))
 }
 
-fn queue_row(s: &State, k: &Kit, t: &transfers::Transfer) -> El {
-    let p = &t.progress;
+fn queue_row(s: &State, k: &Kit, t_: &transfers::Transfer) -> El {
+    let p = &t_.progress;
     let w = s.layout.queue_cols;
     let muted = |t: String| text(t).font(k.ty.text_xsmall).color(k.c.text_base).truncate().shrink().min_w(0.0);
     // A live text paints inside the box it was laid out in: the cell's width, not its words'.
-    let live = |value: &rune::LiveText| muted(value.get().to_string()).w(0.0).grow(1.0).live_text(value);
-    let dot = match p.stage() {
-        Stage::Waiting => k.c.text_faint,
-        Stage::Running if p.cancelled() => k.c.warning.fg,
-        Stage::Running => k.c.success.fg,
-        Stage::Done => k.c.text_accent,
-        Stage::Cancelled => k.c.warning.fg,
-        Stage::Failed => k.c.danger.fg,
-        Stage::Skipped => k.c.text_muted,
+    let live = |value: &rune::LiveText, ink: Color| muted(value.get().to_string()).w(0.0).grow(1.0).color(ink).live_text(value);
+    // The stage as a pill in its tone, as Sincronizar's actions are drawn.
+    let shade = match p.stage() {
+        Stage::Waiting | Stage::Running if p.cancelled() => Tone::Orange,
+        Stage::Waiting | Stage::Skipped => Tone::Grey,
+        Stage::Running => Tone::Green,
+        Stage::Done => Tone::Blue,
+        Stage::Cancelled => Tone::Orange,
+        Stage::Failed => Tone::Red,
     };
+    let (_, fill, ink) = tone(k, shade);
     let failed = p.stage() == Stage::Failed;
-    let label = live(&t.shown.state);
+    let label = live(&t_.shown.state, ink).font(rune::TextStyle { weight: 500.0, ..k.ty.text_xsmall }).align(Align::Center);
     // On hover, the words as the row was last built: a failure's stay as they are.
-    let label = if failed { label.color(k.c.danger.fg) } else { label.help_when_truncated(t.state_text()) };
-    let mut state_cell = queue_cell(w[3]).child(el().size(8.0, 8.0).radius(4.0).fill(dot)).child(label);
+    let label = if failed { label } else { label.help_when_truncated(t_.state_text()) };
+    // A fixed width: its words change while it runs ("Em andamento · 120 de 1.946"), and a
+    // live text paints inside the box it was laid out in.
+    let pill = row().key("state-pill").w((w[3] - 12.0).clamp(0.0, 170.0)).h(20.0).px(8.0).center_y().radius(10.0).fill(fill).child(label);
+    let mut state_cell = queue_cell(w[3]).child(pill);
     if failed {
         state_cell = state_cell.help(p.error());
     }
-    let (op_icon, op) = match t.op {
-        transfers::Op::Copy => (&icons::M_COPY, t.op.label()),
-        transfers::Op::Move => (&icons::M_CUT, t.op.label()),
-        transfers::Op::Upload => (&icons::UPLOAD, t.op.label()),
-        transfers::Op::Download => (&icons::DOWNLOAD, t.op.label()),
+    let (op_icon, op) = match t_.op {
+        transfers::Op::Copy => (&icons::M_COPY, t_.op.label()),
+        transfers::Op::Move => (&icons::M_CUT, t_.op.label()),
+        transfers::Op::Upload => (&icons::UPLOAD, t_.op.label()),
+        transfers::Op::Download => (&icons::DOWNLOAD, t_.op.label()),
+    };
+    let row_ref = p.clone();
+    let action = if p.over() {
+        crate::rules_ui::icon_btn(k, "queue-remove".into(), &icons::M_DELETE, t!("ui.remove_from_list"), true, false, move |s: &mut State| actions::remove_transfer(s, &row_ref))
+    } else {
+        crate::rules_ui::icon_btn(k, "queue-cancel".into(), k.glyph.close, t!("common.cancel"), !p.cancelled(), false, move |_: &mut State| actions::cancel_transfer(&row_ref))
     };
     row()
         .key(format!("t-{:p}", std::sync::Arc::as_ptr(p)))
         .role("row")
-        .label(format!("{op} {}", t.from.text))
+        .label(format!("{op} {}", t_.from.text))
         .w_full()
-        .h(22.0)
+        .h(QUEUE_ROW_H)
         .center_y()
-        .hover(k.alpha(k.c.text_base, 0.045))
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.045 }))
+        .hover(k.alpha(k.c.text_base, 0.035))
         .on_secondary_press({
             let row = p.clone();
             move |s: &mut State, at: rune::PointerPress, _: &mut Tx| s.transfer_menu = Some((Some(row.clone()), at))
         })
-        .child(queue_cell(w[0]).child(icon(op_icon, 14.0).color(k.c.icon_base)).child(muted(op.into())))
-        .child(queue_end(s, k, w[1], &t.from))
-        .child(queue_end(s, k, w[2], &t.to))
+        .child(row().w(QUEUE_ACTION_W).h_full().center().child(action.size(22.0, 22.0)))
+        .child(queue_cell(w[0]).child(icon(op_icon, 14.0).color(k.c.icon_muted)).child(muted(op.into())))
+        .child(queue_end(s, k, w[1], &t_.from))
+        .child(queue_end(s, k, w[2], &t_.to))
         .child(state_cell)
-        .child(queue_cell(w[4]).child(live(&t.shown.size)))
-        .child(queue_cell(w[5]).child(queue_bar(k, &t.shown)))
-        .child(queue_cell(w[6]).child(live(&t.shown.speed)))
-        .child(queue_cell(w[7]).child(live(&t.shown.left)))
+        .child(queue_cell(w[4]).child(live(&t_.shown.size, k.c.text_muted)))
+        .child(queue_cell(w[5]).child(queue_bar(k, &t_.shown, failed)))
+        .child(queue_cell(w[6]).child(live(&t_.shown.speed, k.c.text_muted)))
+        .child(queue_cell(w[7]).child(live(&t_.shown.left, k.c.text_muted)))
 }
 
-/// The transfer queue under the panes: a row per item being copied or moved. It shows only
-/// while there's a row; its top edge drags to change its height, and its columns resize as the
-/// file list's do.
-/// The transfer queue's column header, stuck to the top of its viewport.
-const QUEUE_HEADER_H: f32 = 22.0;
-
+/// The transfer queue under the panes: its top says how many are under way and how far all of
+/// them are, with Limpar finalizadas and Cancelar todas; under it the table, a row per item.
+/// It shows only while there's a row; its top edge drags to change its height, and its
+/// columns resize as the file list's do.
 fn transfers(s: &State, k: &Kit) -> El {
     if s.transfers.is_empty() {
         return el().key("queue-wrap");
     }
+    let count = |want: &dyn Fn(Stage) -> bool| s.transfers.iter().filter(|t| want(t.progress.stage())).count();
+    let (running, waiting, failed, done) = (count(&|st| st == Stage::Running), count(&|st| st == Stage::Waiting), count(&|st| st == Stage::Failed), count(&|st| st == Stage::Done));
+    let chip = |key: &'static str, dot: Option<Tone>, words: String| count_chip(k, key, dot.map_or_else(el, |t| tone_dot(k, t)), words);
+    let mut top = row()
+        .key("queue-top")
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.alpha(k.c.text_base, if k.dark { 0.08 } else { 0.07 }))
+        .child(text(t!("common.transfers")).font(k.ty.text_small_medium).color(k.c.text_base).mr(4.0));
+    if running > 0 {
+        top = top.child(chip("queue-running", Some(Tone::Green), tr!("ui.queue_in_progress", number = thousands(running))));
+    }
+    if waiting > 0 {
+        top = top.child(chip("queue-waiting", None, tr!("ui.queue_waiting", number = thousands(waiting))));
+    }
+    if failed > 0 {
+        top = top.child(chip("queue-failed", Some(Tone::Red), tr!("ui.queue_failed", number = thousands(failed))));
+    }
+    if done > 0 {
+        top = top.child(chip("queue-done", Some(Tone::Blue), tr!("ui.queue_done", number = thousands(done))));
+    }
+    let any_over = s.transfers.iter().any(|t| t.progress.over());
+    let any_live = s.transfers.iter().any(|t| !t.progress.over());
+    top = top
+        .child(el().grow(1.0))
+        .child(queue_totals(s, k))
+        .child(crate::rules_ui::icon_btn(k, "queue-clear".into(), &icons::ERASER, t!("ui.clear_finished"), any_over, false, actions::clear_transfers))
+        .child(crate::rules_ui::icon_btn(k, "queue-cancel-all".into(), k.glyph.close, t!("ui.cancel_all"), any_live, false, actions::cancel_all_transfers));
+
     let w = s.layout.queue_cols;
-    let total: f32 = w.iter().sum();
+    let total: f32 = w.iter().sum::<f32>() + QUEUE_ACTION_W;
     let grips = (0..8).map(|i| {
-        let edge = w[..=i].iter().sum();
+        let edge = QUEUE_ACTION_W + w[..=i].iter().sum::<f32>();
         grip(k, &format!("queue-grip-{i}"), edge, QUEUE_HEADER_H, move |s| &mut s.layout.queue_cols[i], layout::QUEUE_COLS[i], move |v| layout::clamp_queue_col(i, v))
     });
+    // The columns' names, muted and without lines between them; the grips still resize them.
     let header = row()
         .key("queue-header")
         .w_full()
         .h(QUEUE_HEADER_H)
         .fill(k.c.bg_base)
         .sticky_top(0.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .children(QUEUE_LABELS.iter().enumerate().map(|(i, &label)| {
-            queue_cell(w[i]).border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak).child(text(openexplorer_i18n::text(label)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0))
-        }))
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.alpha(k.c.text_base, if k.dark { 0.06 } else { 0.05 }))
+        .child(el().w(QUEUE_ACTION_W))
+        .children(QUEUE_LABELS.iter().enumerate().map(|(i, &label)| queue_cell(w[i]).child(text(openexplorer_i18n::text(label)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0))))
         .children(grips);
     // Only the rows in view are built: copying a 5,000-file folder makes 5,000 rows.
     let kit = k.clone();
     let rows = col().key("queue-rows").w_full().growth(GrowthSpec::default()).virtual_rows(
         s.transfers.len(),
-        22.0,
+        QUEUE_ROW_H,
         |s: &State, i| Cow::Owned(format!("t-{:p}", std::sync::Arc::as_ptr(&s.transfers[i].progress))),
         move |s: &State, i| queue_row(s, &kit, &s.transfers[i]),
     );
     // One viewport scrolls both ways, as the file list's: sideways when the columns are wider
     // than the window, with the header stuck to the top.
     let table = col().key("queue-table").w_full().min_w(total).child(header).child(rows);
-    let any_over = s.transfers.iter().any(|t| t.progress.over());
-    let clear_btn = if any_over {
-        k.interactive(
-            row()
-                .key("queue-clear")
-                .role("button")
-                .label(t!("ui.clear_finished"))
-                .focusable(true)
-                .focus_ring(2.0, 1.0, k.c.border_focus)
-                .h(18.0)
-                .px(6.0)
-                .center_y()
-                .radius(k.radius.sm)
-                .hover(k.c.hover)
-                .press(k.c.pressed)
-                .cursor(Cursor::Pointer),
-        )
-        .on_press(actions::clear_transfers)
-        .child(text(t!("ui.clear_finished")).font(k.ty.text_xsmall).color(k.c.text_muted))
-    } else {
-        el().key("queue-clear")
-    };
     let queue = col()
         .key("queue")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .radius(k.radius.md)
+        .clip_rounded(k.radius.md)
         .fill(k.c.bg_base)
         .border(1.0, k.c.border_weak)
-        .clip_soft(0.0)
         .on_secondary_press(|s: &mut State, at: rune::PointerPress, _: &mut Tx| s.transfer_menu = Some((None, at)))
+        .child(top)
         // As in the file list: the bar runs below the header, beside the rows.
-        .child(crate::scrollbars::xy_bars(k, "queue-viewport", col().key("queue-viewport").w_full().h_full().scroll_xy().child(table), QUEUE_HEADER_H, 22.0, s.waker.clone()).w_full().grow(1.0))
-        .child(
-            row()
-                .key("queue-foot")
-                .w_full()
-                .h(22.0)
-                .px(6.0)
-                .center_y()
-                .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
-                .child(clear_btn)
-                .child(el().grow(1.0))
-                .child(queue_totals(s, k)),
-        );
+        .child(crate::scrollbars::xy_bars(k, "queue-viewport", col().key("queue-viewport").w_full().h_full().scroll_xy().child(table), QUEUE_HEADER_H, 22.0, s.waker.clone()).w_full().grow(1.0).min_h(0.0));
     // The strip above the queue drags up and down to change its height. On a window too
     // short for it, the queue gives way rather than the panes.
     let edge = splitter(k, "queue-edge", 6.0, Split::Up, |s: &mut State| &mut s.layout.queue_h, layout::QUEUE_H, layout::clamp_queue_h);
     col().key("queue-wrap").w_full().h(s.layout.queue_h + 6.0).shrink().min_h(layout::QUEUE_H_MIN).px(6.0).child(edge).child(queue)
 }
 
-/// The queue's foot while something is under way: "Total: 0,05 / 2,66 GB", a bar, and the
-/// speed of everything running.
+/// The queue's top while something is under way: "0,25 / 4,41 GB", a thin bar, and the speed
+/// of everything running.
 fn queue_totals(s: &State, k: &Kit) -> El {
     if s.transfers_live == 0 {
         return el().key("totals");
@@ -1485,16 +2098,39 @@ fn queue_totals(s: &State, k: &Kit) -> El {
     row()
         .key("totals")
         .gap(8.0)
+        .mr(6.0)
         .center_y()
-        .child(small(&sums.text, 190.0))
-        .child(row().w(bar_w).h(bar_h).border(1.0, k.c.border_base).child(el().w_full().h_full().fill(k.alpha(k.c.text_accent, 0.5)).live_rect(&sums.fill)))
-        .child(small(&sums.speed, 80.0))
+        .child(small(&sums.text, 140.0))
+        .child(
+            row()
+                .w(bar_w)
+                .h(bar_h)
+                .radius(bar_h / 2.0)
+                .clip_rounded(bar_h / 2.0)
+                .fill(k.alpha(k.c.text_base, if k.dark { 0.12 } else { 0.08 }))
+                .child(el().w_full().h_full().fill(k.c.text_accent).live_rect(&sums.fill)),
+        )
+        .child(small(&sums.speed, 76.0))
 }
 
-/// A menu spaced and edged as Windows 11's: 4 points around its rows and on each side of a
-/// separator (the kit's compact menu has 2), and a hairline border around it.
+/// A menu spaced and edged as the app's pop-ups: 5 points around its rows and on each side of
+/// a separator, and a faint line around it.
 fn spaced(menu: rune_kit::Menu) -> rune_kit::Menu {
-    menu.padding(4.0).separator_spacing(4.0, 4.0).inner_border(1.0)
+    menu.padding(5.0).separator_spacing(5.0, 5.0).inner_border(1.0)
+}
+
+/// The kit a right-click menu is built with: drawn as [`popup_surface`] (white in the light, a
+/// step lighter than the page in the dark, rounder corners, a faint line), its rows rounded
+/// and its separators as faint.
+fn menu_kit(k: &Kit) -> Kit {
+    let mut m = k.clone();
+    m.radius.md = 12.0;
+    m.metrics.popup_row = Some(rune_kit::PopupRowMetrics { height: 28.0, radius: 7.0 });
+    m.c.layer_01 = if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base };
+    // The border is this at half strength: as faint as the pop-ups' line.
+    m.c.std_border = if k.dark { rune::oklch(0.42, 0.0, 0.0) } else { rune::oklch(0.84, 0.0, 0.0) };
+    m.c.border_muted = k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 });
+    m
 }
 
 /// Linux: the menu Rune asks a window to draw (a text field's Recortar, Copiar, Colar), as the
@@ -1505,7 +2141,7 @@ fn fallback_menu(request: &rune::PopupMenuRequest, clear: fn(&mut State), k: &Ki
         tx.resolve_popup_menu(picked);
     }))
     .label(t!("ui.context_menu"))
-    .build(k, layer);
+    .build(&menu_kit(k), layer);
 }
 
 /// The queue's right-click menu: on a row, or on the list as a whole.
@@ -1530,7 +2166,7 @@ fn transfer_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     menu.item(item(t!("ui.cancel_all"), any_live, Box::new(actions::cancel_all_transfers)))
         .item(item(t!("ui.clear_finished"), any_over, Box::new(actions::clear_transfers)))
         .on_close(|s: &mut State| s.transfer_menu = None)
-        .build(k, layer)
+        .build(&menu_kit(k), layer)
 }
 
 /// The path bar's right-click menu: copy the address (or the Drive link), paste one and go
@@ -1552,7 +2188,7 @@ pub(crate) fn address_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<
         .separator()
         .item(item(t!("ui.edit_address"), &icons::M_RENAME, "Ctrl+L", |s, p, _| actions::edit_address(s, p)))
         .on_close(|s: &mut State| s.address_menu = None)
-        .build(k, layer)
+        .build(&menu_kit(k), layer)
 }
 
 /// The right-click menu of a node in the navigation tree: Expandir/Recolher, Recortar,
@@ -1655,7 +2291,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
         .separator()
         .item(props_item)
         .on_close(|s: &mut State| s.tree_menu = None)
-        .build(k, layer)
+        .build(&menu_kit(k), layer)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1690,7 +2326,7 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
                 .separator();
         }
         menu = menu.item(item(t!("common.empty_trash"), &icons::M_EMPTY_TRASH, "", true, |s, p, _| actions::ask_empty_trash(s, p)).danger(true));
-        return menu.on_close(|s: &mut State| s.menu = None).build(k, layer);
+        return menu.on_close(|s: &mut State| s.menu = None).build(&menu_kit(k), layer);
     }
     let changeable = actions::items_editable(&s.panes[p].loc);
     if n > 0 {
@@ -1748,7 +2384,7 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
     if n > 0 {
         menu = menu.separator().item(item(t!("common.properties"), &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)));
     }
-    menu.on_close(|s: &mut State| s.menu = None).build(k, layer)
+    menu.on_close(|s: &mut State| s.menu = None).build(&menu_kit(k), layer)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1758,25 +2394,12 @@ fn close(s: &mut State) {
     s.dialog = None;
 }
 
-/// Buttons along a dialog's bottom right: the cancel, then the action.
-fn actions_row(k: &Kit, cancel: &str, act: Button) -> El {
-    row()
-        .key("actions")
-        .w_full()
-        .pt(16.0)
-        .gap(8.0)
-        .justify_end()
-        .child(Button::new(cancel).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer))
-        .child(act.build(k).default_button().cursor(Cursor::Pointer))
-}
-
 /// Fechar o Open Explorer?, while transfers run (see [`actions::close_requested`]): over any
 /// dialog open, which stays as it was.
 fn quit_question(s: &State, k: &Kit, layer: &mut Vec<El>) {
     if !s.quit_asked {
         return;
     }
-    let pad = |e: El| col().key("content").w_full().px(16.0).pb(16.0).child(e);
     // Reiniciar asks the same question in its own words.
     let restart = actions::restarting();
     let note = match (s.transfers.iter().filter(|t| !t.progress.over()).count(), restart) {
@@ -1792,27 +2415,51 @@ fn quit_question(s: &State, k: &Kit, layer: &mut Vec<El>) {
     } else {
         (t!("ui.close_open_explorer"), t!("ui.close_anyway"))
     };
-    let body = col()
+    let keep = Button::new(t!("ui.keep_transferring")).variant(ButtonVariant::Neutral).on_press(actions::keep_running).build(k).default_button().cursor(Cursor::Pointer);
+    let go = danger_button_tx(k, "quit-anyway", go, actions::quit_anyway);
+    small_dialog(k, "quit", title, &note, &icons::DOWNLOAD, k.c.warning.fg, Vec::new(), el(), vec![keep, go], 420.0, actions::keep_running, layer);
+}
+
+/// A small dialog in the app's look: a round badge (`glyph` on a tint of `ink`) by the title
+/// and its note, `extra` under them, `lead` at the bottom left and `buttons` at the bottom right.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn small_dialog(k: &Kit, key: &str, title: &str, note: &str, glyph: &'static Icon, ink: Color, extra: Vec<El>, lead: El, buttons: Vec<El>, width: f32, on_close: impl Fn(&mut State) + Clone + 'static, layer: &mut Vec<El>) {
+    let badge = row()
+        .size(28.0, 28.0)
+        .center()
+        .radius(14.0)
+        .fill(k.alpha(ink, if k.dark { 0.18 } else { 0.10 }))
+        .child(icon(glyph, 14.0).color(ink));
+    let mut words = col().grow(1.0).w(0.0).min_w(0.0).gap(3.0).child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base).wrap().w_full().min_w(0.0));
+    if !note.is_empty() {
+        words = words.child(text(note.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+    }
+    let content = col()
         .w_full()
+        .px(18.0)
+        .pt(18.0)
+        .pb(16.0)
         .gap(12.0)
-        .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-        .child(
-            row()
-                .key("actions")
-                .w_full()
-                .pt(16.0)
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new(t!("ui.keep_transferring")).variant(ButtonVariant::Neutral).on_press(actions::keep_running).build(k).default_button().cursor(Cursor::Pointer))
-                .child(Button::new(go).variant(ButtonVariant::Danger).on_press_tx(actions::quit_anyway).build(k).cursor(Cursor::Pointer)),
-        );
-    Modal::new("quit", title).open(true).child(pad(body)).width(460.0).fit().on_close(actions::keep_running).build(k, layer);
+        .child(row().w_full().gap(12.0).child(badge).child(words))
+        .children(extra)
+        .child(row().key("actions").w_full().pt(4.0).gap(8.0).center_y().child(row().grow(1.0).w(0.0).min_w(0.0).child(lead)).children(buttons));
+    bare_modal(k, key, title, width, opt_page_fill(k, col().key("content").w_full()).child(content), on_close, layer);
+}
+
+/// Excluir, Excluir permanentemente, Esvaziar lixeira: a red trash by the title and what will
+/// happen, the items in a card, Cancelar and the red button. `enter_acts`: Enter presses the red
+/// button (the Recycle Bin's, which can be undone); else Enter cancels.
+#[allow(clippy::too_many_arguments)]
+fn confirm_delete(k: &Kit, key: &str, title: &str, note: &str, items: Option<El>, act: &'static str, on_act: fn(&mut State), enter_acts: bool, layer: &mut Vec<El>) {
+    let cancel = Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer).key("cancel");
+    let go = danger_button(k, "confirm", act, on_act);
+    let (cancel, go) = if enter_acts { (cancel, go.default_button()) } else { (cancel.default_button(), go) };
+    small_dialog(k, key, title, note, &icons::M_DELETE, k.c.danger.fg, items.into_iter().collect(), el(), vec![cancel, go], 380.0, close, layer);
 }
 
 /// `backdrop`: Windows shows Mica behind the main window now.
 pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut Vec<El>) {
     let Some(d) = &s.dialog else { return };
-    let pad = |e: El| col().key("content").w_full().px(16.0).pb(16.0).child(e);
     match d {
         Dialog::Delete { loc, items, .. } => {
             let local = loc.is_local();
@@ -1830,9 +2477,7 @@ pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, 
             };
             // The explanation goes in the body, where it wraps; the dialog's own description
             // line doesn't, and would run under the close button.
-            let note = text(where_to.into_owned()).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
-            let body = col().w_full().gap(12.0).child(note).child(item_list(s, k, loc, items)).child(actions_row(k, t!("common.cancel"), Button::new(t!("common.delete")).variant(ButtonVariant::Danger).on_press(actions::delete)));
-            Modal::new("delete", title).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+            confirm_delete(k, "delete", &title, &where_to, Some(item_list(s, k, loc, items)), t!("common.delete"), actions::delete, true, layer);
         }
         Dialog::Purge { loc, items, .. } => {
             let title = match items.as_slice() {
@@ -1853,41 +2498,20 @@ pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, 
             } else {
                 t!("ui.the_items_will_be_deleted").into()
             };
-            let body = col()
-                .w_full()
-                .gap(12.0)
-                .child(text(note.into_owned()).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(item_list(s, k, loc, items))
-                .child(actions_row(k, t!("common.cancel"), Button::new(t!("ui.delete_permanently")).variant(ButtonVariant::Danger).on_press(actions::purge)));
-            Modal::new("purge", title).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+            confirm_delete(k, "purge", &title, &note, Some(item_list(s, k, loc, items)), t!("ui.delete_permanently"), actions::purge, false, layer);
         }
         Dialog::EmptyTrash { email } if email.starts_with("mega:") => {
-            let note = tr!("ui.everything_in_the_mega_rubbish", email = email.trim_start_matches("mega:"));
-            let body = col()
-                .w_full()
-                .gap(12.0)
-                .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(actions_row(k, t!("common.cancel"), Button::new(t!("common.empty_trash")).variant(ButtonVariant::Danger).on_press(actions::empty_trash)));
-            Modal::new("empty-trash", t!("ui.empty_the_mega_rubbish_bin")).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+            let note = tr!("ui.mega_empty_bin_note", account = email.trim_start_matches("mega:"));
+            confirm_delete(k, "empty-trash", t!("ui.empty_the_mega_rubbish_bin"), &note, None, t!("common.empty_trash"), actions::empty_trash, false, layer);
         }
         Dialog::EmptyTrash { email } if email.starts_with("onedrive:") => {
             let who = s.servers.list.iter().find(|sv| sv.id == *email).map_or(email.as_str(), |sv| sv.name.as_str());
             let note = tr!("ui.everything_the_onedrive_recycle_bin", who);
-            let body = col()
-                .w_full()
-                .gap(12.0)
-                .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(actions_row(k, t!("common.cancel"), Button::new(t!("common.empty_trash")).variant(ButtonVariant::Danger).on_press(actions::empty_trash)));
-            Modal::new("empty-trash", t!("ui.empty_the_onedrive_recycle_bin")).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+            confirm_delete(k, "empty-trash", t!("ui.empty_the_onedrive_recycle_bin"), &note, None, t!("common.empty_trash"), actions::empty_trash, false, layer);
         }
         Dialog::EmptyTrash { email } => {
             let note = tr!("ui.everything_in_the_my_drive", email);
-            let body = col()
-                .w_full()
-                .gap(12.0)
-                .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(actions_row(k, t!("common.cancel"), Button::new(t!("common.empty_trash")).variant(ButtonVariant::Danger).on_press(actions::empty_trash)));
-            Modal::new("empty-trash", t!("ui.empty_trash")).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+            confirm_delete(k, "empty-trash", t!("ui.empty_trash"), &note, None, t!("common.empty_trash"), actions::empty_trash, false, layer);
         }
         Dialog::RemoveAccount { provider, who, .. } => {
             let title = tr!("ui.remove_provider_account", provider);
@@ -1896,12 +2520,9 @@ pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, 
             } else {
                 tr!("ui.the_account_who_provider_will", who, provider)
             };
-            let body = col()
-                .w_full()
-                .gap(12.0)
-                .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-                .child(actions_row(k, t!("common.cancel"), Button::new(t!("ui.remove_account")).variant(ButtonVariant::Danger).on_press(actions::confirm_remove_account)));
-            Modal::new("remove-account", title).open(true).child(pad(body)).width(460.0).fit().on_close(close).build(k, layer);
+            let cancel = Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer).key("cancel");
+            let go = danger_button(k, "confirm", t!("ui.remove_account"), actions::confirm_remove_account).default_button();
+            small_dialog(k, "remove-account", &title, &note, &icons::TAB_ACCOUNTS, k.c.icon_muted, Vec::new(), el(), vec![cancel, go], 400.0, close, layer);
         }
         Dialog::NewFolder { error, loc, .. } | Dialog::Rename { error, loc, .. } => {
             let is_rename = matches!(d, Dialog::Rename { .. });
@@ -1922,22 +2543,23 @@ pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, 
             let input = row()
                 .key("name")
                 .w_full()
-                .h(32.0)
+                .h(30.0)
                 .px(10.0)
                 .center_y()
-                .radius(k.radius.sm)
-                .fill(k.c.bg_base)
-                .border(1.0, if error.is_some() { k.c.danger.fg } else { k.c.border_base })
+                .radius(7.0)
+                .fill(if k.dark { k.alpha(k.c.text_base, 0.06) } else { k.c.bg_base })
+                .border(1.0, if error.is_some() { k.c.danger.fg } else { k.alpha(k.c.text_base, if k.dark { 0.12 } else { 0.14 }) })
                 .child(field);
-            let mut body = col().w_full().gap(6.0).child(input);
+            let mut extra = vec![input];
             if let Some(e) = error {
-                body = body.child(text(e.clone()).font(k.ty.text_small).color(k.c.danger.fg));
+                extra.push(text(e.clone()).font(k.ty.text_xsmall).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
             }
             let act_label = if is_rename { t!("common.rename") } else { t!("ui.create") };
             let modal_title = if is_rename { t!("common.rename") } else { t!("common.new_folder") };
-            let act = Button::new(act_label).variant(ButtonVariant::Submit).on_press(actions::submit_name);
-            let body = body.child(actions_row(k, t!("common.cancel"), act));
-            Modal::new("name", modal_title).open(true).child(pad(body)).width(420.0).fit().on_close(close).build(k, layer);
+            let glyph = if is_rename { &icons::M_RENAME } else { &icons::M_NEW_FOLDER };
+            let cancel = Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer);
+            let act = Button::new(act_label).variant(ButtonVariant::Submit).on_press(actions::submit_name).build(k).default_button().cursor(Cursor::Pointer);
+            small_dialog(k, "name", modal_title, "", glyph, k.c.text_accent, extra, el(), vec![cancel, act], 400.0, close, layer);
         }
         Dialog::Properties(p) => props_dialog(s, k, p, layer),
         Dialog::Options(opt) => options_dialog(s, k, opt, window_h, backdrop, layer),
@@ -1949,8 +2571,8 @@ pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, 
         Dialog::DropboxDeleted(v) => crate::dropbox::deleted_dialog(k, v, layer),
         Dialog::OneDriveLink(m) => crate::onedrive::link_dialog(k, m, layer),
         Dialog::B2Unfinished(d) => crate::b2::unfinished_dialog(k, d, layer),
-        Dialog::SyncOptions(o) => crate::sync_ui::options_dialog(s, k, o, layer),
-        Dialog::SyncFilter(f) => crate::sync_ui::filter_dialog(s, k, f, layer),
+        Dialog::SyncOptions(o) => crate::sync_ui::options_dialog(s, k, o, window_h, layer),
+        Dialog::SyncFilter(f) => crate::sync_ui::filter_dialog(s, k, f, window_h, layer),
         Dialog::SyncSave(d) => crate::sync_ui::save_dialog(s, k, d, layer),
         Dialog::Update => update_dialog(s, k, layer),
     }
@@ -1960,12 +2582,10 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     use crate::updater::{DownloadState, Offer};
 
     let Some(rel) = &s.updater.release else { return };
-    let pad = |e: El| col().key("content").w_full().px(16.0).pb(16.0).child(e);
-    let version_line = text(format!("v{} → v{}", crate::updater::VERSION, rel.version))
-        .font(k.ty.text_small_medium)
-        .color(k.c.text_muted);
-
-    let mut body = col().w_full().gap(12.0).child(version_line);
+    const WIDTH: f32 = 420.0;
+    let title = tr!("ui.new_version_v_version", version = rel.version);
+    let note = tr!("ui.youre_on_v_version", version = crate::updater::VERSION);
+    let mut extra: Vec<El> = Vec::new();
 
     if !rel.notes.is_empty() {
         let notes = rune_kit::Markdown::new(rel.notes.clone())
@@ -1979,18 +2599,7 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 }
             })
             .build(k);
-        let notes_box = col()
-            .key("update-notes")
-            .w_full()
-            .max_h(240.0)
-            .scroll(ScrollSpec { stick_bottom: false })
-            .px(14.0)
-            .py(12.0)
-            .radius(k.radius.md)
-            .fill(k.alpha(k.c.text_base, if k.dark { 0.04 } else { 0.03 }))
-            .border(1.0, k.c.border_weak)
-            .child(notes.w_full().min_w(0.0));
-        body = body.child(notes_box);
+        extra.push(opt_surface(k, col().key("update-notes").w_full().max_h(240.0).scroll(ScrollSpec { stick_bottom: false }).px(14.0).py(12.0)).child(notes.w_full().min_w(0.0)));
     }
 
     let mut primary: Option<El> = None;
@@ -2003,70 +2612,49 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 t!("ui.downloading_update")
             };
             let frac = if *total > 0 { (*received as f32 / *total as f32).clamp(0.0, 1.0) } else { 0.0 };
+            // The dialog less its margins: as wide as the track.
+            let track_w = WIDTH - 36.0;
             let track = row()
                 .w_full()
-                .h(6.0)
-                .radius(3.0)
+                .h(5.0)
+                .radius(2.5)
                 .fill(k.alpha(k.c.text_base, if k.dark { 0.14 } else { 0.10 }))
-                .child(el().w(frac * 412.0).h(6.0).radius(3.0).fill(k.c.text_accent));
-            let mut progress_col = col()
-                .w_full()
-                .gap(6.0)
-                .child(text(status_label).font(k.ty.text_small_medium).color(k.c.text_base))
-                .child(track);
+                .child(el().w(frac * track_w).h(5.0).radius(2.5).fill(k.c.text_accent));
+            let mut line = row().w_full().center_y().child(text(status_label).font(k.ty.text_xsmall_medium).color(k.c.text_base).grow(1.0));
             if *total > 0 {
                 let rec_mb = format!("{:.1}", *received as f64 / 1_000_000.0);
                 let tot_mb = format!("{:.1}", *total as f64 / 1_000_000.0);
-                progress_col = progress_col.child(
-                    text(tr!("ui.received_of_total_mb", received = rec_mb, total = tot_mb))
-                        .font(k.ty.caption())
-                        .color(k.c.text_muted),
-                );
+                line = line.child(text(tr!("ui.rec_mb_of_tot_mb_mb", rec_mb, tot_mb)).font(k.ty.text_xsmall).color(k.c.text_muted));
             }
-            body = body.child(progress_col);
+            extra.push(col().w_full().gap(6.0).child(line).child(track));
         }
         DownloadState::Ready(_) => {
-            let mut ready_col = col()
-                .w_full()
-                .gap(4.0)
-                .child(text(t!("ui.ready_to_install")).font(k.ty.text_small_medium).color(k.c.text_base));
+            let mut ready = col().w_full().gap(2.0).child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(icon(k.glyph.check_small, 14.0).color(k.c.success.fg))
+                    .child(text(t!("ui.ready_to_install")).font(k.ty.text_xsmall_medium).color(k.c.text_base)),
+            );
             if s.updater.offer(s.settings.auto_update) == Some(Offer::Automatic) {
-                ready_col = ready_col.child(
+                ready = ready.child(
                     text(t!("ui.if_you_dont_restart_now"))
-                    .font(k.ty.caption())
+                    .font(k.ty.text_xsmall)
                     .color(k.c.text_muted)
                     .wrap()
                     .w_full()
                     .min_w(0.0),
                 );
             }
-            body = body.child(ready_col);
-            primary = Some(
-                Button::new(t!("ui.restart_to_update"))
-                    .variant(ButtonVariant::Submit)
-                    .on_press_tx(actions::install_update)
-                    .build(k)
-                    .cursor(Cursor::Pointer)
-                    .key("update-restart"),
-            );
+            extra.push(ready);
+            primary = Some(Button::new(t!("ui.restart_to_update")).variant(ButtonVariant::Submit).on_press_tx(actions::install_update).build(k).cursor(Cursor::Pointer).key("update-restart").default_button());
         }
         DownloadState::Installing => {
-            body = body.child(
-                text(t!("ui.preparing_to_restart"))
-                    .font(k.ty.text_small)
-                    .color(k.c.text_muted),
-            );
+            extra.push(text(t!("ui.preparing_to_restart")).font(k.ty.text_xsmall).color(k.c.text_muted));
         }
         DownloadState::Idle | DownloadState::Failed(_) => {
             if let DownloadState::Failed(err) = &s.updater.download {
-                body = body.child(
-                    text(err.clone())
-                        .font(k.ty.text_small)
-                        .color(k.c.danger.fg)
-                        .wrap()
-                        .w_full()
-                        .min_w(0.0),
-                );
+                extra.push(text(err.clone()).font(k.ty.text_xsmall).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
             }
             match &s.updater.support {
                 Ok(_) => {
@@ -2075,24 +2663,10 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     } else {
                         t!("ui.download_update")
                     };
-                    primary = Some(
-                        Button::new(label)
-                            .variant(ButtonVariant::Submit)
-                            .on_press(actions::download_update)
-                            .build(k)
-                            .cursor(Cursor::Pointer)
-                            .key("update-download"),
-                    );
+                    primary = Some(Button::new(label).variant(ButtonVariant::Submit).on_press(actions::download_update).build(k).cursor(Cursor::Pointer).key("update-download").default_button());
                 }
                 Err(reason) => {
-                    body = body.child(
-                        text(reason.clone())
-                            .font(k.ty.text_small)
-                            .color(k.c.text_muted)
-                            .wrap()
-                            .w_full()
-                            .min_w(0.0),
-                    );
+                    extra.push(text(reason.clone()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
                     let gh_url = rel.url.clone();
                     primary = Some(
                         Button::new(t!("ui.download_from_github"))
@@ -2109,50 +2683,26 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
         }
     }
 
+    // Notas da versão, a link in the accent at the bottom left.
     let notes_url = rel.url.clone();
-    let notes_link = k
-        .interactive(
-            row()
-                .key("update-release-notes")
-                .role("button")
-                .label(t!("ui.release_notes"))
-                .focusable(true)
-                .focus_ring(2.0, 1.0, k.c.border_focus)
-                .h(28.0)
-                .px(8.0)
-                .gap(5.0)
-                .center_y()
-                .radius(k.radius.sm)
-                .hover(k.c.hover)
-                .cursor(Cursor::Pointer),
-        )
+    let notes_link = row()
+        .key("update-release-notes")
+        .role("link")
+        .label(t!("ui.release_notes"))
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .gap(5.0)
+        .center_y()
+        .radius(4.0)
+        .cursor(Cursor::Pointer)
         .on_press_tx(move |_: &mut State, tx: &mut Tx| {
             let _ = tx.open_url(&notes_url);
         })
-        .child(icon(&icons::EXTERNAL_LINK, 13.0).color(k.c.text_muted))
-        .child(text(t!("ui.release_notes")).font(k.ty.text_small).color(k.c.text_muted));
-
-    let mut footer = row().w_full().center_y().gap(8.0).child(notes_link).child(el().grow(1.0));
-    footer = footer.child(
-        Button::new(t!("common.close"))
-            .variant(ButtonVariant::Neutral)
-            .on_press(close)
-            .build(k)
-            .cursor(Cursor::Pointer)
-            .key("update-close"),
-    );
-    if let Some(btn) = primary {
-        footer = footer.child(btn);
-    }
-    body = body.child(footer);
-
-    Modal::new("update", t!("ui.update_open_explorer"))
-        .open(true)
-        .child(pad(body))
-        .width(444.0)
-        .fit()
-        .on_close(close)
-        .build(k, layer);
+        .child(text(t!("ui.release_notes")).font(k.ty.text_xsmall_medium).color(k.c.text_accent))
+        .child(icon(&icons::EXTERNAL_LINK, 12.0).color(k.c.text_accent));
+    let mut buttons = vec![Button::new(t!("common.close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer).key("update-close")];
+    buttons.extend(primary);
+    small_dialog(k, "update", &title, &note, &icons::DOWNLOAD, k.c.text_accent, extra, notes_link, buttons, WIDTH, close, layer);
 }
 
 /// How the release notes (Markdown) look in the update window: the dialog's 13-point text,
@@ -2203,7 +2753,7 @@ pub fn account_window_view(s: &State, cx: &mut Cx<State>) -> El {
         }
     };
 
-    let window_bg = if k.dark { rune::oklch(0.24, 0.0, 0.0) } else { k.c.page };
+    let window_bg = opt_page_color(&k);
     let panel_bg = if k.dark { rune::oklch(0.198, 0.0, 0.0) } else { k.c.bg_base };
     let panel_border = if k.dark { rune::oklch(0.285, 0.0, 0.0) } else { k.c.border_weak };
 
@@ -2217,20 +2767,35 @@ pub fn account_window_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(icon(&icons::TITLE_REGISTER, 15.0).color(k.c.text_base))
         .child(text(win_title).font(k.ty.text_small).color(k.c.text_base));
 
-    let titlebar = rune_kit::WindowTitlebar::from_insets(cx.chrome_insets())
-        .key("account-titlebar")
-        .leading_padding(14.0)
-        .fill(window_bg)
-        .leading(title_leading)
-        .build(&k);
-
+    let insets = cx.chrome_insets();
     let win_w = cx.layout_with("account-window", |r| r[2]).unwrap_or(980.0);
     let mut layer = Vec::new();
 
-    let content = if f.step == crate::servers::Step::Pick {
-        account_pick_body(s, &k, f, win_w, panel_bg, panel_border, &mut layer)
+    let picking = f.step == crate::servers::Step::Pick;
+    let (titlebar, content) = if picking {
+        // Choosing a cloud, the categories' panel runs from the window's top to its bottom, as
+        // Opções' sections do: the title heads the panel, and the bar over the page keeps only
+        // the window's buttons.
+        let head = if insets.height > 0.0 {
+            row()
+                .key("account-titlebar-lead")
+                .w_full()
+                .h(insets.height)
+                .pl(insets.leading + 8.0)
+                .gap(8.0)
+                .center_y()
+                .window_drag()
+                .child(title_leading)
+        } else {
+            el()
+        };
+        let mut page_insets = insets;
+        page_insets.leading = 0.0;
+        let page_bar = rune_kit::WindowTitlebar::from_insets(page_insets).key("account-titlebar").fill(opt_page_color(&k)).build(&k);
+        (el(), account_pick_body(s, &k, f, win_w, head, page_bar, &mut layer))
     } else {
-        account_configure_body(s, &k, f, panel_bg, panel_border)
+        let titlebar = rune_kit::WindowTitlebar::from_insets(insets).key("account-titlebar").leading_padding(14.0).fill(window_bg).leading(title_leading).build(&k);
+        (titlebar, account_configure_body(s, &k, f, panel_bg, panel_border, &mut layer))
     };
     // Linux: the fields' Recortar, Copiar, Colar (keys, codes, passwords), drawn in the window.
     if let Some(request) = &s.account_popup {
@@ -2271,114 +2836,92 @@ fn account_pick_body(
     k: &Kit,
     f: &crate::servers::Form,
     win_w: f32,
-    panel_bg: Color,
-    panel_border: Color,
+    head: El,
+    page_bar: El,
     layer: &mut Vec<El>,
 ) -> El {
     use crate::servers::Category;
 
-    // Top bar: category tabs on the left + "Pesquisar nuvens" search input on the top right.
-    let tab_active_bg = if k.dark { rune::oklch(0.31, 0.06, 252.0) } else { k.alpha(k.c.text_accent, 0.13) };
-    let tab_hover_bg = if k.dark { rune::oklch(0.285, 0.0, 0.0) } else { k.alpha(k.c.text_base, 0.05) };
-
-    let mut tabs = row().key("cat-tabs").gap(4.0).center_y();
-    for cat in Category::ALL {
-        let on = f.category == cat;
-        let fill = if on { tab_active_bg } else { Color::TRANSPARENT };
-        let icon_ink = if on {
-            if k.dark { Color::WHITE } else { k.c.text_accent }
-        } else {
-            k.c.icon_muted
-        };
-        let text_ink = if on {
-            if k.dark { Color::WHITE } else { k.c.text_base }
-        } else {
-            if k.dark { rune::oklch(0.84, 0.0, 0.0) } else { k.c.text_muted }
-        };
-        let mut pill = row()
-            .key(format!("cat-{cat:?}"))
-            .role("tab")
-            .label(cat.label())
-            .checked(on)
-            .focusable(true)
-            .focus_ring(2.0, 1.0, k.c.border_focus)
-            .h(32.0)
-            .px(12.0)
-            .gap(7.0)
-            .center_y()
-            .radius(6.0)
-            .fill(fill)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State| crate::servers::set_category(s, cat))
-            .child(icon(cat.icon(), 14.0).color(icon_ink))
-            .child(text(cat.label()).font(if on { k.ty.text_small_medium } else { k.ty.text_small }).color(text_ink));
-        if !on {
-            pill = pill.hover(tab_hover_bg);
-        }
-        tabs = tabs.child(pill);
-    }
-
-    // Trailing magnifier (or clear button + magnifier when text is typed), matching the reference's top-right search bar.
-    let search_trailing = if f.filter.text.is_empty() {
-        row()
-            .size(22.0, 22.0)
-            .center()
-            .child(icon(&icons::SEARCH, 13.5).color(k.c.icon_muted))
+    // Down the left, as Opções' sections: Pesquisar nuvens over the categories.
+    let search_trailing: El = if f.filter.text.is_empty() {
+        el()
     } else {
         row()
-            .gap(2.0)
-            .center_y()
-            .child(
-                row()
-                    .key("clear-search")
-                    .role("button")
-                    .label(t!("ui.clear_search"))
-                    .size(20.0, 20.0)
-                    .center()
-                    .radius(4.0)
-                    .hover(k.c.hover)
-                    .cursor(Cursor::Pointer)
-                    .on_press(crate::servers::clear_filter)
-                    .child(icon(k.glyph.close, 12.0).color(k.c.icon_muted)),
-            )
-            .child(row().size(20.0, 20.0).center().child(icon(&icons::SEARCH, 13.5).color(k.c.icon_muted)))
+            .key("clear-search")
+            .role("button")
+            .label(t!("ui.clear_search"))
+            .size(20.0, 20.0)
+            .center()
+            .radius(4.0)
+            .hover(k.c.hover)
+            .cursor(Cursor::Pointer)
+            .on_press(crate::servers::clear_filter)
+            .child(icon(k.glyph.close, 12.0).color(k.c.icon_muted))
     };
-
-    let search_w = if win_w < 760.0 { 200.0 } else { 256.0 };
-    let search_box = rune_kit::TextInput::new(&f.filter)
-        .width(Some(search_w))
-        .label(t!("ui.search_clouds"))
-        .placeholder(t!("ui.search_clouds"))
-        .trailing(search_trailing)
-        .on_edit(|s: &mut State| account_part(s, |f| &mut f.filter))
-        .on_change(|s: &mut State, _: &mut Tx| crate::servers::close_group(s))
-        .on_submit(|s: &mut State, _: &mut Tx| crate::servers::submit_filter(s))
-        .build(k)
-        .key("cloud-search");
-
-    let top_bar = row()
-        .key("picker-topbar")
+    let search_box = row()
+        .key("cloud-search")
         .w_full()
-        .px(18.0)
-        .pt(4.0)
-        .pb(10.0)
-        .gap(12.0)
+        .h(30.0)
+        .pl(2.0)
+        .pr(6.0)
         .center_y()
-        .child(tabs)
-        .child(el().grow(1.0))
-        .child(search_box);
+        .radius(k.radius.md)
+        .fill(rune::oklch(if k.dark { 0.2002 } else { 0.9491 }, 0.0, 0.0))
+        .border(1.0, rune::oklch(if k.dark { 0.2645 } else { 0.8234 }, 0.0, 0.0))
+        .child(
+            rune_kit::TextInput::new(&f.filter)
+                .plain()
+                .width(None)
+                .height(28.0)
+                .leading_icon(&icons::SEARCH)
+                .label(t!("ui.search_clouds"))
+                .placeholder(t!("ui.search_clouds"))
+                .on_edit(|s: &mut State| account_part(s, |f| &mut f.filter))
+                .on_change(|s: &mut State, _: &mut Tx| crate::servers::close_group(s))
+                .on_submit(|s: &mut State, _: &mut Tx| crate::servers::submit_filter(s))
+                .build(k),
+        )
+        .child(search_trailing);
 
-    // Responsive column counts as the independent window is resized.
-    let pop_cols = if win_w >= 860.0 {
+    let mut tabs = col().key("cat-tabs").w_full().gap(2.0);
+    for cat in Category::ALL {
+        let on = f.category == cat;
+        tabs = tabs.child(
+            opt_nav_item(k, format!("cat-{cat:?}"), cat.label(), Some(cat.icon()), on)
+                .role("tab")
+                .label(cat.label())
+                .checked(on)
+                .focusable(true)
+                .focus_ring(2.0, 1.0, k.c.border_focus)
+                .on_press(move |s: &mut State| crate::servers::set_category(s, cat)),
+        );
+    }
+    let sidebar = col()
+        .key("picker-sidebar")
+        .w(220.0)
+        .h_full()
+        .px(6.0)
+        .pb(8.0)
+        .gap(2.0)
+        .fill(opt_nav_fill(k))
+        .border_sides([0.0, 1.0, 0.0, 0.0], opt_line(k))
+        .child(head)
+        .child(col().w_full().px(2.0).pt(4.0).pb(10.0).child(search_box))
+        .child(tabs);
+
+    // Responsive column counts as the independent window is resized: the page is the window
+    // less the categories down the left and its margins.
+    let page_w = win_w - 220.0 - 56.0;
+    let pop_cols = if page_w >= 780.0 {
         4
-    } else if win_w >= 640.0 {
+    } else if page_w >= 480.0 {
         3
     } else {
         2
     };
-    let all_cols = if win_w >= 920.0 {
+    let all_cols = if page_w >= 840.0 {
         5
-    } else if win_w >= 760.0 {
+    } else if page_w >= 600.0 {
         4
     } else {
         3
@@ -2387,19 +2930,15 @@ fn account_pick_body(
     let popular = f.visible_popular();
     let variants = f.visible_variants();
 
-    let card_bg = if k.dark { rune::oklch(0.285, 0.0, 0.0) } else { k.alpha(k.c.black, 0.025) };
-    let card_border = if k.dark { rune::oklch(0.34, 0.0, 0.0) } else { k.c.border_weak };
-    let card_hover = if k.dark { rune::oklch(0.32, 0.0, 0.0) } else { k.alpha(k.c.black, 0.05) };
-    let card_active_bg = if k.dark { rune::oklch(0.315, 0.048, 250.0) } else { k.alpha(k.c.text_accent, 0.12) };
-    let card_active_border = if k.dark { rune::oklch(0.43, 0.065, 250.0) } else { k.alpha(k.c.text_accent, 0.45) };
-    let accent_pill = if k.dark { rune::oklch(0.76, 0.135, 240.0) } else { k.c.text_accent };
-    let dropdown_bg = if k.dark { rune::oklch(0.275, 0.0, 0.0) } else { k.c.surface_raised };
-    let dropdown_border = if k.dark { rune::oklch(0.38, 0.0, 0.0) } else { k.c.border_base };
-    let dropdown_hover = if k.dark { rune::oklch(0.33, 0.0, 0.0) } else { k.c.hover };
+    // The tiles as Opções' cards: a step off the page, a quiet fill on hover and while open.
+    let tile_bg = k.alpha(k.c.text_base, if k.dark { 0.065 } else { 0.04 });
+    let tile_hover = k.alpha(k.c.text_base, if k.dark { 0.09 } else { 0.065 });
+    let tile_open = k.alpha(k.c.text_base, if k.dark { 0.11 } else { 0.08 });
+    let item_hover = k.alpha(k.c.text_base, 0.05);
 
     // The arrows move between the cards by where they're drawn, as Tab does in order; the
     // search field keeps its own.
-    let mut scroll_inner = col().key("catalog-sections").w_full().px(22.0).py(18.0).gap(22.0).directional_focus();
+    let mut scroll_inner = opt_page(k, "catalog-sections", f.category.label()).directional_focus();
 
     if variants.is_empty() {
         let trimmed = f.filter.text.trim().trim_matches('"');
@@ -2415,13 +2954,7 @@ fn account_pick_body(
             Button::new(t!("ui.clear_search")).variant(ButtonVariant::Neutral).on_press(crate::servers::clear_filter).build(k).cursor(Cursor::Pointer)
         };
         scroll_inner = scroll_inner.child(
-            col()
-                .key("empty-grid")
-                .w_full()
-                .min_h(240.0)
-                .padding(24.0)
-                .gap(12.0)
-                .center()
+            opt_surface(k, col().key("empty-grid").w_full().min_h(200.0).padding(24.0).gap(12.0).center())
                 .child(text(msg).font(k.ty.text_small).color(k.c.text_muted).align(Align::Center).wrap().w_full())
                 .child(act),
         );
@@ -2462,50 +2995,34 @@ fn account_pick_body(
                         .focus_ring(2.0, 1.0, k.c.border_focus)
                         .grow(1.0)
                         .w(0.0)
+                        .min_w(0.0)
                         .h(58.0)
                         .pl(16.0)
                         .pr(14.0)
                         .gap(12.0)
                         .center_y()
-                        .radius(6.0)
-                        .fill(if is_open { card_active_bg } else { card_bg })
-                        .border(1.0, if is_open { card_active_border } else { card_border })
+                        .radius(10.0)
+                        .instant_changes()
+                        .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                        .fill(if is_open { tile_open } else { tile_bg })
+                        .hover_fill(if is_open { tile_open } else { tile_hover })
                         .cursor(Cursor::Pointer)
                         .on_press(move |s: &mut State| crate::servers::toggle_group(s, provider))
                         .child(icon(provider.icon(), 26.0))
                         .child(labels_col);
 
-                    if !is_open {
-                        card = card.hover(card_hover);
-                    }
-
                     if connected > 0 && !multi {
-                        card = card.child(
-                            el()
-                                .size(6.0, 6.0)
-                                .radius(3.0)
-                                .fill(k.c.success.fg),
-                        );
+                        card = card.child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg));
                     }
 
                     if multi {
-                        card = card.child(icon(&icons::CHEVRON_DOWN, 13.0).color(if is_open { k.c.text_base } else { k.c.icon_muted }));
+                        card = card.child(icon(k.glyph.chevron_down, 16.0).color(k.c.icon_base));
                     }
 
-                    // Active left vertical accent indicator pill (matching the reference's expanded card).
+                    // The versions, in a menu drawn as Opções' menus are, under the card.
                     if is_open {
-                        card = card.child(
-                            el()
-                                .key("active-bar")
-                                .pin(Some(0.0), Some(20.0), None, None)
-                                .size(3.0, 18.0)
-                                .radius(1.5)
-                                .fill(accent_pill),
-                        );
-
-                        // Floating dropdown menu anchored beneath the card.
                         layer.push(rune_kit::scrim("group-menu-scrim", crate::servers::close_group));
-                        let mut menu_rows = col().key("group-menu-list").w(316.0).padding(6.0).gap(2.0);
+                        let mut menu_rows = col().key("group-menu-list").w(316.0).padding(5.0).gap(2.0);
                         for &v in versions {
                             let opt = row()
                                 .key(format!("opt-{}", v.label()))
@@ -2514,15 +3031,17 @@ fn account_pick_body(
                                 .focusable(true)
                                 .focus_ring(2.0, 1.0, k.c.border_focus)
                                 .w_full()
-                                .px(12.0)
-                                .py(9.0)
+                                .px(10.0)
+                                .py(8.0)
                                 .gap(12.0)
                                 .center_y()
-                                .radius(6.0)
-                                .hover(dropdown_hover)
+                                .radius(7.0)
+                                .instant_changes()
+                                .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                                .hover_fill(item_hover)
                                 .cursor(Cursor::Pointer)
                                 .on_press(move |s: &mut State| crate::servers::pick_variant(s, v))
-                                .child(icon(v.icon(), 25.0))
+                                .child(icon(v.icon(), 24.0))
                                 .child(
                                     col()
                                         .grow(1.0)
@@ -2534,36 +3053,29 @@ fn account_pick_body(
                             menu_rows = menu_rows.child(opt);
                         }
                         let surface = menu_rows
-                            .radius(8.0)
-                            .fill(dropdown_bg)
-                            .border(1.0, dropdown_border)
-                            .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(0.45), ..Default::default() });
-                        layer.push(rune_kit::popover::anchored(k, surface, &anchor_key, rune_kit::Placement::BottomStart, 4.0));
+                            .radius(10.0)
+                            .fill(if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base })
+                            .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }))
+                            .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(if k.dark { 0.40 } else { 0.14 }), ..Default::default() });
+                        layer.push(rune_kit::popover::anchored(k, surface, &anchor_key, rune_kit::Placement::BottomStart, 6.0));
                     }
 
                     line = line.child(card);
                 }
                 for filler in chunk.len()..pop_cols {
-                    line = line.child(el().key(format!("pop-filler-{r_idx}-{filler}")).grow(1.0).w(0.0));
+                    // As padded as a card, so the space shares out alike and the columns line up.
+                    line = line.child(el().key(format!("pop-filler-{r_idx}-{filler}")).grow(1.0).w(0.0).min_w(0.0).pl(16.0).pr(14.0));
                 }
                 pop_grid = pop_grid.child(line);
             }
 
-            scroll_inner = scroll_inner.child(
-                col()
-                    .key("sec-popular")
-                    .w_full()
-                    .gap(11.0)
-                    .child(text(t!("ui.popular_clouds")).font(k.ty.text_small_medium).color(k.c.text_base))
-                    .child(pop_grid),
-            );
+            scroll_inner = scroll_inner.child(opt_group(k, Some(t!("ui.popular_clouds")), pop_grid.key("sec-popular"), None));
         }
 
-        // Section 2: "Todas as nuvens A-Z · N"
-        let all_hover = if k.dark { rune::oklch(0.255, 0.0, 0.0) } else { k.alpha(k.c.black, 0.045) };
-        let mut az_grid = col().key("az-grid").w_full().gap(4.0);
+        // Section 2: "Todas as nuvens A-Z · N", in one card.
+        let mut az_grid = col().key("az-grid").w_full().padding(8.0).gap(2.0);
         for (r_idx, chunk) in variants.chunks(all_cols).enumerate() {
-            let mut line = row().key(format!("az-row-{r_idx}")).w_full().gap(8.0);
+            let mut line = row().key(format!("az-row-{r_idx}")).w_full().gap(4.0);
             for &variant in chunk {
                 let item = row()
                     .key(format!("az-{}", variant.label()))
@@ -2573,12 +3085,15 @@ fn account_pick_body(
                     .focus_ring(2.0, 1.0, k.c.border_focus)
                     .grow(1.0)
                     .w(0.0)
+                    .min_w(0.0)
                     .h(38.0)
                     .px(8.0)
                     .gap(10.0)
                     .center_y()
-                    .radius(6.0)
-                    .hover(all_hover)
+                    .radius(7.0)
+                    .instant_changes()
+                    .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                    .hover_fill(item_hover)
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut State| crate::servers::pick_variant(s, variant))
                     .child(icon(variant.icon(), 21.0))
@@ -2586,89 +3101,33 @@ fn account_pick_body(
                 line = line.child(item);
             }
             for filler in chunk.len()..all_cols {
-                line = line.child(el().key(format!("az-filler-{r_idx}-{filler}")).grow(1.0).w(0.0));
+                line = line.child(el().key(format!("az-filler-{r_idx}-{filler}")).grow(1.0).w(0.0).min_w(0.0).px(8.0));
             }
             az_grid = az_grid.child(line);
         }
-
-        let az_head = row()
-            .gap(6.0)
-            .center_y()
-            .child(text(t!("ui.all_clouds")).font(k.ty.text_small_medium).color(k.c.text_base))
-            .child(text(format!("A-Z · {}", variants.len())).font(k.ty.text_small).color(k.c.text_muted));
-
-        scroll_inner = scroll_inner.child(
-            col()
-                .key("sec-all")
-                .w_full()
-                .gap(10.0)
-                .child(az_head)
-                .child(az_grid),
-        );
+        let az_label = tr!("ui.all_clouds_count", number = variants.len());
+        let waiting_oauth = s.login.is_some() || s.servers.onedrive.login.is_some() || s.servers.dropbox_login.is_some();
+        let note = if waiting_oauth {
+            t!("ui.waiting_for_authorization_in_the")
+        } else {
+            t!("ui.not_on_the_list_many")
+        };
+        scroll_inner = scroll_inner.child(opt_group(k, Some(&az_label), opt_card(k, "sec-all").child(az_grid), Some(note)));
     }
 
-    let scroll_panel = col()
-        .key("picker-panel-wrap")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(12.0)
-        .child(
-            col()
-                .key("picker-panel")
-                .w_full()
-                .h_full()
-                .min_h(0.0)
-                .radius(8.0)
-                .fill(panel_bg)
-                .border(1.0, panel_border)
-                .clip_rounded(8.0)
-                .child(
-                    crate::scrollbars::v_bar(
-                        k,
-                        "picker-scroll",
-                        col().key("picker-scroll").w_full().h_full().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(scroll_inner),
-                    )
-                    .w_full()
-                    .h_full(),
-                ),
-        );
+    let scroll = col().key("picker-scroll").w_full().h_full().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(28.0).pt(20.0).pb(28.0).child(scroll_inner));
+    let main = opt_page_fill(
+        k,
+        col().key("picker-page").grow(1.0).w(0.0).min_w(0.0).h_full().child(page_bar).child(crate::scrollbars::v_bar(k, "picker-scroll", scroll).w_full().grow(1.0).min_h(0.0)),
+    );
 
-    let waiting_oauth = s.login.is_some() || s.servers.onedrive.login.is_some() || s.servers.dropbox_login.is_some();
-    let footer: El = if waiting_oauth {
-        row()
-            .key("picker-footer")
-            .w_full()
-            .h(34.0)
-            .px(18.0)
-            .gap(7.0)
-            .center_y()
-            .child(el().size(7.0, 7.0).radius(3.5).fill(k.c.text_accent))
-            .child(text(t!("ui.waiting_for_authorization_in_the")).font(k.ty.caption()).color(k.c.text_accent).truncate().min_w(0.0))
-    } else {
-        row()
-            .key("picker-footer")
-            .w_full()
-            .h(34.0)
-            .px(18.0)
-            .center_y()
-            .child(
-                text(t!("ui.not_on_the_list_many"))
-                .font(k.ty.caption())
-                .color(k.c.text_muted)
-                .truncate()
-                .min_w(0.0),
-            )
-    };
-
-    col()
+    row()
         .key("picker-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(top_bar)
-        .child(scroll_panel)
-        .child(footer)
+        .child(sidebar)
+        .child(main)
 }
 
 fn account_configure_body(
@@ -2677,8 +3136,10 @@ fn account_configure_body(
     f: &crate::servers::Form,
     panel_bg: Color,
     panel_border: Color,
+    layer: &mut Vec<El>,
 ) -> El {
     use crate::servers::{Form, Provider};
+    use crate::tips::{self, Body};
     use openexplorer_remote::Protocol;
 
     let proto = f.effective_protocol();
@@ -2708,26 +3169,27 @@ fn account_configure_body(
     };
 
     let banner_title = f.variant_label.unwrap_or_else(|| f.provider.label());
-    let banner = row()
-        .key("provider-banner")
-        .w_full()
-        .px(14.0)
-        .py(11.0)
-        .gap(12.0)
-        .center_y()
-        .radius(k.radius.md)
-        .fill(k.c.bg_base)
-        .border(1.0, k.c.border_weak)
-        .child(icon(f.provider.icon(), 28.0))
+    let about = match f.provider {
+        Provider::GoogleDrive => Some(t!("ui.when_you_continue_the_browser_opens")),
+        Provider::OneDrive => Some(crate::onedrive::intro(f)),
+        Provider::Dropbox => Some(crate::dropbox::intro()),
+        Provider::Telegram => Some(crate::telegram::intro()),
+        _ => None,
+    };
+    let about = about.map(|words| tips::tip(k, f.tip.as_ref(), account_tip, "about", Body::new(t!("ui.how_it_works")).about(words), layer));
+    // The cloud being set up, in a card at the page's top, as the clouds' tiles are drawn.
+    let banner = opt_surface(k, row().key("provider-banner").w_full().px(14.0).py(12.0).gap(12.0).center_y())
+        .child(icon(f.provider.icon(), 32.0))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
+                .gap(2.0)
                 .child(text(banner_title).font(k.ty.text_small_medium).color(k.c.text_base))
-                .child(text(summary).font(k.ty.caption()).color(k.c.text_muted).truncate().min_w(0.0)),
+                .child(text(summary).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0)),
         )
-        .child(rune_kit::Badge::new(badge_text).variant(badge_variant).standard().build(k));
+        .child(rune_kit::Badge::new(badge_text).variant(badge_variant).standard().build(k))
+        .children(about);
 
     let eye_toggle = |key: &'static str, revealed: bool, flip: fn(&mut State)| -> El {
         row()
@@ -2747,15 +3209,15 @@ fn account_configure_body(
     };
 
     let (inner, actions) = match f.provider {
-        Provider::OneDrive => crate::onedrive::configure(s, k, f, banner, close_account_win),
-        Provider::Dropbox => crate::dropbox::account_step(s, k, f, banner, close_account_win),
+        Provider::OneDrive => crate::onedrive::configure(s, k, f, banner, close_account_win, layer),
+        Provider::Dropbox => crate::dropbox::account_step(s, k, f, banner, close_account_win, layer),
         Provider::B2 => {
             let eye = eye_toggle("pass-eye", f.reveal_password, |s| {
                 if let Some(f) = &mut s.account_form {
                     f.reveal_password = !f.reveal_password;
                 }
             });
-            crate::b2::form(k, f, banner, eye, close_account_win)
+            crate::b2::form(k, f, banner, eye, close_account_win, layer)
         }
         Provider::Telegram => {
             let eye = eye_toggle("pass-eye", f.reveal_password, |s| {
@@ -2763,41 +3225,16 @@ fn account_configure_body(
                     f.reveal_password = !f.reveal_password;
                 }
             });
-            crate::telegram::form(k, f, banner, eye)
+            crate::telegram::form(k, f, banner, eye, layer)
         }
         Provider::GoogleDrive => {
-            let show_oauth_form = f.custom_oauth;
-            let mut inner = col()
-                .w_full()
-                .gap(12.0)
-                .child(banner)
-                .child(
-                    text(t!("ui.when_you_continue_the_browser"))
-                    .font(k.ty.text_small)
-                    .color(k.c.text_muted)
-                    .wrap()
-                    .w_full()
-                    .min_w(0.0),
-                );
-
+            let mut inner = col().w_full().gap(16.0).child(banner);
             if !s.accounts.is_empty() {
-                let emails = s.accounts.iter().map(|a| a.email.as_str()).collect::<Vec<_>>().join(", ");
-                inner = inner.child(
-                    row()
-                        .key("connected-drives")
-                        .w_full()
-                        .px(10.0)
-                        .py(7.0)
-                        .gap(6.0)
-                        .center_y()
-                        .radius(k.radius.sm)
-                        .fill(k.alpha(k.c.text_accent, if k.dark { 0.10 } else { 0.06 }))
-                        .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
-                        .child(text(tr!("ui.already_connected_emails", emails)).font(k.ty.text_xsmall).color(k.c.text_base).truncate().min_w(0.0).grow(1.0)),
-                );
+                let emails: Vec<&str> = s.accounts.iter().map(|a| a.email.as_str()).collect();
+                inner = inner.child(acct_connected(k, "connected-drives", &emails));
             }
 
-            if show_oauth_form {
+            if f.custom_oauth {
                 let id_input = rune_kit::TextInput::new(&f.client_id)
                     .width(None)
                     .label(t!("ui.client_id_or_the_full"))
@@ -2817,66 +3254,28 @@ fn account_configure_body(
                     .trailing(secret_eye)
                     .on_edit(|s: &mut State| account_part(s, |f| &mut f.client_secret))
                     .on_submit(|s: &mut State, tx: &mut Tx| crate::servers::submit_google(s, tx));
-                let console_btn = Button::new(t!("ui.open_google_cloud_console"))
-                    .icon(&icons::EXTERNAL_LINK)
+                let how = Body::new(t!("ui.create_the_oauth_client"))
+                    .step(t!("ui.open_the_google_cloud_console_at"))
+                    .step(t!("ui.create_an_oauth_client_id_credential"))
+                    .step(t!("ui.copy_the_client_id_and_the"))
+                    .link(t!("ui.open_google_cloud_console"), "https://console.cloud.google.com/apis/credentials");
+                let card = opt_card(k, "oauth-box")
+                    .child(acct_line(k, "client-id", t!("ui.client_id_or_json"), id_input.build(k)))
+                    .child(opt_divider(k))
+                    .child(acct_line(k, "client-secret", "Client Secret", secret_input.build(k)));
+                let tip = tips::tip(k, f.tip.as_ref(), account_tip, "drive-oauth", how, layer);
+                inner = inner.child(acct_group(k, t!("ui.oauth_client_desktop_app"), Some(tip), card));
+            } else {
+                let change = Button::new(t!("ui.change_client_id"))
                     .variant(ButtonVariant::Neutral)
-                    .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                        if let Err(e) = tx.open_url("https://console.cloud.google.com/apis/credentials") {
-                            crate::fail(s, tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)));
+                    .on_press(|s: &mut State| {
+                        if let Some(f) = &mut s.account_form {
+                            f.custom_oauth = true;
+                            f.client_id.focused = true;
                         }
                     })
                     .build(k).cursor(Cursor::Pointer);
-                let oauth_box = col()
-                    .key("oauth-box")
-                    .w_full()
-                    .padding(12.0)
-                    .gap(8.0)
-                    .radius(k.radius.md)
-                    .fill(k.c.bg_base)
-                    .border(1.0, k.c.border_weak)
-                    .child(
-                        row()
-                            .w_full()
-                            .center_y()
-                            .child(text(t!("ui.oauth_client_desktop_app")).font(k.ty.text_small_medium).color(k.c.text_base).grow(1.0))
-                            .child(console_btn),
-                    )
-                    .child(
-                        text(t!("ui.create_an_oauth_credential_of"))
-                        .font(k.ty.caption())
-                        .color(k.c.text_muted)
-                        .wrap()
-                        .w_full()
-                        .min_w(0.0),
-                    )
-                    .child(col().w_full().gap(4.0).child(text(t!("ui.client_id_or_json")).font(k.ty.text_xsmall_medium).color(k.c.text_base)).child(id_input.build(k)))
-                    .child(col().w_full().gap(4.0).child(text("Client Secret").font(k.ty.text_xsmall_medium).color(k.c.text_base)).child(secret_input.build(k)));
-                inner = inner.child(oauth_box);
-            } else {
-                let ready_row = row()
-                    .key("oauth-ready")
-                    .w_full()
-                    .px(12.0)
-                    .py(8.0)
-                    .gap(8.0)
-                    .center_y()
-                    .radius(k.radius.md)
-                    .fill(k.c.bg_base)
-                    .border(1.0, k.c.border_weak)
-                    .child(icon(k.glyph.lock, 15.0).color(k.c.success.fg))
-                    .child(text(t!("ui.oauth_client_set_up_and")).font(k.ty.text_xsmall).color(k.c.text_muted).grow(1.0).min_w(0.0))
-                    .child(
-                        Button::new(t!("ui.change_client_id"))
-                            .variant(ButtonVariant::GhostMuted)
-                            .on_press(|s: &mut State| {
-                                if let Some(f) = &mut s.account_form {
-                                    f.custom_oauth = true;
-                                    f.client_id.focused = true;
-                                }
-                            })
-                            .build(k).cursor(Cursor::Pointer),
-                    );
-                inner = inner.child(ready_row);
+                inner = inner.child(acct_ready(k, "oauth-ready", t!("ui.oauth_client_set_up"), t!("dropbox.ready_to_connect"), change));
             }
 
             if let Some(e) = &f.error {
@@ -2888,14 +3287,12 @@ fn account_configure_body(
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(Button::new(t!("common.back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).on_press(crate::servers::back_to_pick).build(k).cursor(Cursor::Pointer))
                 .child(el().grow(1.0))
                 .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
                 .child(Button::new(t!("common.connect_in_browser")).variant(ButtonVariant::Submit).on_press_tx(crate::servers::submit_google).build(k).cursor(Cursor::Pointer).default_button());
             (inner, actions)
         }
         Provider::Mega => {
-            let labeled = |key: &'static str, label: &'static str, input: El| col().key(key).w_full().gap(4.0).child(text(label).font(k.ty.text_small_medium).color(k.c.text_base)).child(input);
             let email_input = rune_kit::TextInput::new(&f.user)
                 .width(None)
                 .label(t!("ui.e_mail"))
@@ -2916,20 +3313,10 @@ fn account_configure_body(
                 .on_edit(|s: &mut State| account_part(s, |f| &mut f.password))
                 .on_submit(|s: &mut State, _: &mut Tx| crate::mega::submit(s))
                 .build(k);
-            let mut inner = col()
-                .w_full()
-                .gap(12.0)
-                .child(banner)
-                .child(
-                    text(t!("ui.open_explorer_keeps_only_the"))
-                    .font(k.ty.text_small)
-                    .color(k.c.text_muted)
-                    .wrap()
-                    .w_full()
-                    .min_w(0.0),
-                )
-                .child(labeled("mega-email", t!("ui.e_mail"), email_input))
-                .child(labeled("mega-password", t!("common.password"), pass_input));
+            let mut card = opt_card(k, "mega-card")
+                .child(acct_line(k, "mega-email", t!("ui.e_mail"), email_input))
+                .child(opt_divider(k))
+                .child(acct_line(k, "mega-password", t!("common.password"), pass_input));
             if f.needs_code {
                 let code_input = rune_kit::TextInput::new(&f.code)
                     .width(None)
@@ -2938,12 +3325,16 @@ fn account_configure_body(
                     .on_edit(|s: &mut State| account_part(s, |f| &mut f.code))
                     .on_submit(|s: &mut State, _: &mut Tx| crate::mega::submit(s))
                     .build(k);
-                inner = inner.child(labeled("mega-code", t!("ui.verification_code_authenticator_app"), code_input));
+                card = card.child(opt_divider(k)).child(acct_line(k, "mega-code", t!("ui.code_authenticator"), code_input));
             }
+            let mut inner = col().w_full().gap(16.0).child(banner).child(acct_group(k, t!("ui.account"), None, card)).child(acct_lock(
+                k,
+                t!("ui.the_password_isnt_saved_only_the"),
+            ));
             let checking = f.checking.is_some();
             if checking {
                 let wait = t!("ui.connecting_mega_asks_for_a");
-                inner = inner.child(text(wait).key("mega-wait").font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+                inner = inner.child(acct_note(k, wait).key("mega-wait"));
             }
             if let Some(e) = &f.error {
                 inner = inner.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
@@ -2958,7 +3349,6 @@ fn account_configure_body(
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(Button::new(t!("common.back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(crate::servers::back_to_pick).build(k).cursor(Cursor::Pointer))
                 .child(el().grow(1.0))
                 .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
                 .child(connect);
@@ -2969,9 +3359,12 @@ fn account_configure_body(
                 Provider::Service(b) => crate::services::of(b),
                 _ => None,
             };
+            let input = |label: &str, edit: &rune::TextEdit, placeholder: &str, pick: fn(&mut Form) -> &mut rune::TextEdit| {
+                rune_kit::TextInput::new(edit).width(None).label(label).placeholder(placeholder).on_edit(move |s: &mut State| account_part(s, pick)).on_submit(|s: &mut State, _: &mut Tx| crate::servers::submit(s)).build(k)
+            };
+            let line = |key: &'static str, label: &str, control: El| acct_line(k, key, label, control);
             let field = |key: &'static str, label: &str, edit: &rune::TextEdit, placeholder: &str, pick: fn(&mut Form) -> &mut rune::TextEdit| {
-                let input = rune_kit::TextInput::new(edit).width(None).label(label).placeholder(placeholder).on_edit(move |s: &mut State| account_part(s, pick)).on_submit(|s: &mut State, _: &mut Tx| crate::servers::submit(s));
-                col().key(key).w_full().gap(4.0).child(text(label.to_string()).font(k.ty.text_small_medium).color(k.c.text_base)).child(input.build(k))
+                line(key, label, input(label, edit, placeholder, pick))
             };
 
             let pass_eye = eye_toggle("pass-eye", f.reveal_password, |s| {
@@ -2985,25 +3378,21 @@ fn account_configure_body(
                 (false, Provider::Nextcloud | Provider::OwnCloud) => t!("ui.password_or_app_password"),
                 (false, _) => t!("common.password"),
             };
-            let password_field = col()
-                .key("password")
-                .w_full()
-                .gap(4.0)
-                .child(text(password_label).font(k.ty.text_small_medium).color(k.c.text_base))
-                .child(
-                    rune_kit::TextInput::new(&f.password)
-                        .width(None)
-                        .label(password_label)
-                        .revealed(f.reveal_password)
-                        .trailing(pass_eye)
-                        .on_edit(|s: &mut State| account_part(s, |f| &mut f.password))
-                        .on_submit(|s: &mut State, _: &mut Tx| crate::servers::submit(s))
-                        .build(k),
-                );
+            let password_field = line(
+                "password",
+                password_label,
+                rune_kit::TextInput::new(&f.password)
+                    .width(None)
+                    .label(password_label)
+                    .revealed(f.reveal_password)
+                    .trailing(pass_eye)
+                    .on_edit(|s: &mut State| account_part(s, |f| &mut f.password))
+                    .on_submit(|s: &mut State, _: &mut Tx| crate::servers::submit(s))
+                    .build(k),
+            );
 
-            let muted = |t: String| text(t).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0);
+            let muted = |t: String| row().w_full().px(2.0).child(text(t).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
             let port_hint = proto.default_port().to_string();
-            let half = |a: El, b: El| row().w_full().gap(10.0).child(a.grow(1.0).w(0.0)).child(b.grow(1.0).w(0.0));
             let host_hint = match f.provider {
                 Provider::Nextcloud => t!("ui.cloud_example_com_or_https"),
                 Provider::OwnCloud => t!("ui.owncloud_example_com_or_https"),
@@ -3034,76 +3423,96 @@ fn account_configure_body(
             };
             let user_hint = if matches!(proto, Protocol::Ftp | Protocol::Ftps) { t!("ui.anonymous_if_empty") } else { "" };
 
-            let mut inner = col().w_full().gap(10.0).child(banner);
+            let mut inner = col().w_full().gap(16.0).child(banner);
+            // The server and how to sign in to it, in one card.
+            let mut server = opt_card(k, "server-card");
             // A ready-made service needs no port, and its server only when it's the account's own:
             // the part of it to type, under the name the provider gives it.
-            inner = match service.map(|svc| svc.host) {
-                None => inner.child(
+            let host_row = match service.map(|svc| svc.host) {
+                None => Some(line(
+                    "host",
+                    t!("ui.server"),
                     row()
                         .w_full()
-                        .gap(10.0)
-                        .child(field("host", t!("ui.server"), &f.host, host_hint, |f| &mut f.host).grow(3.0).w(0.0))
-                        .child(field("port", t!("ui.port"), &f.port, &port_hint, |f| &mut f.port).grow(1.0).w(0.0)),
-                ),
-                Some(crate::services::Host::Part { label, .. }) => inner.child(field("host", openexplorer_i18n::text(label), &f.host, host_hint, |f| &mut f.host)),
-                Some(crate::services::Host::Pasted { .. }) => inner.child(field("host", t!("common.webdav_address"), &f.host, host_hint, |f| &mut f.host)),
-                Some(crate::services::Host::Fixed(_) | crate::services::Host::FromUser(_)) => inner,
+                        .gap(8.0)
+                        .center_y()
+                        .child(row().grow(1.0).w(0.0).min_w(0.0).child(input(t!("ui.server"), &f.host, host_hint, |f| &mut f.host)))
+                        .child(text(t!("ui.port")).font(k.ty.text_small).color(k.c.text_muted))
+                        .child(row().key("port").w(76.0).child(input(t!("ui.port"), &f.port, &port_hint, |f| &mut f.port))),
+                )),
+                Some(crate::services::Host::Part { label, .. }) => Some(field("host", openexplorer_i18n::text(label), &f.host, host_hint, |f| &mut f.host)),
+                Some(crate::services::Host::Pasted { .. }) => Some(field("host", t!("common.webdav_address"), &f.host, host_hint, |f| &mut f.host)),
+                Some(crate::services::Host::Fixed(_) | crate::services::Host::FromUser(_)) => None,
             };
+            if let Some(host_row) = host_row {
+                server = server.child(host_row).child(opt_divider(k));
+            }
             let user_label = service.map_or(t!("ui.user_name"), |svc| svc.user_label());
-            inner = inner.child(half(field("user", user_label, &f.user, user_hint, |f| &mut f.user), password_field));
+            server = server.child(field("user", user_label, &f.user, user_hint, |f| &mut f.user)).child(opt_divider(k)).child(password_field);
 
+            // The connection's security, as a switch in the server's card.
             match f.provider {
                 Provider::Ftp => {
-                    inner = inner.child(
-                        rune_kit::Checkbox::new(proto == Protocol::Ftps)
-                            .label(t!("ui.use_ssl_tls_ftps"))
-                            .description(t!("ui.encrypts_the_login_and_files"))
-                            .on_toggle(crate::servers::toggle_tls)
-                            .build(k)
-                            .key("tls-toggle"),
+                    server = server.child(opt_divider(k)).child(
+                        opt_switch_row(
+                            k,
+                            "tls-row",
+                            t!("ui.use_ssl_tls_ftps"),
+                            t!("ui.encrypts_the_login_and_files"),
+                            None,
+                            proto == Protocol::Ftps,
+                            crate::servers::toggle_tls,
+                        )
+                        .key("tls-toggle"),
                     );
                 }
                 Provider::WebDav | Provider::Nextcloud | Provider::OwnCloud => {
-                    inner = inner.child(
-                        rune_kit::Checkbox::new(proto == Protocol::Davs)
-                            .label(t!("ui.use_a_secure_ssl_tls"))
-                            .description(t!("ui.keeps_the_password_and_files"))
-                            .on_toggle(crate::servers::toggle_tls)
-                            .build(k)
-                            .key("tls-toggle"),
+                    server = server.child(opt_divider(k)).child(
+                        opt_switch_row(
+                            k,
+                            "tls-row",
+                            t!("ui.use_a_secure_ssl_tls"),
+                            t!("ui.keeps_the_password_and_files"),
+                            None,
+                            proto == Protocol::Davs,
+                            crate::servers::toggle_tls,
+                        )
+                        .key("tls-toggle"),
                     );
                 }
                 Provider::Sftp | Provider::GoogleDrive | Provider::Mega | Provider::Dropbox | Provider::B2 | Provider::OneDrive | Provider::Telegram | Provider::Service(_) => {}
             }
+            let how = if proto == Protocol::Sftp {
+                Some(t!("ui.with_no_password_or_key"))
+            } else if let Some(svc) = service {
+                Some(svc.note()).filter(|n| !n.is_empty())
+            } else if matches!(f.provider, Provider::Nextcloud | Provider::OwnCloud) {
+                Some(t!("ui.if_your_account_uses_two_step"))
+            } else {
+                None
+            };
+            let tip = how.map(|words| tips::tip(k, f.tip.as_ref(), account_tip, "server", Body::new(t!("ui.signing_in")).about(words), layer));
+            inner = inner.child(acct_group(k, t!("ui.server"), tip, server));
 
-            inner = inner.child(field("folder", t!("ui.start_folder"), &f.folder, folder_hint, |f| &mut f.folder));
-
+            // The rest, optional, in a second card.
+            let mut more = opt_card(k, "more-card").child(field("folder", t!("ui.start_folder"), &f.folder, folder_hint, |f| &mut f.folder));
             if proto == Protocol::Sftp {
-                inner = inner.child(field(
+                more = more.child(opt_divider(k)).child(field(
                     "key",
-                    t!("ui.ssh_key_optional"),
+                    t!("ui.ssh_key"),
                     &f.key,
                     t!("ui.c_users_you_ssh_id"),
                     |f| &mut f.key,
                 ));
-                inner = inner.child(muted(
-                    t!("ui.with_no_password_or_key")
-                    .into(),
-                ));
-            } else if let Some(svc) = service {
-                inner = inner.child(muted(svc.note().into()));
-            } else if matches!(f.provider, Provider::Nextcloud | Provider::OwnCloud) {
-                inner = inner.child(muted(
-                    t!("ui.tip_if_your_account_uses")
-                    .into(),
-                ));
             }
 
-            let connections_hint = tr!("ui.usual_1_to_most", usual = openexplorer_remote::USUAL_CONNECTIONS, most = openexplorer_remote::MOST_CONNECTIONS);
-            inner = inner.child(half(
-                field("name", t!("ui.name_in_the_tree_optional"), &f.name, name_hint, |f| &mut f.name),
-                field("connections", t!("ui.simultaneous_connections"), &f.connections, &connections_hint, |f| &mut f.connections),
-            ));
+            let connections_hint = tr!("ui.usual_connections_1_to_most_connections", usual_connections = openexplorer_remote::USUAL_CONNECTIONS, most_connections = openexplorer_remote::MOST_CONNECTIONS);
+            more = more
+                .child(opt_divider(k))
+                .child(field("name", t!("ui.name_in_the_tree"), &f.name, name_hint, |f| &mut f.name))
+                .child(opt_divider(k))
+                .child(field("connections", t!("ui.simultaneous_connections"), &f.connections, &connections_hint, |f| &mut f.connections));
+            inner = inner.child(acct_group(k, t!("common.options"), None, more));
 
             let active_fp = f.active_trusted();
             if let (Some(fp), None) = (active_fp, &f.untrusted) {
@@ -3159,11 +3568,11 @@ fn account_configure_body(
                 (Some(_), false) => Button::new(t!("ui.trust_and_save")).variant(ButtonVariant::Danger).on_press(crate::servers::trust).build(k).cursor(Cursor::Pointer).default_button(),
                 (None, false) => Button::new(save_label).variant(ButtonVariant::Submit).on_press(crate::servers::submit).build(k).cursor(Cursor::Pointer).default_button(),
             };
-            let mut actions = row().key("actions").w_full().gap(8.0).center_y();
-            if f.editing.is_none() {
-                actions = actions.child(Button::new(t!("common.back")).icon(&icons::BACK).variant(ButtonVariant::Neutral).disabled(checking).on_press(crate::servers::back_to_pick).build(k).cursor(Cursor::Pointer));
-            }
-            actions = actions
+            let actions = row()
+                .key("actions")
+                .w_full()
+                .gap(8.0)
+                .center_y()
                 .child(el().grow(1.0))
                 .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
                 .child(save_el);
@@ -3171,12 +3580,27 @@ fn account_configure_body(
         }
     };
 
-    let centered_inner = row()
-        .w_full()
-        .justify_center()
-        .px(24.0)
-        .py(22.0)
-        .child(col().w_full().max_w(600.0).child(inner));
+    let mut column = col().w_full().max_w(600.0).gap(12.0);
+    if f.editing.is_none() {
+        let checking = f.checking.is_some();
+        let back = row()
+            .key("configure-back")
+            .role("button")
+            .label(t!("ui.all_clouds"))
+            .focusable(!checking)
+            .focus_ring(2.0, 1.0, k.c.border_focus)
+            .h(28.0)
+            .px(6.0)
+            .gap(6.0)
+            .center_y()
+            .radius(7.0)
+            .hover_fill(k.alpha(k.c.text_base, 0.05))
+            .cursor(Cursor::Pointer)
+            .child(icon(&icons::BACK, 15.0).color(k.c.icon_muted))
+            .child(text(t!("ui.all_clouds")).font(k.ty.text_small).color(k.c.text_muted));
+        column = column.child(row().w_full().child(if checking { back.opacity(0.5) } else { back.on_press(crate::servers::back_to_pick) }));
+    }
+    let centered_inner = row().w_full().justify_center().px(24.0).pt(14.0).pb(22.0).child(column.child(inner));
 
     let centered_footer = row()
         .key("configure-footer")
@@ -3184,31 +3608,28 @@ fn account_configure_body(
         .justify_center()
         .px(24.0)
         .py(12.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], opt_line(k))
         .child(col().w_full().max_w(600.0).child(actions));
 
-    col()
+    let _ = (panel_bg, panel_border);
+    opt_page_fill(k, col()
         .key("configure-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .pt(6.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], opt_line(k)))
         .child(
             col()
                 .key("configure-panel-wrap")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .px(12.0)
                 .child(
                     col()
                         .key("configure-panel")
                         .w_full()
                         .h_full()
                         .min_h(0.0)
-                        .radius(8.0)
-                        .fill(panel_bg)
-                        .border(1.0, panel_border)
-                        .clip_rounded(8.0)
                         .child(
                             crate::scrollbars::v_bar(
                                 k,
@@ -3232,60 +3653,36 @@ fn conflict_dialog(k: &Kit, prompt: &conflict::Prompt, layer: &mut Vec<El>) {
         transfers::Op::Download => t!("ui.download_file"),
         transfers::Op::Upload => t!("ui.upload_file"),
     };
-    let (replace_title, skip_title, keep_title, newer_title) = match prompt.op {
-        transfers::Op::Copy => (
-            t!("ui.copy_and_replace"),
-            t!("ui.dont_copy"),
-            t!("ui.copy_but_keep_both_files"),
-            t!("ui.copy_newer_files_from_origin"),
-        ),
-        transfers::Op::Move => (
-            t!("ui.move_and_replace"),
-            t!("ui.dont_move"),
-            t!("ui.move_but_keep_both_files"),
-            t!("ui.move_newer_files_from_origin"),
-        ),
-        transfers::Op::Download => (
-            t!("ui.download_and_replace"),
-            t!("ui.dont_download"),
-            t!("ui.download_but_keep_both_files"),
-            t!("ui.download_newer_files_from_origin"),
-        ),
-        transfers::Op::Upload => (
-            t!("ui.upload_and_replace"),
-            t!("ui.dont_upload"),
-            t!("ui.upload_but_keep_both_files"),
-            t!("ui.upload_newer_files_from_origin"),
-        ),
+    let (replace_title, skip_title) = match prompt.op {
+        transfers::Op::Copy => (t!("ui.copy_and_replace"), t!("ui.dont_copy")),
+        transfers::Op::Move => (t!("ui.move_and_replace"), t!("ui.dont_move")),
+        transfers::Op::Download => (t!("ui.download_and_replace"), t!("ui.dont_download")),
+        transfers::Op::Upload => (t!("ui.upload_and_replace"), t!("ui.dont_upload")),
     };
 
-    let lead_title = if prompt.src.is_dir || prompt.dst.is_dir {
-        t!("ui.this_folder_already_contains_an")
-    } else {
-        t!("ui.this_folder_already_contains_a")
+    let (keep_title, newer_title) = match prompt.op {
+        transfers::Op::Copy => (t!("ui.copy_and_keep_both"), t!("ui.copy_only_newer_ones")),
+        transfers::Op::Move => (t!("ui.move_and_keep_both"), t!("ui.move_only_newer_ones")),
+        transfers::Op::Download => (t!("ui.download_and_keep_both"), t!("ui.download_only_newer_ones")),
+        transfers::Op::Upload => (t!("ui.upload_and_keep_both"), t!("ui.upload_only_newer_ones")),
     };
-    let header = col()
+    let lead = if prompt.src.is_dir || prompt.dst.is_dir {
+        t!("ui.this_folder_already_has_an_item")
+    } else {
+        t!("ui.this_folder_already_has_a_file")
+    };
+    let name = shown(&prompt.src.name);
+    let file = row()
         .key("lead")
         .w_full()
-        .gap(2.0)
-        .child(text(lead_title).font(k.ty.body_medium).color(k.c.text_base).wrap().w_full().min_w(0.0))
-        .child(text(t!("ui.click_on_the_file_you")).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+        .gap(8.0)
+        .center_y()
+        .child(icon(kind_icon(prompt.src.kind), 16.0))
+        .child(text(name.clone()).font(k.ty.text_small_medium).color(k.c.text_base).truncate().grow(1.0).w(0.0).min_w(0.0).help_when_truncated(name));
 
-    let option_card = |key: &'static str, title: &str, choice: Choice, detail: El| {
-        let arrow_badge = row()
-            .mt(1.0)
-            .size(24.0, 24.0)
-            .radius(12.0)
-            .center()
-            .fill(k.alpha(k.c.text_accent, if k.dark { 0.18 } else { 0.12 }))
-            .child(icon(&icons::FORWARD, 13.0).color(k.c.text_accent));
-        let content = col()
-            .grow(1.0)
-            .w(0.0)
-            .min_w(0.0)
-            .gap(4.0)
-            .child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base).wrap().w_full().min_w(0.0))
-            .child(detail);
+    let cancel = |s: &mut State| actions::answer_conflict(s, None);
+    // An option: its icon in a tile, what it does over the file it keeps, an arrow.
+    let option = |key: &'static str, glyph: &'static rune::Icon, title: &str, choice: Choice, detail: El| {
         k.interactive(
             row()
                 .key(key)
@@ -3294,121 +3691,105 @@ fn conflict_dialog(k: &Kit, prompt: &conflict::Prompt, layer: &mut Vec<El>) {
                 .focusable(true)
                 .focus_ring(2.0, 1.0, k.c.border_focus)
                 .w_full()
-                .px(12.0)
-                .py(10.0)
-                .gap(10.0)
-                .radius(k.radius.lg)
-                .fill(k.alpha(k.c.text_base, if k.dark { 0.035 } else { 0.025 }))
-                .border(1.0, k.c.border_weak)
-                .hover(k.alpha(k.c.text_accent, if k.dark { 0.12 } else { 0.07 }))
+                .px(14.0)
+                .py(11.0)
+                .gap(12.0)
+                .center_y()
+                .hover(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
                 .cursor(Cursor::Pointer),
         )
         .on_press(move |s: &mut State| actions::answer_conflict(s, Some(choice)))
-        .child(arrow_badge)
-        .child(content)
+        .child(row().size(30.0, 30.0).center().radius(8.0).fill(opt_page_color(k)).child(icon(glyph, 15.0).color(k.c.icon_muted)))
+        .child(col().grow(1.0).w(0.0).min_w(0.0).gap(2.0).child(text(title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base).wrap().w_full().min_w(0.0)).child(detail))
+        .child(icon(&icons::CHEVRON, 14.0).color(k.c.icon_faint))
     };
-
-    let file_block = |info: &conflict::FileInfo, newer: bool| {
-        let mut block = col().w_full().gap(2.0);
-        let name = shown(&info.name);
-        let name_row = row()
-            .w_full()
-            .gap(6.0)
-            .center_y()
-            .child(icon(kind_icon(info.kind), 15.0))
-            .child(text(name.clone()).font(k.ty.text_small).color(k.c.text_base).truncate().shrink().min_w(0.0).help_when_truncated(name));
-        block = block.child(name_row);
-        if !info.place.is_empty() {
-            block = block.child(
-                text(info.place.clone())
-                    .font(k.ty.caption())
-                    .color(k.c.text_muted)
-                    .truncate()
-                    .w_full()
-                    .min_w(0.0)
-                    .help_when_truncated(info.place.clone()),
-            );
-        }
-        let mut meta = row().w_full().gap(10.0).center_y();
-        let mut has_meta = false;
+    let small = |words: String| text(words).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0);
+    // Where the file is, its size and date, and whether it is the newer one.
+    let about = |info: &conflict::FileInfo, newer: bool| {
+        let mut facts: Vec<String> = Vec::new();
         if let Some(size) = info.size {
-            has_meta = true;
-            meta = meta.child(text(tr!("ui.size_size", size = format_size_exact(size))).font(k.ty.caption()).color(k.c.text_muted));
+            facts.push(format_size_exact(size));
         }
         if let Some(modified) = info.modified {
-            has_meta = true;
-            meta = meta.child(text(tr!("ui.date_time", time = format_time_secs(modified))).font(k.ty.caption()).color(k.c.text_muted));
+            facts.push(format_time_secs(modified));
         }
+        let mut line = row().w_full().gap(8.0).center_y().child(small(facts.join(" · ")).shrink());
         if newer {
-            has_meta = true;
-            meta = meta.child(rune_kit::Badge::new(t!("ui.newer")).variant(rune_kit::BadgeVariant::Accent).build(k));
+            line = line.child(rune_kit::Badge::new(t!("ui.newer")).variant(rune_kit::BadgeVariant::Accent).build(k));
         }
-        if has_meta {
-            block = block.child(meta);
+        let mut block = col().w_full().gap(1.0);
+        if !info.place.is_empty() {
+            block = block.child(small(info.place.clone()).w_full().help_when_truncated(info.place.clone()));
         }
-        block
+        block.child(line)
     };
-
     let src_newer = conflict::is_newer(prompt.src.modified, prompt.dst.modified);
     let dst_newer = conflict::is_newer(prompt.dst.modified, prompt.src.modified);
-    let keep_desc = col()
-        .w_full()
-        .gap(1.0)
-        .child(text(tr!("ui.the_file_will_be_renamed", shown = shown(&prompt.renamed))).font(k.ty.caption()).color(k.c.text_muted).wrap().w_full().min_w(0.0));
-    let newer_desc = text(t!("ui.files_with_the_same_date"))
-    .font(k.ty.caption())
-    .color(k.c.text_muted)
-    .wrap()
-    .w_full()
-    .min_w(0.0);
+    let options = opt_card(k, "options")
+        .child(option("conflict-replace", &icons::REFRESH, replace_title, Choice::Replace, about(&prompt.src, src_newer)))
+        .child(opt_divider(k))
+        .child(option("conflict-skip", &icons::FILE_CHECK, skip_title, Choice::Skip, about(&prompt.dst, dst_newer)))
+        .child(opt_divider(k))
+        .child(option("conflict-keep-both", &icons::M_COPY, keep_title, Choice::KeepBoth, small(tr!("ui.the_new_one_becomes_shown", shown = shown(&prompt.renamed))).w_full().help_when_truncated(shown(&prompt.renamed))))
+        .child(opt_divider(k))
+        .child(option(
+            "conflict-replace-newer",
+            &icons::CLOCK,
+            newer_title,
+            Choice::ReplaceNewer,
+            small(t!("ui.replaces_only_when_the_origins_is").into()).w_full(),
+        ));
 
-    let options = col()
-        .key("options")
-        .w_full()
-        .gap(8.0)
-        .child(option_card("conflict-replace", replace_title, Choice::Replace, file_block(&prompt.src, src_newer)))
-        .child(option_card("conflict-skip", skip_title, Choice::Skip, file_block(&prompt.dst, dst_newer)))
-        .child(option_card("conflict-keep-both", keep_title, Choice::KeepBoth, keep_desc))
-        .child(option_card("conflict-replace-newer", newer_title, Choice::ReplaceNewer, newer_desc));
-
-    let mut footer = row().key("actions").w_full().pt(4.0).center_y().gap(8.0);
-    if prompt.may_have_more {
-        footer = footer.child(
-            rune_kit::Checkbox::new(prompt.apply_all)
-                .label(t!("ui.apply_to_all_conflicts"))
-                .on_toggle(actions::toggle_conflict_all)
-                .build(k),
-        );
-    }
-    footer = footer.child(el().grow(1.0)).child(
-        Button::new(t!("common.cancel"))
-            .variant(ButtonVariant::Neutral)
-            .on_press(|s: &mut State| actions::answer_conflict(s, None))
-            .build(k)
+    let lead_el = if prompt.may_have_more {
+        row()
+            .key("conflict-all")
+            .gap(8.0)
+            .center_y()
             .cursor(Cursor::Pointer)
-            .key("conflict-cancel"),
-    );
-
-    let body = col().key("content").w_full().px(16.0).pb(16.0).gap(12.0).child(header).child(options).child(footer);
-    Modal::new("conflict", modal_title)
-        .open(true)
-        .child(body)
-        .width(540.0)
-        .fit()
-        .on_close(|s: &mut State| actions::answer_conflict(s, None))
-        .build(k, layer);
+            .on_press(actions::toggle_conflict_all)
+            .child(opt_switch(k, "sw-conflict-all".into(), t!("ui.do_the_same_for_the_other"), prompt.apply_all, actions::toggle_conflict_all))
+            .child(text(t!("ui.do_the_same_for_the_other")).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0))
+    } else {
+        el()
+    };
+    let content = col()
+        .w_full()
+        .px(20.0)
+        .pt(6.0)
+        .pb(18.0)
+        .gap(10.0)
+        .child(file)
+        .child(text(lead).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
+        .child(options);
+    let foot = dialog_foot(lead_el, vec![Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(cancel).build(k).cursor(Cursor::Pointer).key("conflict-cancel")], k);
+    page_dialog(k, "conflict", modal_title, 540.0, dialog_head(k, modal_title, cancel), content, foot, cancel, layer);
 }
 
-/// The first few items a dialog acts on, with "e mais N" for the rest.
+/// The first few items a dialog acts on, in a card, one to a row with its size, and "e mais
+/// N itens" for the rest.
 fn item_list(s: &State, k: &Kit, loc: &Location, items: &[crate::model::Entry]) -> El {
-    let mut list = col().key("items").w_full().gap(4.0);
-    for e in items.iter().take(6) {
-        list = list.child(
-            row().gap(6.0).center_y().child(entry_icon(s, loc, e, 16.0)).child(text(shown(&e.name)).font(k.ty.text_small).color(k.c.text_base).truncate().shrink().min_w(0.0)),
-        );
+    let mut list = opt_card(k, "items");
+    for (i, e) in items.iter().take(4).enumerate() {
+        if i > 0 {
+            list = list.child(opt_divider(k));
+        }
+        let mut line = row()
+            .w_full()
+            .h(30.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .child(entry_icon(s, loc, e, 14.0))
+            .child(text(shown(&e.name)).font(k.ty.text_xsmall).color(k.c.text_base).truncate().grow(1.0).w(0.0).min_w(0.0));
+        if let (false, Some(size)) = (e.is_dir, e.size) {
+            line = line.child(text(format_size(size)).font(k.ty.text_xsmall).color(k.c.text_muted));
+        }
+        list = list.child(line);
     }
-    if items.len() > 6 {
-        list = list.child(text(tr!("ui.and_number_more", number = ui_count(items.len() - 6))).font(k.ty.text_small).color(k.c.text_muted));
+    if items.len() > 4 {
+        list = list.child(opt_divider(k)).child(
+            row().w_full().h(28.0).px(12.0).center_y().child(text(tr!("ui.and_number_more_items", number = ui_count(items.len() - 4))).font(k.ty.text_xsmall).color(k.c.text_muted)),
+        );
     }
     list
 }
@@ -3496,6 +3877,9 @@ fn results(n: usize) -> String {
 fn prop_row(k: &Kit, label: &str, value: El) -> El {
     row()
         .w_full()
+        .min_h(34.0)
+        .px(14.0)
+        .py(8.0)
         .gap(12.0)
         .items_start()
         .child(text(label.to_string()).font(k.ty.text_small).color(k.c.text_muted).w(120.0))
@@ -3506,25 +3890,67 @@ fn prop_text(k: &Kit, label: &str, value: impl Into<String>) -> El {
     prop_row(k, label, text(value.into()).font(k.ty.text_small).color(k.c.text_base).selectable(true).wrap_anywhere().w_full().min_w(0.0))
 }
 
-fn prop_sep(k: &Kit) -> El {
-    el().w_full().h(1.0).my(5.0).fill(k.c.border_weak)
+/// Propriedades' rows in cards: `push` adds a row to the card being filled, `split` closes it
+/// and starts the next, `loose` puts something between the cards.
+#[derive(Default)]
+struct PropCards {
+    done: Vec<El>,
+    rows: Vec<El>,
+}
+
+impl PropCards {
+    fn push(&mut self, row: El) {
+        self.rows.push(row);
+    }
+
+    fn split(&mut self, k: &Kit) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let mut card = opt_surface(k, col().w_full());
+        for (i, r) in std::mem::take(&mut self.rows).into_iter().enumerate() {
+            if i > 0 {
+                card = card.child(opt_divider(k));
+            }
+            card = card.child(r);
+        }
+        self.done.push(card);
+    }
+
+    fn loose(&mut self, el: El) {
+        self.done.push(el);
+    }
+
+    fn finish(mut self, k: &Kit) -> Vec<El> {
+        self.split(k);
+        self.done
+    }
 }
 
 /// The Propriedades tabs, Geral first.
 fn prop_tab(k: &Kit, label: &str, tab: actions::PropTab, on: bool) -> El {
-    row()
+    let on_fill = if k.dark { k.alpha(k.c.text_base, 0.12) } else { k.c.bg_base };
+    let mut b = row()
         .key(format!("tab-{tab:?}"))
         .role("tab")
         .label(label.to_string())
         .checked(on)
-        .h(30.0)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .h(26.0)
         .px(12.0)
         .center_y()
+        .radius(7.0)
+        .instant_changes()
+        .transition_motion(Anim::INSTANT, Anim::INSTANT)
         .cursor(Cursor::Pointer)
-        .hover(k.c.hover)
-        .border_sides([0.0, 0.0, if on { 2.0 } else { 0.0 }, 0.0], k.c.text_accent)
-        .on_press(move |s: &mut State| actions::props_tab(s, tab))
-        .child(text(label.to_string()).font(if on { k.ty.text_small_medium } else { k.ty.text_small }).color(if on { k.c.text_base } else { k.c.text_muted }))
+        .fill(if on { on_fill } else { Color::TRANSPARENT })
+        .hover_fill(if on { on_fill } else { k.alpha(k.c.text_base, 0.05) })
+        .on_press(move |s: &mut State| actions::props_tab(s, tab));
+    if on {
+        b = b.border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }));
+    }
+    b.child(text(label.to_string()).font(if on { k.ty.text_small_medium } else { k.ty.text_small }).color(if on { k.c.text_base } else { k.c.text_muted }))
 }
 
 /// Where an item is, in words: the folder's full path on disk, or its place in Drive.
@@ -3591,7 +4017,11 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
     // An editable name sits in a field; one that can't change (several items, a shared drive)
     // is plain text, so it doesn't look like it takes typing.
     let name_box = row().w(0.0).grow(1.0).min_w(0.0).h(30.0).center_y();
-    let name_box = if editable_name { name_box.px(8.0).radius(k.radius.sm).fill(k.c.bg_base).border(1.0, k.c.border_base) } else { name_box };
+    let name_box = if editable_name {
+        name_box.px(10.0).radius(7.0).fill(if k.dark { k.alpha(k.c.text_base, 0.06) } else { k.c.bg_base }).border(1.0, k.alpha(k.c.text_base, if k.dark { 0.12 } else { 0.14 }))
+    } else {
+        name_box
+    };
     let header = row()
         .key("prop-head")
         .w_full()
@@ -3600,7 +4030,7 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
         .child(glyph)
         .child(name_box.child(name));
 
-    let mut tabs = row().key("prop-tabs").w_full().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak).child(prop_tab(k, t!("common.general"), PropTab::General, p.tab == PropTab::General)).child(prop_tab(
+    let mut tabs = row().key("prop-tabs").padding(3.0).gap(2.0).center_y().radius(9.0).fill(k.alpha(k.c.text_base, if k.dark { 0.06 } else { 0.05 })).child(prop_tab(k, t!("common.general"), PropTab::General, p.tab == PropTab::General)).child(prop_tab(
         k,
         t!("common.details"),
         PropTab::Details,
@@ -3611,22 +4041,23 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
     }
 
     // A floor on the height, so switching tabs doesn't make the dialog jump.
-    let mut body = col().key("prop-body").w_full().min_h(380.0).pt(14.0).gap(7.0);
+    let mut body = col().key("prop-body").w_full().min_h(360.0).pt(4.0).gap(12.0);
+    let mut cards = PropCards::default();
     match p.tab {
         PropTab::General => {
-            body = body.child(header).child(prop_sep(k));
+            body = body.child(header);
             // What it is and where it lives.
-            body = body.child(prop_text(k, t!("ui.type"), p.kind.clone()));
+            cards.push(prop_text(k, t!("ui.type"), p.kind.clone()));
             if let Some(desc) = details.and_then(|d| d.description.clone()) {
-                body = body.child(prop_text(k, t!("ui.description"), desc));
+                cards.push(prop_text(k, t!("ui.description"), desc));
             }
-            body = body.child(prop_text(k, t!("ui.location"), if drive.is_some() { "Google Drive" } else { t!("ui.this_pc") }));
+            cards.push(prop_text(k, t!("ui.location"), if drive.is_some() { "Google Drive" } else { t!("ui.this_pc") }));
             if let Some(email) = &drive {
-                body = body.child(prop_text(k, t!("ui.account"), email.clone()));
+                cards.push(prop_text(k, t!("ui.account"), email.clone()));
             }
-            body = body.child(prop_sep(k));
+            cards.split(k);
             // Where and how big.
-            body = body.child(prop_text(k, t!("ui.path"), place_of(p)));
+            cards.push(prop_text(k, t!("ui.path"), place_of(p)));
             let size = match (p.single(), &p.totals) {
                 (_, Some(t)) => format_bytes(t.bytes),
                 // A server folder whose size came with the listing (OneDrive's).
@@ -3635,23 +4066,24 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                 (None, None) => format_bytes(p.listed_bytes),
                 _ => "—".into(),
             };
-            body = body.child(prop_text(k, t!("ui.size"), size));
+            cards.push(prop_text(k, t!("ui.size"), size));
             if let Some(totals) = &p.totals
                 && (p.items.len() > 1 || p.items.iter().any(|e| e.is_dir))
             {
                 let files = tn!("ui.file_count", totals.files, number = thousands(totals.files as usize));
                 let dirs = tn!("ui.folder_count", totals.dirs, number = thousands(totals.dirs as usize));
-                body = body.child(prop_text(k, t!("ui.contains"), format!("{files}, {dirs}")));
+                cards.push(prop_text(k, t!("ui.contains"), format!("{files}, {dirs}")));
             }
             if let Some(e) = p.single() {
-                body = body.child(prop_sep(k));
+                cards.split(k);
                 // When, and the content's fingerprint.
                 let created = p.local.as_ref().and_then(|l| l.created).or_else(|| details.and_then(|d| d.created));
-                body = body.child(prop_text(k, t!("ui.created"), when(created))).child(prop_text(k, t!("ui.modified"), when(e.modified)));
+                cards.push(prop_text(k, t!("ui.created"), when(created)));
+                cards.push(prop_text(k, t!("ui.modified"), when(e.modified)));
                 if let Some(l) = &p.local {
-                    body = body.child(prop_text(k, t!("ui.accessed"), when(l.accessed)));
+                    cards.push(prop_text(k, t!("ui.accessed"), when(l.accessed)));
                 } else if let Some(v) = details.and_then(|d| d.viewed) {
-                    body = body.child(prop_text(k, t!("ui.opened_by_you"), format_long(v)));
+                    cards.push(prop_text(k, t!("ui.opened_by_you"), format_long(v)));
                 }
                 if !e.is_dir {
                     let mono = |h: &String| text(h.clone()).font(k.ty.mono).color(k.c.text_base).selectable(true);
@@ -3671,7 +4103,7 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                             None => muted("—"),
                         },
                     };
-                    body = body.child(prop_row(k, "Hash (MD5)", hash));
+                    cards.push(prop_row(k, "Hash (MD5)", hash));
                 }
             }
         }
@@ -3679,32 +4111,33 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
             match (p.single(), &p.local, drive.is_some()) {
                 (Some(e), Some(l), _) => {
                     let attrs = if l.attributes.is_empty() { t!("ui.none").to_string() } else { l.attributes.join(", ") };
-                    body = body.child(prop_text(k, t!("ui.attributes"), attrs));
+                    cards.push(prop_text(k, t!("ui.attributes"), attrs));
                     let ext = e.name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty() && !e.is_dir).map(|(_, x)| format!(".{x}")).unwrap_or_else(|| "—".into());
-                    body = body.child(prop_text(k, t!("common.extension"), ext)).child(prop_text(k, t!("ui.full_path"), l.path.display().to_string()));
+                    cards.push(prop_text(k, t!("common.extension"), ext));
+                    cards.push(prop_text(k, t!("ui.full_path"), l.path.display().to_string()));
                 }
                 (Some(e), None, true) => {
-                    body = body.child(prop_text(k, "ID", e.id.clone()));
+                    cards.push(prop_text(k, "ID", e.id.clone()));
                     match &p.details {
                         Some(Ok(d)) => {
                             let or_dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "—".into());
-                            body = body
-                                .child(prop_text(k, t!("ui.mime_type"), or_dash(&d.mime)))
-                                .child(prop_text(k, t!("common.owner"), or_dash(&d.owner)))
-                                .child(prop_text(k, t!("ui.modified_by"), or_dash(&d.modified_by)))
-                                .child(prop_text(k, t!("ui.shared"), if d.shared { t!("ui.yes") } else { t!("ui.no") }));
+                            cards.push(prop_text(k, t!("ui.mime_type"), or_dash(&d.mime)));
+                            cards.push(prop_text(k, t!("common.owner"), or_dash(&d.owner)));
+                            cards.push(prop_text(k, t!("ui.modified_by"), or_dash(&d.modified_by)));
+                            cards.push(prop_text(k, t!("ui.shared"), if d.shared { t!("ui.yes") } else { t!("ui.no") }));
                             let me = drive.as_deref().unwrap_or_default();
-                            body = body.child(match &p.sharing {
+                            cards.push(match &p.sharing {
                                 Some(Ok(sh)) => prop_text(k, t!("common.sharing"), sh.summary(me)),
                                 Some(Err(err)) => prop_row(k, t!("common.sharing"), muted(err)),
                                 None => prop_row(k, t!("common.sharing"), muted(t!("common.loading"))),
                             });
                             if let Some(by) = &d.shared_by {
-                                body = body.child(prop_text(k, t!("ui.shared_by"), by.clone()));
+                                cards.push(prop_text(k, t!("ui.shared_by"), by.clone()));
                             }
-                            body = body.child(prop_text(k, t!("common.starred"), if d.starred { t!("ui.yes") } else { t!("ui.no") }));
+                            cards.push(prop_text(k, t!("common.starred"), if d.starred { t!("ui.yes") } else { t!("ui.no") }));
                             if let Some(url) = d.link.clone() {
-                                body = body.child(prop_sep(k)).child(
+                                cards.split(k);
+                                cards.loose(
                                     row().w_full().justify_end().child(
                                         Button::new(t!("ui.open_in_google_drive"))
                                             .variant(ButtonVariant::Neutral)
@@ -3718,8 +4151,8 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                                 );
                             }
                         }
-                        Some(Err(err)) => body = body.child(prop_text(k, t!("common.details"), err.clone())),
-                        None => body = body.child(prop_row(k, t!("common.details"), muted(t!("common.loading")))),
+                        Some(Err(err)) => cards.push(prop_text(k, t!("common.details"), err.clone())),
+                        None => cards.push(prop_row(k, t!("common.details"), muted(t!("common.loading")))),
                     }
                 }
                 _ => {
@@ -3731,7 +4164,7 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                     if p.items.len() > 20 {
                         names = names.child(muted(&tr!("ui.and_number_more", number = ui_count(p.items.len() - 20))));
                     }
-                    body = body.child(prop_row(k, t!("ui.items"), names));
+                    cards.push(prop_row(k, t!("ui.items"), names));
                 }
             }
         }
@@ -3741,11 +4174,11 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
             Some(Ok(list)) if list.is_empty() => body = body.child(muted(t!("ui.no_versions_kept"))),
             Some(Ok(list)) => {
                 let head = |label: &str, w: f32| text(label.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).w(w);
-                body = body.child(
+                cards.push(
                     row()
                         .w_full()
-                        .pb(6.0)
-                        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+                        .px(14.0)
+                        .py(8.0)
                         .child(head(t!("common.date"), 150.0))
                         .child(head(t!("ui.size"), 90.0))
                         .child(head(t!("ui.by"), 150.0)),
@@ -3761,28 +4194,31 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                     rows = rows.child(
                         row()
                             .w_full()
-                            .h(26.0)
+                            .h(28.0)
+                            .px(14.0)
                             .center_y()
                             .child(text(date).font(k.ty.text_small).color(k.c.text_base).w(150.0))
                             .child(text(r.size.map(format_size).unwrap_or_else(|| "—".into())).font(k.ty.text_small).color(k.c.text_muted).w(90.0))
                             .child(text(by).font(k.ty.text_small).color(k.c.text_muted).truncate().w(0.0).grow(1.0).min_w(0.0)),
                     );
                 }
-                body = body.child(col().key("versions").w_full().max_h(260.0).scroll(ScrollSpec { stick_bottom: false }).child(rows));
+                cards.push(col().key("versions").w_full().max_h(260.0).scroll(ScrollSpec { stick_bottom: false }).child(rows));
             }
         },
     }
 
-    let buttons = row()
-        .key("actions")
-        .w_full()
-        .pt(18.0)
-        .gap(8.0)
-        .justify_end()
-        .child(Button::new("OK").variant(ButtonVariant::Submit).on_press(actions::props_ok).build(k).cursor(Cursor::Pointer))
-        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(actions::close_properties).build(k).cursor(Cursor::Pointer));
-    let content = col().key("content").w_full().px(16.0).pb(16.0).child(tabs).child(body).child(buttons);
-    Modal::new("props", tr!("ui.properties_title", title)).open(true).child(content).width(520.0).fit().on_close(actions::close_properties).build(k, layer);
+    let body = cards.finish(k).into_iter().fold(body, |b, e| b.child(e));
+    let foot = dialog_foot(
+        el(),
+        vec![
+            Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(actions::close_properties).build(k).cursor(Cursor::Pointer),
+            Button::new("OK").variant(ButtonVariant::Submit).on_press(actions::props_ok).build(k).default_button().cursor(Cursor::Pointer),
+        ],
+        k,
+    );
+    let content = col().w_full().px(20.0).pt(6.0).pb(18.0).gap(12.0).child(row().w_full().child(tabs)).child(body);
+    let heading = tr!("ui.properties_title", title);
+    page_dialog(k, "props", &heading, 540.0, dialog_head(k, t!("common.properties"), actions::close_properties), content, foot, actions::close_properties, layer);
 }
 
 /// Windows' icon for `key` once it has loaded, else the app's own `fallback`.
@@ -4025,7 +4461,7 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(el().grow(1.0))
         .child(update_toolbar_pill(s, k))
         .child(tool(k, "options", &icons::SETTINGS, t!("common.options"), true, |s: &mut State, _| {
-            s.dialog = Some(Dialog::Options(Box::new(crate::settings::OptionsView::open(crate::settings::OptionsTab::General))));
+            s.dialog = Some(Dialog::Options(Box::new(crate::settings::OptionsView::open(crate::settings::OptionsTab::General, &s.settings))));
         }))
 }
 
@@ -4318,64 +4754,35 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
     let active_filter = s.accounts_filter.filter(|&p| all_cards.iter().any(|c| c.provider == p));
     let search_query = s.accounts_search.text.as_str();
 
-    // Left sidebar: "Todos" + each connected provider type.
-    let sidebar_bg = if k.dark { k.alpha(k.c.white, 0.015) } else { k.alpha(k.c.black, 0.014) };
+    // Left: "Todos" and each kind of account connected, listed as Opções lists its sections.
     let mut sidebar = col()
         .key("accounts-sidebar")
-        .w(214.0)
+        .w(220.0)
         .h_full()
-        .pt(14.0)
-        .pb(14.0)
-        .px(10.0)
-        .gap(3.0)
-        .fill(sidebar_bg)
-        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_weak);
+        .px(6.0)
+        .pt(10.0)
+        .pb(8.0)
+        .gap(2.0)
+        .fill(opt_nav_fill(k))
+        .border_sides([0.0, 1.0, 0.0, 0.0], opt_line(k));
 
     let sidebar_row = |key: String, label: &str, glyph: El, count: usize, on: bool, pick: Option<Provider>| -> El {
-        let fill = if on {
-            if k.dark {
-                rune::oklch(0.30, 0.055, 252.0)
-            } else {
-                k.alpha(k.c.text_accent, 0.12)
-            }
-        } else {
-            Color::TRANSPARENT
-        };
-        let text_ink = if on { k.c.text_base } else { k.c.text_muted };
-        let font = if on { k.ty.text_small_medium } else { k.ty.text_small };
-
-        let mut r = row()
-            .key(key)
+        let mut r = opt_nav_row(k, key, label, Some(glyph), on, true)
             .role("tab")
             .label(label.to_string())
             .checked(on)
             .focusable(true)
-            .focus_ring(2.0, 1.0, k.c.border_focus)
-            .w_full()
-            .h(34.0)
-            .pl(6.0)
-            .pr(10.0)
-            .gap(8.0)
-            .center_y()
-            .radius(6.0)
-            .fill(fill)
-            .hover(if on { fill } else { k.c.hover })
-            .cursor(Cursor::Pointer)
-            .child(el().w(3.0).h(16.0).radius(1.5).fill(if on { k.c.text_accent } else { Color::TRANSPARENT }))
-            .child(glyph)
-            .child(text(label.to_string()).font(font).color(text_ink).truncate().min_w(0.0).grow(1.0));
-
+            .focus_ring(2.0, 1.0, k.c.border_focus);
         if count > 0 {
-            r = r.child(text(count.to_string()).font(k.ty.caption()).color(if on { k.c.text_accent } else { k.c.text_faint }));
+            r = r.child(text(count.to_string()).font(k.ty.caption()).color(k.c.text_muted));
         }
-
-        k.interactive(r).on_press(move |s: &mut State| {
+        r.on_press(move |s: &mut State| {
             s.accounts_filter = pick;
         })
     };
 
     let all_on = active_filter.is_none();
-    let globe_icon = icon(&icons::GLOBE, 16.0).color(if all_on { k.c.text_accent } else { k.c.icon_muted });
+    let globe_icon = icon(&icons::GLOBE, 16.0).color(k.c.icon_muted);
     sidebar = sidebar.child(sidebar_row("hub-filter-all".into(), t!("common.filter_all"), globe_icon, all_cards.len(), all_on, None));
 
     for provider in Provider::all() {
@@ -4391,38 +4798,21 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
         sidebar = sidebar.child(sidebar_row(
             format!("hub-filter-{provider:?}"),
             label,
-            icon(provider.icon(), 17.0),
+            icon(provider.icon(), 16.0),
             count,
             on,
             Some(provider),
         ));
     }
 
-    // Top bar inside Central de Contas: primary blue "+ Adicionar conta" + "Pesquisar" box.
-    let add_bg = if k.dark { rune::oklch(0.53, 0.16, 253.0) } else { rune::oklch(0.50, 0.165, 252.0) };
-    let add_hover = if k.dark { rune::oklch(0.57, 0.16, 253.0) } else { rune::oklch(0.46, 0.165, 252.0) };
-    let add_press = if k.dark { rune::oklch(0.48, 0.155, 253.0) } else { rune::oklch(0.42, 0.16, 252.0) };
-    let add_btn = k
-        .interactive(
-            row()
-                .key("hub-add-account")
-                .role("button")
-                .label(t!("ui.add_account"))
-                .focusable(true)
-                .focus_ring(2.0, 1.0, k.c.border_focus)
-                .h(34.0)
-                .px(14.0)
-                .gap(8.0)
-                .center_y()
-                .radius(6.0)
-                .fill(add_bg)
-                .hover(add_hover)
-                .press(add_press)
-                .cursor(Cursor::Pointer)
-                .child(icon(&icons::PERSON_PLUS, 16.0).color(Color::WHITE))
-                .child(text(t!("ui.add_account")).font(k.ty.text_small_medium).color(Color::WHITE)),
-        )
-        .on_press(crate::servers::ask_add);
+    // Over the list: what it shows, then the search and Adicionar conta on the right.
+    let add_btn = Button::new(t!("ui.add_account"))
+        .icon(&icons::PERSON_PLUS)
+        .variant(ButtonVariant::Submit)
+        .on_press(crate::servers::ask_add)
+        .build(k)
+        .cursor(Cursor::Pointer)
+        .key("hub-add-account");
 
     let search_trailing: El = if !s.accounts_search.text.is_empty() {
         row()
@@ -4441,29 +4831,42 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
             })
             .child(icon(k.glyph.close, 12.0).color(k.c.icon_muted))
     } else {
-        icon(&icons::SEARCH, 13.0).color(k.c.icon_muted)
+        el()
     };
 
-    let search_box = rune_kit::TextInput::new(&s.accounts_search)
-        .width(Some(248.0))
-        .label(t!("ui.search_accounts"))
-        .placeholder(t!("common.search_placeholder"))
-        .trailing(search_trailing)
-        .on_edit(|s: &mut State| &mut s.accounts_search)
-        .build(k)
-        .key("hub-search");
+    // The search field drawn as Opções' is.
+    let search_box = row()
+        .key("hub-search")
+        .w(240.0)
+        .h(30.0)
+        .pl(2.0)
+        .pr(6.0)
+        .center_y()
+        .radius(k.radius.md)
+        .fill(rune::oklch(if k.dark { 0.2002 } else { 0.9491 }, 0.0, 0.0))
+        .border(1.0, rune::oklch(if k.dark { 0.2645 } else { 0.8234 }, 0.0, 0.0))
+        .child(
+            rune_kit::TextInput::new(&s.accounts_search)
+                .plain()
+                .width(None)
+                .height(28.0)
+                .leading_icon(&icons::SEARCH)
+                .label(t!("ui.search_accounts"))
+                .placeholder(t!("ui.search_accounts"))
+                .on_edit(|s: &mut State| &mut s.accounts_search)
+                .build(k),
+        )
+        .child(if s.accounts_search.text.is_empty() { el() } else { search_trailing });
 
     let waiting_oauth = s.login.is_some() || s.servers.onedrive.login.is_some() || s.servers.dropbox_login.is_some();
-    let mut top_bar = row()
-        .key("accounts-topbar")
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .child(add_btn)
-        .child(search_box);
+    let title = match active_filter {
+        None => t!("common.accounts"),
+        Some(Provider::GoogleDrive) => "GoogleDrive",
+        Some(p) => p.label(),
+    };
+    let mut top_bar = row().key("accounts-topbar").w_full().gap(10.0).center_y().child(opt_title(k, title)).child(el().grow(1.0));
 
-    if waiting_oauth {
-        top_bar = top_bar.child(
+    let waiting = waiting_oauth.then(|| {
             row()
                 .key("hub-oauth-waiting")
                 .h(28.0)
@@ -4473,30 +4876,21 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                 .radius(14.0)
                 .fill(k.alpha(k.c.text_accent, if k.dark { 0.16 } else { 0.09 }))
                 .child(el().size(6.5, 6.5).radius(3.5).fill(k.c.text_accent))
-                .child(text(t!("ui.waiting_for_authorization_in_the")).font(k.ty.caption()).color(k.c.text_accent)),
-        );
+                .child(text(t!("ui.waiting_for_authorization_in_the")).font(k.ty.caption()).color(k.c.text_accent))
+    });
+    if let Some(waiting) = waiting {
+        top_bar = top_bar.child(waiting);
     }
+    let top_bar = top_bar.child(search_box).child(add_btn);
 
     let visible: Vec<&HubCard> = all_cards
         .iter()
         .filter(|c| active_filter.is_none_or(|p| c.provider == p) && c.matches_search(search_query))
         .collect();
 
-    let card_bg = if k.dark { rune::oklch(0.245, 0.0, 0.0) } else { k.c.bg_base };
-    let card_border = if k.dark { k.alpha(k.c.white, 0.085) } else { k.c.border_weak };
 
     let list_content: El = if all_cards.is_empty() {
-        col()
-            .key("hub-empty")
-            .w_full()
-            .max_w(540.0)
-            .mt(24.0)
-            .padding(28.0)
-            .gap(10.0)
-            .items_start()
-            .radius(10.0)
-            .fill(card_bg)
-            .border(1.0, card_border)
+        opt_surface(k, col().key("hub-empty").w_full().max_w(540.0).mt(8.0).padding(28.0).gap(10.0).items_start())
             .child(icon(&icons::CLOUD, 32.0))
             .child(text(t!("ui.no_accounts_connected_yet")).font(k.ty.body_medium).color(k.c.text_base))
             .child(
@@ -4508,17 +4902,7 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                 .min_w(0.0),
             )
     } else if visible.is_empty() {
-        col()
-            .key("hub-no-match")
-            .w_full()
-            .max_w(520.0)
-            .mt(12.0)
-            .padding(22.0)
-            .gap(10.0)
-            .items_start()
-            .radius(8.0)
-            .fill(card_bg)
-            .border(1.0, card_border)
+        opt_surface(k, col().key("hub-no-match").w_full().max_w(520.0).padding(22.0).gap(10.0).items_start())
             .child(text(t!("ui.no_accounts_match_your_search")).font(k.ty.text_small_medium).color(k.c.text_base))
             .child(
                 Button::new(t!("ui.clear_filters"))
@@ -4530,8 +4914,11 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                     .build(k).cursor(Cursor::Pointer),
             )
     } else {
-        let mut cards = col().key("hub-cards").w_full().gap(10.0);
-        for c in visible {
+        let mut cards = opt_card(k, "hub-cards");
+        for (i, c) in visible.into_iter().enumerate() {
+            if i > 0 {
+                cards = cards.child(opt_divider(k));
+            }
             // Identity line: bold Drive name + optional display name + muted email/host.
             let mut head = row()
                 .w_full()
@@ -4579,11 +4966,8 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                         .gap(8.0)
                         .center_y()
                         .help(help.clone())
-                        .child(text(t!("ui.size")).font(k.ty.text_xsmall).color(k.c.text_muted))
-                        .child(text(whole_size(*total)).font(k.ty.text_xsmall_medium).color(k.c.text_base))
-                        .child(text(t!("ui.free")).font(k.ty.text_xsmall).color(k.c.text_muted).ml(4.0))
-                        .child(text(format_size(*free)).font(k.ty.text_xsmall_medium).color(k.c.text_base))
-                        .child(bar.ml(4.0))
+                        .child(text(tr!("ui.whole_size_size_free", whole_size = whole_size(*total), size = format_size(*free))).font(k.ty.text_xsmall).color(k.c.text_muted))
+                        .child(bar.ml(2.0))
                 }
                 HubQuota::UnlimitedUsed { used, help } => row()
                     .gap(8.0)
@@ -4610,14 +4994,14 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                 let bg = if active_here {
                     k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.10 })
                 } else if k.dark {
-                    k.alpha(k.c.white, 0.045)
+                    k.alpha(k.c.text_base, 0.06)
                 } else {
-                    k.alpha(k.c.black, 0.03)
+                    k.c.bg_base
                 };
                 let border = if active_here {
                     k.alpha(k.c.text_accent, 0.45)
                 } else {
-                    k.c.border_weak
+                    k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.12 })
                 };
                 let ink = if active_here { k.c.text_accent } else { k.c.text_base };
                 let icon_ink = if active_here { k.c.text_accent } else { k.c.icon_muted };
@@ -4630,14 +5014,14 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                         .help(help_text.to_string())
                         .focusable(true)
                         .focus_ring(2.0, 1.0, k.c.border_focus)
-                        .h(30.0)
+                        .h(28.0)
                         .px(9.0)
                         .gap(5.5)
                         .center_y()
-                        .radius(k.radius.sm)
+                        .radius(7.0)
                         .fill(bg)
                         .border(1.0, border)
-                        .hover(if active_here { k.alpha(k.c.text_accent, if k.dark { 0.28 } else { 0.16 }) } else { k.c.hover })
+                        .hover(if active_here { k.alpha(k.c.text_accent, if k.dark { 0.28 } else { 0.16 }) } else { k.alpha(k.c.text_base, if k.dark { 0.09 } else { 0.05 }) })
                         .press(k.c.pressed)
                         .cursor(Cursor::Pointer)
                         .child(icon(glyph, 15.0).color(icon_ink))
@@ -4693,9 +5077,11 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                 }
             }
 
+            let hovered = s.accounts_hovered.as_deref() == Some(c.key.as_str());
+            let mut more = row().gap(2.0).center_y().opacity(if hovered { 1.0 } else { 0.0 });
             if let Some(edit_id) = &c.edit_id {
                 let id = edit_id.clone();
-                actions_bar = actions_bar.child(
+                more = more.child(
                     k.interactive(
                         row()
                             .key(format!("{}-edit", c.key))
@@ -4704,11 +5090,10 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                             .help(t!("ui.edit_address_or_credentials"))
                             .focusable(true)
                             .focus_ring(2.0, 1.0, k.c.border_focus)
-                            .size(30.0, 30.0)
+                            .size(28.0, 28.0)
                             .center()
-                            .radius(k.radius.sm)
-                            .border(1.0, k.c.border_weak)
-                            .hover(k.c.hover)
+                            .radius(7.0)
+                            .hover(k.alpha(k.c.text_base, 0.08))
                             .press(k.c.pressed)
                             .cursor(Cursor::Pointer)
                             .child(icon(&icons::M_RENAME, 14.0).color(k.c.icon_muted)),
@@ -4729,10 +5114,9 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                         .help(t!("ui.remove_this_account_from_open"))
                         .focusable(true)
                         .focus_ring(2.0, 1.0, k.c.border_focus)
-                        .size(30.0, 30.0)
+                        .size(28.0, 28.0)
                         .center()
-                        .radius(k.radius.sm)
-                        .border(1.0, k.c.border_weak)
+                        .radius(7.0)
                         .hover(k.alpha(k.c.danger.fg, if k.dark { 0.18 } else { 0.10 }))
                         .press(k.alpha(k.c.danger.fg, if k.dark { 0.26 } else { 0.16 }))
                         .cursor(Cursor::Pointer)
@@ -4745,20 +5129,29 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
                         who: who.clone(),
                     });
                 });
-            actions_bar = actions_bar.child(del_btn);
+            // Where an account has no edit button, room for one, so the rows' buttons line up.
+            if c.edit_id.is_none() {
+                more = more.child(el().size(28.0, 28.0));
+            }
+            actions_bar = actions_bar.child(more.child(del_btn));
 
+            let hover_key = c.key.clone();
             let card = row()
                 .key(format!("hub-card-{}", c.key))
                 .w_full()
-                .max_w(880.0)
                 .px(16.0)
+                .hover(k.alpha(k.c.text_base, 0.03))
+                .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
+                    if inside {
+                        s.accounts_hovered = Some(hover_key.clone());
+                    } else if s.accounts_hovered.as_deref() == Some(hover_key.as_str()) {
+                        s.accounts_hovered = None;
+                    }
+                })
                 .py(13.0)
                 .gap(14.0)
                 .center_y()
-                .radius(8.0)
-                .fill(card_bg)
-                .border(1.0, card_border)
-                .child(row().size(38.0, 38.0).center().child(icon(c.provider.icon(), 33.0)))
+                .child(row().size(36.0, 36.0).center().child(icon(c.provider.icon(), 30.0)))
                 .child(col().grow(1.0).w(0.0).min_w(0.0).gap(5.0).child(head).child(quota_row))
                 .child(actions_bar);
 
@@ -4770,25 +5163,9 @@ fn accounts_hub(s: &State, k: &Kit) -> El {
     let scroll = col().key("accounts-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().pb(16.0).child(list_content));
     let scroll = crate::scrollbars::v_bar(k, "accounts-scroll", scroll).w_full().grow(1.0);
 
-    let main_col = col()
-        .key("accounts-main")
-        .grow(1.0)
-        .w(0.0)
-        .min_w(0.0)
-        .h_full()
-        .pt(14.0)
-        .px(18.0)
-        .gap(14.0)
-        .child(top_bar)
-        .child(scroll);
+    let main_col = opt_page_fill(k, col().key("accounts-main").grow(1.0).w(0.0).min_w(0.0).h_full().pt(24.0).px(28.0).gap(18.0).child(top_bar).child(scroll));
 
-    row()
-        .key("accounts-hub")
-        .w_full()
-        .grow(1.0)
-        .min_h(160.0)
-        .child(sidebar)
-        .child(main_col)
+    row().key("accounts-hub").w_full().grow(1.0).min_h(160.0).child(sidebar).child(main_col)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4920,7 +5297,8 @@ fn gutter(s: &State, k: &Kit, left: usize, right: usize, centered: bool) -> El {
                 actions::copy_across(s, from, to);
             }
         })
-        .child(icon(glyph, 16.0).color(ink))
+        // Lucide's chevrons take half its square: drawn larger, they read as the triangles did.
+        .child(icon(glyph, 22.0).color(ink))
     };
     let (gutter_key, right_key, left_key) = if (left, right) == (0, 1) {
         ("gutter".to_string(), "copy-right".to_string(), "copy-left".to_string())

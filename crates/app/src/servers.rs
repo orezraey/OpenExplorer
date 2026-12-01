@@ -1565,6 +1565,8 @@ pub struct Form {
     pub filter: TextEdit,
     /// Popular provider card whose multi-version dropdown popover is currently open.
     pub open_group: Option<Provider>,
+    /// The form's open tip (its instructions behind an (i)), if any.
+    pub tip: Option<crate::tips::Tip>,
     pub provider: Provider,
     /// Display title of the chosen variant when applicable (e.g. "OneDrive For Business").
     pub variant_label: Option<&'static str>,
@@ -1615,6 +1617,7 @@ impl Form {
             category: Category::All,
             filter,
             open_group: None,
+            tip: None,
             provider: Provider::Sftp,
             variant_label: None,
             onedrive_tenant: None,
@@ -2181,6 +2184,7 @@ pub fn back_to_pick(s: &mut State) {
     {
         f.step = Step::Pick;
         f.open_group = None;
+        f.tip = None;
         f.variant_label = None;
         f.onedrive_tenant = None;
         f.error = None;
