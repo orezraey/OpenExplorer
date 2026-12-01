@@ -5855,6 +5855,58 @@ mod tests {
         println!("hover, one row a frame: {best:.0} µs best, {median:.0} µs median of 9 runs of 300");
     }
 
+    /// What scrolling Details costs on the frames that bring new rows in: Rune mounts them
+    /// without running the view when every virtual list in the window allows it. 2 000 items in
+    /// both panes, notches 40 ms apart at 240 Hz, 10 runs of 6 notches. Run it with
+    /// `cargo test --release -p openexplorer -- --ignored --exact --nocapture tests::wheel_rows_entering_cost`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn wheel_rows_entering_cost() {
+        static VIEWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let (mut entering, mut others, mut views) = (Vec::new(), Vec::new(), 0);
+        for _ in 0..10 {
+            let mut s = init();
+            for p in 0..2 {
+                s.panes[p].set_entries(Ok(entries(0, 2000)));
+            }
+            let view = |s: &State, cx: &mut rune::Cx<State>| {
+                VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                ui::view(s, cx)
+            };
+            let mut rt = rune::Runtime::new(s, view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+            rt.check_live_only(false);
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+            let mut rect = [0.0; 4];
+            rt.update(|s, _| rect = s.views[0].rect);
+            rt.frame(1.0 / 60.0);
+            let v0 = VIEWS.load(std::sync::atomic::Ordering::Relaxed);
+            for f in 0..60 {
+                if f % 10 == 0 {
+                    rt.wheel_event(rune::WheelEvent::new(0.0, -400.0 / 3.0).at(rect[0] + 100.0, rect[1] + 200.0).notch(true));
+                }
+                let c0 = rt.stats.commits;
+                let started = std::time::Instant::now();
+                rt.frame(1.0 / 240.0);
+                let cost = started.elapsed().as_secs_f64() * 1e6;
+                if rt.stats.commits > c0 { entering.push(cost) } else { others.push(cost) }
+            }
+            views += VIEWS.load(std::sync::atomic::Ordering::Relaxed) - v0;
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        println!(
+            "Details, rows entering: {} frames, median {:.0} µs, worst {:.0} µs; {views} view runs; other frames median {:.0} µs",
+            entering.len(),
+            median(&mut entering),
+            entering.last().copied().unwrap_or(0.0),
+            median(&mut others)
+        );
+    }
+
     /// Transferring local files into a folder with collisions prompts via Dialog::Conflict,
     /// supports Replace, Skip, KeepBoth, ReplaceNewer, Apply-to-all, and Cancel.
     #[test]
@@ -6487,7 +6539,9 @@ mod tests {
             s.drive_names = [(s.local_drives[0].0.clone(), name.to_string())].into();
             s.layout.tree[0] = width;
             let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, scale));
-            for _ in 0..6 {
+            // As the window does: a bar that comes or goes wakes `poll`, which builds it.
+            for i in 0..6 {
+                rt.update_if(|s, tx| poll(s, f64::from(i), tx));
                 rt.frame(1.0 / 60.0);
             }
             let view = rt.presented("tree-scroll-0").unwrap().0;

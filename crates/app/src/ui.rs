@@ -6554,7 +6554,12 @@ pub(crate) fn tree_view(s: &State, k: &Kit, p: usize, wrap: impl FnOnce(El) -> E
         .w_full()
         .h_full()
         .scroll_xy()
-        .child(rows);
+        // The rows sit in a box of their own, not straight in the viewport: Rune brings rows into
+        // a scrolling list without running the view only while no virtual list in the window is
+        // the direct child of a viewport that scrolls sideways too, so a tree's rows there made
+        // every Details row a scroll brought in rebuild the whole window, at more than twice the
+        // cost (`wheel_rows_entering_cost`).
+        .child(col().key("tree-content").w_full().min_w(min_w).child(rows));
     // The bars sit in gutters of their own, so scrolled folder names clip cleanly before them.
     crate::scrollbars::xy_bars(k, &key, wrap(viewport), 0.0, s.waker.clone()).w_full().h_full()
 }
