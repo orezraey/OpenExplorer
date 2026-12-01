@@ -991,7 +991,7 @@ fn comparison_table(s: &State, k: &Kit) -> El {
         .w_full()
         .h_full()
         .child(content);
-    table.child(col().w_full().grow(1.0).min_h(0.0).child(crate::scrollbars::xy_bars(k, TABLE_VIEW, viewport, TABLE_HEADER_H, s.waker.clone()).w_full().h_full()))
+    table.child(col().w_full().grow(1.0).min_h(0.0).child(crate::scrollbars::xy_bars(k, TABLE_VIEW, viewport, TABLE_HEADER_H, TABLE_ROW_H, s.waker.clone()).w_full().h_full()))
 }
 
 /// The table's scroll view.
