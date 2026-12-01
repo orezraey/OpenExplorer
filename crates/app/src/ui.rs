@@ -2061,10 +2061,24 @@ fn queue_totals(s: &State, k: &Kit) -> El {
         .child(small(&sums.speed, 76.0))
 }
 
-/// A menu spaced and edged as Windows 11's: 4 points around its rows and on each side of a
-/// separator (the kit's compact menu has 2), and a hairline border around it.
+/// A menu spaced and edged as the app's pop-ups: 5 points around its rows and on each side of
+/// a separator, and a faint line around it.
 fn spaced(menu: rune_kit::Menu) -> rune_kit::Menu {
-    menu.padding(4.0).separator_spacing(4.0, 4.0).inner_border(1.0)
+    menu.padding(5.0).separator_spacing(5.0, 5.0).inner_border(1.0)
+}
+
+/// The kit a right-click menu is built with: drawn as [`popup_surface`] (white in the light, a
+/// step lighter than the page in the dark, rounder corners, a faint line), its rows rounded
+/// and its separators as faint.
+fn menu_kit(k: &Kit) -> Kit {
+    let mut m = k.clone();
+    m.radius.md = 12.0;
+    m.metrics.popup_row = Some(rune_kit::PopupRowMetrics { height: 28.0, radius: 7.0 });
+    m.c.layer_01 = if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base };
+    // The border is this at half strength: as faint as the pop-ups' line.
+    m.c.std_border = if k.dark { rune::oklch(0.42, 0.0, 0.0) } else { rune::oklch(0.84, 0.0, 0.0) };
+    m.c.border_muted = k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 });
+    m
 }
 
 /// Linux: the menu Rune asks a window to draw (a text field's Recortar, Copiar, Colar), as the
@@ -2075,7 +2089,7 @@ fn fallback_menu(request: &rune::PopupMenuRequest, clear: fn(&mut State), k: &Ki
         tx.resolve_popup_menu(picked);
     }))
     .label(t!("ui.context_menu"))
-    .build(k, layer);
+    .build(&menu_kit(k), layer);
 }
 
 /// The queue's right-click menu: on a row, or on the list as a whole.
@@ -2100,7 +2114,7 @@ fn transfer_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     menu.item(item(t!("ui.cancel_all"), any_live, Box::new(actions::cancel_all_transfers)))
         .item(item(t!("ui.clear_finished"), any_over, Box::new(actions::clear_transfers)))
         .on_close(|s: &mut State| s.transfer_menu = None)
-        .build(k, layer)
+        .build(&menu_kit(k), layer)
 }
 
 /// The path bar's right-click menu: copy the address (or the Drive link), paste one and go
@@ -2122,7 +2136,7 @@ pub(crate) fn address_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<
         .separator()
         .item(item(t!("ui.edit_address"), &icons::M_RENAME, "Ctrl+L", |s, p, _| actions::edit_address(s, p)))
         .on_close(|s: &mut State| s.address_menu = None)
-        .build(k, layer)
+        .build(&menu_kit(k), layer)
 }
 
 /// The right-click menu of a node in the navigation tree: Expandir/Recolher, Recortar,
@@ -2225,7 +2239,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
         .separator()
         .item(props_item)
         .on_close(|s: &mut State| s.tree_menu = None)
-        .build(k, layer)
+        .build(&menu_kit(k), layer)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2260,7 +2274,7 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
                 .separator();
         }
         menu = menu.item(item(t!("common.empty_trash"), &icons::M_EMPTY_TRASH, "", true, |s, p, _| actions::ask_empty_trash(s, p)).danger(true));
-        return menu.on_close(|s: &mut State| s.menu = None).build(k, layer);
+        return menu.on_close(|s: &mut State| s.menu = None).build(&menu_kit(k), layer);
     }
     let changeable = actions::items_editable(&s.panes[p].loc);
     if n > 0 {
@@ -2318,7 +2332,7 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
     if n > 0 {
         menu = menu.separator().item(item(t!("common.properties"), &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)));
     }
-    menu.on_close(|s: &mut State| s.menu = None).build(k, layer)
+    menu.on_close(|s: &mut State| s.menu = None).build(&menu_kit(k), layer)
 }
 
 // ---------------------------------------------------------------------------------------------

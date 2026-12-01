@@ -4509,6 +4509,21 @@ fn main() {
                     p(4).item_done();
                 }
             }),
+            // The right-click menu on an item of a Drive folder, without a network.
+            ("menu-item", |s| {
+                s.accounts.push(StoredAccount { email: "voce@gmail.com".into(), name: "Você".into(), client_id: String::new() });
+                s.panes[1].go(Location::drive("voce@gmail.com", Space::MyDrive));
+                s.panes[1].set_entries(Ok(view_sample()));
+                s.panes[1].selected = ["f2".to_string()].into();
+                s.menu = Some((1, rune::PointerPress { x: 900.0, y: 160.0 }));
+            }),
+            // The right-click menu over a folder's empty space.
+            ("menu-folder", |s| {
+                s.accounts.push(StoredAccount { email: "voce@gmail.com".into(), name: "Você".into(), client_id: String::new() });
+                s.panes[1].go(Location::drive("voce@gmail.com", Space::MyDrive));
+                s.panes[1].set_entries(Ok(view_sample()));
+                s.menu = Some((1, rune::PointerPress { x: 900.0, y: 160.0 }));
+            }),
             // Lixeira of an account with its menu open on an item, without a network.
             ("trash", |s| {
                 s.accounts.push(StoredAccount { email: "voce@gmail.com".into(), name: "Você".into(), client_id: String::new() });
