@@ -107,10 +107,10 @@ with `git show :2:<file>` against content you know is upstream.
   need (`cargo metadata --format-version 1 > /dev/null`), and check Rune is still one commit:
   `grep -o 'rune?branch=dev#[0-9a-f]*' Cargo.lock | sort | uniq -c`. This is a regeneration,
   not taking a side.
-- **`crates/i18n/locales/app/en.json` and `pt-BR.json`**: keep both sides' keys, sorted, the
-  same keys in both files. The same key with two different texts is an intent conflict.
+- **The catalogs in `crates/i18n/locales/app/`**: keep both sides' keys, sorted, the same
+  keys in every language. The same key with two different texts is an intent conflict.
   A moved commit from before the catalogs that still calls `t("pt", "en")` must become keys.
-- **`CHANGELOG*.md`**: keep both entries; both languages keep the same `## ` headings.
+- **`CHANGELOG*.md`**: keep both entries; every language keeps the same `## ` headings.
 - **CRLF**: the working copy is CRLF. Resolve with an editor tool or Python with
   `newline=''`, never Git Bash `sed -i`.
 

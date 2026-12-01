@@ -53,8 +53,8 @@ Never open the app on the user's screen. Capture it headless:
 
 ## Text
 
-- No literal text in the UI: every word is a catalog key (`t!`, `tr!`, `tn!`) in both
-  `crates/i18n/locales/app/en.json` and `pt-BR.json`, keys sorted, English the source.
+- No literal text in the UI: every word is a catalog key (`t!`, `tr!`, `tn!`) in every
+  language's catalog in `crates/i18n/locales/app/`, keys sorted, English the source.
 - Sentence case, short labels, no trailing period on labels and titles.
 - Long instructions don't fill the screen: they go behind an (i) tip (see the reference).
 

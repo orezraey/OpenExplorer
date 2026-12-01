@@ -60,20 +60,30 @@ is allowed. Details and how reviews apply it: [.claude/shared/keep-it-simple.md]
   neither is `git diff`: with `autocrlf` it shows no change when only the endings broke.
 - New files count too: a file created by a write tool usually comes out LF. Convert it.
 - In Claude Code, a hook (`.claude/settings.json`, `.claude/hooks/house_rules.py`) warns after
-  each edit when a Rust source under `crates/` gets bare-LF lines, or when the two translation
-  catalogs stop having the same keys. It is silent otherwise.
+  each edit when a Rust source under `crates/` gets bare-LF lines, or when a language's
+  translation catalog stops having the same keys as `en.json`. It is silent otherwise.
 
 ## UI text
 
-- No literal text in the UI. Every word is a key in both `crates/i18n/locales/app/en.json` and
-  `crates/i18n/locales/app/pt-BR.json`, keys sorted, English the source and the fallback.
-  Keys read `<file or crate>.<words>`.
+- The app's languages are the `locales` of `crates/i18n/locales/locales.json` (today English
+  and Portuguese), one catalog each in `crates/i18n/locales/app/<id>.json`.
+- No literal text in the UI. Every word is a key in **every** catalog, translated, keys
+  sorted. English (`en.json`) is the source and the fallback: a key another language lacks
+  shows in English. Keys read `<file or crate>.<words>`.
 - Code uses `t!("key")`, `tr!("key", name)` and `tn!("key", count)`. A count of things is a
-  plural (`base.one` / `base.other`), never "item(s)". The build fails when a
-  call's names don't match the message's `{{placeholders}}`.
+  plural (`base.one` / `base.other` in English; each language adds the forms its grammar has,
+  such as `base.few`), never "item(s)". The build fails when a call's names don't match the
+  message's `{{placeholders}}`.
 - Tests read Portuguese through each crate's `test-portuguese` feature.
-- User-facing docs come in pairs: `README.md` and `README.pt-BR.md`, `CHANGELOG.md` and
-  `CHANGELOG.pt-BR.md` (same `## X.Y.Z - date` headings; a test checks them).
+- Each language has its changelog: `CHANGELOG.md` for English, `CHANGELOG.<id>.md` for the
+  others, with the same `## X.Y.Z - date` headings (a test checks the newest). `/release`
+  writes them all. The READMEs are English and Portuguese only: `README.md` and
+  `README.pt-BR.md`.
+- **Adding a language**: follow *Adding a language* in `crates/i18n/src/lib.rs` (the catalog,
+  `locales.json`, the installer), and also create `CHANGELOG.<id>.md` holding the newest
+  version's entry, translated, with its link added to the language links atop the other
+  changelogs. Without it the changelog test fails. `cargo test -p openexplorer-i18n --
+  --nocapture` prints how many messages each language still lacks.
 
 ## Behavior that must not change by accident
 
@@ -197,6 +207,6 @@ next to the maintainer's own use of the app.
   intent for every conflict.
 - `.claude/commands/review-loop.md` (`/review-loop`) — fresh reviewer agents each round, a
   ledger of decisions, fixes, until the review converges.
-- `.claude/commands/release.md` (`/release`) — changelog in both languages from the git log,
+- `.claude/commands/release.md` (`/release`) — changelog in every language from the git log,
   the maintainer's approval, then the version bump and the release commit. Never tags or
   pushes on its own.

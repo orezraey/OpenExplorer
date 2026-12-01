@@ -56,8 +56,9 @@ helper there when a second provider needs it.
 - `settings.rs`: transfers at once (`uploads`, `downloads`, up to 10) and
   `big_files_in_segments`.
 - Strings go through `t!("key")`, `tr!("key", name)` and `tn!("key", count)` from
-  `openexplorer_i18n`, with each message added to `crates/i18n/locales/app/en.json` and
-  `pt-BR.json` under the same key (`<file or crate>.<words>`, placeholders as `{{name}}`).
+  `openexplorer_i18n`, with each message added, translated, to every language's catalog in
+  `crates/i18n/locales/app/` under the same key (`<file or crate>.<words>`, placeholders as
+  `{{name}}`).
 
 ## Docs
 

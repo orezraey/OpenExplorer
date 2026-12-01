@@ -85,7 +85,7 @@ Then the role:
 - **General** (IDs G1, G2…): "Read the whole diff and every changed file in full, plus the
   callers and precedents needed to judge them. Check correctness, completeness, error paths,
   regressions, integration with the rest of the app, size against the closest shipped
-  analogue, and the rules of AGENTS.md (catalog keys in both languages, CRLF, platforms).
+  analogue, and the rules of AGENTS.md (catalog keys in every language, CRLF, platforms).
   End with `## Verdict: CLEAN | FINDINGS`."
 - **Lifetime and concurrency lens** (L1…): "Your angle: threads and channels, messages that
   arrive after their pane, tab, window, account or transfer is gone, cancel, locks held across
@@ -139,7 +139,7 @@ Rules:
 ### Fix
 
 Unless the arguments said `review only`: apply the FIX decisions under `AGENTS.md` (editor
-tools, CRLF, catalog keys in both languages), then build and test what they touch (through
+tools, CRLF, catalog keys in every language), then build and test what they touch (through
 mbx in a worktree). A broken build is fixed before the next round. Don't commit, stash, rebase
 or push unless the user asked.
 
