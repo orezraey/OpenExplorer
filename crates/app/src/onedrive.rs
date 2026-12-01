@@ -19,7 +19,7 @@ use openexplorer_i18n::{t, tr};
 use openexplorer_onedrive::{self as od, Account, Changes, Kind, Quota, StoredAccount};
 use openexplorer_remote::Server;
 use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::actions::{Dialog, selected};
 use crate::model::{Entry, Location};
@@ -678,24 +678,9 @@ pub fn link_dialog(k: &Kit, m: &MakeLink, layer: &mut Vec<El>) {
         m.item.name
     );
     let close = |s: &mut State| s.dialog = None;
-    let body = col()
-        .key("content")
-        .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(12.0)
-        .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-        .child(
-            row()
-                .key("actions")
-                .w_full()
-                .pt(8.0)
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer))
-                .child(Button::new(t("Criar link e copiar", "Make link and copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button()),
-        );
-    Modal::new("onedrive-link", t("Criar link de compartilhamento?", "Make a sharing link?")).open(true).child(body).width(480.0).fit().on_close(close).build(k, layer);
+    let cancel = Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer);
+    let make = Button::new(t("Criar link e copiar", "Make link and copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button();
+    crate::ui::small_dialog(k, "onedrive-link", t("Criar link de compartilhamento?", "Make a sharing link?"), &note, &crate::icons::M_LINK, k.c.text_accent, Vec::new(), rune::el(), vec![cancel, make], 420.0, close, layer);
 }
 
 // ---------------------------------------------------------------------------------------------

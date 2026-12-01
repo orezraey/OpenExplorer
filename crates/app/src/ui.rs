@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use rune::{Align, Anim, Color, Cursor, Cx, Drag, DragOutcome, El, GrowthSpec, Icon, KeyEvent, LiveRegion, Phase, ScrollSpec, Span, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit, MenuItem, Toast, ToastRegion, context_menu};
+use rune_kit::{Button, ButtonVariant, Kit, MenuItem, Toast, ToastRegion, context_menu};
 
 use crate::conflict::{self, Choice};
 use crate::model::{Kind, Location, SortCol, Space, ViewMode, crumbs, format_bytes, format_long, format_size, format_size_exact, format_time, format_time_secs, shown};
@@ -361,6 +361,11 @@ pub(crate) fn page_dialog(k: &Kit, key: &str, label: &str, width: f32, head: El,
 
 /// A red button for what can't be undone: Excluir permanentemente, Esvaziar lixeira.
 pub(crate) fn danger_button(k: &Kit, key: &'static str, label: &str, on_press: impl Fn(&mut State) + 'static) -> El {
+    danger_button_tx(k, key, label, move |s: &mut State, _: &mut Tx| on_press(s))
+}
+
+/// [`danger_button`] whose press gets the change's [`Tx`].
+pub(crate) fn danger_button_tx(k: &Kit, key: &'static str, label: &str, on_press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     // A full red in both themes: the dark theme's danger ink is too pale to carry white words.
     let fill = if k.dark { rune::oklch(0.56, 0.19, 25.0) } else { k.c.danger.fg };
     row()
@@ -377,7 +382,7 @@ pub(crate) fn danger_button(k: &Kit, key: &'static str, label: &str, on_press: i
         .hover_fill(k.alpha(fill, 0.88))
         .instant_changes()
         .cursor(Cursor::Pointer)
-        .on_press(on_press)
+        .on_press_tx(on_press)
         .child(text(label.to_string()).font(k.ty.text_small_medium).color(Color::WHITE))
 }
 
@@ -2358,25 +2363,12 @@ fn close(s: &mut State) {
     s.dialog = None;
 }
 
-/// Buttons along a dialog's bottom right: the cancel, then the action.
-fn actions_row(k: &Kit, cancel: &str, act: Button) -> El {
-    row()
-        .key("actions")
-        .w_full()
-        .pt(16.0)
-        .gap(8.0)
-        .justify_end()
-        .child(Button::new(cancel).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer))
-        .child(act.build(k).default_button().cursor(Cursor::Pointer))
-}
-
 /// Fechar o Open Explorer?, while transfers run (see [`actions::close_requested`]): over any
 /// dialog open, which stays as it was.
 fn quit_question(s: &State, k: &Kit, layer: &mut Vec<El>) {
     if !s.quit_asked {
         return;
     }
-    let pad = |e: El| col().key("content").w_full().px(16.0).pb(16.0).child(e);
     // Reiniciar asks the same question in its own words.
     let restart = actions::restarting();
     let note = match (s.transfers.iter().filter(|t| !t.progress.over()).count(), restart) {
@@ -2406,27 +2398,15 @@ fn quit_question(s: &State, k: &Kit, layer: &mut Vec<El>) {
     } else {
         (t("Fechar o Open Explorer?", "Close Open Explorer?"), t("Fechar mesmo assim", "Close anyway"))
     };
-    let body = col()
-        .w_full()
-        .gap(12.0)
-        .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-        .child(
-            row()
-                .key("actions")
-                .w_full()
-                .pt(16.0)
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new(t("Continuar transferindo", "Keep transferring")).variant(ButtonVariant::Neutral).on_press(actions::keep_running).build(k).default_button().cursor(Cursor::Pointer))
-                .child(Button::new(go).variant(ButtonVariant::Danger).on_press_tx(actions::quit_anyway).build(k).cursor(Cursor::Pointer)),
-        );
-    Modal::new("quit", title).open(true).child(pad(body)).width(460.0).fit().on_close(actions::keep_running).build(k, layer);
+    let keep = Button::new(t("Continuar transferindo", "Keep transferring")).variant(ButtonVariant::Neutral).on_press(actions::keep_running).build(k).default_button().cursor(Cursor::Pointer);
+    let go = danger_button_tx(k, "quit-anyway", go, actions::quit_anyway);
+    small_dialog(k, "quit", title, &note, &icons::DOWNLOAD, k.c.warning.fg, Vec::new(), el(), vec![keep, go], 420.0, actions::keep_running, layer);
 }
 
 /// A small dialog in the app's look: a round badge (`glyph` on a tint of `ink`) by the title
 /// and its note, `extra` under them, `lead` at the bottom left and `buttons` at the bottom right.
 #[allow(clippy::too_many_arguments)]
-fn small_dialog(k: &Kit, key: &str, title: &str, note: &str, glyph: &'static Icon, ink: Color, extra: Vec<El>, lead: El, buttons: Vec<El>, width: f32, on_close: impl Fn(&mut State) + Clone + 'static, layer: &mut Vec<El>) {
+pub(crate) fn small_dialog(k: &Kit, key: &str, title: &str, note: &str, glyph: &'static Icon, ink: Color, extra: Vec<El>, lead: El, buttons: Vec<El>, width: f32, on_close: impl Fn(&mut State) + Clone + 'static, layer: &mut Vec<El>) {
     let badge = row()
         .size(28.0, 28.0)
         .center()
@@ -2463,7 +2443,6 @@ fn confirm_delete(k: &Kit, key: &str, title: &str, note: &str, items: Option<El>
 /// `backdrop`: Windows shows Mica behind the main window now.
 fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut Vec<El>) {
     let Some(d) = &s.dialog else { return };
-    let pad = |e: El| col().key("content").w_full().px(16.0).pb(16.0).child(e);
     match d {
         Dialog::Delete { loc, items, .. } => {
             let local = loc.is_local();
@@ -2573,22 +2552,23 @@ fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut
             let input = row()
                 .key("name")
                 .w_full()
-                .h(32.0)
+                .h(30.0)
                 .px(10.0)
                 .center_y()
-                .radius(k.radius.sm)
-                .fill(k.c.bg_base)
-                .border(1.0, if error.is_some() { k.c.danger.fg } else { k.c.border_base })
+                .radius(7.0)
+                .fill(if k.dark { k.alpha(k.c.text_base, 0.06) } else { k.c.bg_base })
+                .border(1.0, if error.is_some() { k.c.danger.fg } else { k.alpha(k.c.text_base, if k.dark { 0.12 } else { 0.14 }) })
                 .child(field);
-            let mut body = col().w_full().gap(6.0).child(input);
+            let mut extra = vec![input];
             if let Some(e) = error {
-                body = body.child(text(e.clone()).font(k.ty.text_small).color(k.c.danger.fg));
+                extra.push(text(e.clone()).font(k.ty.text_xsmall).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
             }
             let act_label = if is_rename { t("Renomear", "Rename") } else { t("Criar", "Create") };
             let modal_title = if is_rename { t("Renomear", "Rename") } else { t("Nova pasta", "New folder") };
-            let act = Button::new(act_label).variant(ButtonVariant::Submit).on_press(actions::submit_name);
-            let body = body.child(actions_row(k, t("Cancelar", "Cancel"), act));
-            Modal::new("name", modal_title).open(true).child(pad(body)).width(420.0).fit().on_close(close).build(k, layer);
+            let glyph = if is_rename { &icons::M_RENAME } else { &icons::M_NEW_FOLDER };
+            let cancel = Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer);
+            let act = Button::new(act_label).variant(ButtonVariant::Submit).on_press(actions::submit_name).build(k).default_button().cursor(Cursor::Pointer);
+            small_dialog(k, "name", modal_title, "", glyph, k.c.text_accent, extra, el(), vec![cancel, act], 400.0, close, layer);
         }
         Dialog::Properties(p) => props_dialog(s, k, p, layer),
         Dialog::Options(opt) => options_dialog(s, k, opt, window_h, backdrop, layer),
@@ -3902,6 +3882,9 @@ fn results(n: usize) -> String {
 fn prop_row(k: &Kit, label: &str, value: El) -> El {
     row()
         .w_full()
+        .min_h(34.0)
+        .px(14.0)
+        .py(8.0)
         .gap(12.0)
         .items_start()
         .child(text(label.to_string()).font(k.ty.text_small).color(k.c.text_muted).w(120.0))
@@ -3912,25 +3895,67 @@ fn prop_text(k: &Kit, label: &str, value: impl Into<String>) -> El {
     prop_row(k, label, text(value.into()).font(k.ty.text_small).color(k.c.text_base).selectable(true).wrap_anywhere().w_full().min_w(0.0))
 }
 
-fn prop_sep(k: &Kit) -> El {
-    el().w_full().h(1.0).my(5.0).fill(k.c.border_weak)
+/// Propriedades' rows in cards: `push` adds a row to the card being filled, `split` closes it
+/// and starts the next, `loose` puts something between the cards.
+#[derive(Default)]
+struct PropCards {
+    done: Vec<El>,
+    rows: Vec<El>,
+}
+
+impl PropCards {
+    fn push(&mut self, row: El) {
+        self.rows.push(row);
+    }
+
+    fn split(&mut self, k: &Kit) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let mut card = opt_surface(k, col().w_full());
+        for (i, r) in std::mem::take(&mut self.rows).into_iter().enumerate() {
+            if i > 0 {
+                card = card.child(opt_divider(k));
+            }
+            card = card.child(r);
+        }
+        self.done.push(card);
+    }
+
+    fn loose(&mut self, el: El) {
+        self.done.push(el);
+    }
+
+    fn finish(mut self, k: &Kit) -> Vec<El> {
+        self.split(k);
+        self.done
+    }
 }
 
 /// The Propriedades tabs, Geral first.
 fn prop_tab(k: &Kit, label: &str, tab: actions::PropTab, on: bool) -> El {
-    row()
+    let on_fill = if k.dark { k.alpha(k.c.text_base, 0.12) } else { k.c.bg_base };
+    let mut b = row()
         .key(format!("tab-{tab:?}"))
         .role("tab")
         .label(label.to_string())
         .checked(on)
-        .h(30.0)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .h(26.0)
         .px(12.0)
         .center_y()
+        .radius(7.0)
+        .instant_changes()
+        .transition_motion(Anim::INSTANT, Anim::INSTANT)
         .cursor(Cursor::Pointer)
-        .hover(k.c.hover)
-        .border_sides([0.0, 0.0, if on { 2.0 } else { 0.0 }, 0.0], k.c.text_accent)
-        .on_press(move |s: &mut State| actions::props_tab(s, tab))
-        .child(text(label.to_string()).font(if on { k.ty.text_small_medium } else { k.ty.text_small }).color(if on { k.c.text_base } else { k.c.text_muted }))
+        .fill(if on { on_fill } else { Color::TRANSPARENT })
+        .hover_fill(if on { on_fill } else { k.alpha(k.c.text_base, 0.05) })
+        .on_press(move |s: &mut State| actions::props_tab(s, tab));
+    if on {
+        b = b.border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }));
+    }
+    b.child(text(label.to_string()).font(if on { k.ty.text_small_medium } else { k.ty.text_small }).color(if on { k.c.text_base } else { k.c.text_muted }))
 }
 
 /// Where an item is, in words: the folder's full path on disk, or its place in Drive.
@@ -3997,7 +4022,11 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
     // An editable name sits in a field; one that can't change (several items, a shared drive)
     // is plain text, so it doesn't look like it takes typing.
     let name_box = row().w(0.0).grow(1.0).min_w(0.0).h(30.0).center_y();
-    let name_box = if editable_name { name_box.px(8.0).radius(k.radius.sm).fill(k.c.bg_base).border(1.0, k.c.border_base) } else { name_box };
+    let name_box = if editable_name {
+        name_box.px(10.0).radius(7.0).fill(if k.dark { k.alpha(k.c.text_base, 0.06) } else { k.c.bg_base }).border(1.0, k.alpha(k.c.text_base, if k.dark { 0.12 } else { 0.14 }))
+    } else {
+        name_box
+    };
     let header = row()
         .key("prop-head")
         .w_full()
@@ -4006,7 +4035,7 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
         .child(glyph)
         .child(name_box.child(name));
 
-    let mut tabs = row().key("prop-tabs").w_full().border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak).child(prop_tab(k, t("Geral", "General"), PropTab::General, p.tab == PropTab::General)).child(prop_tab(
+    let mut tabs = row().key("prop-tabs").padding(3.0).gap(2.0).center_y().radius(9.0).fill(k.alpha(k.c.text_base, if k.dark { 0.06 } else { 0.05 })).child(prop_tab(k, t("Geral", "General"), PropTab::General, p.tab == PropTab::General)).child(prop_tab(
         k,
         t("Detalhes", "Details"),
         PropTab::Details,
@@ -4017,22 +4046,23 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
     }
 
     // A floor on the height, so switching tabs doesn't make the dialog jump.
-    let mut body = col().key("prop-body").w_full().min_h(380.0).pt(14.0).gap(7.0);
+    let mut body = col().key("prop-body").w_full().min_h(360.0).pt(4.0).gap(12.0);
+    let mut cards = PropCards::default();
     match p.tab {
         PropTab::General => {
-            body = body.child(header).child(prop_sep(k));
+            body = body.child(header);
             // What it is and where it lives.
-            body = body.child(prop_text(k, t("Tipo", "Type"), p.kind.clone()));
+            cards.push(prop_text(k, t("Tipo", "Type"), p.kind.clone()));
             if let Some(desc) = details.and_then(|d| d.description.clone()) {
-                body = body.child(prop_text(k, t("Descrição", "Description"), desc));
+                cards.push(prop_text(k, t("Descrição", "Description"), desc));
             }
-            body = body.child(prop_text(k, t("Local", "Location"), if drive.is_some() { "Google Drive" } else { t("Este computador", "This PC") }));
+            cards.push(prop_text(k, t("Local", "Location"), if drive.is_some() { "Google Drive" } else { t("Este computador", "This PC") }));
             if let Some(email) = &drive {
-                body = body.child(prop_text(k, t("Conta", "Account"), email.clone()));
+                cards.push(prop_text(k, t("Conta", "Account"), email.clone()));
             }
-            body = body.child(prop_sep(k));
+            cards.split(k);
             // Where and how big.
-            body = body.child(prop_text(k, t("Caminho", "Path"), place_of(p)));
+            cards.push(prop_text(k, t("Caminho", "Path"), place_of(p)));
             let size = match (p.single(), &p.totals) {
                 (_, Some(t)) => format_bytes(t.bytes),
                 // A server folder whose size came with the listing (OneDrive's).
@@ -4041,24 +4071,25 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                 (None, None) => format_bytes(p.listed_bytes),
                 _ => "—".into(),
             };
-            body = body.child(prop_text(k, t("Tamanho", "Size"), size));
+            cards.push(prop_text(k, t("Tamanho", "Size"), size));
             if let Some(totals) = &p.totals
                 && (p.items.len() > 1 || p.items.iter().any(|e| e.is_dir))
             {
                 let plural = |n: u64, one: &str, many: &str| format!("{} {}", thousands(n as usize), if n == 1 { one } else { many });
                 let files = plural(totals.files, t("arquivo", "file"), t("arquivos", "files"));
                 let dirs = plural(totals.dirs, t("pasta", "folder"), t("pastas", "folders"));
-                body = body.child(prop_text(k, t("Contém", "Contains"), format!("{files}, {dirs}")));
+                cards.push(prop_text(k, t("Contém", "Contains"), format!("{files}, {dirs}")));
             }
             if let Some(e) = p.single() {
-                body = body.child(prop_sep(k));
+                cards.split(k);
                 // When, and the content's fingerprint.
                 let created = p.local.as_ref().and_then(|l| l.created).or_else(|| details.and_then(|d| d.created));
-                body = body.child(prop_text(k, t("Criado", "Created"), when(created))).child(prop_text(k, t("Modificado", "Modified"), when(e.modified)));
+                cards.push(prop_text(k, t("Criado", "Created"), when(created)));
+                cards.push(prop_text(k, t("Modificado", "Modified"), when(e.modified)));
                 if let Some(l) = &p.local {
-                    body = body.child(prop_text(k, t("Acessado", "Accessed"), when(l.accessed)));
+                    cards.push(prop_text(k, t("Acessado", "Accessed"), when(l.accessed)));
                 } else if let Some(v) = details.and_then(|d| d.viewed) {
-                    body = body.child(prop_text(k, t("Aberto por você", "Opened by you"), format_long(v)));
+                    cards.push(prop_text(k, t("Aberto por você", "Opened by you"), format_long(v)));
                 }
                 if !e.is_dir {
                     let mono = |h: &String| text(h.clone()).font(k.ty.mono).color(k.c.text_base).selectable(true);
@@ -4078,7 +4109,7 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                             None => muted("—"),
                         },
                     };
-                    body = body.child(prop_row(k, "Hash (MD5)", hash));
+                    cards.push(prop_row(k, "Hash (MD5)", hash));
                 }
             }
         }
@@ -4086,32 +4117,33 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
             match (p.single(), &p.local, drive.is_some()) {
                 (Some(e), Some(l), _) => {
                     let attrs = if l.attributes.is_empty() { t("Nenhum", "None").to_string() } else { l.attributes.join(", ") };
-                    body = body.child(prop_text(k, t("Atributos", "Attributes"), attrs));
+                    cards.push(prop_text(k, t("Atributos", "Attributes"), attrs));
                     let ext = e.name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty() && !e.is_dir).map(|(_, x)| format!(".{x}")).unwrap_or_else(|| "—".into());
-                    body = body.child(prop_text(k, t("Extensão", "Extension"), ext)).child(prop_text(k, t("Caminho completo", "Full path"), l.path.display().to_string()));
+                    cards.push(prop_text(k, t("Extensão", "Extension"), ext));
+                    cards.push(prop_text(k, t("Caminho completo", "Full path"), l.path.display().to_string()));
                 }
                 (Some(e), None, true) => {
-                    body = body.child(prop_text(k, "ID", e.id.clone()));
+                    cards.push(prop_text(k, "ID", e.id.clone()));
                     match &p.details {
                         Some(Ok(d)) => {
                             let or_dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "—".into());
-                            body = body
-                                .child(prop_text(k, t("Tipo MIME", "MIME type"), or_dash(&d.mime)))
-                                .child(prop_text(k, t("Proprietário", "Owner"), or_dash(&d.owner)))
-                                .child(prop_text(k, t("Modificado por", "Modified by"), or_dash(&d.modified_by)))
-                                .child(prop_text(k, t("Compartilhado", "Shared"), if d.shared { t("Sim", "Yes") } else { t("Não", "No") }));
+                            cards.push(prop_text(k, t("Tipo MIME", "MIME type"), or_dash(&d.mime)));
+                            cards.push(prop_text(k, t("Proprietário", "Owner"), or_dash(&d.owner)));
+                            cards.push(prop_text(k, t("Modificado por", "Modified by"), or_dash(&d.modified_by)));
+                            cards.push(prop_text(k, t("Compartilhado", "Shared"), if d.shared { t("Sim", "Yes") } else { t("Não", "No") }));
                             let me = drive.as_deref().unwrap_or_default();
-                            body = body.child(match &p.sharing {
+                            cards.push(match &p.sharing {
                                 Some(Ok(sh)) => prop_text(k, t("Compartilhamento", "Sharing"), sh.summary(me)),
                                 Some(Err(err)) => prop_row(k, t("Compartilhamento", "Sharing"), muted(err)),
                                 None => prop_row(k, t("Compartilhamento", "Sharing"), muted(t("Carregando…", "Loading…"))),
                             });
                             if let Some(by) = &d.shared_by {
-                                body = body.child(prop_text(k, t("Compartilhado por", "Shared by"), by.clone()));
+                                cards.push(prop_text(k, t("Compartilhado por", "Shared by"), by.clone()));
                             }
-                            body = body.child(prop_text(k, t("Com estrela", "Starred"), if d.starred { t("Sim", "Yes") } else { t("Não", "No") }));
+                            cards.push(prop_text(k, t("Com estrela", "Starred"), if d.starred { t("Sim", "Yes") } else { t("Não", "No") }));
                             if let Some(url) = d.link.clone() {
-                                body = body.child(prop_sep(k)).child(
+                                cards.split(k);
+                                cards.loose(
                                     row().w_full().justify_end().child(
                                         Button::new(t("Abrir no Google Drive", "Open in Google Drive"))
                                             .variant(ButtonVariant::Neutral)
@@ -4125,8 +4157,8 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                                 );
                             }
                         }
-                        Some(Err(err)) => body = body.child(prop_text(k, t("Detalhes", "Details"), err.clone())),
-                        None => body = body.child(prop_row(k, t("Detalhes", "Details"), muted(t("Carregando…", "Loading…")))),
+                        Some(Err(err)) => cards.push(prop_text(k, t("Detalhes", "Details"), err.clone())),
+                        None => cards.push(prop_row(k, t("Detalhes", "Details"), muted(t("Carregando…", "Loading…")))),
                     }
                 }
                 _ => {
@@ -4138,7 +4170,7 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                     if p.items.len() > 20 {
                         names = names.child(muted(&tr!("e mais {}", "and {} more", ui_count(p.items.len() - 20))));
                     }
-                    body = body.child(prop_row(k, t("Itens", "Items"), names));
+                    cards.push(prop_row(k, t("Itens", "Items"), names));
                 }
             }
         }
@@ -4148,11 +4180,11 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
             Some(Ok(list)) if list.is_empty() => body = body.child(muted(t("Nenhuma versão guardada.", "No versions kept."))),
             Some(Ok(list)) => {
                 let head = |label: &str, w: f32| text(label.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).w(w);
-                body = body.child(
+                cards.push(
                     row()
                         .w_full()
-                        .pb(6.0)
-                        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
+                        .px(14.0)
+                        .py(8.0)
                         .child(head(t("Data", "Date"), 150.0))
                         .child(head(t("Tamanho", "Size"), 90.0))
                         .child(head(t("Por", "By"), 150.0)),
@@ -4168,28 +4200,31 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                     rows = rows.child(
                         row()
                             .w_full()
-                            .h(26.0)
+                            .h(28.0)
+                            .px(14.0)
                             .center_y()
                             .child(text(date).font(k.ty.text_small).color(k.c.text_base).w(150.0))
                             .child(text(r.size.map(format_size).unwrap_or_else(|| "—".into())).font(k.ty.text_small).color(k.c.text_muted).w(90.0))
                             .child(text(by).font(k.ty.text_small).color(k.c.text_muted).truncate().w(0.0).grow(1.0).min_w(0.0)),
                     );
                 }
-                body = body.child(col().key("versions").w_full().max_h(260.0).scroll(ScrollSpec { stick_bottom: false }).child(rows));
+                cards.push(col().key("versions").w_full().max_h(260.0).scroll(ScrollSpec { stick_bottom: false }).child(rows));
             }
         },
     }
 
-    let buttons = row()
-        .key("actions")
-        .w_full()
-        .pt(18.0)
-        .gap(8.0)
-        .justify_end()
-        .child(Button::new("OK").variant(ButtonVariant::Submit).on_press(actions::props_ok).build(k).cursor(Cursor::Pointer))
-        .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(actions::close_properties).build(k).cursor(Cursor::Pointer));
-    let content = col().key("content").w_full().px(16.0).pb(16.0).child(tabs).child(body).child(buttons);
-    Modal::new("props", tr!("Propriedades: {title}", "Properties: {title}")).open(true).child(content).width(520.0).fit().on_close(actions::close_properties).build(k, layer);
+    let body = cards.finish(k).into_iter().fold(body, |b, e| b.child(e));
+    let foot = dialog_foot(
+        el(),
+        vec![
+            Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(actions::close_properties).build(k).cursor(Cursor::Pointer),
+            Button::new("OK").variant(ButtonVariant::Submit).on_press(actions::props_ok).build(k).default_button().cursor(Cursor::Pointer),
+        ],
+        k,
+    );
+    let content = col().w_full().px(20.0).pt(6.0).pb(18.0).gap(12.0).child(row().w_full().child(tabs)).child(body);
+    let heading = tr!("Propriedades: {title}", "Properties: {title}");
+    page_dialog(k, "props", &heading, 540.0, dialog_head(k, t("Propriedades", "Properties"), actions::close_properties), content, foot, actions::close_properties, layer);
 }
 
 /// Windows' icon for `key` once it has loaded, else the app's own `fallback`.

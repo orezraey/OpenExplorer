@@ -4202,6 +4202,26 @@ fn main() {
                 s.updater.download = updater::DownloadState::Downloading { received: 11_200_000, total: 18_400_000 };
                 s.dialog = Some(actions::Dialog::Update);
             }),
+            // Nova pasta, with a name that is taken; Propriedades of a file; Fechar o Open
+            // Explorer? with a copy under way.
+            ("new-folder", |s| {
+                s.name_edit = rune::TextEdit::new("Documentos");
+                s.dialog = Some(actions::Dialog::NewFolder { pane: 0, loc: s.panes[0].loc.clone(), error: Some("Já existe um item chamado \"Documentos\" aqui.".into()) });
+            }),
+            ("properties", |s| {
+                let loc = s.panes[0].loc.clone();
+                let item = s.panes[0].entries.iter().find(|e| !e.is_dir).or(s.panes[0].entries.first()).cloned();
+                if let Some(item) = item {
+                    actions::properties_of(s, 0, loc, vec![item]);
+                }
+            }),
+            ("quit", |s| {
+                use transfers::{End, Op};
+                let batch = transfers::queue(&mut s.transfers, None, Op::Copy, [(End::local(&PathBuf::from(r"D:\Desenhos\Episódio 05.mkv")), End::local(&PathBuf::from(r"C:\Users\voce\Vídeos")))]);
+                // The copy stays under way while the scene shows.
+                std::mem::forget(batch);
+                s.quit_asked = true;
+            }),
             // Remover conta on a Google Drive account.
             ("remove-account", |s| {
                 s.dialog = Some(actions::Dialog::RemoveAccount { target: actions::AccountTarget::GoogleDrive("voce@gmail.com".into()), provider: "Google Drive".into(), who: "voce@gmail.com".into() });

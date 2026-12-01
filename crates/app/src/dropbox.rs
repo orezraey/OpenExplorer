@@ -15,7 +15,7 @@ use openexplorer_dropbox::{self as dropbox, Account, AppConfig, Changes, Quota};
 use openexplorer_i18n::{t, tr};
 use openexplorer_remote::Server;
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, Dialog as Modal, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::actions::{Dialog, selected};
 use crate::model::{Entry, Location};
@@ -492,7 +492,8 @@ fn deleted_detail(d: &dropbox::Deleted) -> String {
 pub fn deleted_dialog(k: &Kit, v: &DeletedView, layer: &mut Vec<El>) {
     let close = |s: &mut State| s.dialog = None;
     let muted = |words: String| text(words).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
-    let mut body = col().key("content").w_full().px(16.0).pb(16.0).gap(10.0).child(muted(
+    let accent = k.c.bg_icon_button_contrast;
+    let mut content = col().w_full().px(20.0).pt(6.0).pb(18.0).gap(12.0).child(muted(
         t(
             "Itens excluídos desta pasta que o Dropbox ainda guarda. Marque os que quer de volta: uma pasta volta com o que foi excluído junto com ela.",
             "Items deleted from this folder that Dropbox still keeps. Tick the ones you want back: a folder comes back with what was deleted along with it.",
@@ -501,54 +502,68 @@ pub fn deleted_dialog(k: &Kit, v: &DeletedView, layer: &mut Vec<El>) {
     ));
     let picked = v.picked.iter().filter(|p| **p).count();
     match &v.items {
-        None => body = body.child(muted(t("Procurando os itens excluídos…", "Looking for the deleted items…").into())),
-        Some(Err(e)) => body = body.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0)),
-        Some(Ok(items)) if items.is_empty() => body = body.child(muted(t("Nada excluído aqui.", "Nothing deleted here.").into())),
+        None => content = content.child(muted(t("Procurando os itens excluídos…", "Looking for the deleted items…").into())),
+        Some(Err(e)) => content = content.child(text(e.clone()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0)),
+        Some(Ok(items)) if items.is_empty() => content = content.child(muted(t("Nada excluído aqui.", "Nothing deleted here.").into())),
         Some(Ok(items)) => {
+            // The items in a card, a box to tick on each, Todos over them.
             let all = picked == items.len();
-            body = body.child(
-                Checkbox::new(all)
-                    .label(tr!("Todos ({})", "All ({})", items.len()))
-                    .on_toggle(move |s: &mut State| {
-                        if let Some(v) = view_mut(s) {
-                            v.picked.iter_mut().for_each(|p| *p = !all);
-                        }
-                    })
-                    .build(k)
-                    .key("all"),
-            );
-            let mut list = col().key("deleted").w_full().gap(6.0);
+            let head = row()
+                .key("all")
+                .w_full()
+                .px(14.0)
+                .py(9.0)
+                .center_y()
+                .child(crate::rules_ui::instant_checkbox(k, accent, "all-box".into(), all, &tr!("Todos ({})", "All ({})", items.len()), move |s: &mut State| {
+                    if let Some(v) = view_mut(s) {
+                        v.picked.iter_mut().for_each(|p| *p = !all);
+                    }
+                }));
+            let mut list = col().key("deleted").w_full();
             for (i, d) in items.iter().enumerate() {
                 let on = v.picked.get(i).copied().unwrap_or(false);
+                if i > 0 {
+                    list = list.child(crate::ui::opt_divider(k));
+                }
                 list = list.child(
-                    Checkbox::new(on)
-                        .label(d.name.clone())
-                        .description(deleted_detail(d))
-                        .on_toggle(move |s: &mut State| {
+                    row()
+                        .key(format!("deleted-{i}"))
+                        .w_full()
+                        .px(14.0)
+                        .py(8.0)
+                        .gap(10.0)
+                        .center_y()
+                        .child(crate::rules_ui::instant_checkbox(k, accent, format!("deleted-box-{i}"), on, "", move |s: &mut State| {
                             if let Some(p) = view_mut(s).and_then(|v| v.picked.get_mut(i)) {
                                 *p = !*p;
                             }
-                        })
-                        .build(k)
-                        .key(format!("deleted-{i}")),
+                        }))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .w(0.0)
+                                .min_w(0.0)
+                                .gap(1.0)
+                                .child(text(d.name.clone()).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0))
+                                .child(text(deleted_detail(d)).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0)),
+                        ),
                 );
             }
-            body = body.child(col().key("deleted-scroll").w_full().max_h(320.0).min_h(0.0).shrink().child(list.scroll(ScrollSpec { stick_bottom: false })));
+            let card = crate::ui::opt_card(k, "deleted-card").child(head).child(crate::ui::opt_divider(k)).child(col().key("deleted-scroll").w_full().max_h(300.0).min_h(0.0).shrink().child(list.scroll(ScrollSpec { stick_bottom: false })));
+            content = content.child(card);
         }
     }
     let label = if picked > 0 { tr!("Restaurar ({picked})", "Restore ({picked})") } else { t("Restaurar", "Restore").into() };
-    body = body.child(
-        row()
-            .key("actions")
-            .w_full()
-            .pt(8.0)
-            .gap(8.0)
-            .justify_end()
-            .child(Button::new(t("Fechar", "Close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer))
-            .child(Button::new(label).variant(ButtonVariant::Submit).disabled(picked == 0).on_press(restore_picked).build(k).cursor(rune::Cursor::Pointer).default_button()),
+    let foot = crate::ui::dialog_foot(
+        el(),
+        vec![
+            Button::new(t("Fechar", "Close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer),
+            Button::new(label).variant(ButtonVariant::Submit).disabled(picked == 0).on_press(restore_picked).build(k).cursor(rune::Cursor::Pointer).default_button(),
+        ],
+        k,
     );
     let title = tr!("Itens excluídos de “{}”", "Deleted items of “{}”", v.place);
-    Modal::new("dropbox-deleted", title).open(true).child(body).width(520.0).fit().on_close(close).build(k, layer);
+    crate::ui::page_dialog(k, "dropbox-deleted", &title, 520.0, crate::ui::dialog_head(k, &title, close), content, foot, close, layer);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -605,24 +620,9 @@ pub fn link_dialog(k: &Kit, m: &MakeLink, layer: &mut Vec<El>) {
         m.item.name
     );
     let close = |s: &mut State| s.dialog = None;
-    let body = col()
-        .key("content")
-        .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(12.0)
-        .child(text(note).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
-        .child(
-            row()
-                .key("actions")
-                .w_full()
-                .pt(8.0)
-                .gap(8.0)
-                .justify_end()
-                .child(Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer))
-                .child(Button::new(t("Criar link e copiar", "Make link and copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button()),
-        );
-    Modal::new("dropbox-link", t("Criar link compartilhado?", "Make a shared link?")).open(true).child(body).width(480.0).fit().on_close(close).build(k, layer);
+    let cancel = Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer);
+    let make = Button::new(t("Criar link e copiar", "Make link and copy")).variant(ButtonVariant::Submit).on_press(make_link).build(k).cursor(rune::Cursor::Pointer).default_button();
+    crate::ui::small_dialog(k, "dropbox-link", t("Criar link compartilhado?", "Make a shared link?"), &note, &crate::icons::M_LINK, k.c.text_accent, Vec::new(), rune::el(), vec![cancel, make], 420.0, close, layer);
 }
 
 // ---------------------------------------------------------------------------------------------

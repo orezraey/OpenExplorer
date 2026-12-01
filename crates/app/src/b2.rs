@@ -13,7 +13,7 @@ use openexplorer_b2 as b2;
 use openexplorer_i18n::{t, tr};
 use openexplorer_remote::{Protocol, Server};
 use rune::{El, ScrollSpec, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog as Modal, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::actions::{Dialog, selected};
 use crate::model::{Entry, Location};
@@ -894,7 +894,7 @@ fn unfinished_detail(r: &b2::Unfinished) -> String {
 pub fn unfinished_dialog(k: &Kit, d: &Unfinished, layer: &mut Vec<El>) {
     let close = |s: &mut State| s.dialog = None;
     let small = |s: String| text(s).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
-    let mut inner = col().key("content").w_full().px(16.0).gap(12.0).child(small(
+    let mut content = col().w_full().px(20.0).pt(6.0).pb(18.0).gap(12.0).child(small(
         t(
             "Envios grandes que pararam no meio. As partes já enviadas ficam no B2, ocupando (e custando) espaço, até o envio terminar ou ser cancelado. Cancelar apaga as partes; Retomar envia só o que falta. Um envio que outro computador esteja fazendo agora também aparece aqui: não o cancele.",
             "Large uploads that stopped midway. The parts sent stay on B2, taking (and costing) space, until the upload finishes or is cancelled. Cancel deletes the parts; Resume sends only what's missing. An upload another computer is making right now shows here too: don't cancel it.",
@@ -902,26 +902,40 @@ pub fn unfinished_dialog(k: &Kit, d: &Unfinished, layer: &mut Vec<El>) {
         .into(),
     ));
     match d.rows.as_ref().map(|r| r.as_deref()) {
-        None => inner = inner.child(small(t("Perguntando ao B2…", "Asking B2…").into())),
-        Some(Err(e)) => inner = inner.child(text(e.to_string()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0)),
-        Some(Ok([])) => inner = inner.child(small(t("Nenhum envio inacabado neste bucket.", "No unfinished uploads in this bucket.").into())),
+        None => content = content.child(small(t("Perguntando ao B2…", "Asking B2…").into())),
+        Some(Err(e)) => content = content.child(text(e.to_string()).key("error").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0)),
+        Some(Ok([])) => content = content.child(small(t("Nenhum envio inacabado neste bucket.", "No unfinished uploads in this bucket.").into())),
         Some(Ok(rows)) => {
-            let mut list = col().w_full().gap(10.0);
-            for r in rows {
+            // One upload to a row of a card: its name and how far it got, then what can be done.
+            let mut list = col().w_full();
+            for (i, r) in rows.iter().enumerate() {
                 let (id, again) = (r.id.clone(), r.id.clone());
+                if i > 0 {
+                    list = list.child(crate::ui::opt_divider(k));
+                }
                 let mut line = row()
                     .key(format!("u:{}", r.id))
                     .w_full()
+                    .px(14.0)
+                    .py(10.0)
                     .gap(8.0)
                     .center_y()
-                    .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(r.name.clone()).font(k.ty.text_small_medium).color(k.c.text_base).wrap().w_full().min_w(0.0)).child(small(unfinished_detail(r))));
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .w(0.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(text(r.name.clone()).font(k.ty.text_small_medium).color(k.c.text_base).truncate().min_w(0.0))
+                            .child(text(unfinished_detail(r)).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0)),
+                    );
                 if r.local.is_some() && !r.sending {
                     line = line.child(Button::new(t("Retomar", "Resume")).variant(ButtonVariant::Neutral).disabled(d.busy).on_press(move |s: &mut State| resume_upload(s, &again)).build(k).cursor(rune::Cursor::Pointer));
                 }
                 line = line.child(Button::new(t("Cancelar envio", "Cancel upload")).variant(ButtonVariant::Neutral).disabled(d.busy || r.sending).on_press(move |s: &mut State| cancel_uploads(s, vec![id.clone()])).build(k).cursor(rune::Cursor::Pointer));
                 list = list.child(line);
             }
-            inner = inner.child(col().key("unfinished-rows").w_full().max_h(320.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list));
+            content = content.child(crate::ui::opt_card(k, "unfinished-card").child(col().key("unfinished-rows").w_full().max_h(320.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list)));
         }
     }
     let cancellable = match &d.rows {
@@ -933,20 +947,16 @@ pub fn unfinished_dialog(k: &Kit, d: &Unfinished, layer: &mut Vec<El>) {
     } else {
         t("Cancelar todos", "Cancel all").to_string()
     };
-    let actions = row()
-        .key("actions")
-        .w_full()
-        .px(16.0)
-        .pt(12.0)
-        .pb(16.0)
-        .gap(8.0)
-        .center_y()
-        .child(Button::new(t("Atualizar", "Refresh")).variant(ButtonVariant::Neutral).disabled(d.busy).on_press(list_unfinished).build(k).cursor(rune::Cursor::Pointer))
-        .child(rune::el().grow(1.0))
-        .child(Button::new(all).variant(ButtonVariant::Danger).disabled(d.busy || cancellable == 0).on_press(cancel_all_uploads).build(k).cursor(rune::Cursor::Pointer))
-        .child(Button::new(t("Fechar", "Close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer).default_button());
+    let foot = crate::ui::dialog_foot(
+        Button::new(t("Atualizar", "Refresh")).icon(&crate::icons::REFRESH).variant(ButtonVariant::Neutral).disabled(d.busy).on_press(list_unfinished).build(k).cursor(rune::Cursor::Pointer),
+        vec![
+            Button::new(all).variant(ButtonVariant::Danger).disabled(d.busy || cancellable == 0).on_press(cancel_all_uploads).build(k).cursor(rune::Cursor::Pointer),
+            Button::new(t("Fechar", "Close")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer).default_button(),
+        ],
+        k,
+    );
     let title = tr!("Envios inacabados · {}", "Unfinished uploads · {}", d.bucket);
-    Modal::new("b2-unfinished", title).open(true).child(col().w_full().child(inner).child(actions)).width(620.0).fit().on_close(close).build(k, layer);
+    crate::ui::page_dialog(k, "b2-unfinished", &title, 620.0, crate::ui::dialog_head(k, &title, close), content, foot, close, layer);
 }
 
 /// The headless scene `b2-unfinished`: a bucket's dialog with an upload of this computer, one
