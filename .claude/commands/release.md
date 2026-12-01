@@ -31,11 +31,21 @@ Version asked for: `$ARGUMENTS` (empty means: propose one).
   bump (`0.8.0`) when a big new feature or a change in how something familiar works lands.
   Tell the user the version you picked with the entry in step 4.
 
-## 3. Write the entry, in both languages
+## 3. Write the entry, in every language
 
-Write the new entry at the top of `CHANGELOG.md` (under the language link) and the same entry
-in Portuguese at the top of `CHANGELOG.pt-BR.md`. Use the editor tools: the files are CRLF.
-Never change older entries.
+The app's languages are the `locales` of `crates/i18n/locales/locales.json`. English is
+`CHANGELOG.md`; every other language has its own `CHANGELOG.<id>.md` (`CHANGELOG.pt-BR.md`).
+The release workflow cuts this version's part of each one, and the app shows it in that
+language.
+
+1. Write the new entry at the top of `CHANGELOG.md`, under the line of language links.
+2. Translate it into each other language, at the top of its `CHANGELOG.<id>.md`.
+3. A language without its file yet (added since the last release): create
+   `CHANGELOG.<id>.md` like `CHANGELOG.pt-BR.md` (a title in that language, a link back to
+   `CHANGELOG.md`), holding this version's entry only. Add its link to the line of language
+   links at the top of `CHANGELOG.md` and of every other changelog.
+
+Use the editor tools: the files are CRLF. Never change older entries.
 
 Follow the style of the newest entries (0.7.x):
 
@@ -57,14 +67,16 @@ Open Explorer X.Y.Z <one sentence: the two or three things this version brings>.
 - Leave out what users don't see: refactors, tests, CI, the build cache, agent tooling,
   dependency bumps with no visible effect.
 - Fold many commits about one feature into one or two bullets.
-- The Portuguese entry has the same `## X.Y.Z - YYYY-MM-DD` heading, byte for byte, and the
-  same sections, translated with the Portuguese names of the app's screens and buttons. No
-  `## ` line inside an entry: the release workflow cuts each entry at the next one.
+- Every translation has the same `## X.Y.Z - YYYY-MM-DD` heading, byte for byte, and the same
+  sections and bullets. No `## ` line inside an entry: the release workflow cuts each entry at
+  the next one.
+- Name screens, buttons and options as the app names them in that language: find the English
+  label in `crates/i18n/locales/app/en.json` and read the same key in `<id>.json`.
 
 ## 4. Stop for approval
 
-Tell the user the version and that both files are ready, with a link to each, and a short
-summary of the entry in their language. **Wait for an explicit yes.** Apply any changes they
+Tell the user the version and that the changelogs are ready, with a link to each and the
+languages written, and a short summary of the entry in their language. **Wait for an explicit yes.** Apply any changes they
 ask for and ask again. Nothing below runs before the yes.
 
 ## 5. Bump the version
@@ -75,13 +87,14 @@ ask for and ask again. Nothing below runs before the yes.
   version. The Rune commit must not move:
   `grep -o 'rune?branch=dev#[0-9a-f]*' Cargo.lock | sort | uniq -c` shows the same single
   commit as before.
-- Run the test that checks both changelogs share the newest heading:
+- Run the test that checks every language's changelog starts with the newest version and has
+  notes under it:
   `cargo test -p openexplorer every_language_has_the_newest_changelog_entry` (through mbx in a
   worktree, see `AGENTS.md`).
 
 ## 6. Commit
 
-Stage only `CHANGELOG.md`, `CHANGELOG.pt-BR.md`, `Cargo.toml` and `Cargo.lock`, and commit
+Stage only the `CHANGELOG*.md` files, `Cargo.toml` and `Cargo.lock`, and commit
 with a message written to a file (`git commit -F`), in English, with no attribution lines:
 
 ```text
