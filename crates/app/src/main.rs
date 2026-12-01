@@ -3852,6 +3852,34 @@ fn main() {
                 sync::open_filter(s);
             }),
             ("sync", |s| s.main_tab = MainTab::Sync),
+            ("sync-compared", |s| {
+                use sync::{CompareRow, RowStatus, SideMeta, SyncAction};
+                s.main_tab = MainTab::Sync;
+                let side = |i: usize| SideMeta {
+                    id: format!("IMG_{:04}.jpg", 2000 + i),
+                    size: Some(2_400_000 + 37_000 * i as u64),
+                    modified: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_780_000_000 + 3600 * i as u64)),
+                    md5: None,
+                    drive_file: None,
+                };
+                let rows = (0..40)
+                    .map(|i| {
+                        let action = [SyncAction::None, SyncAction::CopyRight, SyncAction::DeleteRight, SyncAction::None, SyncAction::CopyLeft][i % 5];
+                        CompareRow {
+                            id: i,
+                            pair_index: 0,
+                            rel_path: format!("Celular/IMG_{:04}.jpg", 2000 + i),
+                            is_dir: false,
+                            left: (action != SyncAction::CopyLeft).then(|| side(i)),
+                            right: (action != SyncAction::CopyRight).then(|| side(i)),
+                            action,
+                            enabled: action != SyncAction::None,
+                            status: RowStatus::Pending,
+                        }
+                    })
+                    .collect();
+                s.sync.set_rows(rows);
+            }),
             ("sync-options-menu", |s| {
                 s.main_tab = MainTab::Sync;
                 sync::open_options(s);

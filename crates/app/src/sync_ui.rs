@@ -43,31 +43,25 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
         s.sync.active_name.as_str()
     };
 
-    let saved_btn = k
-        .interactive(
-            row()
-                .key(saved_anchor)
-                .role("button")
-                .focusable(true)
-                .focus_ring(2.0, 1.0, k.c.border_focus)
-                .h(30.0)
-                .px(10.0)
-                .gap(6.0)
-                .center_y()
-                .radius(k.radius.md)
-                .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.04 }))
-                .border(1.0, k.c.border_weak)
-                .hover(k.c.hover)
-                .cursor(Cursor::Pointer)
-                .child(icon(&icons::TAB_SYNC, 14.0).color(k.c.text_accent))
-                .child(text(active_title.to_string()).font(k.ty.text_small_medium).color(k.c.text_base))
-                .child(
-                    Badge::new(s.sync.saved.len().to_string())
-                        .variant(BadgeVariant::Subtle)
-                        .build(k),
-                )
-                .child(icon(&icons::CHEVRON_DOWN, 12.0).color(k.c.icon_muted)),
-        )
+    // The sync's name, as the page's title: pressed, the saved ones to load.
+    let saved_btn = row()
+        .key(saved_anchor)
+        .role("button")
+        .label(active_title.to_string())
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .h(32.0)
+        .pl(6.0)
+        .pr(4.0)
+        .gap(4.0)
+        .center_y()
+        .radius(7.0)
+        .instant_changes()
+        .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .hover_fill(k.alpha(k.c.text_base, 0.05))
+        .cursor(Cursor::Pointer)
+        .child(text(active_title.to_string()).font(rune::TextStyle { size: 18.0, weight: 600.0, line_height: 24.0, ..k.ty.body_medium }).color(k.c.text_base))
+        .child(icon(k.glyph.chevron_down, 18.0).color(k.c.icon_muted))
         .on_press(|s: &mut State| {
             s.sync.open_menu = if s.sync.open_menu == Some(ToolbarMenu::SavedList) {
                 None
@@ -154,43 +148,10 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
         layer.push(popover::anchored(k, surface, saved_anchor, Placement::BottomStart, 4.0));
     }
 
-    let header = row()
-        .key("sync-header")
-        .w_full()
-        .px(14.0)
-        .py(8.0)
-        .gap(8.0)
-        .center_y()
-        .fill(surface_bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(
-            Button::new(t("+ Criar nova sincronização", "+ New sync"))
-                .variant(ButtonVariant::Submit)
-                .disabled(busy)
-                .on_press(sync::new_sync)
-                .build(k),
-        )
-        .child(saved_btn)
-        .child(el().grow(1.0))
-        .child(
-            text(tr!(
-                "{} par(es) de pastas",
-                "{} folder pair(s)",
-                s.sync.pairs.len()
-            ))
-            .font(k.ty.caption())
-            .color(k.c.text_faint),
-        );
 
     // 2. Folder pairs section (2 or more folders)
-    let mut pairs_col = col()
-        .key("sync-pairs")
-        .w_full()
-        .px(14.0)
-        .py(10.0)
-        .gap(8.0)
-        .fill(surface_bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
+    let card_fill = k.alpha(k.c.text_base, if k.dark { 0.065 } else { 0.04 });
+    let mut pairs_col = col().key("sync-pairs").w_full().padding(10.0).gap(8.0).radius(10.0).fill(card_fill);
 
     let multi = s.sync.pairs.len() > 1;
     for (idx, pair) in s.sync.pairs.iter().enumerate() {
@@ -206,10 +167,10 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
                     .label(t("Inverter pastas", "Swap folders"))
                     .size(30.0, 30.0)
                     .center()
-                    .radius(k.radius.md)
-                    .hover(k.c.hover)
+                    .radius(7.0)
+                    .hover(k.alpha(k.c.text_base, 0.08))
                     .cursor(Cursor::Pointer)
-                    .child(icon(&icons::SYNC_SWAP, 15.0).color(if busy { k.c.text_faint } else { k.c.text_muted })),
+                    .child(icon(&icons::SYNC_SWAP, 16.0).color(if busy { k.c.text_faint } else { k.c.icon_muted })),
             )
             .help(t("Trocar lado esquerdo e direito", "Swap left and right folders"))
             .on_press(move |s: &mut State| sync::swap_pair(s, pair_id));
@@ -256,86 +217,77 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
         pairs_col = pairs_col.child(pair_row);
     }
 
-    // 3. Action toolbar (matches reference image 1)
+    // The mode, beside the name: pressed, the sync's options.
     let filter_count = s.sync.options.filter.active_count();
-    let config_label = format!("{} - {}", t("Configuração", "Settings"), s.sync.options.mode.label());
-
-    let mut config_btn_inner = row()
+    let mut config_btn = row()
         .key("sync-config-btn")
         .role("button")
+        .label(t("Opções", "Options"))
         .focusable(true)
         .focus_ring(2.0, 1.0, k.c.border_focus)
-        .h(30.0)
+        .h(26.0)
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(k.radius.md)
-        .hover(k.c.hover)
+        .radius(13.0)
+        .instant_changes()
+        .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .fill(card_fill)
+        .hover_fill(k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.07 }))
         .cursor(Cursor::Pointer)
+        .on_press(sync::open_options)
         .child(icon(&icons::SETTINGS, 14.0).color(k.c.icon_muted))
-        .child(text(config_label).font(k.ty.text_small_medium).color(k.c.text_base));
+        .child(text(s.sync.options.mode.label()).font(k.ty.text_small).color(k.c.text_base));
     if filter_count > 0 {
-        config_btn_inner = config_btn_inner.child(
-            Badge::new(tr!("{filter_count} filtro(s)", "{filter_count} filter(s)"))
-                .variant(BadgeVariant::Accent)
-                .build(k),
-        );
+        config_btn = config_btn.child(Badge::new(tr!("{filter_count} filtro(s)", "{filter_count} filter(s)")).variant(BadgeVariant::Accent).build(k));
     }
-    let config_btn = k.interactive(config_btn_inner).on_press(sync::open_options);
 
-    let add_folders_btn = toolbar_chip(
-        k,
-        "sync-add-pair",
-        &icons::PLUS,
-        t("Adicionar pastas", "Add folders"),
-        !busy,
-        false,
-        sync::add_pair,
-    );
-
-    let save_btn = toolbar_chip(
-        k,
-        "sync-save",
-        &icons::SYNC_SAVE,
-        t("Salvar…", "Save…"),
-        !busy,
-        false,
-        sync::open_save,
-    );
-
-    let compare_btn = toolbar_chip(
-        k,
-        "sync-compare",
-        &icons::SYNC_COMPARE,
-        t("Comparar", "Compare"),
-        !busy && s.sync.has_valid_pair(),
-        false,
-        sync::start_compare,
-    );
-
+    let add_folders_btn = Button::new(t("Adicionar par de pastas", "Add folder pair"))
+        .icon(&icons::PLUS)
+        .variant(ButtonVariant::Ghost)
+        .disabled(busy)
+        .on_press(sync::add_pair)
+        .build(k)
+        .key("sync-add-pair");
+    let new_btn = crate::rules_ui::icon_btn(k, "sync-new".into(), &icons::PLUS, t("Nova sincronização", "New sync"), !busy, false, sync::new_sync);
+    let save_btn = crate::rules_ui::icon_btn(k, "sync-save".into(), &icons::SYNC_SAVE, t("Salvar…", "Save…"), !busy, false, sync::open_save);
+    let compare_btn = Button::new(t("Comparar", "Compare"))
+        .icon(&icons::SYNC_COMPARE)
+        .variant(ButtonVariant::Neutral)
+        .disabled(busy || !s.sync.has_valid_pair())
+        .on_press(sync::start_compare)
+        .build(k)
+        .key("sync-compare");
     let start_or_cancel = if busy {
-        Button::new(t("Cancelar", "Cancel"))
-            .variant(ButtonVariant::Danger)
-            .on_press(sync::cancel_current)
-            .build(k)
+        Button::new(t("Cancelar", "Cancel")).variant(ButtonVariant::Danger).on_press(sync::cancel_current).build(k)
     } else {
-        let can_start = s.sync.planned_action_count() > 0;
-        Button::new(t("Iniciar", "Start"))
+        Button::new(t("Sincronizar", "Sync"))
+            .icon(&icons::TAB_SYNC)
             .variant(ButtonVariant::Submit)
-            .disabled(!can_start)
+            .disabled(s.sync.planned_action_count() == 0)
             .on_press(sync::start_sync)
             .build(k)
     };
-
-    let auto_scroll_btn = toolbar_chip(
-        k,
-        "sync-autoscroll",
-        &icons::DOWNLOAD,
-        t("Rolagem automática", "Auto-scroll"),
-        true,
-        s.sync.auto_scroll,
-        |s: &mut State| s.sync.auto_scroll = !s.sync.auto_scroll,
-    );
+    // Rolagem automática, a toggle: blue while on.
+    let auto_on = s.sync.auto_scroll;
+    let auto_scroll_btn = row()
+        .key("sync-autoscroll")
+        .role("switch")
+        .label(t("Rolagem automática", "Auto-scroll"))
+        .help(t("Rolagem automática", "Auto-scroll"))
+        .checked(auto_on)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .size(28.0, 28.0)
+        .center()
+        .radius(7.0)
+        .instant_changes()
+        .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .fill(if auto_on { k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.11 }) } else { Color::TRANSPARENT })
+        .hover_fill(if auto_on { k.alpha(k.c.text_accent, if k.dark { 0.26 } else { 0.16 }) } else { k.alpha(k.c.text_base, 0.08) })
+        .cursor(Cursor::Pointer)
+        .on_press(|s: &mut State| s.sync.auto_scroll = !s.sync.auto_scroll)
+        .child(icon(&icons::DOWN, 15.0).color(if auto_on { k.c.text_accent } else { k.c.icon_muted }));
 
     // Action filter dropdown
     let action_opts: Vec<&str> = ActionFilter::ALL.iter().map(|f| f.label()).collect();
@@ -389,41 +341,59 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
         })
         .build(k, layer);
 
-    let search_input = TextInput::new(&s.sync.search)
-        .width(Some(170.0))
-        .leading_icon(&icons::SEARCH)
-        .placeholder(t("Pesquisar", "Search"))
-        .on_edit(|s: &mut State| &mut s.sync.search)
-        .build(k);
+    // The search drawn as Opções' is.
+    let search_input = row()
+        .key("sync-search")
+        .w(190.0)
+        .h(28.0)
+        .pl(2.0)
+        .center_y()
+        .radius(k.radius.md)
+        .fill(rune::oklch(if k.dark { 0.2002 } else { 0.9491 }, 0.0, 0.0))
+        .border(1.0, rune::oklch(if k.dark { 0.2645 } else { 0.8234 }, 0.0, 0.0))
+        .child(
+            TextInput::new(&s.sync.search)
+                .plain()
+                .width(None)
+                .height(26.0)
+                .leading_icon(&icons::SEARCH)
+                .label(t("Pesquisar", "Search"))
+                .placeholder(t("Pesquisar", "Search"))
+                .on_edit(|s: &mut State| &mut s.sync.search)
+                .build(k),
+        );
 
-    let sep = || el().w(1.0).h(18.0).mx(2.0).fill(k.c.border_weak);
+    let header = row()
+        .key("sync-header")
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(saved_btn)
+        .child(config_btn.ml(4.0))
+        .child(el().grow(1.0))
+        .child(new_btn)
+        .child(save_btn)
+        .child(compare_btn.ml(4.0))
+        .child(start_or_cancel);
 
+    let pairs = pairs_col.child(row().w_full().child(add_folders_btn));
+
+    let compared = tr!("Comparação · {} itens", "Comparison · {} items", s.sync.rows.len());
     let actions_bar = row()
         .key("sync-toolbar")
         .w_full()
-        .px(14.0)
-        .py(6.0)
         .gap(6.0)
         .center_y()
-        .fill(surface_bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(add_folders_btn)
-        .child(config_btn)
-        .child(save_btn)
-        .child(sep())
-        .child(compare_btn)
-        .child(start_or_cancel)
-        .child(sep())
-        .child(auto_scroll_btn)
+        .child(text(compared).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
+        .child(el().grow(1.0))
         .child(action_select)
         .child(status_select)
-        .child(el().grow(1.0))
+        .child(auto_scroll_btn)
         .child(search_input);
 
-    // 4. Comparison table
-    let table = comparison_table(s, k);
+    // The table, in a card.
+    let table = col().key("sync-table-card").w_full().grow(1.0).min_h(0.0).radius(10.0).clip_rounded(10.0).fill(card_fill).child(comparison_table(s, k));
 
-    // 5. Footer summary bar
     let footer = sync_footer(s, k, surface_bg);
 
     col()
@@ -431,63 +401,22 @@ pub fn sync_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El 
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(header)
-        .child(pairs_col)
-        .child(actions_bar)
-        .child(table)
+        .fill(surface_bg)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .px(20.0)
+                .pt(16.0)
+                .pb(10.0)
+                .gap(12.0)
+                .child(header)
+                .child(pairs)
+                .child(actions_bar)
+                .child(table),
+        )
         .child(footer)
-}
-
-fn toolbar_chip(
-    k: &Kit,
-    key: &'static str,
-    glyph: &'static rune::Icon,
-    label: &str,
-    enabled: bool,
-    active: bool,
-    on_press: fn(&mut State),
-) -> El {
-    let ink = if !enabled {
-        k.c.text_faint
-    } else if active {
-        k.c.text_accent
-    } else {
-        k.c.text_base
-    };
-    let icon_ink = if !enabled {
-        k.c.text_faint
-    } else if active {
-        k.c.text_accent
-    } else {
-        k.c.icon_muted
-    };
-    let bg = if active {
-        k.alpha(k.c.text_accent, if k.dark { 0.16 } else { 0.10 })
-    } else {
-        Color::TRANSPARENT
-    };
-    let base = row()
-        .key(key)
-        .role("button")
-        .label(label.to_string())
-        .h(30.0)
-        .px(9.0)
-        .gap(6.0)
-        .center_y()
-        .radius(k.radius.md)
-        .fill(bg)
-        .child(icon(glyph, 14.0).color(icon_ink))
-        .child(text(label.to_string()).font(k.ty.text_small).color(ink));
-    if enabled {
-        k.interactive(base)
-            .focusable(true)
-            .focus_ring(2.0, 1.0, k.c.border_focus)
-            .hover(k.c.hover)
-            .cursor(Cursor::Pointer)
-            .on_press(on_press)
-    } else {
-        base.disabled(true)
-    }
 }
 
 /// A choice among a few options: closed, it is the kit's select field; open, the options come
@@ -645,14 +574,10 @@ fn folder_picker_box(
                 .role("button")
                 .grow(1.0)
                 .min_w(0.0)
-                .h(32.0)
-                .px(10.0)
+                .h_full()
+                .pl(10.0)
                 .gap(8.0)
                 .center_y()
-                .radius(k.radius.md)
-                .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
-                .border(1.0, k.c.border_weak)
-                .hover(k.c.hover)
                 .cursor(Cursor::Pointer)
                 .child(icon(glyph, 15.0).color(if has_loc { k.c.text_accent } else { k.c.icon_muted }))
                 .child(
@@ -675,18 +600,14 @@ fn folder_picker_box(
             row()
                 .key(anchor.clone())
                 .role("button")
-                .h(32.0)
-                .px(10.0)
-                .gap(5.0)
-                .center_y()
-                .radius(k.radius.md)
-                .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
-                .border(1.0, k.c.border_weak)
-                .hover(k.c.hover)
+                .label(t("Procurar…", "Browse…"))
+                .help(t("Procurar…", "Browse…"))
+                .size(28.0, 28.0)
+                .center()
+                .radius(6.0)
+                .hover(k.alpha(k.c.text_base, 0.08))
                 .cursor(Cursor::Pointer)
-                .child(icon(&icons::TAB_EXPLORE, 14.0).color(k.c.icon_muted))
-                .child(text(t("Procurar…", "Browse…")).font(k.ty.text_small).color(k.c.text_base))
-                .child(icon(&icons::CHEVRON_DOWN, 11.0).color(k.c.icon_muted)),
+                .child(icon(&icons::M_SHOW_IN_FOLDER, 15.0).color(k.c.icon_muted)),
         )
         .disabled(busy)
         .on_press(move |s: &mut State| {
@@ -747,12 +668,18 @@ fn folder_picker_box(
         layer.push(popover::anchored(k, surface, &anchor, Placement::BottomEnd, 4.0));
     }
 
+    // One box: the folder, and the button to browse for another at its end.
     row()
         .key(format!("sync-side-{pair_id}-{side_tag}"))
         .grow(1.0)
         .min_w(0.0)
-        .gap(6.0)
+        .h(34.0)
+        .pr(3.0)
+        .gap(4.0)
         .center_y()
+        .radius(8.0)
+        .fill(if k.dark { k.alpha(k.c.text_base, 0.06) } else { k.c.bg_base })
+        .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.12 }))
         .child(field)
         .child(browse_btn)
 }
@@ -1056,22 +983,36 @@ fn sync_footer(s: &State, k: &Kit, surface_bg: Color) -> El {
     let shown = s.sync.counts();
     let (copy_r, copy_l, same) = (shown.copy_right, shown.copy_left, shown.same);
 
-    let summary = tr!(
-        "Copiar →: {copy_r}   ← Copiar: {copy_l}   Excluir: {}   Iguais: {same}   Filtrados: {}",
-        "Copy →: {copy_r}   ← Copy: {copy_l}   Delete: {}   Same: {same}   Filtered: {}",
-        shown.delete,
-        s.sync.filtered_out_count
-    );
+    let chip = |key: &'static str, glyph: &'static rune::Icon, ink: Color, label: String| {
+        row()
+            .key(key)
+            .h(22.0)
+            .px(8.0)
+            .gap(5.0)
+            .center_y()
+            .radius(11.0)
+            .fill(k.alpha(k.c.text_base, if k.dark { 0.065 } else { 0.05 }))
+            .child(icon(glyph, 12.0).color(ink))
+            .child(text(label).font(k.ty.caption()).color(k.c.text_muted))
+    };
+    let chips = row()
+        .key("sync-counts")
+        .gap(6.0)
+        .center_y()
+        .child(chip("sync-count-right", &icons::FORWARD, k.c.text_accent, tr!("Copiar {copy_r}", "Copy {copy_r}")))
+        .child(chip("sync-count-left", &icons::BACK, k.c.success.fg, tr!("Copiar {copy_l}", "Copy {copy_l}")))
+        .child(chip("sync-count-delete", &icons::M_DELETE, k.c.danger.fg, tr!("Excluir {}", "Delete {}", shown.delete)))
+        .child(chip("sync-count-same", &icons::SYNC_COMPARE, k.c.icon_muted, tr!("Iguais {same}", "Same {same}")))
+        .child(chip("sync-count-filtered", &icons::SEARCH, k.c.icon_muted, tr!("Filtrados {}", "Filtered {}", s.sync.filtered_out_count)));
 
     row()
         .key("sync-footer")
         .w_full()
-        .h(30.0)
-        .px(14.0)
+        .h(34.0)
+        .px(20.0)
         .gap(12.0)
         .center_y()
         .fill(surface_bg)
-        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
         .child(
             text(if s.sync.progress_text.is_empty() {
                 t("Pronto", "Ready").into()
@@ -1081,8 +1022,8 @@ fn sync_footer(s: &State, k: &Kit, surface_bg: Color) -> El {
             .font(k.ty.caption())
             .color(k.c.text_muted),
         )
+        .child(chips)
         .child(el().grow(1.0))
-        .child(text(summary).font(k.ty.caption()).color(k.c.text_faint))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1124,7 +1065,27 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option
             });
         modes = modes.child(item);
     }
-    // The panel takes the whole column, top to bottom and edge to edge.
+    // The panel runs from the dialog's top to its bottom, as Opções' does: Voltar (Cancelar)
+    // over the modes.
+    let back = row()
+        .key("sync-opt-back")
+        .role("button")
+        .label(t("Voltar", "Back"))
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .w_full()
+        .h(34.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(k.radius.md)
+        .instant_changes()
+        .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .cursor(Cursor::Pointer)
+        .hover_fill(k.alpha(k.c.text_base, 0.05))
+        .on_press(|s: &mut State| s.dialog = None)
+        .child(icon(&icons::BACK, 16.0).color(k.c.icon_muted))
+        .child(text(t("Voltar", "Back")).font(k.ty.text_small).color(k.c.text_muted));
     let nav = col()
         .key("sync-opt-sidebar")
         .w(220.0)
@@ -1132,8 +1093,11 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option
         .px(6.0)
         .pt(10.0)
         .pb(8.0)
+        .gap(2.0)
         .fill(opt_nav_fill(k))
         .border_sides([0.0, 1.0, 0.0, 0.0], crate::ui::opt_line(k))
+        .child(back)
+        .child(text(t("Modo", "Mode")).font(k.ty.text_xsmall_medium).color(k.c.text_muted).mt(12.0).mb(4.0).ml(10.0))
         .child(modes);
 
     // Right: the mode, what it does, its four rules and the comparison's options.
@@ -1278,8 +1242,8 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option
     let mut body = row()
         .key("sync-opt-split")
         .w_full()
-        .h(crate::ui::dialog_body_height(window_h, OPTIONS_HEIGHT))
-        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
+        // No header over it now: the whole height the dialog had.
+        .h(window_h.map_or(OPTIONS_HEIGHT + 48.0, |h| (h - 2.0 * 16.0).clamp(240.0, OPTIONS_HEIGHT + 48.0)))
         .child(nav)
         .child(right);
     // With a menu open, a press anywhere else in the dialog closes it and does nothing more;
@@ -1292,17 +1256,20 @@ pub fn options_dialog(_s: &State, k: &Kit, opt: &OptionsDialog, window_h: Option
         }));
     }
 
-    Modal::new("sync-options", t("Sincronizar - Opções", "Sync - Options"))
-        .open(true)
-        .child(body)
-        .width(840.0)
-        .fit()
-        // Esc or the close button with a menu open closes the menu.
-        .on_close(|s: &mut State| match &mut s.dialog {
+    // Without the kit's header, so the modes' panel and its line run from top to bottom. Esc
+    // or a press outside with a menu open closes the menu.
+    crate::ui::bare_modal(
+        k,
+        "sync-options",
+        t("Sincronizar - Opções", "Sync - Options"),
+        840.0,
+        body,
+        |s: &mut State| match &mut s.dialog {
             Some(Dialog::SyncOptions(o)) if o.open_dropdown.is_some() => o.open_dropdown = None,
             _ => s.dialog = None,
-        })
-        .build(k, layer);
+        },
+        layer,
+    );
     // The menus of the choices above go over the dialog, so after it.
     layer.append(&mut menus);
 }
@@ -2216,7 +2183,8 @@ mod tests {
         };
         let table = rect(&rt, super::TABLE_VIEW);
         let at_rest = columns(&rt);
-        assert_eq!(at_rest[0], (8.0, 1500.0));
+        // The table's card stands 20 points in from the window, its first column 8 more.
+        assert_eq!(at_rest[0], (28.0, 1500.0));
         assert_eq!(at_rest.iter().map(|c| c.1).collect::<Vec<_>>(), [1500.0, 82.0, 124.0, 100.0, 300.0, 82.0, 124.0, 140.0]);
         assert!(at_rest[7].0 > table[0] + table[2], "the last column starts past the window's edge");
         // The bar along the bottom comes in a gutter of its own once the view runs again, as
@@ -2353,7 +2321,7 @@ mod tests {
         };
         let starting = lined_up(&rt);
         assert_eq!(starting.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7"]);
-        assert_eq!((starting[0].1, starting[0].2, starting[1].1), (8.0, 300.0, 308.0));
+        assert_eq!((starting[0].1, starting[0].2, starting[1].1), (28.0, 300.0, 328.0));
         rt.update(|s, _| {
             s.layout.sync_order = [7, 0, 2, 1, 3, 4, 5, 6];
             s.layout.sync_cols[0] = 420.0;
@@ -2365,7 +2333,7 @@ mod tests {
         }
         let moved = lined_up(&rt);
         assert_eq!(moved.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["c7", "c0", "c2", "c1", "c3", "c4", "c5", "c6"]);
-        assert_eq!((moved[0].1, moved[0].2, moved[1].1, moved[1].2, moved[2].1), (8.0, 90.0, 98.0, 420.0, 518.0));
+        assert_eq!((moved[0].1, moved[0].2, moved[1].1, moved[1].2, moved[2].1), (28.0, 90.0, 118.0, 420.0, 538.0));
         // A header dragged shows where its column would land, and lands there when let go.
         rt.update(|s, _| {
             let cols = super::TableCols::of(s);
@@ -2375,7 +2343,7 @@ mod tests {
         });
         rt.frame(0.016);
         let mark = rt.elements().iter().find(|e| e.key.as_deref() == Some("sync-col-mark")).map(|e| e.rect[0]);
-        assert_eq!(mark, Some(641.0), "the mark stands where place 2 ends");
+        assert_eq!(mark, Some(661.0), "the mark stands where place 2 ends");
         rt.update(|s, _| {
             s.sync.col_drag = None;
             s.layout = crate::layout::Layout::default();
@@ -2461,7 +2429,7 @@ mod tests {
             assert_eq!(s.layout.sync_order, crate::layout::SYNC_ORDER, "nothing moves before the header is let go");
         });
         let mark = rt.elements().iter().find(|e| e.key.as_deref() == Some("sync-col-mark")).map(|e| e.rect[0] + 1.0);
-        assert_eq!(mark, Some(8.0 + 300.0 + 82.0 + 124.0 + 100.0), "the mark stands after Ação");
+        assert_eq!(mark, Some(28.0 + 300.0 + 82.0 + 124.0 + 100.0), "the mark stands after Ação");
     }
 
     /// What the Sincronizar tab costs with a finished comparison on screen: the first frame,
