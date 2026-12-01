@@ -2,6 +2,60 @@
 
 [Português](CHANGELOG.pt-BR.md)
 
+## 0.8.0 - 2026-12-01
+
+Open Explorer 0.8.0 gives the whole app one new look, drops files into the folders of the tree and the list, and picks up where it left off after the computer sleeps.
+
+### Before you update
+
+- On Windows, if you're on 0.6.0 or older and your user name has letters like ã, é or ç, the automatic update fails. Download the 0.8.0 installer from this release's page and run it once; your settings and accounts stay.
+
+### A new look
+
+- Options, Sync and Add account are laid out in cards, with one look across the app.
+- Accounts lists each account across the full width, with a shorter quota line and its buttons showing when the pointer is over it.
+- Dialogs are smaller and fit what they ask, such as New folder, Properties, Delete, Share and the question before quitting.
+- Right-click menus and the app's other menus share one look: white, rounder, with a faint border.
+- Transfers show each item's state in a colored pill, with a summary bar on top and a cancel button on each row.
+- Sync shows the sync's name and buttons in a header and its counts in chips, and Filter uses switches.
+- Batch rename picks its mode in a segmented control, and its Rules come in groups with a search.
+
+### Drag and drop
+
+- Drop files onto a folder in the tree or the list to put them in it. The folder lights up while the drag is over it.
+- Where the items can't go, the pointer turns into the red "can't drop" sign, and the app says why.
+- On Windows, Google Drive, cloud and server items you drag show the move, copy and can't-drop pointers over the whole window.
+- The mouse wheel and the edges of the list scroll it while you drag.
+
+### Google Drive
+
+- Each item a move, copy or rename handles leaves one pane and shows in the other as soon as Google confirms it, also in panes open on the same folder.
+- Dragging or cutting items from search results moves them instead of copying.
+
+### Search
+
+- The search field has a × that empties it and leaves the results, on your computer, on servers and on Google Drive.
+- On Google Drive, Enter on an emptied search field leaves the results and goes back to where you started searching.
+- In a folder opened from Google Drive search results, an emptied field and Enter, Esc or the × go back to the results first.
+
+### Sleep and wake
+
+- After the computer wakes up, the app waits for the network, connects to servers and Telegram again, and the cloud folders on screen catch up a few seconds later.
+- A transfer the sleep cut off runs again where a second try is safe.
+- While the screen is locked, Backblaze B2 and Telegram stop looking for changes, as they do while another window is in front.
+
+### Other improvements
+
+- From this version on, the update window shows the release notes in the app's language.
+- From this version on, updates on Windows install without showing the installer's window. Windows may still ask for administrator permission.
+- Dragging the scroll bar's thumb moves the list the way the pointer goes, and scrolling takes less work.
+- The text cursor blinks at your system's rate.
+- Enter presses the focused button in every window.
+- The arrow keys move between the cards in Add account.
+- Name fields stop at 255 characters, the longest name Windows allows.
+- A size always stays on one line.
+- When the system shuts down or signs you out, the app starts nothing new while it closes.
+
 ## 0.7.2 - 2026-11-30
 
 Open Explorer 0.7.2 moves or copies what you drag between panes by where it goes, and copies between two Google Drive accounts.
