@@ -156,3 +156,5 @@ Windows, Linux (Wayland and X11) and macOS all ship. Windows-only code sits behi
 - `.claude/skills/open-explorer-design` — any visible change: the design language, previews
   before code, before/after snapshots.
 - `.claude/agents/open-explorer-designer.md` — applies an approved design or audits screens.
+- `.claude/skills/rebase` — rebasing a branch, or merging main into one, by reading both sides'
+  intent for every conflict.
