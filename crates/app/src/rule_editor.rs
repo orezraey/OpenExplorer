@@ -440,7 +440,7 @@ pub fn rule_editor_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .child(sidebar)
         .child(right);
-    rune_kit::root(root, layer)
+    ui::window_root(root, layer, opt_page_color(&k))
 }
 
 // ---------------------------------------------------------------------------------------------

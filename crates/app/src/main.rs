@@ -286,6 +286,9 @@ struct State {
     history: history::History,
     /// The path bar's right-click menu: the pane it was opened in and where.
     address_menu: Option<(usize, rune::PointerPress)>,
+    /// The address field's right-click menu while it is edited (Recortar, Copiar, Colar…): the
+    /// pane and where. The field stays open while it shows.
+    address_field_menu: Option<(usize, rune::PointerPress)>,
     /// Each local pane's field as last seen, and when it may be searched: typing searches the
     /// computer once the keys stop for a moment.
     typed: [(String, f64); MAX_PANES],
@@ -629,6 +632,7 @@ impl State {
             address: Default::default(),
             history: Default::default(),
             address_menu: None,
+            address_field_menu: None,
             typed: Default::default(),
             searched: Default::default(),
             found: Default::default(),
@@ -994,6 +998,9 @@ impl State {
         if self.address_menu.as_ref().is_some_and(|(ap, _)| *ap == p) {
             self.address_menu = None;
         }
+        if self.address_field_menu.as_ref().is_some_and(|(ap, _)| *ap == p) {
+            self.address_field_menu = None;
+        }
         if self.view_mode_menu == Some(p) {
             self.view_mode_menu = None;
         }
@@ -1160,6 +1167,7 @@ fn init() -> State {
         address: Default::default(),
         history: history::History::load(),
         address_menu: None,
+        address_field_menu: None,
         typed: Default::default(),
         searched: Default::default(),
         found: Default::default(),
@@ -2225,8 +2233,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 /// keyboard left. Whether anything changed.
 fn bring_into_view(s: &mut State, p: usize, tx: &mut Tx) -> bool {
     let mut changed = false;
-    // The address field closes when the keyboard leaves it (a click elsewhere).
-    if s.address[p].as_ref().is_some_and(|a| !a.focused) {
+    // The address field closes when the keyboard leaves it (a click elsewhere), not for its own
+    // right-click menu, which holds the keyboard while it shows.
+    let its_menu = s.address_field_menu.is_some_and(|(mp, _)| mp == p);
+    if !its_menu && s.address[p].as_ref().is_some_and(|a| !a.focused) {
         s.address[p] = None;
         changed = true;
     }
@@ -2313,7 +2323,7 @@ fn picker_window_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
             s.search_scope_menu = None;
             true
         }
-        Key::Escape if s.dialog.is_none() && s.menu.is_none() && s.tree_menu.is_none() && s.address_menu.is_none() && s.renaming.is_none() => {
+        Key::Escape if s.dialog.is_none() && s.menu.is_none() && s.tree_menu.is_none() && s.address_menu.is_none() && s.address_field_menu.is_none() && s.renaming.is_none() => {
             crate::sync::browse_close(s);
             true
         }
@@ -2599,6 +2609,7 @@ pub(crate) fn set_pane_layout(s: &mut State, layout: settings::PaneLayout) {
     s.menu = None;
     s.tree_menu = None;
     s.address_menu = None;
+    s.address_field_menu = None;
     let count = layout.count();
     if s.active >= count {
         s.active = 0;
@@ -4904,6 +4915,14 @@ fn main() {
                 s.panes[1].set_entries(Ok(MockDrive::new().list(&["Documentos".into()])));
                 s.address_menu = Some((1, rune::PointerPress { x: 820.0, y: 92.0 }));
             }),
+            // The address field's own right-click menu while it is edited, nothing selected.
+            ("address-field-menu", |s| {
+                let mut edit = rune::TextEdit::new(r"C:\Windows\Fonts");
+                edit.focused = true;
+                s.address[1] = Some(edit);
+                s.active = 1;
+                s.address_field_menu = Some((1, rune::PointerPress { x: 900.0, y: 92.0 }));
+            }),
             // A search of the computer with results, a disk still being read; and one without
             // the service installed.
             ("found", |s| found_scene(s, true)),
@@ -6064,26 +6083,90 @@ mod tests {
         assert!(labels.iter().enumerate().all(|(i, l)| !labels[..i].contains(l)), "{labels:?}");
     }
 
-    /// The address field's menu keeps Rune's items and puts Colar e ir right after Colar,
-    /// greyed out with it when the clipboard holds no text.
+    /// The address field's right-click menu is the app's own while it is edited, not the
+    /// system's: Recortar and Copiar only with a selection, Selecionar tudo; the field keeps
+    /// what was typed while it shows, and gets the keyboard back once it closes, by a pick or
+    /// by Esc.
     #[test]
-    fn the_address_fields_menu_pastes_and_goes() {
-        use rune::{PopupEntry, PopupItem, PopupMenu};
-        let rows = |menu: &PopupMenu| -> Vec<(String, bool)> {
-            menu.entries()
-                .iter()
-                .map(|e| match e {
-                    PopupEntry::Item(i) => (i.id().to_string(), i.is_enabled()),
-                    _ => ("-".to_string(), true),
-                })
-                .collect()
+    fn the_address_fields_menu_is_the_apps() {
+        let mut s = init();
+        actions::edit_address(&mut s, 1);
+        let mut edit = rune::TextEdit::new(r"C:\Windows\Fonts");
+        edit.focused = true;
+        s.address[1] = Some(edit);
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        let frames = |rt: &mut rune::Runtime<State>| {
+            for _ in 0..4 {
+                rt.frame(0.016);
+            }
         };
-        let menu = PopupMenu::new().item(PopupItem::new("cut", "Recortar")).item(PopupItem::new("paste", "Colar").enabled(false)).separator().item(PopupItem::new("select-all", "Selecionar tudo"));
-        let want = [("cut", true), ("paste", false), ("paste-and-go", false), ("-", true), ("select-all", true)].map(|(id, on)| (id.to_string(), on));
-        assert_eq!(rows(&ui::with_paste_and_go(menu)), want);
-        // A menu without Colar gets it at its end.
-        let bare = ui::with_paste_and_go(PopupMenu::new().item(PopupItem::new("copy", "Copiar")));
-        assert_eq!(rows(&bare).last(), Some(&("paste-and-go".to_string(), true)));
+        frames(&mut rt);
+        let open = |rt: &mut rune::Runtime<State>| {
+            let (x, y) = rt.find(&ui::address_key(1)).expect("the address field");
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            frames(rt);
+        };
+        // What the field and its menu are: the menu open, the field still there after the
+        // check that closes it once the keyboard leaves, its text, what is selected, and
+        // whether it has the keyboard.
+        let state = |rt: &mut rune::Runtime<State>| {
+            let mut out = (false, None);
+            rt.update(|s, tx| {
+                super::bring_into_view(s, 1, tx);
+                out = (s.address_field_menu.is_some(), s.address[1].as_ref().map(|e| (e.text.clone(), e.selected().to_string(), e.focused)));
+            });
+            out
+        };
+        let row = |rt: &rune::Runtime<State>, label: &str| -> Option<(f32, f32)> {
+            let r = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref() == Some(label))?.rect;
+            Some((r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        };
+        let path = r"C:\Windows\Fonts".to_string();
+
+        // Nothing selected: the menu is the app's, its rows drawn in the window.
+        rt.update(|s, _| s.address[1].as_mut().unwrap().set_selection(0, 0));
+        open(&mut rt);
+        assert_eq!(state(&mut rt), (true, Some((path.clone(), String::new(), false))));
+        for label in [t!("ui.cut"), t!("common.copy"), t!("ui.paste"), t!("ui.paste_and_go"), t!("ui.select_all")] {
+            assert!(row(&rt, label).is_some(), "{label}");
+        }
+
+        // Selecionar tudo selects the address and hands the keyboard back.
+        let (x, y) = row(&rt, t!("ui.select_all")).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(&mut rt);
+        assert_eq!(state(&mut rt), (false, Some((path.clone(), path.clone(), true))));
+
+        // Esc closes the menu and leaves the field as it was, with the keyboard.
+        open(&mut rt);
+        assert!(state(&mut rt).0);
+        rt.key(rune::KeyEvent::from(Key::Escape));
+        frames(&mut rt);
+        assert_eq!(state(&mut rt), (false, Some((path.clone(), path, true))));
+    }
+
+    /// The menus Windows draws (a text field's Recortar, Copiar, Colar) take the app's
+    /// theme, not Windows' app mode: Rune draws them as dark as the window's root fill, the
+    /// colour it also clears the window with. Without one, the light theme on a dark Windows
+    /// got dark menus.
+    #[test]
+    fn the_systems_menus_take_the_apps_theme() {
+        let luma = |c: [f32; 4]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for (theme, windows_dark) in [(settings::Theme::Light, true), (settings::Theme::Dark, false)] {
+            let mut s = init();
+            s.settings.theme = theme;
+            let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(windows_dark, 1.0));
+            rt.frame(0.016);
+            rt.frame(0.016);
+            let fill = rt.clear_color();
+            let windows = if windows_dark { "dark" } else { "light" };
+            // An unfilled root clears to black, which Rune doesn't read as the app's theme.
+            assert_ne!(fill, [0.0, 0.0, 0.0, 1.0], "{theme:?} on a {windows} Windows: the root has no fill");
+            assert_eq!(luma(fill) < 0.25, theme == settings::Theme::Dark, "{theme:?} on a {windows} Windows: {fill:?}");
+        }
     }
 
     /// What a running transfer queue costs the window: 40 downloads advancing, each tick

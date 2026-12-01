@@ -978,7 +978,7 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content)
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
 
-    rune_kit::root(root, layer)
+    crate::ui::window_root(root, layer, window_bg)
 }
 
 /// Renders the ReNamer-consistent "Mídia · TMDB / TVDB" workspace:
