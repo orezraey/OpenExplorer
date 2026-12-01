@@ -322,7 +322,16 @@ const RETRY: f64 = 120.0;
 pub struct Watch {
     /// The window lost the focus: nothing is read until it's back.
     away: bool,
+    /// The screen is locked: nothing is read until it's unlocked.
+    locked: bool,
     panes: [Option<Turn>; crate::layout::MAX_PANES],
+}
+
+impl Watch {
+    /// No one is looking: nothing is read.
+    fn paused(&self) -> bool {
+        self.away || self.locked
+    }
 }
 
 struct Turn {
@@ -330,6 +339,8 @@ struct Turn {
     /// When it's read next (app clock, seconds).
     next: f64,
     busy: bool,
+    /// B2 asked for the pause until `next`: a wake doesn't cut it short.
+    asked: bool,
 }
 
 /// The window gained or lost the focus. Back in front, a folder whose turn came meanwhile is
@@ -339,6 +350,24 @@ pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     // While away no wake was asked for: the next frame looks at the turns.
     if focused {
         tx.wake_after(Duration::ZERO);
+    }
+}
+
+/// The screen was locked or unlocked. Unlocked with the window in front, a folder whose turn
+/// came meanwhile is read at once.
+pub fn screen_lock(s: &mut State, locked: bool, tx: &mut Tx) {
+    s.servers.b2_watch.locked = locked;
+    if !s.servers.b2_watch.paused() {
+        tx.wake_after(Duration::ZERO);
+    }
+}
+
+/// The system woke: each folder on screen is read at `at`, once the network is back; one due
+/// sooner would fail and wait [`RETRY`]. A pause B2 asked for is kept: at most it's waited out
+/// until `at`.
+pub fn catch_up(s: &mut State, at: f64) {
+    for turn in s.servers.b2_watch.panes.iter_mut().flatten().filter(|t| !t.busy) {
+        turn.next = if turn.asked { turn.next.max(at) } else { at };
     }
 }
 
@@ -361,9 +390,9 @@ pub fn tick(s: &mut State, now: f64) {
         let w = &mut s.servers.b2_watch;
         let turn = match &mut w.panes[p] {
             Some(t) if t.loc == *loc => t,
-            slot => slot.insert(Turn { loc: loc.clone(), next: now + every(items), busy: false }),
+            slot => slot.insert(Turn { loc: loc.clone(), next: now + every(items), busy: false, asked: false }),
         };
-        if w.away || turn.busy || loading || now < turn.next {
+        if w.away || w.locked || turn.busy || loading || now < turn.next {
             continue;
         }
         turn.busy = true;
@@ -374,7 +403,7 @@ pub fn tick(s: &mut State, now: f64) {
 /// When the next reading is due, for the frame loop to wake then.
 pub fn next_ask(s: &State) -> Option<f64> {
     let w = &s.servers.b2_watch;
-    if w.away {
+    if w.paused() {
         return None;
     }
     w.panes.iter().flatten().filter(|t| !t.busy).map(|t| t.next).reduce(f64::min)
@@ -415,6 +444,7 @@ fn polled(s: &mut State, pane: usize, request: u64, loc: Location, result: Resul
     {
         t.busy = false;
         t.next = now + wait;
+        t.asked = matches!(result, Ok(b2::Polled::Wait(_)));
     }
     let Ok(b2::Polled::Changed(items)) = result else { return };
     // The pane moved on, or is loading anew, meanwhile: what it shows next comes from that.
@@ -869,7 +899,11 @@ fn unfinished_detail(r: &b2::Unfinished) -> String {
 
 pub fn unfinished_dialog(k: &Kit, d: &Unfinished, layer: &mut Vec<El>) {
     let close = |s: &mut State| s.dialog = None;
-    let small = |s: String| text(s).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0);
+    // "12,5 MB of 300 MB": a size breaks across lines before or after, never inside.
+    let small = |s: String| {
+        let sizes = crate::model::size_spans(&s);
+        text(s).font(k.ty.text_small).color(k.c.text_muted).wrap().no_wrap_ranges(sizes).w_full().min_w(0.0)
+    };
     let mut inner = col().key("content").w_full().px(16.0).gap(12.0).child(small(
         t!("b2.large_uploads_that_stopped_midway")
         .into(),
@@ -1151,6 +1185,56 @@ mod tests {
         s.panes[1].loading = true;
         arrived(&mut s, Answer::Same { pane: 1, request });
         assert!(!s.panes[1].loading && s.panes[1].selected.contains("b.txt"));
+    }
+
+    /// Nothing is read while the screen is locked, whatever the window does meanwhile; unlocked
+    /// with the window behind another, still nothing. After a wake a folder is read a few seconds
+    /// on, its turn sooner or later.
+    #[test]
+    fn readings_pause_while_the_screen_is_locked_and_catch_up_after_a_wake() {
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        s.panes[1].go(at_path(&["fotos"]));
+        s.panes[1].set_entries(Ok(vec![file("a.txt")]));
+        let every = b2::watch::EVERY.as_secs_f64();
+        let busy = |s: &State| s.servers.b2_watch.panes[1].as_ref().unwrap().busy;
+        tick(&mut s, 0.0);
+        let mut tx = rune::Tx::default();
+        screen_lock(&mut s, true, &mut tx);
+        assert_eq!(next_ask(&s), None);
+        // Locked, the window loses the focus and gets it back: still nothing.
+        window_focus(&mut s, false, &mut tx);
+        window_focus(&mut s, true, &mut tx);
+        tick(&mut s, every + 60.0);
+        assert!(!busy(&s), "nothing read while locked");
+        // Unlocked with another window in front: still nothing.
+        window_focus(&mut s, false, &mut tx);
+        screen_lock(&mut s, false, &mut tx);
+        tick(&mut s, every + 61.0);
+        assert!(!busy(&s), "nothing read while away");
+        window_focus(&mut s, true, &mut tx);
+        tick(&mut s, every + 62.0);
+        assert!(busy(&s), "read with the screen unlocked and the window in front");
+
+        // A turn far off comes at the wake's time; one sooner keeps its own.
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        s.panes[1].go(at_path(&["fotos"]));
+        s.panes[1].set_entries(Ok(vec![file("a.txt")]));
+        tick(&mut s, 0.0);
+        catch_up(&mut s, 8.0);
+        assert_eq!(next_ask(&s), Some(8.0));
+        // A turn already due waits for the network too.
+        tick(&mut s, 2.0);
+        assert!(!busy(&s));
+        tick(&mut s, 8.0);
+        assert!(busy(&s));
+        // B2 asked for a pause: a wake doesn't cut it short.
+        let (request, loc) = (s.live[1].load(Ordering::Relaxed), at_path(&["fotos"]));
+        s.now = 9.0;
+        arrived(&mut s, Answer::Polled { pane: 1, request, loc: Box::new(loc), result: Ok(b2::Polled::Wait(300)) });
+        catch_up(&mut s, 17.0);
+        assert_eq!(next_ask(&s), Some(309.0));
     }
 
     /// A folder is read again once its turn comes, one reading at a time, and not while the

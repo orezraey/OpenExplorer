@@ -771,6 +771,13 @@ impl Account {
         self.backend.connections_open()
     }
 
+    /// The system woke from sleep: what didn't come through it connects again (see
+    /// [`crate::backend::Backend::reconnect`]). Returns at once; the asking goes on in the
+    /// background.
+    pub fn reconnect(&self) {
+        self.backend.reconnect();
+    }
+
     /// Stops saving the session to the credential store: the account is being removed.
     pub fn detach(&self) {
         self.backend.detach();

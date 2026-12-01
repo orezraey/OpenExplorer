@@ -761,6 +761,15 @@ impl Account {
         Ok(urls.len())
     }
 
+    /// The system woke from sleep: the longpoll waiting now may have lost its connection without
+    /// a word, and the clock its wait is measured by may not count the time asleep, so it no
+    /// longer vouches that the kept listings are current, nor does the log's last read. The
+    /// next listing reads the log first.
+    pub fn woke(&self) {
+        *self.watching.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.caught_up.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// Waits up to `timeout` seconds (30 to 480) for something to change in the account, without
     /// spending any of its quota of calls (`list_folder/longpoll`), then reads the log: what
     /// changed since the last ask, by this wait or by a folder opening meanwhile.
@@ -898,6 +907,15 @@ static OPENING: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new
 /// The account open for `email`, if it is.
 pub fn cached(email: &str) -> Option<Arc<Account>> {
     OPEN.lock().unwrap_or_else(|e| e.into_inner()).get(&normal_email(email)).cloned()
+}
+
+/// The system woke from sleep: no open account takes its kept listings as current any more
+/// (see [`Account::woke`]).
+pub fn woke() {
+    let open: Vec<Arc<Account>> = OPEN.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+    for a in open {
+        a.woke();
+    }
 }
 
 /// The account for `email`: open already, or opened from the refresh token kept in the
@@ -1058,6 +1076,28 @@ mod tests {
         let changes = waiting.join().unwrap();
         assert!(changes.touches("/Docs") && !changes.touches("/Outra"), "{changes:?}");
         assert!(a.list("/Docs").unwrap().iter().any(|e| e.name == "y.txt"));
+    }
+
+    /// After a sleep the longpoll out vouches for nothing: its connection may be gone. The next
+    /// listing reads the log, and the longpoll, once it ends, doesn't clear a newer one's state.
+    #[test]
+    fn after_a_sleep_a_waiting_longpoll_no_longer_vouches_for_the_listings() {
+        let fake = Fake::start();
+        fake.put_file("/Docs/x.txt", b"x");
+        let a = Arc::new(fake.account());
+        a.list("/Docs").unwrap();
+        let w = a.clone();
+        let waiting = std::thread::spawn(move || w.watch(30).unwrap());
+        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(FRESH);
+        assert!(a.fresh());
+        a.woke();
+        assert!(!a.fresh());
+        let before = fake.calls();
+        a.list("/Docs").unwrap();
+        assert!(fake.calls_since(&before).contains(&"files/list_folder/continue".to_string()), "{:?}", fake.calls_since(&before));
+        fake.put_file("/Docs/y.txt", b"y");
+        assert!(waiting.join().unwrap().touches("/Docs"));
     }
 
     #[test]

@@ -27,6 +27,7 @@ accesskit_macos = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 sctk-adwaita = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 naga = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", branch = "dev" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 
 [profile.dev]
 # File and line numbers in backtraces and panics, without full variable debug info: the

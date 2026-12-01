@@ -202,7 +202,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: CHANGELOG.md
+          sparse-checkout: CHANGELOG*.md
           sparse-checkout-cone-mode: false
       # This version's part of CHANGELOG.md opens the release notes; GitHub's list of commits
       # follows it.
@@ -212,6 +212,26 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # The same part of each CHANGELOG.<id>.md (<id> as in crates/i18n/locales/locales.json), as
+      # release-notes.<id>.md: the app shows it in that language. GitHub has no release body per
+      # language, and copies already installed show the whole body up to its first "## " line, so
+      # the translations go beside the packages, where checksums.txt covers them too. Without
+      # one, that language's update window shows the English body. (The app's test
+      # every_language_has_the_newest_changelog_entry catches a missing translation before a tag.)
+      - name: Release notes in other languages
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          for file in CHANGELOG.*.md; do
+            [ -f "$file" ] || continue
+            id="${file#CHANGELOG.}"; id="${id%.md}"
+            out="dist/release-notes.$id.md"
+            awk -v v="$v" '/^## /{p = ($2 == v); next} p' "$file" | tr -d '\r' > "$out"
+            if ! grep -q '[^[:space:]]' "$out"; then
+              rm -f "$out"
+              echo "::warning::$file has no notes for $v: the $id update window shows them in English."
+            fi
+          done
+          ls dist/release-notes.*.md 2>/dev/null || true
       # SHA-256 checksums for the built-in updater and their Ed25519 signature, made with
       # UPDATE_SIGNING_KEY (a PEM-encoded Ed25519 private key in the repository's secrets).
       - name: Checksums and signature

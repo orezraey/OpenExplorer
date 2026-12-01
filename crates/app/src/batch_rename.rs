@@ -2478,6 +2478,37 @@ mod tests {
     }
 
     #[test]
+    fn the_focused_search_fields_caret_blinks_while_the_window_is_in_front() {
+        // The quads drawn right after typing, 0.3 s, 0.6 s and 1.1 s later, with a 0.5 s on and
+        // 0.5 s off blink.
+        let quads = |in_front: bool| {
+            let mut br = local_br(&["a.txt"], &[]);
+            br.search.focused = true;
+            let mut s = crate::init();
+            s.batch_rename = Some(Box::new(br));
+            let mut rt = rune::Runtime::new(s, batch_rename_window_view, (860.0, 620.0), rune::Env::new(false, 1.0));
+            rt.set_system_caret_blink(Some((0.5, 0.5)));
+            rt.window_focus(in_front);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            // Typing shows the caret for a whole on period.
+            rt.key(rune::KeyEvent::from(rune::Key::Text("x".into())));
+            rt.frame(0.0);
+            let mut seen = vec![rt.instances.len()];
+            for dt in [0.3, 0.3, 0.5] {
+                rt.frame(dt);
+                seen.push(rt.instances.len());
+            }
+            seen
+        };
+        let front = quads(true);
+        assert_eq!(front, vec![front[0], front[0], front[0] - 1, front[0]], "shown, shown, hidden, shown again");
+        let behind = quads(false);
+        assert_eq!(behind, vec![front[0] - 1; 4], "behind another window the field draws no caret");
+    }
+
+    #[test]
     fn two_clicks_on_a_rules_own_controls_do_not_open_it() {
         use crate::rules_rename::{Rule, RuleConfig, RuleKind};
         let mut br = local_br(&["a.txt"], &[]);

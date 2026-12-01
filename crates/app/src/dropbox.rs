@@ -79,6 +79,8 @@ pub enum Answer {
     Linked { name: String, result: Result<Option<String>, String> },
     /// What was deleted from the folder at `path` (Itens excluídos).
     Deleted { path: String, result: Result<Vec<dropbox::Deleted>, String> },
+    /// Account `id` read its change log after the system woke.
+    CaughtUp { id: String, result: Result<(), String> },
 }
 
 pub fn arrived(s: &mut State, a: Answer, tx: &mut Tx, now: f64) {
@@ -111,6 +113,7 @@ pub fn arrived(s: &mut State, a: Answer, tx: &mut Tx, now: f64) {
             Ok(None) => s.status = tr!("common.link_removed_name_no_longer", name),
             Err(e) => crate::fail(s, e),
         },
+        Answer::CaughtUp { id, result } => caught_up(s, id, result),
         Answer::Deleted { path, result } => {
             if let Some(v) = view_mut(s)
                 && v.path == path
@@ -721,6 +724,37 @@ pub fn tick(s: &mut State, now: f64) {
         w.wait = WAITS.fetch_add(1, Ordering::Relaxed) + 1;
         let (id, wait) = (server.id.clone(), w.wait);
         task(s, &server, t!("dropbox.wait_for_changes_on_dropbox"), |a| a.watch(WAIT), move |result| Msg::Dropbox(Answer::Changes { id, wait, result }));
+    }
+}
+
+/// The system woke a moment ago and the network should be back: each Dropbox account on screen
+/// reads its change log. The longpoll out across the sleep may be waiting on a dead connection,
+/// and no other can start before it ends. Its folders on screen are read again only once the
+/// log was read: before, a reading failing for want of a network would replace what they show.
+pub fn catch_up(s: &mut State) {
+    let mut seen = std::collections::HashSet::new();
+    let shown: Vec<Server> = s.panes.iter().filter_map(|p| at(&p.loc).map(|(sv, _)| sv.clone())).filter(|sv| seen.insert(sv.id.clone())).collect();
+    for server in shown {
+        // Only an account already open: opening one is the listing's job.
+        if dropbox::cached(&server.user).is_none() {
+            continue;
+        }
+        let id = server.id.clone();
+        task(s, &server, t!("dropbox.wait_for_changes_on_dropbox"), |a| a.catch_up(), move |result| Msg::Dropbox(Answer::CaughtUp { id, result }));
+    }
+}
+
+/// Account `id` read its change log after a wake: its folders on screen show what it brought.
+fn caught_up(s: &mut State, id: String, result: Result<(), String>) {
+    if let Err(e) = result {
+        openexplorer_gdrive::log(&format!("Dropbox {id} after a wake: {e}"));
+        return;
+    }
+    for p in 0..s.settings.pane_layout.count() {
+        let shows = matches!(&s.panes[p].loc, Location::Server { server, find: None, .. } if server.id == id);
+        if shows && !s.panes[p].loading {
+            crate::load(s, p);
+        }
     }
 }
 

@@ -816,6 +816,43 @@ pub fn format_size_exact(b: u64) -> String {
     openexplorer_i18n::decimal(format!("{v:.2} {}", UNITS[u]))
 }
 
+/// Where `text` holds the sizes [`format_size`], [`format_size_exact`] and [`format_bytes`]
+/// write ("12,5 MB", "512 B", "1.024 bytes", "3,0 MB/s"), as byte ranges: a wrapped line keeps
+/// each number with its unit (`El::no_wrap_ranges`), and the text itself stays as written.
+pub fn size_spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    const UNITS: [&str; 7] = ["bytes", "byte", "KB", "MB", "GB", "TB", "B"];
+    let b = text.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let starts = b[i].is_ascii_digit() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'.' || b[i - 1] == b','));
+        if !starts {
+            i += 1;
+            continue;
+        }
+        // The number, with its decimal point and thousands separators.
+        let mut j = i;
+        while j < b.len() && (b[j].is_ascii_digit() || ((b[j] == b'.' || b[j] == b',') && b.get(j + 1).is_some_and(u8::is_ascii_digit))) {
+            j += 1;
+        }
+        let unit = (b.get(j) == Some(&b' '))
+            .then(|| UNITS.iter().find(|u| text[j + 1..].starts_with(**u) && !b.get(j + 1 + u.len()).is_some_and(u8::is_ascii_alphanumeric)))
+            .flatten();
+        match unit {
+            Some(u) => {
+                let mut end = j + 1 + u.len();
+                if text[end..].starts_with("/s") {
+                    end += 2;
+                }
+                spans.push(i..end);
+                i = end;
+            }
+            None => i = j,
+        }
+    }
+    spans
+}
+
 /// Local date and time including seconds: `"17/08/2021 16:59:23"`.
 pub fn format_time_secs(t: SystemTime) -> String {
     chrono::DateTime::<chrono::Local>::from(t).format("%d/%m/%Y %H:%M:%S").to_string()
@@ -1031,6 +1068,19 @@ mod tests {
 
     fn file(name: &str) -> Entry {
         Entry { id: name.into(), name: name.into(), is_dir: false, size: None, modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None }
+    }
+
+    /// The sizes the app writes are found whole in a sentence, in either language's digits;
+    /// numbers that aren't sizes, and units glued to a word, aren't.
+    #[test]
+    fn sizes_are_found_whole_in_text() {
+        let found = |t: &str| size_spans(t).into_iter().map(|r| t[r].to_string()).collect::<Vec<_>>();
+        assert_eq!(found("12,5 MB de 300 MB enviados, 4 partes"), ["12,5 MB", "300 MB"]);
+        assert_eq!(found("1.5 GB (1,610,612,736 bytes) at 3.0 MB/s"), ["1.5 GB", "1,610,612,736 bytes", "3.0 MB/s"]);
+        assert_eq!(found("512 B free, v2 BETA, 3 MBit, 10 files"), ["512 B"]);
+        let text = format!("{} e {}", format_size(5 * 1024 * 1024), format_bytes(1024));
+        // format_bytes writes two: the rounded size and the exact count.
+        assert_eq!(size_spans(&text).len(), 3, "{text}");
     }
 
     /// A letter mounted while the app runs (here with `subst`) is in the next reading.
