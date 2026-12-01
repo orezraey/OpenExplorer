@@ -1795,7 +1795,7 @@ pub fn picker_window_view(s: &State, cx: &mut rune::Cx<State>) -> El {
         .child(tree_menu)
         .child(address_menu)
         .hover_motion_within(hover, hover);
-    rune_kit::root(root, layer)
+    crate::ui::window_root(root, layer, k.c.page)
 }
 
 // ---------------------------------------------------------------------------------------------

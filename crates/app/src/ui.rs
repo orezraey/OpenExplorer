@@ -129,11 +129,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         MainTab::Sync => crate::sync_ui::sync_view(s, &k, backdrop, &mut layer),
     };
     let toolbar_el = toolbar(s, &k, &mut layer);
+    let page = if see_through { Color::TRANSPARENT } else { k.c.page };
     let body = col()
         .key("window")
         .w_full()
         .h_full()
-        .fill(if see_through { Color::TRANSPARENT } else { k.c.page })
+        .fill(page)
         .child(titlebar)
         .child(toolbar_el)
         .child(main_content)
@@ -172,7 +173,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // panes and through their folder trees. Unfilled, it takes the material's own tint; where
     // the system draws none, Rune paints a near-opaque neutral one.
     let body = if s.acrylic { body.system_material(rune::SystemMaterial::Sidebar) } else { body };
-    rune_kit::root(body, layer)
+    window_root(body, layer, page)
+}
+
+/// A window's root: `base` with `layer` above it (see [`rune_kit::root`]), on the window's own
+/// background `fill`. Rune draws the system's menus (a text field's Recortar, Copiar, Colar on
+/// Windows) and its tooltips as light or dark as that fill. Unfilled, they follow Windows' app
+/// mode instead: dark menus over the light theme.
+pub(crate) fn window_root(base: El, layer: Vec<El>, fill: Color) -> El {
+    rune_kit::root(base, layer).fill(fill)
 }
 
 /// What the last action said, for a few seconds at the bottom right of the window it's drawn
@@ -2811,7 +2820,7 @@ pub fn account_window_view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content)
         .hover_motion_within(hover_motion(s), hover_motion(s));
 
-    rune_kit::root(root, layer)
+    window_root(root, layer, window_bg)
 }
 
 /// The account window's title: Editar conta for an account or server being edited.

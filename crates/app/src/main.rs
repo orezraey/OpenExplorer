@@ -6086,6 +6086,27 @@ mod tests {
         assert_eq!(rows(&bare).last(), Some(&("paste-and-go".to_string(), true)));
     }
 
+    /// The menus Windows draws (the address field's Recortar, Copiar, Colar) take the app's
+    /// theme, not Windows' app mode: Rune draws them as dark as the window's root fill, the
+    /// colour it also clears the window with. Without one, the light theme on a dark Windows
+    /// got dark menus.
+    #[test]
+    fn the_systems_menus_take_the_apps_theme() {
+        let luma = |c: [f32; 4]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for (theme, windows_dark) in [(settings::Theme::Light, true), (settings::Theme::Dark, false)] {
+            let mut s = init();
+            s.settings.theme = theme;
+            let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(windows_dark, 1.0));
+            rt.frame(0.016);
+            rt.frame(0.016);
+            let fill = rt.clear_color();
+            let windows = if windows_dark { "dark" } else { "light" };
+            // An unfilled root clears to black, which Rune doesn't read as the app's theme.
+            assert_ne!(fill, [0.0, 0.0, 0.0, 1.0], "{theme:?} on a {windows} Windows: the root has no fill");
+            assert_eq!(luma(fill) < 0.25, theme == settings::Theme::Dark, "{theme:?} on a {windows} Windows: {fill:?}");
+        }
+    }
+
     /// What a running transfer queue costs the window: 40 downloads advancing, each tick
     /// through `poll`, the view and a frame, as the real loop does (no GPU). Run it with
     /// `cargo test --release -p openexplorer -- --ignored --nocapture queue_progress_cost`.
