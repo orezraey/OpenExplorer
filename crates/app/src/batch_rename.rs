@@ -692,9 +692,10 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
     let k = ui::window_kit(s, cx, Anim::INSTANT);
     cx.caption_color(k.c.text_base);
 
-    let window_bg = if k.dark { rune::oklch(0.24, 0.0, 0.0) } else { k.c.page };
-    let panel_bg = if k.dark { rune::oklch(0.198, 0.0, 0.0) } else { k.c.bg_base };
-    let panel_border = if k.dark { rune::oklch(0.285, 0.0, 0.0) } else { k.c.border_weak };
+    // The look of Opções: the page, its cards a step off it, the modes in a panel down the left.
+    let window_bg = ui::opt_page_color(&k);
+    let panel_bg = k.alpha(k.c.text_base, if k.dark { 0.065 } else { 0.04 });
+    let panel_border = k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.09 });
     let accent_bg = k.c.bg_icon_button_contrast;
 
     let title_leading = row()
@@ -724,40 +725,48 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
     let checked_count = br.checked.iter().filter(|c| **c).count();
     let all_checked = total > 0 && checked_count == total;
 
-    // Mode switcher tabs ("Simples" | "Mídia · TMDB / TVDB" | "Regras (Avançado)")
+    // The modes, side by side at the top: the chosen one raised on the track.
     let tab_btn = |key: &'static str, label: &'static str, target: Mode| -> El {
         let active = br.mode == target;
-        row()
+        let on_fill = if k.dark { k.alpha(k.c.text_base, 0.12) } else { k.c.bg_base };
+        let mut b = row()
             .key(key)
             .role("tab")
-            .h(28.0)
-            .px(12.0)
+            .label(label)
+            .checked(active)
+            .focusable(true)
+            .focus_ring(2.0, 1.0, k.c.border_focus)
+            .h(26.0)
+            .px(14.0)
             .center_y()
-            .radius(k.radius.sm)
+            .radius(7.0)
+            .instant_changes()
+            .transition_motion(Anim::INSTANT, Anim::INSTANT)
             .cursor(Cursor::Pointer)
-            .fill(if active { k.alpha(k.c.text_accent, if k.dark { 0.22 } else { 0.12 }) } else { Color::TRANSPARENT })
-            .hover_fill(if active { k.alpha(k.c.text_accent, if k.dark { 0.28 } else { 0.16 }) } else { k.c.hover })
-            .border(1.0, if active { k.alpha(k.c.text_accent, 0.45) } else { Color::TRANSPARENT })
+            .fill(if active { on_fill } else { Color::TRANSPARENT })
+            .hover_fill(if active { on_fill } else { k.alpha(k.c.text_base, 0.05) })
             .on_press(move |s: &mut State| {
                 if let Some(b) = &mut s.batch_rename {
                     b.mode = target;
                 }
             })
-            .child(
-                text(label)
-                    .font(if active { k.ty.text_xsmall_medium } else { k.ty.text_xsmall })
-                    .color(if active { k.c.text_accent } else { k.c.text_muted }),
-            )
+            .child(text(label).font(if active { k.ty.text_small_medium } else { k.ty.text_small }).color(if active { k.c.text_base } else { k.c.text_muted }));
+        if active {
+            b = b.border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }));
+        }
+        b
     };
-
-    let mode_tabs = row()
-        .key("mode-tabs")
-        .w_full()
-        .gap(6.0)
-        .center_y()
-        .child(tab_btn("tab-simple", t("Simples (Procurar e substituir)", "Simple (Search & replace)"), Mode::Simple))
-        .child(tab_btn("tab-media", t("Mídia · TMDB / TVDB", "Media · TMDB / TVDB"), Mode::Media))
-        .child(tab_btn("tab-rules", t("Regras (Avançado)", "Rules (Advanced)"), Mode::Rules));
+    let mode_tabs = row().key("mode-tabs").w_full().pb(4.0).justify_center().child(
+        row()
+            .padding(3.0)
+            .gap(2.0)
+            .center_y()
+            .radius(9.0)
+            .fill(k.alpha(k.c.text_base, if k.dark { 0.06 } else { 0.05 }))
+            .child(tab_btn("tab-simple", t("Procurar e substituir", "Search & replace"), Mode::Simple))
+            .child(tab_btn("tab-media", t("Mídia", "Media"), Mode::Media))
+            .child(tab_btn("tab-rules", t("Regras", "Rules"), Mode::Rules)),
+    );
 
     let mut layer: Vec<El> = Vec::new();
 
@@ -872,11 +881,10 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
             let mut criteria_card = col()
                 .key("criteria-card")
                 .w_full()
-                .padding(12.0)
+                .padding(14.0)
                 .gap(10.0)
-                .radius(k.radius.md)
+                .radius(10.0)
                 .fill(panel_bg)
-                .border(1.0, panel_border)
                 .child(inputs_row)
                 .child(options_row);
 
@@ -955,10 +963,10 @@ pub fn batch_rename_window_view(s: &State, cx: &mut Cx<State>) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .px(16.0)
-                .pt(6.0)
+                .px(20.0)
+                .pt(4.0)
                 .pb(14.0)
-                .gap(8.0)
+                .gap(10.0)
                 .motion(Spring::NONE)
                 .instant_changes()
                 .child(mode_tabs)

@@ -297,6 +297,37 @@ pub(crate) fn tool_btn(k: &rune_kit::Kit, key: &'static str, label: &str, enable
     r
 }
 
+/// A small icon button that says what it does on hover: the files' tools and a rule's own.
+/// `danger` draws it red (a removal); a button that can't act now dims.
+pub(crate) fn icon_btn(k: &rune_kit::Kit, key: String, glyph: &'static rune::Icon, label: &str, enabled: bool, danger: bool, on_press: impl Fn(&mut State) + 'static) -> El {
+    let ink = if !enabled {
+        k.c.icon_faint
+    } else if danger {
+        k.c.danger.fg
+    } else {
+        k.c.icon_muted
+    };
+    let b = row()
+        .key(key)
+        .role("button")
+        .label(label.to_string())
+        .help(label.to_string())
+        .size(26.0, 26.0)
+        .center()
+        .radius(7.0)
+        .instant_changes()
+        .transition_motion(Anim::INSTANT, Anim::INSTANT)
+        .child(icon(glyph, 15.0).color(ink));
+    if !enabled {
+        return b;
+    }
+    b.focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .cursor(Cursor::Pointer)
+        .hover_fill(if danger { k.alpha(k.c.danger.fg, if k.dark { 0.18 } else { 0.10 }) } else { k.alpha(k.c.text_base, 0.08) })
+        .on_press(on_press)
+}
+
 fn meta_tag_btn(k: &rune_kit::Kit, target: MetaTagTarget) -> El {
     row()
         .key(format!("meta-btn-{target:?}"))
@@ -372,56 +403,37 @@ pub fn rules_workspace(
     layer: &mut Vec<El>,
 ) -> El {
     let rs = &br.rules;
-    let has_sel = rs.selected.is_some_and(|i| i < rs.rules.len());
-    let can_up = rs.selected.is_some_and(|i| i > 0 && i < rs.rules.len());
-    let can_dn = rs.selected.is_some_and(|i| i + 1 < rs.rules.len());
-
-    // ReNamer-style top rule bar: + Adicionar | - Remover | ↑ Para Cima | ↓ Para Baixo | Predefinições
+    // Over the rules: how many there are, Predefinições and Adicionar regra. Each rule moves,
+    // opens and goes from its own row.
     let rule_toolbar = row()
         .key("rules-toolbar")
         .w_full()
         .gap(6.0)
         .center_y()
-        .child(
-            row()
-                .key("btn-rule-add")
-                .role("button")
-                .h(28.0)
-                .px(10.0)
-                .gap(5.0)
-                .center_y()
-                .radius(k.radius.sm)
-                .fill(k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.12 }))
-                .hover_fill(k.alpha(k.c.text_accent, if k.dark { 0.28 } else { 0.18 }))
-                .border(1.0, k.alpha(k.c.text_accent, 0.45))
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut State| {
-                    s.open_rule_editor(None);
-                })
-                .child(icon(&icons::PLUS, 12.0).color(k.c.text_accent))
-                .child(text(t("Adicionar", "Add")).font(k.ty.text_xsmall_medium).color(k.c.text_accent)),
-        )
-        .child(tool_btn(k, "btn-rule-rem", t("− Remover", "− Remove"), has_sel, |s| {
-            if let Some(b) = &mut s.batch_rename {
-                b.rules.remove_selected();
-            }
-        }))
-        .child(tool_btn(k, "btn-rule-up", t("↑ Para Cima", "↑ Move Up"), can_up, |s| {
-            if let Some(b) = &mut s.batch_rename {
-                b.rules.move_selected(-1);
-            }
-        }))
-        .child(tool_btn(k, "btn-rule-dn", t("↓ Para Baixo", "↓ Move Down"), can_dn, |s| {
-            if let Some(b) = &mut s.batch_rename {
-                b.rules.move_selected(1);
-            }
-        }))
+        .child(text(tr!("Regras · {}", "Rules · {}", rs.rules.len())).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
         .child(el().grow(1.0))
-        .child(tool_btn(k, "btn-rule-presets", t("Predefinições", "Presets"), true, |s| {
-            if let Some(b) = &mut s.batch_rename {
-                b.rules.popup = Some(RulesPopup::Presets);
-            }
-        }));
+        .child(
+            rune_kit::Button::new(t("Predefinições", "Presets"))
+                .icon(&icons::BOOKMARK)
+                .variant(rune_kit::ButtonVariant::Neutral)
+                .on_press(|s: &mut State| {
+                    if let Some(b) = &mut s.batch_rename {
+                        b.rules.popup = Some(RulesPopup::Presets);
+                    }
+                })
+                .build(k)
+                .cursor(Cursor::Pointer)
+                .key("btn-rule-presets"),
+        )
+        .child(
+            rune_kit::Button::new(t("Adicionar regra", "Add rule"))
+                .icon(&icons::PLUS)
+                .variant(rune_kit::ButtonVariant::Submit)
+                .on_press(|s: &mut State| s.open_rule_editor(None))
+                .build(k)
+                .cursor(Cursor::Pointer)
+                .key("btn-rule-add"),
+        );
 
     let all_rules_enabled = !rs.rules.is_empty() && rs.rules.iter().all(|r| r.enabled);
     let cols = rs.col_widths;
@@ -552,6 +564,16 @@ pub fn rules_workspace(
                     }
                 })
                 .on_double_press(move |s: &mut State| s.open_rule_editor(Some(i)))
+                // The row under the pointer shows its buttons, as the chosen one does.
+                .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
+                    if let Some(b) = &mut s.batch_rename {
+                        if inside {
+                            b.rules.hovered = Some(i);
+                        } else if b.rules.hovered == Some(i) {
+                            b.rules.hovered = None;
+                        }
+                    }
+                })
                 .on_secondary_press(move |s: &mut State, at: rune::PointerPress, _: &mut Tx| {
                     if let Some(b) = &mut s.batch_rename {
                         b.rules.selected = Some(i);
@@ -600,49 +622,43 @@ pub fn rules_workspace(
                         .border_sides([0.0, 1.0, 0.0, 0.0], panel_border)
                         .child(instr_el),
                 )
-                .child(
+                .child({
+                    let last = rs.rules.len() - 1;
+                    let shown = active || rs.hovered == Some(i);
+                    let step = move |delta: isize| {
+                        move |s: &mut State| {
+                            if let Some(b) = &mut s.batch_rename {
+                                b.rules.selected = Some(i);
+                                b.rules.all_selected = false;
+                                b.rules.move_selected(delta);
+                            }
+                        }
+                    };
                     row()
                         .grow(1.0)
-                        .min_w(78.0)
-                        .pr(16.0)
-                        .gap(4.0)
+                        .min_w(118.0)
+                        .pr(10.0)
+                        .gap(2.0)
                         .justify_end()
                         .center_y()
-                        .child(
-                            row()
-                                .key(format!("rule-edit-{i}"))
-                                .role("button")
-                                .px(7.0)
-                                .py(2.0)
-                                .radius(4.0)
-                                .hover_fill(k.alpha(k.c.text_base, 0.08))
-                                .cursor(Cursor::Pointer)
-                                .on_press(move |s: &mut State| {
-                                    s.open_rule_editor(Some(i));
-                                })
-                                .child(text(t("Editar", "Edit")).font(k.ty.caption()).color(k.c.text_accent)),
-                        )
-                        .child(
-                            row()
-                                .key(format!("rule-del-{i}"))
-                                .role("button")
-                                .px(6.0)
-                                .py(2.0)
-                                .radius(4.0)
-                                .hover_fill(k.c.danger.bg)
-                                .cursor(Cursor::Pointer)
-                                .on_press(move |s: &mut State| {
-                                    if let Some(b) = &mut s.batch_rename
-                                        && i < b.rules.rules.len()
-                                    {
-                                        b.rules.rules.remove(i);
-                                        b.rules.selected = if b.rules.rules.is_empty() { None } else { Some(i.min(b.rules.rules.len() - 1)) };
-                                        b.rules.all_selected = false;
-                                    }
-                                })
-                                .child(text("×").font(k.ty.text_small).color(k.c.text_muted)),
-                        ),
-                );
+                        // Seen on the row under the pointer and on the chosen one.
+                        .opacity(if shown { 1.0 } else { 0.0 })
+                        .child(icon_btn(k, format!("rule-up-{i}"), &icons::UP, t("Mover para cima", "Move up"), i > 0, false, step(-1)))
+                        .child(icon_btn(k, format!("rule-dn-{i}"), &icons::DOWN, t("Mover para baixo", "Move down"), i < last, false, step(1)))
+                        .child(icon_btn(k, format!("rule-edit-{i}"), &icons::M_RENAME, t("Editar", "Edit"), true, false, move |s: &mut State| {
+                            s.open_rule_editor(Some(i));
+                        }))
+                        .child(icon_btn(k, format!("rule-del-{i}"), &icons::M_DELETE, t("Remover", "Remove"), true, true, move |s: &mut State| {
+                            if let Some(b) = &mut s.batch_rename
+                                && i < b.rules.rules.len()
+                            {
+                                b.rules.rules.remove(i);
+                                b.rules.selected = if b.rules.rules.is_empty() { None } else { Some(i.min(b.rules.rules.len() - 1)) };
+                                b.rules.all_selected = false;
+                                b.rules.hovered = None;
+                            }
+                        }))
+                });
             if i + 1 < rs.rules.len() {
                 r = r.border_sides([0.0, 0.0, 1.0, 0.0], panel_border);
             }
@@ -763,11 +779,12 @@ pub(crate) fn shared_util_bar(
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(text(tr!("Arquivos ({})", "Files ({})", item_count)).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
+        .gap(2.0)
+        .child(text(tr!("Arquivos · {}", "Files · {}", item_count)).font(k.ty.text_xsmall_medium).color(k.c.text_muted))
         .child(el().grow(1.0))
-        .child(tool_btn(k, analyze_key, t("Analisar", "Analyze"), can_analyze, on_analyze))
-        .child(tool_btn(k, export_key, t("Copiar prévia", "Copy preview"), item_count > 0, copy_preview_to_clipboard))
-        .child(tool_btn(k, clear_key, clear_label, can_clear, on_clear))
+        .child(icon_btn(k, analyze_key.to_string(), &icons::SCAN_SEARCH, t("Analisar", "Analyze"), can_analyze, false, on_analyze))
+        .child(icon_btn(k, export_key.to_string(), &icons::M_COPY, t("Copiar prévia", "Copy preview"), item_count > 0, false, copy_preview_to_clipboard))
+        .child(icon_btn(k, clear_key.to_string(), &icons::ERASER, clear_label, can_clear, false, on_clear))
 }
 
 #[allow(clippy::too_many_arguments)]

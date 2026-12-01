@@ -1078,6 +1078,33 @@ fn init_batch_rename_window() -> State {
     State::placeholder()
 }
 
+/// A scene of the Renomear window in `mode`, over a few made-up files with a search typed.
+fn batch_rename_scene(s: &mut State, mode: batch_rename::Mode) {
+    *s = init();
+    let file = |name: &str| Entry {
+        id: name.into(),
+        name: name.into(),
+        is_dir: false,
+        size: Some(1024),
+        modified: None,
+        mime: None,
+        target: None,
+        starred: false,
+        md5: None,
+        drive_origin: None,
+    };
+    let items = ["PAD-Relatório-Parte I.pdf", "PAD-Relatório-Parte II.pdf", "Foto 2026-01-03.jpg", "notas.txt"].map(file).to_vec();
+    let mut br = batch_rename::BatchRename::new(Location::Local(PathBuf::from("C:/tmp")), items, Vec::new());
+    br.mode = mode;
+    br.search = rune::TextEdit::new("PAD-");
+    if mode == batch_rename::Mode::Rules {
+        use rules_rename::{Rule, RuleConfig, RuleKind};
+        br.rules.rules = [RuleKind::Replace, RuleKind::Serialize, RuleKind::Case].map(|kind| Rule::new(RuleConfig::default_for(kind))).to_vec();
+        br.rules.selected = Some(1);
+    }
+    s.batch_rename = Some(Box::new(br));
+}
+
 fn setup_batch_rename_window(_: &mut State, waker: Waker) {
     rules_meta::set_waker(waker.clone());
     *BATCH_RENAME_WAKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
@@ -4370,6 +4397,11 @@ fn main() {
         setup: Some(setup_batch_rename_window),
         poll: Some(poll_batch_rename_window),
         on_key: Some(batch_rename_window_key),
+        scenes: &[
+            ("rename-simple", |s| batch_rename_scene(s, batch_rename::Mode::Simple)),
+            ("rename-media", |s| batch_rename_scene(s, batch_rename::Mode::Media)),
+            ("rename-rules", |s| batch_rename_scene(s, batch_rename::Mode::Rules)),
+        ],
         ..AppSpec::new(batch_rename::window_title(), (860.0, 620.0), init_batch_rename_window, batch_rename::batch_rename_window_view)
     })
     .windowless()

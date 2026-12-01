@@ -1361,6 +1361,8 @@ pub struct RulesState {
     pub selected: Option<usize>,
     pub all_selected: bool,
     pub col_widths: [f32; 3],
+    /// The rule under the pointer, whose row shows its buttons.
+    pub hovered: Option<usize>,
     pub preview_cols: [f32; 4],
     pub stack_menu: Option<(Option<usize>, rune::PointerPress)>,
     pub comment_edit: TextEdit,
@@ -1396,6 +1398,7 @@ impl RulesState {
             selected: None,
             all_selected: false,
             col_widths: DEFAULT_RULE_COLS,
+            hovered: None,
             preview_cols: DEFAULT_PREVIEW_COLS,
             stack_menu: None,
             comment_edit: TextEdit::new(""),
