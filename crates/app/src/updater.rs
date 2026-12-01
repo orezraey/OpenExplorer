@@ -5,6 +5,8 @@
 //!   (at most once every 24 h automatically, or on demand from Options).
 //! - Verifies `checksums.txt` (and its Ed25519 signature `checksums.txt.sig` when
 //!   [`PUBLISHER_KEY`] is configured).
+//! - Shows the release's notes in the app's language: English from the release's body, another
+//!   language from its `release-notes.<id>.md` asset, checked against `checksums.txt`.
 //! - When **Update automatically** is enabled, downloads newer releases on the same major version
 //!   in the background (unless the user intentionally downgraded), verifies the SHA-256, and stages
 //!   them under `config_dir()/updates/`.
@@ -556,7 +558,7 @@ pub fn check_latest(kind: Option<&InstallKind>) -> Result<Option<Release>, Strin
     Ok(Some(Release {
         version,
         url: gh.html_url,
-        notes: release_notes(&gh.body),
+        notes: translated_notes(&agent, &gh.assets, &checksums).unwrap_or_else(|| release_notes(&gh.body)),
         asset_name,
         download_url,
         size,
@@ -575,6 +577,49 @@ pub fn release_notes(body: &str) -> String {
         !line.starts_with("## ") && !line.starts_with("**Full Changelog**")
     });
     ours.collect::<Vec<_>>().join("\n").trim().to_string()
+}
+
+/// The largest translated notes file read; this version's part of a changelog is a few KB.
+const MAX_NOTES_BYTES: u64 = 256 * 1024;
+
+/// The release asset with the notes in the language whose id is `locale` (`release-notes.pt-BR.md`):
+/// the release workflow cuts it from `CHANGELOG.<id>.md`. English is the release's own body.
+pub fn notes_asset_name(locale: &str) -> String {
+    format!("release-notes.{locale}.md")
+}
+
+/// The release's notes in the app's language, when it isn't English and the release has them:
+/// its `release-notes.<id>.md` asset, read only if `checksums.txt` (signed, when the app has a
+/// publisher key) gives the file's hash and the file matches it. `None` for English and on any
+/// failure, so the update window falls back to the body's English and the check never fails.
+fn translated_notes(agent: &ureq::Agent, assets: &[GhAsset], checksums: &HashMap<String, String>) -> Option<String> {
+    if openexplorer_i18n::source() {
+        return None;
+    }
+    let name = notes_asset_name(openexplorer_i18n::locale().id());
+    let asset = assets.iter().find(|a| a.name == name && a.size <= MAX_NOTES_BYTES)?;
+    let expected = checksums.get(&name)?;
+    let bytes = agent
+        .get(&asset.browser_download_url)
+        .header("User-Agent", &format!("OpenExplorer/{VERSION}"))
+        .call()
+        .ok()?
+        .body_mut()
+        .with_config()
+        .limit(MAX_NOTES_BYTES)
+        .read_to_vec()
+        .ok()?;
+    verified_notes(&bytes, expected)
+}
+
+/// The notes in `bytes` when their SHA-256 is `expected` and they hold any, cleaned up like the
+/// body's ([`release_notes`]).
+pub fn verified_notes(bytes: &[u8], expected: &str) -> Option<String> {
+    if !hex::encode(Sha256::digest(bytes)).eq_ignore_ascii_case(expected) {
+        return None;
+    }
+    let notes = release_notes(std::str::from_utf8(bytes).ok()?);
+    (!notes.is_empty()).then_some(notes)
 }
 
 fn default_platform_asset(version: &str) -> String {
@@ -1155,6 +1200,51 @@ mod tests {
         // Only GitHub's part: nothing to show.
         assert_eq!(release_notes("## What's Changed\n* Merge x\n"), "");
         assert_eq!(release_notes("  - Kept as it is.  \n"), "- Kept as it is.");
+    }
+
+    #[test]
+    fn translated_notes_need_their_hash_and_some_text() {
+        let file = "\nO Open Explorer 0.7.3 traz algo.\n\n### Correções\n\n- Uma correção.\n\n".as_bytes();
+        let hash = hex::encode(Sha256::digest(file));
+        let want = "O Open Explorer 0.7.3 traz algo.\n\n### Correções\n\n- Uma correção.";
+        assert_eq!(verified_notes(file, &hash).as_deref(), Some(want));
+        assert_eq!(verified_notes(file, &hash.to_uppercase()).as_deref(), Some(want));
+        assert_eq!(verified_notes(b"Outro texto.", &hash), None, "a file the checksums don't vouch for");
+        assert_eq!(verified_notes(b"\n\n", &hex::encode(Sha256::digest(b"\n\n"))), None, "an empty file");
+        assert_eq!(notes_asset_name("pt-BR"), "release-notes.pt-BR.md");
+    }
+
+    /// The notes files sit among the packages, but none can stand in for one.
+    #[test]
+    fn a_notes_file_is_never_taken_for_a_package() {
+        let assets: Vec<GhAsset> = ["release-notes.pt-BR.md", "checksums.txt", "checksums.txt.sig"]
+            .iter()
+            .map(|name| GhAsset { name: (*name).into(), browser_download_url: String::new(), size: 0 })
+            .collect();
+        for kind in ["windows-x64-setup.exe", "windows-x64-portable.exe", "linux-x64.tar.gz", "macos-universal.zip"] {
+            let preferred = format!("OpenExplorer-0.7.3-{kind}");
+            assert!(fallback_platform_asset(&assets, "0.7.3", &preferred).is_none(), "{kind}");
+        }
+    }
+
+    /// Each language the app speaks besides English has its changelog beside `CHANGELOG.md`,
+    /// with the newest version in it under the same heading: the release workflow cuts the
+    /// version's notes from each one, and a release without them shows that language English.
+    #[test]
+    fn every_language_has_the_newest_changelog_entry() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let headings = |text: &str| text.lines().filter(|l| l.starts_with("## ")).map(str::trim_end).map(String::from).collect::<Vec<_>>();
+        let english = fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+        let newest = headings(&english).into_iter().next().expect("CHANGELOG.md has a version");
+        for locale in &openexplorer_i18n::locales()[1..] {
+            let file = format!("CHANGELOG.{}.md", locale.id());
+            let text = fs::read_to_string(root.join(&file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let ours = headings(&text);
+            assert_eq!(ours.first(), Some(&newest), "{file} starts with the newest version of CHANGELOG.md");
+            // Its entry has text, as the release workflow cuts it.
+            let entry: String = text.lines().skip_while(|l| l.trim_end() != newest).skip(1).take_while(|l| !l.starts_with("## ")).collect();
+            assert!(!entry.trim().is_empty(), "{file}: {newest} has no notes");
+        }
     }
 
     #[test]
