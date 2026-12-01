@@ -635,21 +635,10 @@ fn folder_picker_box(
     } else if editing {
         k.c.border_focus
     } else {
-        k.c.border_weak
+        k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.12 })
     };
-    let field = row()
-        .key(format!("sync-loc-{pair_id}-{side_tag}"))
-        .grow(1.0)
-        .min_w(0.0)
-        .h(34.0)
-        .pl(10.0)
-        .gap(2.0)
-        .center_y()
-        .radius(k.radius.md)
-        .fill(k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 }))
-        .border(1.0, ring)
-        .child(glyph)
-        .child(input);
+    // In the box's own look: no fill or border of its own, the box takes the ring.
+    let field = row().key(format!("sync-loc-{pair_id}-{side_tag}")).grow(1.0).min_w(0.0).h_full().pl(10.0).gap(4.0).center_y().child(glyph).child(input);
 
     let anchor = format!("sync-browse-btn-{pair_id}-{side_tag}");
     let menu_open = s.sync.open_menu == Some(ToolbarMenu::BrowseQuick(pair_id, side));
@@ -745,7 +734,7 @@ fn folder_picker_box(
         .center_y()
         .radius(8.0)
         .fill(if k.dark { k.alpha(k.c.text_base, 0.06) } else { k.c.bg_base })
-        .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.12 }))
+        .border(1.0, ring)
         .child(field)
         .child(browse_btn)
 }

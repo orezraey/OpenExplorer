@@ -4360,6 +4360,12 @@ fn main() {
                 sync::open_filter(s);
             }),
             ("sync", |s| s.main_tab = MainTab::Sync),
+            // A folder chosen on the left, and where to browse from open on the right.
+            ("sync-browse-menu", |s| {
+                s.main_tab = MainTab::Sync;
+                s.sync.pairs[0].left = Some(sync::SyncLocation::Local(std::env::temp_dir()));
+                s.sync.open_menu = Some(sync::ToolbarMenu::BrowseQuick(s.sync.pairs[0].id, sync::Side::Right));
+            }),
             // Salvar sincronização.
             ("sync-save", |s| {
                 s.main_tab = MainTab::Sync;
