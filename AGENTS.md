@@ -202,7 +202,6 @@ next to the maintainer's own use of the app.
 - `.claude/skills/cloud-provider` — adding a cloud service or protocol, or making one faster.
 - `.claude/skills/open-explorer-design` — any visible change: the design language, previews
   before code, before/after snapshots.
-- `.claude/agents/open-explorer-designer.md` — applies an approved design or audits screens.
 - `.claude/skills/rebase` — rebasing a branch, or merging main into one, by reading both sides'
   intent for every conflict.
 - `.claude/commands/review-loop.md` (`/review-loop`) — fresh reviewer agents each round, a
@@ -210,3 +209,17 @@ next to the maintainer's own use of the app.
 - `.claude/commands/release.md` (`/release`) — changelog in every language from the git log,
   the maintainer's approval, then the version bump and the release commit. Never tags or
   pushes on its own.
+
+### The team (`.claude/agents/`)
+
+The same agents serve as Claude Code subagents and as a team in any other agent app. There, each
+agent's instructions only point to its file here, so a rule changes in one place.
+
+- `conductor.md` — the lead: talks to the maintainer, writes briefs, checks, commits, opens the
+  pull request. In Claude Code the main session plays this role.
+- `plan-checker.md` — checks a plan against the code before anything is written. Reads only.
+- `developer.md` — implements a brief in its worktree. Never runs git.
+- `open-explorer-designer.md` — anything visible: proposes previews, applies what was approved,
+  audits screens.
+- `qa.md` — checks a change it didn't write and gives a verdict backed by evidence. Reads only.
+- `docs-keeper.md` — keeps the text (`AGENTS.md`, READMEs, changelogs, skills) true to the code.
