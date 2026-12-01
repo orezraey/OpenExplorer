@@ -7,6 +7,8 @@ description: Playbook for adding a cloud storage service or server protocol to O
 
 Open Explorer must beat Air Explorer in every benchmark of every provider it supports. Correctness comes first, then speed, and every speed claim is measured. This playbook is what the six providers already built taught; follow it without waiting to be told.
 
+Keep it simple ([../../shared/keep-it-simple.md](../../shared/keep-it-simple.md)): the closest shipped provider sets how much structure a new one gets, and going past it needs a reason such as data loss, the wrong account or a leaked token.
+
 ## Before writing code
 
 1. **Pick the access route**, cheapest first:

@@ -12,6 +12,14 @@ The maintainer does not read code. Work arrives through several agent sessions r
 each in its own git worktree. Report results in plain words: what changed for the user, what
 was checked and how, and what was not checked.
 
+## Keep it simple
+
+Do the simplest thing that fully does what was asked, fast on the normal path. Go beyond it
+only to prevent lost or damaged files, acting on the wrong account or remote, leaked tokens, a
+frozen UI, wrong data shown as right, or a slower normal path. A rare case only has to end
+correct again by the next use. The closest shipped provider or dialog sets how much structure
+is allowed. Details and how reviews apply it: [.claude/shared/keep-it-simple.md](.claude/shared/keep-it-simple.md).
+
 ## Layout
 
 - `crates/app` — the app: UI (`ui.rs`, `main.rs`), panes, transfers, sync, settings, updater.
