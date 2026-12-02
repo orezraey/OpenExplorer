@@ -226,22 +226,41 @@ openexplorer-cli lsjson "gdrive-ana@example.com:Photos/2026"
 openexplorer-cli mkdir "NAS:Backup/2026"
 openexplorer-cli copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --transfers 4 -P
 openexplorer-cli move "C:\Photos\2025" "gdrive-ana@example.com:Photos/2025" --dry-run
+openexplorer-cli copy "C:\Videos" "NAS:Videos" --transfers 4 --json
+openexplorer-cli check "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos"
 ```
 
 That is on Windows; on Linux and macOS, type `openexplorer` instead of `openexplorer-cli`.
 
-The commands are `version`, `listremotes [--long]`, `lsf <path> [--dirs-only|--files-only]`,
-`lsjson <path>`, `mkdir <path>`, `copy <source> <dest> [--transfers N] [-v] [-P]`,
-`move <source> <dest> [--transfers N] [-v] [-P] [--dry-run]`, `deletefile <file> [--dry-run]`,
-`purge <folder> [--dry-run]` and `help`; `openexplorer-cli <command> --help` explains each one. A path is a local path or
-`<remote>:<folders>`, with the folders as the address bar shows them. `listremotes` shows the
-remotes' names:
+The commands, explained one by one by `openexplorer-cli <command> --help`:
+
+- Accounts: `version`, `listremotes [--long]`, `about <remote:> [--json]`.
+- Listing: `lsf <path> [--dirs-only|--files-only] [-R] [--max-depth N]`,
+  `lsjson <path> [-R] [--max-depth N]`, `lsd <path> [-R] [--max-depth N]`,
+  `ls <path> [--max-depth N]`, `lsl <path> [--max-depth N]`, `size <path> [--json]`.
+- Comparing: `check <source> <dest> [--one-way]`.
+- Changing: `mkdir <path>`, `copy <source> <dest> [--transfers N] [-v] [-P] [--json]`,
+  `move <source> <dest> [--transfers N] [-v] [-P] [--dry-run] [--json]`,
+  `deletefile <file> [--dry-run]`, `purge <folder> [--dry-run]`.
+- `help`.
+
+A path is a local path or `<remote>:<folders>`, with the folders as the address bar shows them.
+`listremotes` shows the remotes' names:
 
 - Google Drive, OneDrive, Dropbox and MEGA: `gdrive-`, `onedrive-`, `dropbox-` or `mega-` and
   the account's email.
 - Backblaze B2 and Telegram: `b2-` or `telegram-` and the account's name in the folder tree.
 - FTP, SFTP and WebDAV servers: their name in Open Explorer. When two have the same name, rename
   one.
+
+`lsf` and `lsjson` list one folder; `-R` goes into its subfolders, and `--max-depth N` stops N
+levels down (1 is the folder alone). `lsd` lists folders with their dates, `ls` every file below
+with its size, `lsl` the same with dates, and `size` counts the files and bytes below a path.
+`about` shows a cloud account's space: total, used, free and, when the service reports it, in
+the trash. It works for Google Drive, MEGA, Dropbox and OneDrive; elsewhere it answers that it
+isn't supported. `check` compares two folders by whether each file is on both sides and by its
+size, not its date, prints each difference, and ends with exit code 1 when anything differs;
+`--one-way` ignores files that are only in the destination.
 
 `copy` copies a file, or what a folder holds, into the destination folder, and creates that
 folder when it's missing. Files already at the destination are skipped, like rclone's
@@ -257,12 +276,18 @@ the line is redrawn in place; when the output is captured, a new line comes each
 skipped because they already exist at the destination stay at the source. What leaves the PC
 goes to the Recycle Bin, what leaves Google Drive goes to its trash, and from other places it
 goes as the app's Cut does: off FTP, SFTP and WebDAV servers and Telegram, which keep no
-trash, each item is deleted for good once it has arrived, as in rclone. `deletefile` sends one file, and `purge` one folder with everything
-in it, to the Recycle Bin or the service's trash. Both refuse where deleting would be permanent:
-FTP, SFTP and WebDAV servers, Telegram, network shares, MEGA's Rubbish Bin, and the PC when
-"Don't move local files to the Recycle Bin" is on in the app. They also refuse the root of a
-disk or account, a folder given to `deletefile` and a file given to `purge`. With `--dry-run`,
-`move`, `deletefile` and `purge` only show what they would do and change nothing.
+trash, each item is deleted for good once it has arrived, as in rclone. `deletefile` sends one
+file, and `purge` one folder with everything in it, to the Recycle Bin or the service's trash.
+Both refuse where deleting would be permanent: FTP, SFTP and WebDAV servers, Telegram, network
+shares, MEGA's Rubbish Bin, and the PC when "Don't move local files to the Recycle Bin" is on in
+the app. They also refuse the root of a disk or account, a folder given to `deletefile` and a
+file given to `purge`. With `--dry-run`, `move`, `deletefile` and `purge` only show what they
+would do and change nothing.
+
+With `--json`, `copy` and `move` print their totals as one JSON object on standard output
+instead of the closing summary, handy for measuring speed in a script: `bytes`, `seconds`,
+`bytes_per_second`, `copied` or `moved`, `skipped`, `errors`, `transfers` and `connections`, and
+for `move` also `partly_moved` and `kept`. `about` and `size` take `--json` too.
 
 Messages are in the system's language. The exit code is 0 when everything worked, 1 on an error
 (a refusal included) and 2 when the command was typed wrong. There is no sync.

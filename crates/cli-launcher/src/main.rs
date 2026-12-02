@@ -31,7 +31,11 @@ fn main() {
     if args.is_empty() {
         args.push("help".into());
     }
-    let status = match Command::new(&exe).args(&args).status() {
+    let status = match Command::new(&exe)
+        .env("OPENEXPLORER_CLI_NAME", "openexplorer-cli")
+        .args(&args)
+        .status()
+    {
         Ok(s) => s,
         Err(e) => {
             eprintln!("openexplorer-cli: couldn't run {}: {e}", exe.display());

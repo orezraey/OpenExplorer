@@ -1,13 +1,14 @@
-//! Command-line mode modeled on rclone: `version`, `listremotes`, `lsf`, `lsjson`, `mkdir`,
-//! `copy`, `move`, `deletefile`, `purge` and `help`, operating on the accounts and servers
-//! already connected in Open Explorer without opening a window. `settings.json` and `history.json`
-//! are never written; the cloud crates keep their usual caches.
+//! Command-line mode modeled on rclone: `version`, `listremotes`, `lsf`, `lsjson`, `lsd`, `ls`,
+//! `lsl`, `size`, `about`, `check`, `mkdir`, `copy`, `move`, `deletefile`, `purge` and `help`,
+//! operating on the accounts and servers already connected in Open Explorer without opening a
+//! window. `settings.json` and `history.json` are never written; the cloud crates keep their
+//! usual caches.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use openexplorer_gdrive::{Drive, View};
@@ -21,6 +22,7 @@ use crate::conflict::Choice;
 use crate::model::{Entry, Location, NAME_SLASH, Space, format_size_exact, typed};
 use crate::ops::{Progress, Stage};
 use crate::settings::MAX_AT_ONCE;
+use crate::sync::{self, FolderPair, RowStatus, SyncFilter, SyncLocation, SyncOptions, SyncPhase};
 use crate::{State, servers};
 
 const EXIT_OK: i32 = 0;
@@ -38,6 +40,12 @@ pub fn handles(args: &[String]) -> bool {
                 | "listremotes"
                 | "lsf"
                 | "lsjson"
+                | "lsd"
+                | "ls"
+                | "lsl"
+                | "size"
+                | "about"
+                | "check"
                 | "mkdir"
                 | "copy"
                 | "move"
@@ -110,6 +118,12 @@ enum HelpTopic {
     ListRemotes,
     Lsf,
     LsJson,
+    Lsd,
+    Ls,
+    Lsl,
+    Size,
+    About,
+    Check,
     Mkdir,
     Copy,
     Move,
@@ -129,17 +143,43 @@ enum Command {
     Version,
     Help(HelpTopic),
     ListRemotes { long: bool },
-    Lsf { path: String, filter: Filter },
-    LsJson { path: String },
+    Lsf { path: String, filter: Filter, recursive: bool, max_depth: Option<usize> },
+    LsJson { path: String, recursive: bool, max_depth: Option<usize> },
+    Lsd { path: String, recursive: bool, max_depth: Option<usize> },
+    Ls { path: String, max_depth: Option<usize> },
+    Lsl { path: String, max_depth: Option<usize> },
+    Size { path: String, json: bool },
+    About { remote: String, json: bool },
+    Check { source: String, dest: String, one_way: bool },
     Mkdir { path: String },
-    Copy { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool },
-    Move { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool, dry_run: bool },
+    Copy { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool, json: bool },
+    Move { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool, dry_run: bool, json: bool },
     DeleteFile { path: String, dry_run: bool },
     Purge { path: String, dry_run: bool },
 }
 
 fn help_flag(arg: &str) -> bool {
     matches!(arg, "--help" | "-h")
+}
+
+fn err_missing_arg(command: &str) -> String {
+    err_missing_arg_with(command, &cli_name())
+}
+
+fn err_missing_arg_with(command: &str, name: &str) -> String {
+    tr!("cli.missing_argument", command, name)
+}
+
+fn err_too_many_args(command: &str) -> String {
+    err_too_many_args_with(command, &cli_name())
+}
+
+fn err_too_many_args_with(command: &str, name: &str) -> String {
+    tr!("cli.too_many_arguments", command, name)
+}
+
+fn err_unknown_remote_with(remote: &str, name: &str) -> String {
+    tr!("cli.unknown_remote", remote, name)
 }
 
 fn parse_args(args: &[String]) -> Result<Command, String> {
@@ -152,7 +192,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 return Err(if bad.starts_with('-') {
                     tr!("cli.unknown_flag", flag = bad)
                 } else {
-                    tr!("cli.too_many_arguments", command = "version")
+                    err_too_many_args("version")
                 });
             }
             Ok(Command::Version)
@@ -165,7 +205,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 return Err(if bad.starts_with('-') {
                     tr!("cli.unknown_flag", flag = bad)
                 } else {
-                    tr!("cli.too_many_arguments", command = "version")
+                    err_too_many_args("version")
                 });
             }
             Ok(Command::Version)
@@ -177,6 +217,12 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 Some("listremotes") => HelpTopic::ListRemotes,
                 Some("lsf") => HelpTopic::Lsf,
                 Some("lsjson") => HelpTopic::LsJson,
+                Some("lsd") => HelpTopic::Lsd,
+                Some("ls") => HelpTopic::Ls,
+                Some("lsl") => HelpTopic::Lsl,
+                Some("size") => HelpTopic::Size,
+                Some("about") => HelpTopic::About,
+                Some("check") => HelpTopic::Check,
                 Some("mkdir") => HelpTopic::Mkdir,
                 Some("copy") => HelpTopic::Copy,
                 Some("move") => HelpTopic::Move,
@@ -186,7 +232,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 Some(other) => return Err(tr!("cli.unknown_command", command = other)),
             };
             if rest.len() > 1 {
-                return Err(tr!("cli.too_many_arguments", command = "help"));
+                return Err(err_too_many_args("help"));
             }
             Ok(Command::Help(topic))
         }
@@ -199,7 +245,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 match arg.as_str() {
                     "--long" => long = true,
                     s if s.starts_with('-') => return Err(tr!("cli.unknown_flag", flag = s)),
-                    _ => return Err(tr!("cli.too_many_arguments", command = "listremotes")),
+                    _ => return Err(err_too_many_args("listremotes")),
                 }
             }
             Ok(Command::ListRemotes { long })
@@ -208,39 +254,57 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             if rest.iter().any(|a| help_flag(a)) {
                 return Ok(Command::Help(HelpTopic::Lsf));
             }
-            let mut dirs_only = false;
-            let mut files_only = false;
-            let mut path: Option<String> = None;
-            for arg in rest {
-                match arg.as_str() {
-                    "--dirs-only" => dirs_only = true,
-                    "--files-only" => files_only = true,
-                    s if s.starts_with('-') => return Err(tr!("cli.unknown_flag", flag = s)),
-                    _ if path.is_none() => path = Some(arg.clone()),
-                    _ => return Err(tr!("cli.too_many_arguments", command = "lsf")),
-                }
-            }
-            if dirs_only && files_only {
-                return Err(t!("cli.dirs_and_files_only").into());
-            }
-            let Some(path) = path else {
-                return Err(tr!("cli.missing_argument", command = "lsf"));
-            };
-            let filter = if dirs_only {
-                Filter::DirsOnly
-            } else if files_only {
-                Filter::FilesOnly
-            } else {
-                Filter::All
-            };
-            Ok(Command::Lsf { path, filter })
+            let l = parse_list_args("lsf", true, true, rest)?;
+            Ok(Command::Lsf { path: l.path, filter: l.filter, recursive: l.recursive, max_depth: l.max_depth })
         }
         "lsjson" => {
             if rest.iter().any(|a| help_flag(a)) {
                 return Ok(Command::Help(HelpTopic::LsJson));
             }
-            let path = parse_single_path("lsjson", rest)?;
-            Ok(Command::LsJson { path })
+            let l = parse_list_args("lsjson", false, true, rest)?;
+            Ok(Command::LsJson { path: l.path, recursive: l.recursive, max_depth: l.max_depth })
+        }
+        "lsd" => {
+            if rest.iter().any(|a| help_flag(a)) {
+                return Ok(Command::Help(HelpTopic::Lsd));
+            }
+            let l = parse_list_args("lsd", false, true, rest)?;
+            Ok(Command::Lsd { path: l.path, recursive: l.recursive, max_depth: l.max_depth })
+        }
+        "ls" => {
+            if rest.iter().any(|a| help_flag(a)) {
+                return Ok(Command::Help(HelpTopic::Ls));
+            }
+            let l = parse_list_args("ls", false, false, rest)?;
+            Ok(Command::Ls { path: l.path, max_depth: l.max_depth })
+        }
+        "lsl" => {
+            if rest.iter().any(|a| help_flag(a)) {
+                return Ok(Command::Help(HelpTopic::Lsl));
+            }
+            let l = parse_list_args("lsl", false, false, rest)?;
+            Ok(Command::Lsl { path: l.path, max_depth: l.max_depth })
+        }
+        "size" => {
+            if rest.iter().any(|a| help_flag(a)) {
+                return Ok(Command::Help(HelpTopic::Size));
+            }
+            let (path, json) = parse_single_path_json("size", rest)?;
+            Ok(Command::Size { path, json })
+        }
+        "about" => {
+            if rest.iter().any(|a| help_flag(a)) {
+                return Ok(Command::Help(HelpTopic::About));
+            }
+            let (remote, json) = parse_single_path_json("about", rest)?;
+            Ok(Command::About { remote, json })
+        }
+        "check" => {
+            if rest.iter().any(|a| help_flag(a)) {
+                return Ok(Command::Help(HelpTopic::Check));
+            }
+            let (source, dest, one_way) = parse_check_args(rest)?;
+            Ok(Command::Check { source, dest, one_way })
         }
         "mkdir" => {
             if rest.iter().any(|a| help_flag(a)) {
@@ -254,7 +318,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 return Ok(Command::Help(HelpTopic::Copy));
             }
             let t = parse_transfer_args("copy", false, rest)?;
-            Ok(Command::Copy { source: t.source, dest: t.dest, transfers: t.transfers, verbose: t.verbose, progress: t.progress })
+            Ok(Command::Copy { source: t.source, dest: t.dest, transfers: t.transfers, verbose: t.verbose, progress: t.progress, json: t.json })
         }
         "move" => {
             if rest.iter().any(|a| help_flag(a)) {
@@ -268,6 +332,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 verbose: t.verbose,
                 progress: t.progress,
                 dry_run: t.dry_run,
+                json: t.json,
             })
         }
         "deletefile" => {
@@ -288,6 +353,107 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
     }
 }
 
+struct ParsedList {
+    path: String,
+    filter: Filter,
+    recursive: bool,
+    max_depth: Option<usize>,
+}
+
+fn parse_max_depth(raw: &str) -> Result<usize, String> {
+    match raw.parse::<usize>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => Err(tr!("cli.invalid_max_depth", value = raw)),
+    }
+}
+
+fn parse_list_args(command: &str, allow_filters: bool, allow_recursive: bool, rest: &[String]) -> Result<ParsedList, String> {
+    let mut dirs_only = false;
+    let mut files_only = false;
+    let mut recursive = false;
+    let mut max_depth: Option<usize> = None;
+    let mut path: Option<String> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        let arg = rest[i].as_str();
+        if allow_filters && arg == "--dirs-only" {
+            dirs_only = true;
+            i += 1;
+        } else if allow_filters && arg == "--files-only" {
+            files_only = true;
+            i += 1;
+        } else if allow_recursive && (arg == "-R" || arg == "--recursive") {
+            recursive = true;
+            i += 1;
+        } else if arg == "--max-depth" {
+            let Some(val) = rest.get(i + 1) else {
+                return Err(t!("cli.missing_max_depth_value").into());
+            };
+            max_depth = Some(parse_max_depth(val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--max-depth=") {
+            max_depth = Some(parse_max_depth(val)?);
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(tr!("cli.unknown_flag", flag = arg));
+        } else if path.is_some() {
+            return Err(err_too_many_args(command));
+        } else {
+            path = Some(rest[i].clone());
+            i += 1;
+        }
+    }
+    if dirs_only && files_only {
+        return Err(t!("cli.dirs_and_files_only").into());
+    }
+    let path = path.ok_or_else(|| err_missing_arg(command))?;
+    let filter = if dirs_only {
+        Filter::DirsOnly
+    } else if files_only {
+        Filter::FilesOnly
+    } else {
+        Filter::All
+    };
+    Ok(ParsedList { path, filter, recursive, max_depth })
+}
+
+fn parse_single_path_json(command: &str, rest: &[String]) -> Result<(String, bool), String> {
+    let mut path: Option<String> = None;
+    let mut json = false;
+    for arg in rest {
+        if arg == "--json" {
+            json = true;
+        } else if arg.starts_with('-') {
+            return Err(tr!("cli.unknown_flag", flag = arg));
+        } else if path.is_some() {
+            return Err(err_too_many_args(command));
+        } else {
+            path = Some(arg.clone());
+        }
+    }
+    let path = path.ok_or_else(|| err_missing_arg(command))?;
+    Ok((path, json))
+}
+
+fn parse_check_args(rest: &[String]) -> Result<(String, String, bool), String> {
+    let mut positional: Vec<String> = Vec::new();
+    let mut one_way = false;
+    for arg in rest {
+        if arg == "--one-way" {
+            one_way = true;
+        } else if arg.starts_with('-') {
+            return Err(tr!("cli.unknown_flag", flag = arg));
+        } else {
+            positional.push(arg.clone());
+        }
+    }
+    match positional.len() {
+        0 | 1 => Err(err_missing_arg("check")),
+        2 => Ok((positional.remove(0), positional.remove(0), one_way)),
+        _ => Err(err_too_many_args("check")),
+    }
+}
+
 struct ParsedTransfer {
     source: String,
     dest: String,
@@ -295,6 +461,7 @@ struct ParsedTransfer {
     verbose: bool,
     progress: bool,
     dry_run: bool,
+    json: bool,
 }
 
 fn parse_transfer_args(command: &str, allow_dry_run: bool, rest: &[String]) -> Result<ParsedTransfer, String> {
@@ -303,6 +470,7 @@ fn parse_transfer_args(command: &str, allow_dry_run: bool, rest: &[String]) -> R
     let mut verbose = false;
     let mut progress = false;
     let mut dry_run = false;
+    let mut json = false;
     let mut i = 0;
     while i < rest.len() {
         let arg = rest[i].as_str();
@@ -311,6 +479,9 @@ fn parse_transfer_args(command: &str, allow_dry_run: bool, rest: &[String]) -> R
             i += 1;
         } else if arg == "-P" || arg == "--progress" {
             progress = true;
+            i += 1;
+        } else if arg == "--json" {
+            json = true;
             i += 1;
         } else if allow_dry_run && arg == "--dry-run" {
             dry_run = true;
@@ -331,10 +502,13 @@ fn parse_transfer_args(command: &str, allow_dry_run: bool, rest: &[String]) -> R
             i += 1;
         }
     }
+    if json && dry_run {
+        return Err(t!("cli.json_and_dry_run").into());
+    }
     match positional.len() {
-        0 | 1 => Err(tr!("cli.missing_argument", command)),
-        2 => Ok(ParsedTransfer { source: positional.remove(0), dest: positional.remove(0), transfers, verbose, progress, dry_run }),
-        _ => Err(tr!("cli.too_many_arguments", command)),
+        0 | 1 => Err(err_missing_arg(command)),
+        2 => Ok(ParsedTransfer { source: positional.remove(0), dest: positional.remove(0), transfers, verbose, progress, dry_run, json }),
+        _ => Err(err_too_many_args(command)),
     }
 }
 
@@ -347,12 +521,12 @@ fn parse_delete_args(command: &str, rest: &[String]) -> Result<(String, bool), S
         } else if arg.starts_with('-') {
             return Err(tr!("cli.unknown_flag", flag = arg));
         } else if path.is_some() {
-            return Err(tr!("cli.too_many_arguments", command));
+            return Err(err_too_many_args(command));
         } else {
             path = Some(arg.clone());
         }
     }
-    let path = path.ok_or_else(|| tr!("cli.missing_argument", command))?;
+    let path = path.ok_or_else(|| err_missing_arg(command))?;
     Ok((path, dry_run))
 }
 
@@ -363,11 +537,11 @@ fn parse_single_path(command: &str, rest: &[String]) -> Result<String, String> {
             return Err(tr!("cli.unknown_flag", flag = arg));
         }
         if path.is_some() {
-            return Err(tr!("cli.too_many_arguments", command));
+            return Err(err_too_many_args(command));
         }
         path = Some(arg.clone());
     }
-    path.ok_or_else(|| tr!("cli.missing_argument", command))
+    path.ok_or_else(|| err_missing_arg(command))
 }
 
 fn parse_transfers(raw: &str) -> Result<u8, String> {
@@ -377,18 +551,41 @@ fn parse_transfers(raw: &str) -> Result<u8, String> {
     }
 }
 
+const CLI_NAME_ENV: &str = "OPENEXPLORER_CLI_NAME";
+
+fn cli_name() -> String {
+    cli_name_from(std::env::var(CLI_NAME_ENV).ok().as_deref())
+}
+
+fn cli_name_from(raw: Option<&str>) -> String {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("openexplorer")
+        .to_string()
+}
+
 fn help_text(topic: HelpTopic) -> String {
+    help_text_with(topic, &cli_name())
+}
+
+fn help_text_with(topic: HelpTopic, name: &str) -> String {
     match topic {
-        HelpTopic::Main => t!("cli.help_main").into(),
-        HelpTopic::Version => t!("cli.help_version").into(),
-        HelpTopic::ListRemotes => t!("cli.help_listremotes").into(),
-        HelpTopic::Lsf => t!("cli.help_lsf").into(),
-        HelpTopic::LsJson => t!("cli.help_lsjson").into(),
-        HelpTopic::Mkdir => t!("cli.help_mkdir").into(),
-        HelpTopic::Copy => tr!("cli.help_copy", max = MAX_AT_ONCE),
-        HelpTopic::Move => tr!("cli.help_move", max = MAX_AT_ONCE),
-        HelpTopic::DeleteFile => t!("cli.help_deletefile").into(),
-        HelpTopic::Purge => t!("cli.help_purge").into(),
+        HelpTopic::Main => tr!("cli.help_main", name),
+        HelpTopic::Version => tr!("cli.help_version", name),
+        HelpTopic::ListRemotes => tr!("cli.help_listremotes", name),
+        HelpTopic::Lsf => tr!("cli.help_lsf", name),
+        HelpTopic::LsJson => tr!("cli.help_lsjson", name),
+        HelpTopic::Lsd => tr!("cli.help_lsd", name),
+        HelpTopic::Ls => tr!("cli.help_ls", name),
+        HelpTopic::Lsl => tr!("cli.help_lsl", name),
+        HelpTopic::Size => tr!("cli.help_size", name),
+        HelpTopic::About => tr!("cli.help_about", name),
+        HelpTopic::Check => tr!("cli.help_check", name),
+        HelpTopic::Mkdir => tr!("cli.help_mkdir", name),
+        HelpTopic::Copy => tr!("cli.help_copy", name, max = MAX_AT_ONCE),
+        HelpTopic::Move => tr!("cli.help_move", name, max = MAX_AT_ONCE),
+        HelpTopic::DeleteFile => tr!("cli.help_deletefile", name),
+        HelpTopic::Purge => tr!("cli.help_purge", name),
     }
 }
 
@@ -475,7 +672,7 @@ fn find_remote(s: &State, name: &str) -> Result<Remote, String> {
     let remotes = collect_remotes(s);
     let matches: Vec<Remote> = remotes.into_iter().filter(|r| r.name == name).collect();
     match matches.len() {
-        0 => Err(tr!("cli.unknown_remote", name)),
+        0 => Err(err_unknown_remote_with(name, &cli_name())),
         1 => Ok(matches.into_iter().next().unwrap()),
         count => Err(tr!("cli.duplicate_remote", name, count)),
     }
@@ -557,15 +754,58 @@ fn execute(s: &mut State, cmd: Command, out: &mut dyn Write, err: &mut dyn Write
             cmd_listremotes(s, long, out);
             EXIT_OK
         }
-        Command::Lsf { path, filter } => match cmd_lsf(s, &path, filter, out) {
+        Command::Lsf { path, filter, recursive, max_depth } => match cmd_lsf(s, &path, filter, recursive, max_depth, out, err) {
             Ok(()) => EXIT_OK,
             Err(e) => {
                 let _ = writeln!(err, "{e}");
                 EXIT_ERR
             }
         },
-        Command::LsJson { path } => match cmd_lsjson(s, &path, out) {
+        Command::LsJson { path, recursive, max_depth } => match cmd_lsjson(s, &path, recursive, max_depth, out, err) {
             Ok(()) => EXIT_OK,
+            Err(e) => {
+                let _ = writeln!(err, "{e}");
+                EXIT_ERR
+            }
+        },
+        Command::Lsd { path, recursive, max_depth } => match cmd_lsd(s, &path, recursive, max_depth, out, err) {
+            Ok(()) => EXIT_OK,
+            Err(e) => {
+                let _ = writeln!(err, "{e}");
+                EXIT_ERR
+            }
+        },
+        Command::Ls { path, max_depth } => match cmd_ls(s, &path, max_depth, out, err) {
+            Ok(()) => EXIT_OK,
+            Err(e) => {
+                let _ = writeln!(err, "{e}");
+                EXIT_ERR
+            }
+        },
+        Command::Lsl { path, max_depth } => match cmd_lsl(s, &path, max_depth, out, err) {
+            Ok(()) => EXIT_OK,
+            Err(e) => {
+                let _ = writeln!(err, "{e}");
+                EXIT_ERR
+            }
+        },
+        Command::Size { path, json } => match cmd_size(s, &path, json, out, err) {
+            Ok(()) => EXIT_OK,
+            Err(e) => {
+                let _ = writeln!(err, "{e}");
+                EXIT_ERR
+            }
+        },
+        Command::About { remote, json } => match cmd_about(s, &remote, json, out) {
+            Ok(()) => EXIT_OK,
+            Err(e) => {
+                let _ = writeln!(err, "{e}");
+                EXIT_ERR
+            }
+        },
+        Command::Check { source, dest, one_way } => match cmd_check(s, &source, &dest, one_way, err) {
+            Ok(0) => EXIT_OK,
+            Ok(_) => EXIT_ERR,
             Err(e) => {
                 let _ = writeln!(err, "{e}");
                 EXIT_ERR
@@ -578,8 +818,8 @@ fn execute(s: &mut State, cmd: Command, out: &mut dyn Write, err: &mut dyn Write
                 EXIT_ERR
             }
         },
-        Command::Copy { source, dest, transfers, verbose, progress } => {
-            let opts = TransferOpts { mode: ClipMode::Copy, transfers, verbose, progress, dry_run: false, err_tty };
+        Command::Copy { source, dest, transfers, verbose, progress, json } => {
+            let opts = TransferOpts { mode: ClipMode::Copy, transfers, verbose, progress, dry_run: false, json, err_tty };
             match cmd_transfer(s, &source, &dest, opts, out, err) {
                 Ok(0) => EXIT_OK,
                 Ok(_) => EXIT_ERR,
@@ -589,8 +829,8 @@ fn execute(s: &mut State, cmd: Command, out: &mut dyn Write, err: &mut dyn Write
                 }
             }
         }
-        Command::Move { source, dest, transfers, verbose, progress, dry_run } => {
-            let opts = TransferOpts { mode: ClipMode::Cut, transfers, verbose, progress, dry_run, err_tty };
+        Command::Move { source, dest, transfers, verbose, progress, dry_run, json } => {
+            let opts = TransferOpts { mode: ClipMode::Cut, transfers, verbose, progress, dry_run, json, err_tty };
             match cmd_transfer(s, &source, &dest, opts, out, err) {
                 Ok(0) => EXIT_OK,
                 Ok(_) => EXIT_ERR,
@@ -1178,8 +1418,211 @@ fn ensure_server_folder(s: &mut State, server: &Server, rel_path: &str, raw: &st
     Ok(loc)
 }
 
-fn cmd_lsf(s: &mut State, path: &str, filter: Filter, out: &mut dyn Write) -> Result<(), String> {
-    let entries = resolve_source(s, path)?.items;
+struct ListedItem {
+    rel_path: String,
+    name: String,
+    is_dir: bool,
+    size: Option<u64>,
+    modified: Option<SystemTime>,
+}
+
+struct Listing {
+    is_local: bool,
+    items: Vec<ListedItem>,
+}
+
+fn rel_depth(rel: &str) -> usize {
+    rel.bytes().filter(|&b| b == b'/').count() + 1
+}
+
+/// Joins a `/`-separated relative path onto a local root directory.
+fn local_child(root: &std::path::Path, rel: &str) -> PathBuf {
+    let mut out = root.to_path_buf();
+    for seg in rel.split('/') {
+        if !seg.is_empty() {
+            out.push(seg);
+        }
+    }
+    out
+}
+
+/// Whether `path` is a symlink or, on Windows, a junction (std reports both as symlinks). Other
+/// reparse points, such as OneDrive's online-only folders, are ordinary folders here, as for
+/// the Sync engine and rclone.
+fn is_local_link(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+enum ListingTarget {
+    File { entry: Entry, local_path: Option<PathBuf> },
+    Dir(Location),
+}
+
+fn resolve_listing_target(s: &mut State, raw: &str) -> Result<ListingTarget, String> {
+    match parse_spec(raw) {
+        PathSpec::Local(local) => {
+            let path = parse_local_path(local)?;
+            let Reached { loc, reveal } = address::reach_local(&path)?;
+            match reveal {
+                None => Ok(ListingTarget::Dir(loc)),
+                Some(_) => Ok(ListingTarget::File { entry: entry_from_local_file(&path)?, local_path: Some(path) }),
+            }
+        }
+        PathSpec::Remote { name, path } => {
+            let remote = find_remote(s, name)?;
+            match remote.kind {
+                RemoteKind::Drive { email } => {
+                    let way = drive_way(&email, path)?;
+                    let drive = drive_for(s, &email)?;
+                    let Reached { loc, reveal } = address::reach_drive(&drive, email, way)?;
+                    match reveal {
+                        None => Ok(ListingTarget::Dir(loc)),
+                        Some((id, _)) => {
+                            let entries = list_pane(s, loc)?;
+                            let found = entries
+                                .into_iter()
+                                .find(|e| e.id == id)
+                                .ok_or_else(|| tr!("cli.path_not_found", path = raw))?;
+                            Ok(ListingTarget::File { entry: found, local_path: None })
+                        }
+                    }
+                }
+                RemoteKind::Server(server) => {
+                    let loc = server_location(&server, path, raw)?;
+                    let segs = match &loc {
+                        Location::Server { path, .. } => path.clone(),
+                        _ => Vec::new(),
+                    };
+                    if segs.is_empty() {
+                        return Ok(ListingTarget::Dir(loc));
+                    }
+                    let full = server.path(&segs);
+                    match servers::with(&s.servers.pool, &server, |c| c.stat(&full))? {
+                        None => Err(tr!("cli.path_not_found", path = raw)),
+                        Some(item) if item.is_dir => Ok(ListingTarget::Dir(loc)),
+                        Some(item) => {
+                            let mut entry = servers::entry(item);
+                            if entry.name.is_empty() {
+                                let last = segs.last().cloned().unwrap_or_default();
+                                entry.id = last.clone();
+                                entry.name = last;
+                            }
+                            Ok(ListingTarget::File { entry, local_path: None })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Lists entries under `raw` sorted level by level `(depth, path)`: depth 1 uses the pane loader,
+/// deeper/recursive listings reuse `sync::scan_location_limited`. Symlinks and junctions are
+/// skipped with a stderr notice, matching rclone without `-L`.
+fn list_entries(s: &mut State, raw: &str, recursive: bool, max_depth: Option<usize>, err: &mut dyn Write) -> Result<Listing, String> {
+    let walk_tree = match max_depth {
+        Some(1) => false,
+        Some(_) => true,
+        None => recursive,
+    };
+    if !walk_tree {
+        let resolved = resolve_source(s, raw)?;
+        let is_local = matches!(resolved.loc, Location::Local(_));
+        let local_dir = match &resolved.loc {
+            Location::Local(dir) => Some(dir.clone()),
+            _ => None,
+        };
+        let mut entries = resolved.items;
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut items = Vec::with_capacity(entries.len());
+        for e in entries {
+            if let Some(dir) = &local_dir
+                && is_local_link(&dir.join(&e.name))
+            {
+                let _ = writeln!(err, "{}", tr!("cli.notice_skipped_link", path = e.name));
+                continue;
+            }
+            items.push(ListedItem {
+                rel_path: e.name.clone(),
+                name: e.name,
+                is_dir: e.is_dir,
+                size: e.size,
+                modified: e.modified,
+            });
+        }
+        return Ok(Listing { is_local, items });
+    }
+    match resolve_listing_target(s, raw)? {
+        ListingTarget::File { entry: e, local_path } => {
+            let is_local = local_path.is_some();
+            if local_path.as_deref().is_some_and(is_local_link) {
+                let _ = writeln!(err, "{}", tr!("cli.notice_skipped_link", path = e.name));
+                return Ok(Listing { is_local, items: Vec::new() });
+            }
+            Ok(Listing {
+                is_local,
+                items: vec![ListedItem {
+                    rel_path: e.name.clone(),
+                    name: e.name,
+                    is_dir: e.is_dir,
+                    size: e.size,
+                    modified: e.modified,
+                }],
+            })
+        }
+        ListingTarget::Dir(loc) => {
+            let is_local = matches!(loc, Location::Local(_));
+            let local_root = match &loc {
+                Location::Local(dir) => Some(dir.clone()),
+                _ => None,
+            };
+            let sync_loc = SyncLocation::from_location(&loc).ok_or_else(|| tr!("cli.unsupported_location", path = raw))?;
+            let mut drives = HashMap::new();
+            if let SyncLocation::Drive { email, .. } = &sync_loc {
+                drives.insert(email.clone(), drive_for(s, email)?);
+            }
+            let cancel = AtomicBool::new(false);
+            let seen = AtomicUsize::new(0);
+            let scanned = sync::scan_location_limited(
+                &sync_loc,
+                &SyncFilter::default(),
+                true,
+                max_depth,
+                &s.servers.pool,
+                &s.servers.list,
+                &drives,
+                &cancel,
+                &seen,
+            )?;
+            let mut ordered: Vec<(String, sync::ScannedItem)> = scanned
+                .into_iter()
+                .filter(|(rel, _)| max_depth.is_none_or(|d| rel_depth(rel) <= d))
+                .collect();
+            ordered.sort_by(|(a, _), (b, _)| (rel_depth(a), a.as_str()).cmp(&(rel_depth(b), b.as_str())));
+
+            let mut items = Vec::with_capacity(ordered.len());
+            for (rel_path, item) in ordered {
+                let is_link = item.link || local_root.as_ref().is_some_and(|root| is_local_link(&local_child(root, &rel_path)));
+                if is_link {
+                    let _ = writeln!(err, "{}", tr!("cli.notice_skipped_link", path = rel_path));
+                    continue;
+                }
+                let name = rel_path.rsplit('/').next().unwrap_or(&rel_path).to_string();
+                items.push(ListedItem {
+                    rel_path,
+                    name,
+                    is_dir: item.is_dir,
+                    size: item.meta.size,
+                    modified: item.meta.modified,
+                });
+            }
+            Ok(Listing { is_local, items })
+        }
+    }
+}
+
+fn cmd_lsf(s: &mut State, path: &str, filter: Filter, recursive: bool, max_depth: Option<usize>, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
+    let entries = list_entries(s, path, recursive, max_depth, err)?.items;
     for e in entries {
         match filter {
             Filter::DirsOnly if !e.is_dir => continue,
@@ -1187,9 +1630,9 @@ fn cmd_lsf(s: &mut State, path: &str, filter: Filter, out: &mut dyn Write) -> Re
             _ => {}
         }
         if e.is_dir {
-            let _ = writeln!(out, "{}/", e.name);
+            let _ = writeln!(out, "{}/", e.rel_path);
         } else {
-            let _ = writeln!(out, "{}", e.name);
+            let _ = writeln!(out, "{}", e.rel_path);
         }
     }
     Ok(())
@@ -1215,12 +1658,32 @@ fn rfc3339(t: Option<SystemTime>) -> String {
     }
 }
 
-fn cmd_lsjson(s: &mut State, path: &str, out: &mut dyn Write) -> Result<(), String> {
-    let entries = resolve_source(s, path)?.items;
+fn format_lsd_time(t: Option<SystemTime>) -> String {
+    match t {
+        Some(st) => {
+            let dt: chrono::DateTime<chrono::Local> = st.into();
+            dt.format("%Y-%m-%d %H:%M:%S").to_string()
+        }
+        None => "0001-01-01 00:00:00".to_string(),
+    }
+}
+
+fn format_lsl_time(t: Option<SystemTime>) -> String {
+    match t {
+        Some(st) => {
+            let dt: chrono::DateTime<chrono::Local> = st.into();
+            dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string()
+        }
+        None => "0001-01-01 00:00:00.000000000".to_string(),
+    }
+}
+
+fn cmd_lsjson(s: &mut State, path: &str, recursive: bool, max_depth: Option<usize>, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
+    let entries = list_entries(s, path, recursive, max_depth, err)?.items;
     let list: Vec<JsonEntry> = entries
         .into_iter()
         .map(|e| JsonEntry {
-            path: e.name.clone(),
+            path: e.rel_path,
             name: e.name,
             size: if e.is_dir { -1 } else { e.size.map_or(-1, |v| v as i64) },
             mod_time: rfc3339(e.modified),
@@ -1230,6 +1693,244 @@ fn cmd_lsjson(s: &mut State, path: &str, out: &mut dyn Write) -> Result<(), Stri
     let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
     let _ = writeln!(out, "{json}");
     Ok(())
+}
+
+fn cmd_lsd(s: &mut State, path: &str, recursive: bool, max_depth: Option<usize>, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
+    let listing = list_entries(s, path, recursive, max_depth, err)?;
+    let size_col: i64 = if listing.is_local { 0 } else { -1 };
+    for e in listing.items {
+        if !e.is_dir {
+            continue;
+        }
+        let ts = format_lsd_time(e.modified);
+        let _ = writeln!(out, "{size_col:>12} {} {:>9} {}", ts, -1, e.rel_path);
+    }
+    Ok(())
+}
+
+fn cmd_ls(s: &mut State, path: &str, max_depth: Option<usize>, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
+    let entries = list_entries(s, path, true, max_depth, err)?.items;
+    for e in entries {
+        if e.is_dir {
+            continue;
+        }
+        let sz = e.size.map_or(-1i64, |v| v as i64);
+        let _ = writeln!(out, "{sz:>9} {}", e.rel_path);
+    }
+    Ok(())
+}
+
+fn cmd_lsl(s: &mut State, path: &str, max_depth: Option<usize>, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
+    let entries = list_entries(s, path, true, max_depth, err)?.items;
+    for e in entries {
+        if e.is_dir {
+            continue;
+        }
+        let sz = e.size.map_or(-1i64, |v| v as i64);
+        let ts = format_lsl_time(e.modified);
+        let _ = writeln!(out, "{sz:>9} {ts} {}", e.rel_path);
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct SizeJson {
+    count: usize,
+    bytes: u64,
+}
+
+fn cmd_size(s: &mut State, path: &str, json: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
+    let entries = list_entries(s, path, true, None, err)?.items;
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for e in entries {
+        if !e.is_dir {
+            count += 1;
+            bytes = bytes.saturating_add(e.size.unwrap_or(0));
+        }
+    }
+    if json {
+        let encoded = serde_json::to_string(&SizeJson { count, bytes }).map_err(|e| e.to_string())?;
+        let _ = writeln!(out, "{encoded}");
+    } else {
+        let _ = writeln!(out, "{}", tr!("cli.size_objects", count));
+        let _ = writeln!(
+            out,
+            "{}",
+            tr!("cli.size_total", size = format_size_exact(bytes), bytes = tn!("cli.bytes_unit", bytes))
+        );
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct AboutQuota {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    used: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    free: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trashed: Option<u64>,
+}
+
+fn cmd_about(s: &mut State, raw: &str, json: bool, out: &mut dyn Write) -> Result<(), String> {
+    let remote = match parse_spec(raw) {
+        PathSpec::Remote { name, .. } => find_remote(s, name)?,
+        PathSpec::Local(_) => return Err(t!("cli.about_not_supported").into()),
+    };
+    let quota = match remote.kind {
+        RemoteKind::Drive { email } => {
+            let q = drive_for(s, &email)?.quota()?;
+            AboutQuota { total: q.limit, used: Some(q.usage), free: q.free(), trashed: Some(q.in_trash) }
+        }
+        RemoteKind::Server(sv) => match sv.protocol {
+            Protocol::Mega => {
+                let q = openexplorer_mega::reach(&sv.user)?.quota()?;
+                AboutQuota {
+                    total: Some(q.total),
+                    used: Some(q.used),
+                    free: Some(q.total.saturating_sub(q.used)),
+                    trashed: Some(q.in_rubbish),
+                }
+            }
+            Protocol::Dropbox => {
+                let q = openexplorer_dropbox::reach(&sv.user)?.quota()?;
+                AboutQuota {
+                    total: Some(q.total),
+                    used: Some(q.used),
+                    free: Some(q.total.saturating_sub(q.used)),
+                    trashed: None,
+                }
+            }
+            Protocol::OneDrive => {
+                let q = openexplorer_onedrive::reach(&sv.user)?.quota()?;
+                AboutQuota {
+                    total: Some(q.total),
+                    used: Some(q.used),
+                    free: Some(q.remaining),
+                    trashed: Some(q.deleted),
+                }
+            }
+            _ => return Err(t!("cli.about_not_supported").into()),
+        },
+    };
+
+    if json {
+        let encoded = serde_json::to_string(&quota).map_err(|e| e.to_string())?;
+        let _ = writeln!(out, "{encoded}");
+        return Ok(());
+    }
+
+    let mut rows: Vec<(&str, String)> = Vec::new();
+    match quota.total {
+        Some(v) => rows.push((t!("cli.about_total"), format_size_exact(v))),
+        None => rows.push((t!("cli.about_total"), t!("cli.about_unlimited").into())),
+    }
+    if let Some(v) = quota.used {
+        rows.push((t!("cli.about_used"), format_size_exact(v)));
+    }
+    if let Some(v) = quota.free {
+        rows.push((t!("cli.about_free"), format_size_exact(v)));
+    }
+    if let Some(v) = quota.trashed {
+        rows.push((t!("cli.about_trashed"), format_size_exact(v)));
+    }
+    let width = rows.iter().map(|(l, _)| l.chars().count()).max().unwrap_or(0);
+    for (label, value) in rows {
+        let pad = width.saturating_sub(label.chars().count()) + 1;
+        let _ = writeln!(out, "{label}{}{value}", " ".repeat(pad));
+    }
+    Ok(())
+}
+
+fn resolve_sync_folder(s: &mut State, raw: &str) -> Result<SyncLocation, String> {
+    match resolve_listing_target(s, raw)? {
+        ListingTarget::File { .. } => Err(tr!("cli.expected_folder_not_file", path = raw)),
+        ListingTarget::Dir(loc) => SyncLocation::from_location(&loc).ok_or_else(|| tr!("cli.unsupported_location", path = raw)),
+    }
+}
+
+/// Compares two folder trees through the app's Sync compare engine and classifies rows by
+/// existence and file size (not modification time). Returns the number of differences found.
+fn cmd_check(s: &mut State, source: &str, dest: &str, one_way: bool, err: &mut dyn Write) -> Result<usize, String> {
+    let left = resolve_sync_folder(s, source)?;
+    let right = resolve_sync_folder(s, dest)?;
+
+    s.status_alert.clear();
+    s.status.clear();
+    s.sync.side_edits.clear();
+    s.sync.pairs = vec![FolderPair { id: 1, left: Some(left), right: Some(right) }];
+    s.sync.options = SyncOptions::default();
+
+    sync::start_compare(s);
+    let mut tx = rune::Tx::default();
+    let started = Instant::now();
+    while s.sync.phase != SyncPhase::Idle {
+        crate::poll(s, started.elapsed().as_secs_f64(), &mut tx);
+        if s.sync.phase != SyncPhase::Idle {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    if !s.status_alert.is_empty() {
+        return Err(s.status_alert.clone());
+    }
+
+    let mut diffs = 0usize;
+    let mut matched = 0usize;
+    for row in &s.sync.rows {
+        if row.status == RowStatus::Filtered {
+            continue;
+        }
+        if row.is_dir {
+            // Normal folder rows are not compared as files, but a file-vs-folder collision on the
+            // same relative path still reports a difference.
+            if let (Some(l), Some(r)) = (&row.left, &row.right)
+                && l.size != r.size
+            {
+                let src_sz = l.size.map_or_else(|| "-".to_string(), |v| v.to_string());
+                let dst_sz = r.size.map_or_else(|| "-".to_string(), |v| v.to_string());
+                let _ = writeln!(err, "{}", tr!("cli.check_size_differs", path = row.rel_path, src = src_sz, dest = dst_sz));
+                diffs += 1;
+            }
+            continue;
+        }
+        match (&row.left, &row.right) {
+            (Some(_), None) => {
+                let _ = writeln!(err, "{}", tr!("cli.check_missing_dest", path = row.rel_path));
+                diffs += 1;
+            }
+            (None, Some(_)) => {
+                if !one_way {
+                    let _ = writeln!(err, "{}", tr!("cli.check_missing_src", path = row.rel_path));
+                    diffs += 1;
+                }
+            }
+            (Some(l), Some(r)) => {
+                if l.size != r.size {
+                    let src_sz = l.size.map_or_else(|| "-".to_string(), |v| v.to_string());
+                    let dst_sz = r.size.map_or_else(|| "-".to_string(), |v| v.to_string());
+                    let _ = writeln!(err, "{}", tr!("cli.check_size_differs", path = row.rel_path, src = src_sz, dest = dst_sz));
+                    diffs += 1;
+                } else {
+                    matched += 1;
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    let _ = writeln!(
+        err,
+        "{}",
+        tr!(
+            "cli.check_summary",
+            diffs = tn!("cli.check_differences", diffs),
+            matched = tn!("cli.check_matching", matched)
+        )
+    );
+    Ok(diffs)
 }
 
 fn cmd_mkdir(s: &mut State, path: &str) -> Result<(), String> {
@@ -1257,20 +1958,41 @@ fn format_elapsed(d: Duration) -> String {
     }
 }
 
-fn concurrency_used(s: &State, from: &Location, to: &Location) -> (usize, Option<String>) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConnectionsJson {
+    One(usize),
+    Two(usize, usize),
+}
+
+impl Serialize for ConnectionsJson {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            ConnectionsJson::One(n) => serializer.serialize_u64(n as u64),
+            ConnectionsJson::Two(a, b) => [a, b].serialize(serializer),
+        }
+    }
+}
+
+fn concurrency_used(s: &State, from: &Location, to: &Location) -> (usize, Option<String>, Option<ConnectionsJson>) {
     let transfers = match (from, to) {
         (Location::Local(_) | Location::Found(_), Location::Local(_)) => 1,
         (Location::Local(_) | Location::Found(_), Location::Drive { .. } | Location::Server { .. }) => usize::from(s.settings.uploads),
         (Location::Drive { .. } | Location::DriveSearch(_) | Location::Server { .. }, Location::Local(_)) => usize::from(s.settings.downloads),
         _ => 1,
     };
-    let connections = match (from, to) {
-        (Location::Server { server: a, .. }, Location::Server { server: b, .. }) if a.id == b.id => Some(a.limit().to_string()),
-        (Location::Server { server: a, .. }, Location::Server { server: b, .. }) => Some(format!("{} / {}", a.limit(), b.limit())),
-        (Location::Server { server, .. }, _) | (_, Location::Server { server, .. }) => Some(server.limit().to_string()),
-        _ => None,
+    let (connections, connections_json) = match (from, to) {
+        (Location::Server { server: a, .. }, Location::Server { server: b, .. }) if a.id == b.id => {
+            (Some(a.limit().to_string()), Some(ConnectionsJson::One(a.limit())))
+        }
+        (Location::Server { server: a, .. }, Location::Server { server: b, .. }) => {
+            (Some(format!("{} / {}", a.limit(), b.limit())), Some(ConnectionsJson::Two(a.limit(), b.limit())))
+        }
+        (Location::Server { server, .. }, _) | (_, Location::Server { server, .. }) => {
+            (Some(server.limit().to_string()), Some(ConnectionsJson::One(server.limit())))
+        }
+        _ => (None, None),
     };
-    (transfers, connections)
+    (transfers, connections, connections_json)
 }
 
 struct TransferStats<'a> {
@@ -1283,6 +2005,63 @@ struct TransferStats<'a> {
     elapsed: Duration,
     transfers: usize,
     connections: Option<&'a str>,
+    connections_num: Option<ConnectionsJson>,
+}
+
+#[derive(Serialize)]
+struct TransferStatsJson {
+    bytes: u64,
+    seconds: f64,
+    bytes_per_second: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copied: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moved: Option<usize>,
+    skipped: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    partly_moved: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept: Option<usize>,
+    errors: usize,
+    transfers: usize,
+    connections: Option<ConnectionsJson>,
+}
+
+fn write_stats_json(out: &mut dyn Write, st: &TransferStats<'_>) {
+    let secs = st.elapsed.as_secs_f64();
+    let bps = if st.bytes > 0 && secs > 0.0 {
+        (st.bytes as f64 / secs) as u64
+    } else {
+        0
+    };
+    let (copied, moved, partly_moved, kept) = match st.mode {
+        ClipMode::Copy => (Some(st.done), None, None, None),
+        ClipMode::Cut => (None, Some(st.done), Some(st.partly_moved), Some(st.skipped + st.partly_moved + st.errors)),
+    };
+    let payload = TransferStatsJson {
+        bytes: st.bytes,
+        seconds: secs,
+        bytes_per_second: bps,
+        copied,
+        moved,
+        skipped: st.skipped,
+        partly_moved,
+        kept,
+        errors: st.errors,
+        transfers: st.transfers,
+        connections: st.connections_num,
+    };
+    if let Ok(encoded) = serde_json::to_string(&payload) {
+        let _ = writeln!(out, "{encoded}");
+    }
+}
+
+fn emit_stats(out: &mut dyn Write, err: &mut dyn Write, json: bool, st: &TransferStats<'_>) {
+    if json {
+        write_stats_json(out, st);
+    } else {
+        write_stats(err, st);
+    }
 }
 
 fn write_stats(err: &mut dyn Write, st: &TransferStats<'_>) {
@@ -1347,6 +2126,7 @@ struct TransferOpts {
     verbose: bool,
     progress: bool,
     dry_run: bool,
+    json: bool,
     err_tty: bool,
 }
 
@@ -1567,11 +2347,13 @@ fn cmd_transfer(s: &mut State, source: &str, dest: &str, opts: TransferOpts, out
     let dest_loc = ensure_folder(s, dest)?;
     check_dest_relation(&from_loc, src_is_dir, &dest_loc)?;
 
-    let (transfers_used, connections) = concurrency_used(s, &from_loc, &dest_loc);
+    let (transfers_used, connections, connections_num) = concurrency_used(s, &from_loc, &dest_loc);
     let started = Instant::now();
     if items.is_empty() {
-        write_stats(
+        emit_stats(
+            out,
             err,
+            opts.json,
             &TransferStats {
                 mode: opts.mode,
                 bytes: 0,
@@ -1582,6 +2364,7 @@ fn cmd_transfer(s: &mut State, source: &str, dest: &str, opts: TransferOpts, out
                 elapsed: started.elapsed(),
                 transfers: transfers_used,
                 connections: connections.as_deref(),
+                connections_num,
             },
         );
         return Ok(0);
@@ -1681,8 +2464,10 @@ fn cmd_transfer(s: &mut State, source: &str, dest: &str, opts: TransferOpts, out
         }
     }
 
-    write_stats(
+    emit_stats(
+        out,
         err,
+        opts.json,
         &TransferStats {
             mode: opts.mode,
             bytes,
@@ -1693,6 +2478,7 @@ fn cmd_transfer(s: &mut State, source: &str, dest: &str, opts: TransferOpts, out
             elapsed,
             transfers: transfers_used,
             connections: connections.as_deref(),
+            connections_num,
         },
     );
     Ok(errors)
@@ -1891,6 +2677,12 @@ mod tests {
         assert!(handles(&s_vec(&["listremotes"])));
         assert!(handles(&s_vec(&["lsf", "."])));
         assert!(handles(&s_vec(&["lsjson", "."])));
+        assert!(handles(&s_vec(&["lsd", "."])));
+        assert!(handles(&s_vec(&["ls", "."])));
+        assert!(handles(&s_vec(&["lsl", "."])));
+        assert!(handles(&s_vec(&["size", "."])));
+        assert!(handles(&s_vec(&["about", "NAS:"])));
+        assert!(handles(&s_vec(&["check", "a", "b"])));
         assert!(handles(&s_vec(&["mkdir", "a"])));
         assert!(handles(&s_vec(&["copy", "a", "b"])));
         assert!(handles(&s_vec(&["move", "a", "b"])));
@@ -1919,31 +2711,66 @@ mod tests {
         assert_eq!(parse_args(&s_vec(&["listremotes", "--long"])), Ok(Command::ListRemotes { long: true }));
         assert_eq!(
             parse_args(&s_vec(&["lsf", "NAS:docs", "--dirs-only"])),
-            Ok(Command::Lsf { path: "NAS:docs".into(), filter: Filter::DirsOnly })
+            Ok(Command::Lsf { path: "NAS:docs".into(), filter: Filter::DirsOnly, recursive: false, max_depth: None })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["lsf", "NAS:docs", "-R", "--max-depth", "2"])),
+            Ok(Command::Lsf { path: "NAS:docs".into(), filter: Filter::All, recursive: true, max_depth: Some(2) })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["lsjson", "NAS:docs", "-R", "--max-depth=3"])),
+            Ok(Command::LsJson { path: "NAS:docs".into(), recursive: true, max_depth: Some(3) })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["lsd", "NAS:docs", "-R"])),
+            Ok(Command::Lsd { path: "NAS:docs".into(), recursive: true, max_depth: None })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["ls", "NAS:docs", "--max-depth", "2"])),
+            Ok(Command::Ls { path: "NAS:docs".into(), max_depth: Some(2) })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["lsl", "NAS:docs", "--max-depth=1"])),
+            Ok(Command::Lsl { path: "NAS:docs".into(), max_depth: Some(1) })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["size", "NAS:docs", "--json"])),
+            Ok(Command::Size { path: "NAS:docs".into(), json: true })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["about", "NAS:", "--json"])),
+            Ok(Command::About { remote: "NAS:".into(), json: true })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["check", "a", "b", "--one-way"])),
+            Ok(Command::Check { source: "a".into(), dest: "b".into(), one_way: true })
         );
         assert_eq!(
             parse_args(&s_vec(&["copy", "a", "b", "--transfers", "4", "-v"])),
-            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: Some(4), verbose: true, progress: false })
+            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: Some(4), verbose: true, progress: false, json: false })
         );
         assert_eq!(
-            parse_args(&s_vec(&["copy", "a", "b", "--transfers=2", "-P"])),
-            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: Some(2), verbose: false, progress: true })
+            parse_args(&s_vec(&["copy", "a", "b", "--transfers=2", "-P", "--json"])),
+            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: Some(2), verbose: false, progress: true, json: true })
         );
         assert_eq!(
             parse_args(&s_vec(&["copy", "--progress", "a", "b"])),
-            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: None, verbose: false, progress: true })
+            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: None, verbose: false, progress: true, json: false })
         );
         assert_eq!(
-            parse_args(&s_vec(&["move", "a", "b", "--transfers", "3", "-v", "-P", "--dry-run"])),
+            parse_args(&s_vec(&["move", "a", "b", "--transfers", "3", "-v", "-P", "--json"])),
             Ok(Command::Move {
                 source: "a".into(),
                 dest: "b".into(),
                 transfers: Some(3),
                 verbose: true,
                 progress: true,
-                dry_run: true,
+                dry_run: false,
+                json: true,
             })
         );
+        assert!(parse_args(&s_vec(&["move", "a", "b", "--json", "--dry-run"])).is_err());
+        assert!(parse_args(&s_vec(&["copy", "a", "b", "--json", "--dry-run"])).is_err());
         assert_eq!(
             parse_args(&s_vec(&["move", "--dry-run", "a", "b"])),
             Ok(Command::Move {
@@ -1953,6 +2780,7 @@ mod tests {
                 verbose: false,
                 progress: false,
                 dry_run: true,
+                json: false,
             })
         );
         assert_eq!(parse_args(&s_vec(&["deletefile", "a"])), Ok(Command::DeleteFile { path: "a".into(), dry_run: false }));
@@ -1962,15 +2790,41 @@ mod tests {
         );
         assert_eq!(parse_args(&s_vec(&["purge", "a"])), Ok(Command::Purge { path: "a".into(), dry_run: false }));
         assert_eq!(parse_args(&s_vec(&["purge", "a", "--dry-run"])), Ok(Command::Purge { path: "a".into(), dry_run: true }));
+        assert_eq!(parse_args(&s_vec(&["help", "lsd"])), Ok(Command::Help(HelpTopic::Lsd)));
+        assert_eq!(parse_args(&s_vec(&["help", "ls"])), Ok(Command::Help(HelpTopic::Ls)));
+        assert_eq!(parse_args(&s_vec(&["help", "lsl"])), Ok(Command::Help(HelpTopic::Lsl)));
+        assert_eq!(parse_args(&s_vec(&["help", "size"])), Ok(Command::Help(HelpTopic::Size)));
+        assert_eq!(parse_args(&s_vec(&["help", "about"])), Ok(Command::Help(HelpTopic::About)));
+        assert_eq!(parse_args(&s_vec(&["help", "check"])), Ok(Command::Help(HelpTopic::Check)));
         assert_eq!(parse_args(&s_vec(&["help", "move"])), Ok(Command::Help(HelpTopic::Move)));
         assert_eq!(parse_args(&s_vec(&["help", "deletefile"])), Ok(Command::Help(HelpTopic::DeleteFile)));
         assert_eq!(parse_args(&s_vec(&["help", "purge"])), Ok(Command::Help(HelpTopic::Purge)));
+        assert_eq!(parse_args(&s_vec(&["lsd", "--help"])), Ok(Command::Help(HelpTopic::Lsd)));
+        assert_eq!(parse_args(&s_vec(&["ls", "-h"])), Ok(Command::Help(HelpTopic::Ls)));
+        assert_eq!(parse_args(&s_vec(&["lsl", "--help"])), Ok(Command::Help(HelpTopic::Lsl)));
+        assert_eq!(parse_args(&s_vec(&["size", "-h"])), Ok(Command::Help(HelpTopic::Size)));
+        assert_eq!(parse_args(&s_vec(&["about", "--help"])), Ok(Command::Help(HelpTopic::About)));
+        assert_eq!(parse_args(&s_vec(&["check", "-h"])), Ok(Command::Help(HelpTopic::Check)));
         assert_eq!(parse_args(&s_vec(&["move", "--help"])), Ok(Command::Help(HelpTopic::Move)));
         assert_eq!(parse_args(&s_vec(&["deletefile", "-h"])), Ok(Command::Help(HelpTopic::DeleteFile)));
         assert_eq!(parse_args(&s_vec(&["purge", "--help"])), Ok(Command::Help(HelpTopic::Purge)));
 
         // Usage errors.
         assert!(parse_args(&s_vec(&["lsf", "a", "--dirs-only", "--files-only"])).is_err());
+        assert!(parse_args(&s_vec(&["lsf", "a", "--max-depth", "0"])).is_err());
+        assert!(parse_args(&s_vec(&["lsf", "a", "--max-depth", "abc"])).is_err());
+        assert!(parse_args(&s_vec(&["lsf", "a", "--max-depth"])).is_err());
+        assert!(parse_args(&s_vec(&["ls", "a", "-R"])).is_err());
+        assert!(parse_args(&s_vec(&["ls"])).is_err());
+        assert!(parse_args(&s_vec(&["lsl"])).is_err());
+        assert!(parse_args(&s_vec(&["lsd"])).is_err());
+        assert!(parse_args(&s_vec(&["size"])).is_err());
+        assert!(parse_args(&s_vec(&["size", "a", "--bad-flag"])).is_err());
+        assert!(parse_args(&s_vec(&["about"])).is_err());
+        assert!(parse_args(&s_vec(&["about", "a", "b"])).is_err());
+        assert!(parse_args(&s_vec(&["check", "only-one"])).is_err());
+        assert!(parse_args(&s_vec(&["check", "a", "b", "c"])).is_err());
+        assert!(parse_args(&s_vec(&["check", "a", "b", "--bad-flag"])).is_err());
         assert!(parse_args(&s_vec(&["copy", "a", "b", "--transfers", "0"])).is_err());
         assert!(parse_args(&s_vec(&["copy", "a", "b", "--transfers", "99"])).is_err());
         assert!(parse_args(&s_vec(&["copy", "a", "b", "--bad-flag"])).is_err());
@@ -2765,5 +3619,475 @@ mod tests {
         let (code, _, err) = run_on(&mut s, &["purge", &format!("dropbox-{db_email}:Area/file.txt")]);
         assert_eq!(code, EXIT_ERR, "{err}");
         assert!(db_fake.has("/Area/file.txt"));
+    }
+
+    /// Creates a directory link (junction on Windows, symlink on Unix) from `link` to `target`.
+    /// Returns `false` if the OS refuses link creation so the test skips only that assertion.
+    fn try_dir_link(link: &Path, target: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J", &link.display().to_string(), &target.display().to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|st| st.success())
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (link, target);
+            false
+        }
+    }
+
+    /// Creates a file symlink from `link` to `target`. Returns `false` if the OS refuses symlink
+    /// creation (e.g. Windows without Developer Mode or elevation).
+    fn try_file_link(link: &Path, target: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", &link.display().to_string(), &target.display().to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|st| st.success())
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (link, target);
+            false
+        }
+    }
+
+    #[test]
+    fn recursive_listings_depth_hidden_and_links_not_followed() {
+        let tmp = TempDir::new("rec-local");
+        let root = tmp.path().join("tree");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("sub/deep")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("top.txt"), b"12345").unwrap();
+        std::fs::write(root.join(".env"), b"K=1").unwrap();
+        let hidden = root.join("hidden.txt");
+        std::fs::write(&hidden, b"hi").unwrap();
+        #[cfg(windows)]
+        mark_hidden(&hidden);
+        std::fs::write(root.join("sub/mid.txt"), b"0123456789").unwrap();
+        std::fs::write(root.join("sub/deep/leaf.txt"), b"abcd").unwrap();
+        std::fs::write(outside.join("outside_secret.txt"), b"should-not-appear").unwrap();
+
+        let dir_linked = try_dir_link(&root.join("linkdir"), &outside);
+        let file_linked = try_file_link(&root.join("linkfile.txt"), &outside.join("outside_secret.txt"));
+
+        let mut s = clean_state();
+        let root_str = root.display().to_string();
+
+        // Depth 1 lsf: links (junction and file symlink) are absent, with stderr notices.
+        let (code, out, err) = run_on(&mut s, &["lsf", &root_str]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines, vec![".env", "hidden.txt", "sub/", "top.txt"], "{out}");
+        if dir_linked {
+            assert!(!lines.iter().any(|l| l.contains("linkdir")), "junction must be skipped at depth 1: {out}");
+            assert!(err.contains(&tr!("cli.notice_skipped_link", path = "linkdir")), "{err}");
+        }
+        if file_linked {
+            assert!(!lines.iter().any(|l| l.contains("linkfile.txt")), "file symlink must be skipped at depth 1: {out}");
+            assert!(err.contains(&tr!("cli.notice_skipped_link", path = "linkfile.txt")), "{err}");
+        }
+
+        // lsf -R: level-by-level (depth, path) ordering; hidden/dot included; links absent + noticed.
+        let (code, out, err) = run_on(&mut s, &["lsf", &root_str, "-R"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines,
+            vec![".env", "hidden.txt", "sub/", "top.txt", "sub/deep/", "sub/mid.txt", "sub/deep/leaf.txt"],
+            "{out}"
+        );
+        if dir_linked {
+            assert!(!out.contains("linkdir") && !out.contains("outside_secret.txt"), "{out}");
+            assert!(err.contains(&tr!("cli.notice_skipped_link", path = "linkdir")), "{err}");
+        }
+        if file_linked {
+            assert!(!out.contains("linkfile.txt"), "{out}");
+            assert!(err.contains(&tr!("cli.notice_skipped_link", path = "linkfile.txt")), "{err}");
+        }
+
+        // lsf -R --max-depth 2: excludes depth 3 (`sub/deep/leaf.txt`), still level by level.
+        let (code, out, err) = run_on(&mut s, &["lsf", &root_str, "-R", "--max-depth", "2"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines, vec![".env", "hidden.txt", "sub/", "top.txt", "sub/deep/", "sub/mid.txt"], "{out}");
+
+        // lsf --max-depth 1: depth 1 only.
+        let (code, out, err) = run_on(&mut s, &["lsf", &root_str, "--max-depth=1"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(out.lines().collect::<Vec<_>>(), vec![".env", "hidden.txt", "sub/", "top.txt"], "{out}");
+
+        // lsjson -R --max-depth 2: level-by-level order, Path is relative with `/`, Name is last segment.
+        let (code, out, err) = run_on(&mut s, &["lsjson", &root_str, "-R", "--max-depth", "2"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let arr: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+        let paths: Vec<&str> = arr.iter().map(|v| v["Path"].as_str().unwrap()).collect();
+        assert_eq!(paths, vec![".env", "hidden.txt", "sub", "top.txt", "sub/deep", "sub/mid.txt"]);
+        let mid = arr.iter().find(|v| v["Path"] == "sub/mid.txt").expect("sub/mid.txt in lsjson");
+        assert_eq!(mid["Name"], "mid.txt");
+        assert_eq!(mid["Size"], 10);
+        assert_eq!(mid["IsDir"], false);
+
+        // lsd depth 1 vs -R: local dirs show 0 in column 1, links skipped, level-by-level order.
+        let (code, out, err) = run_on(&mut s, &["lsd", &root_str]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let d_lines: Vec<&str> = out.lines().collect();
+        assert_eq!(d_lines.len(), 1, "{out}");
+        assert!(d_lines[0].starts_with("           0 ") && d_lines[0].ends_with("        -1 sub"), "{out}");
+
+        let (code, out, err) = run_on(&mut s, &["lsd", &root_str, "-R"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let d_lines: Vec<&str> = out.lines().collect();
+        assert_eq!(d_lines.len(), 2, "{out}");
+        assert!(d_lines[0].starts_with("           0 ") && d_lines[0].ends_with("        -1 sub"), "{out}");
+        assert!(d_lines[1].starts_with("           0 ") && d_lines[1].ends_with("        -1 sub/deep"), "{out}");
+
+        // ls: recursive by default, files only, width-9 right-aligned size, level-by-level, no links.
+        let (code, out, err) = run_on(&mut s, &["ls", &root_str]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "        3 .env",
+                "        2 hidden.txt",
+                "        5 top.txt",
+                "       10 sub/mid.txt",
+                "        4 sub/deep/leaf.txt",
+            ],
+            "{out}"
+        );
+
+        let (code, out, err) = run_on(&mut s, &["ls", &root_str, "--max-depth", "2"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.contains("sub/mid.txt") && !out.contains("sub/deep/leaf.txt"), "{out}");
+
+        // lsl: recursive files only, level-by-level, size + nanosecond timestamp + path.
+        let (code, out, err) = run_on(&mut s, &["lsl", &root_str]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let lsl_paths: Vec<&str> = out.lines().map(|l| l.split_whitespace().last().unwrap()).collect();
+        assert_eq!(lsl_paths, vec![".env", "hidden.txt", "top.txt", "sub/mid.txt", "sub/deep/leaf.txt"]);
+        let mid_line = out.lines().find(|l| l.ends_with(" sub/mid.txt")).expect("sub/mid.txt in lsl");
+        assert!(mid_line.starts_with("       10 "), "{mid_line}");
+        let parts: Vec<&str> = mid_line.split_whitespace().collect();
+        assert_eq!(parts.len(), 4, "{mid_line}");
+        assert_eq!(parts[0], "10");
+        assert_eq!(parts[1].len(), 10, "date YYYY-MM-DD: {mid_line}");
+        assert_eq!(parts[2].len(), 18, "time HH:MM:SS.NNNNNNNNN: {mid_line}");
+        assert_eq!(parts[3], "sub/mid.txt");
+
+        // size & size --json: 5 files totaling 5 + 3 + 2 + 10 + 4 = 24 bytes (excluding links & targets).
+        let (code, out, err) = run_on(&mut s, &["size", &root_str, "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let sz: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(sz["count"], 5);
+        assert_eq!(sz["bytes"], 24);
+        if dir_linked {
+            assert!(err.contains(&tr!("cli.notice_skipped_link", path = "linkdir")), "{err}");
+        }
+
+        let (code, out, err) = run_on(&mut s, &["size", &root_str]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.contains("5") && out.contains("24"), "{out}");
+    }
+
+    #[test]
+    fn recursive_listings_on_dropbox_fake() {
+        let fake = DropboxFake::start();
+        let email = "cli-rec@cli.teste";
+        openexplorer_dropbox::account::adopt(email, Arc::new(fake.account()));
+        let mut s = clean_state();
+        s.servers.list = vec![Server::dropbox(email)];
+
+        let tmp = TempDir::new("rec-dropbox");
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join("a/b")).unwrap();
+        std::fs::write(src.join("root.txt"), b"hello").unwrap();
+        std::fs::write(src.join("a/mid.txt"), b"world!!").unwrap();
+        std::fs::write(src.join("a/b/deep.txt"), b"xyz").unwrap();
+
+        let remote = format!("dropbox-{email}:Tree");
+        let (code, _, err) = run_on(&mut s, &["copy", &src.display().to_string(), &remote]);
+        assert_eq!(code, EXIT_OK, "{err}");
+
+        let (code, out, err) = run_on(&mut s, &["lsf", &remote, "-R"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines, vec!["a/", "root.txt", "a/b/", "a/mid.txt", "a/b/deep.txt"], "{out}");
+
+        let (code, out, err) = run_on(&mut s, &["lsd", &remote, "-R"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let d_lines: Vec<&str> = out.lines().collect();
+        assert_eq!(d_lines.len(), 2, "{out}");
+        assert!(d_lines[0].starts_with("          -1 ") && d_lines[0].ends_with("        -1 a"), "{out}");
+        assert!(d_lines[1].starts_with("          -1 ") && d_lines[1].ends_with("        -1 a/b"), "{out}");
+
+        let (code, out, err) = run_on(&mut s, &["lsf", &remote, "-R", "--max-depth", "2"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.contains("a/mid.txt") && out.contains("a/b/") && !out.contains("a/b/deep.txt"), "{out}");
+
+        let (code, out, err) = run_on(&mut s, &["lsjson", &remote, "-R"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let arr: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+        let deep = arr.iter().find(|v| v["Path"] == "a/b/deep.txt").unwrap();
+        assert_eq!(deep["Name"], "deep.txt");
+        assert_eq!(deep["Size"], 3);
+
+        let (code, out, err) = run_on(&mut s, &["ls", &remote]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.contains("        5 root.txt") && out.contains("        7 a/mid.txt") && out.contains("        3 a/b/deep.txt"), "{out}");
+
+        let (code, out, err) = run_on(&mut s, &["size", &remote, "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let sz: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(sz["count"], 3);
+        assert_eq!(sz["bytes"], 15);
+    }
+
+    #[test]
+    fn check_classifies_by_existence_and_size_and_supports_one_way() {
+        let tmp = TempDir::new("check");
+        let left = tmp.path().join("left");
+        let right = tmp.path().join("right");
+        std::fs::create_dir_all(left.join("sub")).unwrap();
+        std::fs::create_dir_all(right.join("sub")).unwrap();
+        std::fs::write(left.join("same.txt"), b"12345").unwrap();
+        std::fs::write(right.join("same.txt"), b"12345").unwrap();
+        std::fs::write(left.join("sub/nested.txt"), b"abc").unwrap();
+        std::fs::write(right.join("sub/nested.txt"), b"abc").unwrap();
+
+        // Give `right/same.txt` a much older mtime so Sync's modtime logic would plan a copy,
+        // proving `check` classifies by existence and file size, not `row.action`.
+        let older = SystemTime::now() - Duration::from_secs(3600);
+        let f = std::fs::File::options().write(true).open(right.join("same.txt")).unwrap();
+        let _ = f.set_modified(older);
+
+        let mut s = clean_state();
+        let l_str = left.display().to_string();
+        let r_str = right.display().to_string();
+
+        // Identical trees -> exit 0.
+        let (code, _, err) = run_on(&mut s, &["check", &l_str, &r_str]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(err.contains(&tn!("cli.check_differences", 0)), "{err}");
+        assert!(err.contains(&tn!("cli.check_matching", 2)), "{err}");
+
+        // Extra file on destination only -> exit 1 normally, exit 0 with --one-way.
+        std::fs::write(right.join("extra.txt"), b"only-right").unwrap();
+        let (code, _, err) = run_on(&mut s, &["check", &l_str, &r_str]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains("extra.txt"), "{err}");
+        assert!(err.contains(&tn!("cli.check_differences", 1)), "{err}");
+
+        let (code, _, err) = run_on(&mut s, &["check", &l_str, &r_str, "--one-way"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(!err.contains("extra.txt"), "{err}");
+        assert!(err.contains(&tn!("cli.check_differences", 0)), "{err}");
+
+        // Missing on dest + size differs + extra on dest -> 3 diffs normally, 2 with --one-way.
+        std::fs::write(left.join("only_left.txt"), b"missing-dst").unwrap();
+        std::fs::write(right.join("sub/nested.txt"), b"longer-bytes").unwrap();
+
+        let (code, _, err) = run_on(&mut s, &["check", &l_str, &r_str]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains("only_left.txt") && err.contains("extra.txt") && err.contains("sub/nested.txt"), "{err}");
+        assert!(err.contains(&tn!("cli.check_differences", 3)), "{err}");
+        assert!(err.contains(&tn!("cli.check_matching", 1)), "{err}");
+
+        let (code, _, err) = run_on(&mut s, &["check", &l_str, &r_str, "--one-way"]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains("only_left.txt") && err.contains("sub/nested.txt") && !err.contains("extra.txt"), "{err}");
+        assert!(err.contains(&tn!("cli.check_differences", 2)), "{err}");
+
+        // Overlapping folders refused by Sync's overlap guard.
+        let (code, _, err) = run_on(&mut s, &["check", &l_str, &left.join("sub").display().to_string()]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn about_returns_quota_on_dropbox_fake_and_refuses_unsupported() {
+        let fake = DropboxFake::start();
+        let email = "cli-about@cli.teste";
+        openexplorer_dropbox::account::adopt(email, Arc::new(fake.account()));
+        let webdav = Server {
+            id: "about-dav".into(),
+            name: "LocalDAV".into(),
+            protocol: Protocol::Dav,
+            brand: None,
+            host: "127.0.0.1".into(),
+            port: 8080,
+            user: String::new(),
+            root: "/".into(),
+            key: None,
+            host_key: None,
+            cert: None,
+            connections: 4,
+            implicit: false,
+        };
+        let mut s = clean_state();
+        s.servers.list = vec![Server::dropbox(email), webdav, Server::telegram(7199, "CliTGAbout")];
+
+        let tmp = TempDir::new("about");
+        let seed = tmp.path().join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::write(seed.join("payload.bin"), vec![b'A'; 1234]).unwrap();
+
+        let remote_root = format!("dropbox-{email}:");
+        let (code, _, err) = run_on(&mut s, &["copy", &seed.display().to_string(), &format!("{remote_root}Data")]);
+        assert_eq!(code, EXIT_OK, "{err}");
+
+        // Human output on Dropbox fake.
+        let (code, out, err) = run_on(&mut s, &["about", &remote_root]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.contains(t!("cli.about_total")) && out.contains(t!("cli.about_used")) && out.contains(t!("cli.about_free")), "{out}");
+        assert!(!out.contains(t!("cli.about_trashed")), "Dropbox has no trash quota figure: {out}");
+
+        // JSON output on Dropbox fake.
+        let (code, out, err) = run_on(&mut s, &["about", &remote_root, "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let q: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(q["total"], 2u64 << 30);
+        assert_eq!(q["used"], 1234);
+        assert_eq!(q["free"], (2u64 << 30) - 1234);
+        assert!(q.get("trashed").is_none() || q["trashed"].is_null(), "{q}");
+
+        // Unsupported places: local path, WebDAV, Telegram.
+        let unsupported: String = t!("cli.about_not_supported").into();
+        for target in [seed.display().to_string(), "LocalDAV:".to_string(), "telegram-CliTGAbout:".to_string()] {
+            let (code, _, err) = run_on(&mut s, &["about", &target]);
+            assert_eq!(code, EXIT_ERR, "{target}: {err}");
+            assert!(err.contains(&unsupported), "{target}: {err}");
+        }
+    }
+
+    #[test]
+    fn copy_and_move_json_output_is_machine_readable() {
+        let tmp = TempDir::new("json-stats");
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.txt"), b"hello world").unwrap();
+        std::fs::write(src.join("b.txt"), b"12345").unwrap();
+
+        let mut s = clean_state();
+
+        // copy --json -v: JSON on stdout, -v lines on stderr, no human stats block on stderr.
+        let (code, out, err) = run_on(&mut s, &["copy", &src.display().to_string(), &dst.display().to_string(), "--json", "-v"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("stdout must be valid JSON");
+        assert_eq!(v["bytes"], 16);
+        assert!(v["seconds"].is_number() && v["bytes_per_second"].is_number(), "{v}");
+        assert_eq!(v["copied"], 2);
+        assert!(v.get("moved").is_none());
+        assert_eq!(v["skipped"], 0);
+        assert!(v.get("partly_moved").is_none(), "copy --json must omit partly_moved: {v}");
+        assert!(v.get("kept").is_none(), "copy --json must omit kept: {v}");
+        assert_eq!(v["errors"], 0);
+        assert_eq!(v["transfers"], 1);
+        assert!(v["connections"].is_null());
+        assert!(err.contains("a.txt"), "-v lines stay on stderr: {err}");
+        assert!(!err.contains(&tr!("cli.stats_counts", copied = 2, skipped = 0, errors = 0)), "human stats must not print with --json:\n{err}");
+
+        // move --json --dry-run is a usage error (exit 2).
+        let (code, _, _) = run_on(&mut s, &["move", &src.display().to_string(), &dst.display().to_string(), "--json", "--dry-run"]);
+        assert_eq!(code, EXIT_USAGE);
+
+        // Two different servers emit `[a, b]` for JSON connections, one server emits a number.
+        let sv_a = Server {
+            id: "sv-a".into(),
+            name: "A".into(),
+            protocol: Protocol::Dav,
+            brand: None,
+            host: "10.0.0.1".into(),
+            port: 80,
+            user: String::new(),
+            root: "/".into(),
+            key: None,
+            host_key: None,
+            cert: None,
+            connections: 3,
+            implicit: false,
+        };
+        let sv_b = Server { id: "sv-b".into(), name: "B".into(), connections: 5, ..sv_a.clone() };
+        let loc_a = servers::folder(&sv_a, Vec::new());
+        let loc_b = servers::folder(&sv_b, Vec::new());
+        let (_, text_two, json_two) = concurrency_used(&s, &loc_a, &loc_b);
+        assert_eq!(text_two.as_deref(), Some("3 / 5"));
+        assert_eq!(serde_json::to_value(json_two).unwrap(), serde_json::json!([3, 5]));
+        let (_, text_one, json_one) = concurrency_used(&s, &loc_a, &loc_a);
+        assert_eq!(text_one.as_deref(), Some("3"));
+        assert_eq!(serde_json::to_value(json_one).unwrap(), serde_json::json!(3));
+
+        // move --json with one moved, one skipped, one partly moved folder.
+        let msrc = tmp.path().join("msrc");
+        let mdst = tmp.path().join("mdst");
+        std::fs::create_dir_all(msrc.join("sub")).unwrap();
+        std::fs::create_dir_all(mdst.join("sub")).unwrap();
+        std::fs::write(msrc.join("go.txt"), b"aaaa").unwrap();
+        std::fs::write(msrc.join("keep.txt"), b"src").unwrap();
+        std::fs::write(msrc.join("sub/s1.txt"), b"1111").unwrap();
+        std::fs::write(msrc.join("sub/s2.txt"), b"src2").unwrap();
+        std::fs::write(mdst.join("keep.txt"), b"dst").unwrap();
+        std::fs::write(mdst.join("sub/s2.txt"), b"dst2").unwrap();
+
+        let (code, out, err) = run_on(&mut s, &["move", &msrc.display().to_string(), &mdst.display().to_string(), "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("stdout must be valid JSON");
+        assert_eq!(v["bytes"], 8);
+        assert_eq!(v["moved"], 1);
+        assert!(v.get("copied").is_none());
+        assert_eq!(v["skipped"], 1);
+        assert_eq!(v["partly_moved"], 1);
+        assert_eq!(v["kept"], 2);
+        assert_eq!(v["errors"], 0);
+        assert_eq!(v["transfers"], 1);
+        assert!(v["connections"].is_null());
+        assert!(err.trim().is_empty(), "stderr must stay quiet without -v or errors:\n{err}");
+
+        // Remote copy --json populates `connections` as a number.
+        let fake = DropboxFake::start();
+        let email = "cli-json@cli.teste";
+        openexplorer_dropbox::account::adopt(email, Arc::new(fake.account()));
+        s.servers.list = vec![Server::dropbox(email)];
+        let (code, out, err) = run_on(&mut s, &["copy", &src.display().to_string(), &format!("dropbox-{email}:JsonTest"), "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["copied"], 2);
+        assert!(v["connections"].as_u64().is_some_and(|n| n > 0), "expected numeric connections: {v}");
+    }
+
+    #[test]
+    fn help_uses_cli_name_env_var() {
+        assert_eq!(cli_name_from(None), "openexplorer");
+        assert_eq!(cli_name_from(Some("   ")), "openexplorer");
+        assert_eq!(cli_name_from(Some("openexplorer-cli")), "openexplorer-cli");
+
+        let default_help = help_text_with(HelpTopic::Main, "openexplorer");
+        assert!(default_help.contains("openexplorer ") && !default_help.contains("openexplorer-cli"), "{default_help}");
+        let launcher_help = help_text_with(HelpTopic::Main, "openexplorer-cli");
+        assert!(launcher_help.contains("openexplorer-cli <"), "{launcher_help}");
+        let check_help = help_text_with(HelpTopic::Check, "openexplorer-cli");
+        assert!(check_help.contains("openexplorer-cli check "), "{check_help}");
+
+        assert!(err_missing_arg_with("lsf", "openexplorer-cli").contains("openexplorer-cli lsf --help"));
+        assert!(err_too_many_args_with("version", "openexplorer-cli").contains("openexplorer-cli version --help"));
+        assert!(err_unknown_remote_with("nosuch", "openexplorer-cli").contains("openexplorer-cli listremotes"));
     }
 }

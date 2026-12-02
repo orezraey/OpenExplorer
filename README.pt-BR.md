@@ -232,23 +232,41 @@ openexplorer-cli lsjson "gdrive-ana@example.com:Photos/2026"
 openexplorer-cli mkdir "NAS:Backup/2026"
 openexplorer-cli copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --transfers 4 -P
 openexplorer-cli move "C:\Photos\2025" "gdrive-ana@example.com:Photos/2025" --dry-run
+openexplorer-cli copy "C:\Videos" "NAS:Videos" --transfers 4 --json
+openexplorer-cli check "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos"
 ```
 
 Isso é no Windows; no Linux e no macOS, digite `openexplorer` no lugar de `openexplorer-cli`.
 
-Os comandos são `version`, `listremotes [--long]`, `lsf <caminho> [--dirs-only|--files-only]`,
-`lsjson <caminho>`, `mkdir <caminho>`, `copy <origem> <destino> [--transfers N] [-v] [-P]`,
-`move <origem> <destino> [--transfers N] [-v] [-P] [--dry-run]`, `deletefile <arquivo>
-[--dry-run]`, `purge <pasta> [--dry-run]` e `help`; `openexplorer-cli <comando> --help` explica
-cada um. Um caminho é um caminho local ou
-`<remoto>:<pastas>`, com as pastas como a barra de endereço mostra. O `listremotes` mostra os
-nomes dos remotos:
+Os comandos, que `openexplorer-cli <comando> --help` explica um a um:
+
+- Contas: `version`, `listremotes [--long]`, `about <remoto:> [--json]`.
+- Listar: `lsf <caminho> [--dirs-only|--files-only] [-R] [--max-depth N]`,
+  `lsjson <caminho> [-R] [--max-depth N]`, `lsd <caminho> [-R] [--max-depth N]`,
+  `ls <caminho> [--max-depth N]`, `lsl <caminho> [--max-depth N]`, `size <caminho> [--json]`.
+- Comparar: `check <origem> <destino> [--one-way]`.
+- Alterar: `mkdir <caminho>`, `copy <origem> <destino> [--transfers N] [-v] [-P] [--json]`,
+  `move <origem> <destino> [--transfers N] [-v] [-P] [--dry-run] [--json]`,
+  `deletefile <arquivo> [--dry-run]`, `purge <pasta> [--dry-run]`.
+- `help`.
+
+Um caminho é um caminho local ou `<remoto>:<pastas>`, com as pastas como a barra de endereço
+mostra. O `listremotes` mostra os nomes dos remotos:
 
 - Google Drive, OneDrive, Dropbox e MEGA: `gdrive-`, `onedrive-`, `dropbox-` ou `mega-` e o
   e-mail da conta.
 - Backblaze B2 e Telegram: `b2-` ou `telegram-` e o nome da conta na árvore de pastas.
 - Servidores FTP, SFTP e WebDAV: o nome deles no Open Explorer. Quando dois têm o mesmo nome,
   renomeie um.
+
+O `lsf` e o `lsjson` listam uma pasta; o `-R` entra nas subpastas, e o `--max-depth N` para N
+níveis abaixo (1 é só a pasta). O `lsd` lista pastas com as datas, o `ls` todos os arquivos
+abaixo com o tamanho, o `lsl` o mesmo com as datas, e o `size` conta os arquivos e os bytes
+abaixo de um caminho. O `about` mostra o espaço de uma conta na nuvem: total, usado, livre e,
+quando o serviço informa, na lixeira. Funciona no Google Drive, MEGA, Dropbox e OneDrive; nos
+outros lugares responde que não há suporte. O `check` compara duas pastas pela presença de cada
+arquivo nos dois lados e pelo tamanho, não pela data, mostra cada diferença e termina com código
+de saída 1 quando algo difere; o `--one-way` ignora arquivos que só existem no destino.
 
 O `copy` copia um arquivo, ou o que uma pasta contém, para a pasta de destino, e cria essa pasta
 quando ela não existe. Arquivos que já estão no destino são pulados, como no `--ignore-existing`
@@ -265,13 +283,17 @@ O `move` funciona como o `copy`, e cada item só sai da origem depois de chegar.
 porque já existem no destino ficam na origem. O que sai do PC vai para a Lixeira, o que sai do
 Google Drive vai para a lixeira dele, e de outros lugares sai como o Recortar do app faz: de
 servidores FTP, SFTP e WebDAV e do Telegram, que não têm lixeira, cada item é excluído de vez
-assim que chega, como no rclone. O
-`deletefile` manda um arquivo, e o `purge` uma pasta com tudo o que ela tem, para a Lixeira ou a
-lixeira do serviço. Os dois recusam onde excluir seria permanente: servidores FTP, SFTP e
-WebDAV, Telegram, pastas de rede, a Lixeira do MEGA, e o PC quando "Não mover arquivos locais
-para a Lixeira" está ligado no app. Também recusam a raiz de um disco ou de uma conta, uma pasta
-dada ao `deletefile` e um arquivo dado ao `purge`. Com `--dry-run`, o `move`, o `deletefile` e o
-`purge` só mostram o que fariam e não mudam nada.
+assim que chega, como no rclone. O `deletefile` manda um arquivo, e o `purge` uma pasta com tudo
+o que ela tem, para a Lixeira ou a lixeira do serviço. Os dois recusam onde excluir seria
+permanente: servidores FTP, SFTP e WebDAV, Telegram, pastas de rede, a Lixeira do MEGA, e o PC
+quando "Não mover arquivos locais para a Lixeira" está ligado no app. Também recusam a raiz de
+um disco ou de uma conta, uma pasta dada ao `deletefile` e um arquivo dado ao `purge`. Com
+`--dry-run`, o `move`, o `deletefile` e o `purge` só mostram o que fariam e não mudam nada.
+
+Com `--json`, o `copy` e o `move` mostram os totais como um objeto JSON na saída padrão, no lugar
+do resumo do fim, o que ajuda a medir velocidade num script: `bytes`, `seconds`,
+`bytes_per_second`, `copied` ou `moved`, `skipped`, `errors`, `transfers` e `connections`, e no
+`move` também `partly_moved` e `kept`. O `about` e o `size` também aceitam `--json`.
 
 As mensagens saem no idioma do sistema. O código de saída é 0 quando tudo deu certo, 1 quando
 houve erro (uma recusa também) e 2 quando o comando foi digitado errado. Não há sincronizar.
