@@ -19,12 +19,19 @@ Read `AGENTS.md` at the root of the worktree your brief names (or `C:\projetos\O
    `.claude/skills/cloud-provider/SKILL.md`.
 3. **The rules of `AGENTS.md`** the plan touches: every UI word a key in every catalog; drags move
    only within one place; Windows, Linux and macOS; nothing runs on the maintainer's screen.
-4. **Simple first**: does each extra part prevent something that must never happen (lost or
+4. **When files are copied, moved, renamed or deleted**: does the plan say what happens with
+   names that differ only in letter case (`Docs` / `docs`) or in accents (`ção` / `ÇÃO`, NFC
+   and NFD), on a side that ignores case and on one that doesn't; with a link or junction on
+   either side (never written through, never followed out of the folder); with a file against a
+   folder of the same name; with a place that has a trash and one that deletes for good; and
+   when a copy fails halfway (nothing deleted after a failed copy)? Each one missing goes in
+   RISKS FOR QA.
+5. **Simple first**: does each extra part prevent something that must never happen (lost or
    damaged files, the wrong account or server, a leaked token, a frozen UI, wrong data shown as
    right, a slower normal path)? If not, it is complication.
-5. **One task or two?** Parts that deliver value alone and don't depend on each other are two
+6. **One task or two?** Parts that deliver value alone and don't depend on each other are two
    pull requests.
-6. **DONE WHEN**: would each check give another result without the change? Does a performance
+7. **DONE WHEN**: would each check give another result without the change? Does a performance
    change measure before and after?
 
 ## What to return (15 lines at most)
