@@ -181,6 +181,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let (w, h) = cx.window_size();
         crate::preview::layer(s, &k, [w, h], cx.env().scale, &mut layer);
     }
+    // Opções' Licenças de terceiros, over Opções.
+    if s.licenses.is_some() {
+        let (w, h) = cx.window_size();
+        crate::licenses::layer(s, &k, [w, h], &mut layer);
+    }
     window_root(body, layer, page)
 }
 
@@ -1256,11 +1261,14 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 ))
                 .child(divider())
                 .child(control_row("row-update-check", &version_title, &update_desc, update_btn));
+            let licenses_btn = Button::new(t!("ui.view_licenses")).variant(ButtonVariant::Neutral).on_press_tx(crate::licenses::open).build(k).cursor(Cursor::Pointer).key(crate::licenses::BUTTON);
+            let about_card = card_box("card-about").child(control_row("row-licenses", t!("ui.third_party_licenses"), t!("ui.the_open_source_libraries_open"), licenses_btn));
 
             opt_page(k, "page-general", t!("common.general"))
                 .child(opt_group(k, Some(t!("ui.appearance")), appearance, None))
                 .child(opt_group(k, Some(t!("ui.files")), files_card, None))
                 .child(opt_group(k, Some(t!("ui.updates")), updates_card, None))
+                .child(opt_group(k, Some(t!("ui.about")), about_card, None))
         }
         OptionsTab::Animations => {
             let master_badge = Some(if st.animations {
@@ -1643,7 +1651,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
     let main_scroll: El = if opt.tab == OptionsTab::Logs {
         col().key("opt-main-body").w_full().grow(1.0).min_h(0.0).px(28.0).pt(30.0).pb(16.0).child(page)
     } else {
-        let page = col().key("opt-main-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(28.0).pt(30.0).pb(28.0).child(page));
+        let page = col().key("opt-main-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: opt.at_end }).child(col().w_full().px(28.0).pt(30.0).pb(28.0).child(page));
         crate::scrollbars::v_bar(k, "opt-main-scroll", page).w_full().grow(1.0)
     };
 
@@ -1736,6 +1744,8 @@ fn tab_terms(tab: crate::settings::OptionsTab) -> Vec<&'static str> {
             t!("ui.updates"),
             t!("ui.update_automatically"),
             t!("ui.check_for_updates"),
+            t!("ui.about"),
+            t!("ui.third_party_licenses"),
         ],
         OptionsTab::Animations => vec![
             t!("ui.enable_animations"),

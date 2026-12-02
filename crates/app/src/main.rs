@@ -30,6 +30,7 @@ mod icons;
 mod keyboard;
 mod lasso;
 mod layout;
+mod licenses;
 mod media_rename;
 mod mega;
 mod model;
@@ -474,6 +475,8 @@ struct State {
     preview_zoom: rune_kit::ImageZoom,
     /// What every preview shares: the decoder and which image was asked for last.
     previews: preview::Previews,
+    /// Opções' Licenças de terceiros, open over it (see [`licenses`]).
+    licenses: Option<licenses::Licenses>,
 }
 
 /// Receipt or error passed via `--update-receipt` / `--update-error` on relaunch after an update.
@@ -771,6 +774,7 @@ impl State {
             preview: None,
             preview_zoom: Default::default(),
             previews: Default::default(),
+            licenses: None,
         }
     }
 
@@ -1285,6 +1289,7 @@ fn init() -> State {
         preview: None,
         preview_zoom: Default::default(),
         previews: Default::default(),
+        licenses: None,
     };
     if let Some(notice) = STARTUP_UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         match notice {
@@ -4662,6 +4667,20 @@ fn preview_scene(s: &mut State) {
     preview::open(s, 0);
 }
 
+/// Opções › Geral: at its end, where Sobre is, or at its top with Licenças de terceiros open
+/// over it (`licenses`); in the dark theme when `dark`.
+fn about_scene(s: &mut State, licenses: bool, dark: bool) {
+    let mut view = settings::OptionsView::open(settings::OptionsTab::General, &s.settings);
+    view.at_end = !licenses;
+    s.dialog = Some(actions::Dialog::Options(Box::new(view)));
+    if licenses {
+        licenses::show(s);
+    }
+    if dark {
+        s.settings.theme = settings::Theme::Dark;
+    }
+}
+
 /// A folder of sample files in %TEMP% (a README, a Rust file, a spreadsheet as CSV, notes, a
 /// picture, a 12-page manual and a PDF that needs a password), the left pane on it, and `name`
 /// in the preview.
@@ -4983,6 +5002,12 @@ fn main() {
             }),
             ("options-transfers", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers, &s.settings))))),
             ("options-experimental", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Experimental, &s.settings))))),
+            // Opções › Geral at its end, where Sobre holds Licenças de terceiros.
+            ("options-about", |s| about_scene(s, false, false)),
+            ("options-about-dark", |s| about_scene(s, false, true)),
+            // Licenças de terceiros open over Opções.
+            ("licenses", |s| about_scene(s, true, false)),
+            ("licenses-dark", |s| about_scene(s, true, true)),
             // Sincronizar › Opções, its list of modes drawn as Opções' list of sections.
             ("sync-options", |s| {
                 s.main_tab = MainTab::Sync;
@@ -8027,6 +8052,7 @@ mod tests {
         assert_eq!(ui::found_tabs(""), settings::OptionsTab::ALL.to_vec());
         assert_eq!(ui::found_tabs("  ZEBRA "), vec![Animations]);
         assert_eq!(ui::found_tabs("mega"), vec![Cache]);
+        assert_eq!(ui::found_tabs(&t!("ui.third_party_licenses").to_uppercase()), vec![General], "Sobre's Licenças de terceiros");
         assert_eq!(ui::found_tabs("Ctrl+C"), vec![Animations]);
         assert!(ui::found_tabs("xyzzy").is_empty());
         assert_eq!(ui::fold("Ação Rápida Ç"), "acao rapida c");

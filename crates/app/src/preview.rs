@@ -71,6 +71,11 @@ impl Previews {
         self.images = Some(images);
     }
 
+    /// A new number for a document shown on the text sheet without a file (see
+    /// [`crate::licenses`]): a read on its way for a file stops.
+    pub fn number(&self) -> u64 {
+        self.latest.fetch_add(1, Ordering::Relaxed) + 1
+    }
 }
 
 /// jxl-oxide's JPEG XL decoder, saying its pixels need no turning: it hands them upright

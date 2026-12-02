@@ -111,7 +111,7 @@ pub fn language(e: &Entry) -> Option<&'static str> {
 pub struct Doc {
     text: String,
     view: View,
-    /// A document to read rather than a file: its sheet this many points wide.
+    /// A document to read rather than a file (see [`reading`]): its sheet this many points wide.
     width: Option<f32>,
 }
 
@@ -147,6 +147,12 @@ struct Row {
 }
 
 impl Doc {
+    /// Whether its lines show their numbers.
+    #[cfg(test)]
+    pub fn numbered(&self) -> bool {
+        matches!(&self.view, View::Lines(l) if l.numbers)
+    }
+
     /// Whether it shows formatted.
     #[cfg(test)]
     pub fn formatted(&self) -> bool {
@@ -212,6 +218,14 @@ pub fn prepare(bytes: Vec<u8>, form: Form, lang: Option<&str>) -> Result<Doc, St
     let highlights = if form == Form::Plain { Vec::new() } else { rune_kit::syntax::builtin(lang, &text) };
     // Only code keeps its lines whole; text, and Markdown too long to format, wrap.
     Ok(Doc { text, view: View::Lines(Lines { rows, highlights, widest, last, wrap: form != Form::Code, numbers: true }), width: None })
+}
+
+/// `text` as a document to read rather than a file (the app's own, such as its licenses): its
+/// lines wrapped, without numbers, on a sheet `width` points wide.
+pub fn reading(text: &str, width: f32) -> Doc {
+    let (text, rows, widest) = index(text);
+    let last = rows.iter().map(|r| r.number).max().unwrap_or(1);
+    Doc { text, view: View::Lines(Lines { rows, highlights: Vec::new(), widest, last, wrap: true, numbers: false }), width: Some(width) }
 }
 
 /// `bytes` as text: by their byte-order mark (UTF-8, UTF-16), else as UTF-8, else as
