@@ -355,12 +355,10 @@ pub fn submit_unlock(s: &mut State) {
     }
     let attempt = ATTEMPTS.fetch_add(1, Ordering::Relaxed);
     u.checking = Some(attempt);
-    let (folder, secret) = (u.folder.clone(), u.password.text.clone());
+    let (folder, secret, new) = (u.folder.clone(), u.password.text.clone(), u.new);
     background(s, move |emit| {
-        let result = catch_panic(t!("common.work_on_the_server"), || {
-            let mut c = openexplorer_remote::connect(&folder, Some(&secret))?;
-            c.list("/").map(|items| items.is_empty())
-        });
+        // Opened as one for the first time, a plain folder is refused.
+        let result = catch_panic(t!("common.work_on_the_server"), || openexplorer_remote::try_password(&folder, &secret, new));
         emit(Msg::Encrypted(Answer::Checked { attempt, result }));
     });
 }

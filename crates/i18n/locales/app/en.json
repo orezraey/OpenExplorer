@@ -1083,6 +1083,7 @@
   "remote.couldnt_speak_ssh_with_host": "Couldn't speak SSH with {{host}}: {{error}}",
   "remote.crypt_base_missing": "The account or server that holds this encrypted folder was removed.",
   "remote.crypt_damaged_file": "This encrypted file is damaged, or wasn't written with this folder's password.",
+  "remote.crypt_holds_plain_files": "This folder holds files that aren't encrypted, so it can't be opened as an encrypted folder.",
   "remote.crypt_password_needed": "This encrypted folder's password isn't kept on this computer.",
   "remote.crypt_wrong_password": "Wrong password for this encrypted folder.",
   "remote.dropbox_accounts_arent_kept_in": "Dropbox accounts aren't kept in the list of servers.",

@@ -327,6 +327,19 @@ fn looks_encrypted(name: &str) -> bool {
         && BASE32HEX_NOPAD.decode(name.to_ascii_uppercase().as_bytes()).is_ok_and(|b| !b.is_empty() && b.len().is_multiple_of(16))
 }
 
+/// Whether `name` is another program's own file, which any folder may hold: `desktop.ini`,
+/// `Thumbs.db`, or a dot-file such as `.DS_Store`.
+fn other_programs(name: &str) -> bool {
+    name.starts_with('.') || name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("thumbs.db")
+}
+
+/// Tries password `secret` on encrypted folder `server`: `true` when the folder holds nothing
+/// to check it against. With `new` (a folder opened as an encrypted folder for the first time),
+/// one holding files that aren't encrypted is refused: it's a plain folder.
+pub fn try_password(server: &Server, secret: &str, new: bool) -> Result<bool> {
+    connect(server, secret)?.try_password(new)
+}
+
 /// An encrypted folder: the connection `inner` to where it's kept, `root` its folder there.
 /// Paths given to it hang from the encrypted folder's top, "/".
 pub(crate) struct Crypt {
@@ -352,6 +365,13 @@ pub(crate) fn connect(server: &Server, secret: &str) -> Result<Crypt> {
 impl Crypt {
     pub(crate) fn new(inner: Box<dyn Conn>, root: String, password: &str) -> Crypt {
         Crypt { inner, root, keys: Keys::new(password) }
+    }
+
+    fn try_password(&mut self, new: bool) -> Result<bool> {
+        if new && self.inner.list(&self.root)?.iter().any(|i| !looks_encrypted(&i.name) && !other_programs(&i.name)) {
+            return Err(t!("remote.crypt_holds_plain_files").into());
+        }
+        self.list("/").map(|items| items.is_empty())
     }
 
     /// Where `path` is kept on the inner connection.
@@ -778,6 +798,31 @@ mod tests {
         std::fs::create_dir(dir.join(Keys::new("outra senha").encrypt_name("Pasta"))).unwrap();
         assert_eq!(c.list("/"), Err(t!("remote.crypt_wrong_password").to_string()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Opened as an encrypted folder for the first time, a folder holding files that aren't
+    /// encrypted is refused, beside encrypted ones too; other programs' files alone, or nothing,
+    /// leave it empty (to be asked for twice). A folder already kept isn't asked.
+    #[test]
+    fn a_folder_of_plain_files_isnt_opened_as_encrypted() {
+        let dir = temp("plain");
+        for name in ["desktop.ini", "Thumbs.db", ".DS_Store", ".hidden"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let (mut c, _) = crypt(&dir, "/", PASSWORD);
+        assert_eq!(c.try_password(true), Ok(true));
+        std::fs::write(dir.join("Relatorio.pdf"), b"x").unwrap();
+        let refused = Err(t!("remote.crypt_holds_plain_files").to_string());
+        assert_eq!(c.try_password(true), refused);
+        assert_eq!(c.try_password(false), Ok(true));
+        c.upload("/a.txt", &mut &b"abc"[..], 3, &mut |_| true).unwrap();
+        assert_eq!(c.try_password(true), refused);
+        assert_eq!(c.try_password(false), Ok(false));
+        let empty = temp("plain-empty");
+        assert_eq!(crypt(&empty, "/", PASSWORD).0.try_password(true), Ok(true));
+        for d in [dir, empty] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     /// No password opens nothing, nor does a folder whose place is gone; neither tries to log in

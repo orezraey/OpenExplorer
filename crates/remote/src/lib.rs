@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 use openexplorer_i18n::tr;
 use serde::{Deserialize, Serialize};
 
+pub use crypt::try_password;
 pub use store::Store;
 pub use tls::{Rejected, fingerprint};
 

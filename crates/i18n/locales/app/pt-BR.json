@@ -1083,6 +1083,7 @@
   "remote.couldnt_speak_ssh_with_host": "Não consegui falar SSH com {{host}}: {{error}}",
   "remote.crypt_base_missing": "A conta ou o servidor onde fica esta pasta criptografada foi removido.",
   "remote.crypt_damaged_file": "Este arquivo criptografado está danificado ou não foi gravado com a senha desta pasta.",
+  "remote.crypt_holds_plain_files": "Esta pasta tem arquivos que não são criptografados, então não pode ser aberta como pasta criptografada.",
   "remote.crypt_password_needed": "A senha desta pasta criptografada não está guardada neste computador.",
   "remote.crypt_wrong_password": "Senha errada para esta pasta criptografada.",
   "remote.dropbox_accounts_arent_kept_in": "Contas Dropbox não ficam na lista de servidores.",
