@@ -11,7 +11,7 @@
 A file manager with up to four panes, and Google Drive, OneDrive, Dropbox, MEGA, Backblaze B2,
 Telegram, SFTP, FTP and WebDAV built in. Written in Rust.
 
-[Features](#features) • [Install](#install) • [Speed](#speed-against-air-explorer) • [Adding accounts](#adding-accounts) • [Building](#building-from-source)
+[Features](#features) • [Install](#install) • [Speed](#speed-against-air-explorer) • [Adding accounts](#adding-accounts) • [Command line](#command-line) • [Building](#building-from-source)
 
 [Português](README.pt-BR.md)
 
@@ -212,6 +212,50 @@ each.
 
 > [!CAUTION]
 > Deleting on Telegram is permanent. There is no trash to restore from.
+
+## Command line
+
+Open Explorer also works from the command line, with rclone's command names, for scripts, AI
+agents or measuring how fast a download or upload goes. It uses the accounts and servers already
+added in the app, opens no window, and saves nothing to the app's settings or history. Examples,
+with a made-up account:
+
+```
+openexplorer listremotes --long
+openexplorer lsjson "gdrive-ana@example.com:Photos/2026"
+openexplorer mkdir "NAS:Backup/2026"
+openexplorer copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --transfers 4 -v
+```
+
+The commands are `version`, `listremotes [--long]`, `lsf <path> [--dirs-only|--files-only]`,
+`lsjson <path>`, `mkdir <path>`, `copy <source> <dest> [--transfers N] [-v]` and `help`;
+`openexplorer <command> --help` explains each one. A path is a local path or
+`<remote>:<folders>`, with the folders as the address bar shows them. `listremotes` shows the
+remotes' names:
+
+- Google Drive, OneDrive, Dropbox and MEGA: `gdrive-`, `onedrive-`, `dropbox-` or `mega-` and
+  the account's email.
+- Backblaze B2 and Telegram: `b2-` or `telegram-` and the account's name in the folder tree.
+- FTP, SFTP and WebDAV servers: their name in Open Explorer. When two have the same name, rename
+  one.
+
+`copy` copies a file, or what a folder holds, into the destination folder, and creates that
+folder when it's missing. Files already at the destination are skipped, like rclone's
+`--ignore-existing`: nothing is replaced or deleted. At the end it prints the bytes moved and
+their average speed, how many items were copied, skipped or failed, the time taken and how many
+transfers ran at once. `--transfers` sets how many files go at once on uploads and downloads,
+from 1 to 10 (without it, the number set in the app); `-v` adds a line for each item. Messages
+are in the system's language. The exit code is 0 when everything worked, 1 on an error and 2
+when the command was typed wrong. There is no delete, move or sync.
+
+On Windows, Open Explorer is a windowed program, so the console doesn't wait for it: typed by
+hand, the prompt can come back before the output. Scripts and AI agents that capture the output
+get all of it. By hand in PowerShell, add `| Out-String`. The installer puts the program in
+`%ProgramFiles%\OpenExplorer`:
+
+```powershell
+& "$env:ProgramFiles\OpenExplorer\openexplorer.exe" listremotes --long | Out-String
+```
 
 ## Building from source
 

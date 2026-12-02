@@ -22,7 +22,7 @@ pub(crate) const LANGUAGE: &str = "--language";
 /// neither stdout nor stderr is already redirected, so CLI commands like `openexplorer index
 /// console --walk` and `openexplorer index uninstall` print to PowerShell / cmd.
 #[cfg(windows)]
-fn attach_parent_console() {
+pub fn attach_parent_console() {
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
     const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
     const STD_ERROR_HANDLE: u32 = (-12i32) as u32;

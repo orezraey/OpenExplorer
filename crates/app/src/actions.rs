@@ -845,7 +845,7 @@ pub fn paste_into(s: &mut State, to: Location) {
 }
 
 /// Copies or moves `items` of `from` into `to`, or says why it can't.
-fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>, to: Location) {
+pub(crate) fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>, to: Location) {
     if (matches!(to, Location::Drive { .. }) && drive_folder(&to).is_none()) || (matches!(to, Location::Server { .. }) && !editable(&to)) {
         s.status = why_not(&to);
         return;

@@ -17,6 +17,7 @@ mod b2;
 mod batch_rename;
 mod cache;
 mod caches;
+mod cli;
 mod conflict;
 mod downloads;
 mod dropbox;
@@ -4688,6 +4689,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == openexplorer_index::cli::ARG) {
         std::process::exit(openexplorer_index::cli::run(&args[1..]));
+    }
+    if cli::handles(&args) {
+        std::process::exit(cli::run(&args));
     }
     // `openexplorer --warm-gpu-cache`: the setup runs it once, hidden, as the person who
     // installs. Direct3D keeps the compiled pipelines per user and per exe path, so the first
