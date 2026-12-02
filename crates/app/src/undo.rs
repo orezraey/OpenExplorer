@@ -1219,6 +1219,7 @@ mod tests {
             cert: None,
             connections: 4,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         };
         let mut reach = Fake::default();
         reach.conn.0.extend([("/docs".to_string(), true), ("/docs/b.txt".to_string(), false)]);

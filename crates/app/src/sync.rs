@@ -4223,7 +4223,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
 
-        let mut server = Server { id: format!("sync-{port}"), name: "test".into(), protocol, brand: None, host: "127.0.0.1".into(), port, user: "ana".into(), root: String::new(), key: None, host_key: None, cert: None, connections: 4, implicit: false };
+        let mut server = Server { id: format!("sync-{port}"), name: "test".into(), protocol, brand: None, host: "127.0.0.1".into(), port, user: "ana".into(), root: String::new(), key: None, host_key: None, cert: None, connections: 4, implicit: false, base_id: String::new(), base_path: Vec::new(), base: None };
         openexplorer_remote::probe(&mut server, Some("a pass")).unwrap_or_else(|e| panic!("{kind}: {e}"));
         // The run logs in with the password of the credential store, which a test doesn't
         // write to: the connections it will use are opened here and left in the pool.
@@ -4521,7 +4521,7 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(20), "rclone serve {kind} didn't start");
             std::thread::sleep(Duration::from_millis(100));
         }
-        let mut server = Server { id: format!("kept-{port}"), name: "test".into(), protocol, brand: None, host: "127.0.0.1".into(), port, user: "ana".into(), root: String::new(), key: None, host_key: None, cert: None, connections: 4, implicit: false };
+        let mut server = Server { id: format!("kept-{port}"), name: "test".into(), protocol, brand: None, host: "127.0.0.1".into(), port, user: "ana".into(), root: String::new(), key: None, host_key: None, cert: None, connections: 4, implicit: false, base_id: String::new(), base_path: Vec::new(), base: None };
         openexplorer_remote::probe(&mut server, Some("a pass")).unwrap_or_else(|e| panic!("{kind}: {e}"));
         let pool = Pool::default();
         let open: Vec<_> = (0..2).map(|_| pool.take(&server, || Some("a pass".into())).unwrap()).collect();
@@ -4921,7 +4921,7 @@ mod tests {
         assert_eq!((Way::of(&disk("a"), &drive), Way::of(&disk("a"), &on("s")), Way::of(&drive, &on("s"))), (Way::Up, Way::Up, Way::Up));
         assert_eq!((Way::of(&drive, &disk("a")), Way::of(&on("s"), &disk("a"))), (Way::Down, Way::Down));
 
-        let server = |id: &str, connections| Server { id: id.into(), name: id.into(), protocol: openexplorer_remote::Protocol::Sftp, brand: None, host: "h".into(), port: 22, user: String::new(), root: "/".into(), key: None, host_key: None, cert: None, connections, implicit: false };
+        let server = |id: &str, connections| Server { id: id.into(), name: id.into(), protocol: openexplorer_remote::Protocol::Sftp, brand: None, host: "h".into(), port: 22, user: String::new(), root: "/".into(), key: None, host_key: None, cert: None, connections, implicit: false, base_id: String::new(), base_path: Vec::new(), base: None };
         let servers = [server("wide", 8), server("narrow", 2), server("single", 1)];
         let pairs = [
             FolderPair { id: 1, left: Some(disk("a")), right: Some(drive.clone()) },

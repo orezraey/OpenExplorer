@@ -41,7 +41,7 @@ impl Account {
             Protocol::B2 => Some(Account::B2),
             Protocol::OneDrive => Some(Account::OneDrive),
             Protocol::Telegram => Some(Account::Telegram),
-            Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs => None,
+            Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs | Protocol::Crypt => None,
         }
     }
 

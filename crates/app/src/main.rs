@@ -4573,6 +4573,7 @@ fn server_scene(s: &mut State, find: Option<&str>) {
         cert: None,
         connections: 4,
         implicit: false,
+        base_id: String::new(), base_path: Vec::new(), base: None,
     };
     s.servers.list = vec![server.clone()];
     let loc = Location::Server { server: Box::new(server), path: Vec::new(), find: find.map(str::to_string) };
@@ -5717,6 +5718,7 @@ fn accounts_hub_scene(s: &mut State) {
         cert: None,
         connections: 4,
         implicit: false,
+        base_id: String::new(), base_path: Vec::new(), base: None,
     };
     s.servers.list = vec![od_sv, mega_sv, sftp_sv];
     s.panes[1].go(Location::drive("caua@gmail.com", Space::MyDrive));
@@ -6895,6 +6897,7 @@ mod tests {
             cert: None,
             connections: 4,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         };
         let at = |path: &[&str]| Location::Server { server: Box::new(server.clone()), path: path.iter().map(|p| p.to_string()).collect(), find: None };
         s.panes[0] = Pane::new(at(&["Casa"]));
@@ -6957,6 +6960,7 @@ mod tests {
             cert: None,
             connections: 4,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         };
         s.servers.list = vec![sftp];
         set_main_tab(&mut s, MainTab::Accounts);

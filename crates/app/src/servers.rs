@@ -71,8 +71,33 @@ impl Servers {
         list.extend(onedrive.servers());
         let telegram = crate::telegram::store();
         list.extend(crate::telegram::servers(&telegram));
+        let crypts = encrypted_folders(&store, &list);
+        list.extend(crypts);
         Servers { list, pool: Arc::default(), store, mega, mega_quotas: Default::default(), mega_watch: Default::default(), dropbox, dropbox_accounts, dropbox_quotas: Default::default(), dropbox_watch: Default::default(), dropbox_login: None, b2, b2_watch: Default::default(), onedrive, telegram, telegram_watch: Default::default(), attempts: 0 }
     }
+
+    /// The store `server` is kept in: an encrypted folder's is `crypt.json`, beside the servers'
+    /// list (see `remote::store::CRYPT_FILE`).
+    pub fn store_of(&self, server: &Server) -> Store {
+        match server.protocol {
+            Protocol::Crypt => crypt_store(&self.store),
+            _ => self.store.clone(),
+        }
+    }
+}
+
+fn crypt_store(store: &Store) -> Store {
+    Store::at(store.file.with_file_name(remote::store::CRYPT_FILE))
+}
+
+/// The encrypted folders kept beside `store`, each with the server or account of `list` it's
+/// kept on: one whose place is gone stays listed, and fails to open saying so.
+fn encrypted_folders(store: &Store, list: &[Server]) -> Vec<Server> {
+    let mut found = crypt_store(store).servers();
+    for f in &mut found {
+        f.base = list.iter().find(|sv| sv.id == f.base_id).cloned().map(Box::new);
+    }
+    found
 }
 
 pub fn entry(item: Item) -> Entry {
@@ -1532,6 +1557,8 @@ impl Provider {
             (_, Protocol::B2) => Provider::B2,
             (_, Protocol::OneDrive) => Provider::OneDrive,
             (_, Protocol::Telegram) => Provider::Telegram,
+            // The provider of the place it's kept; a plain server's once that's gone.
+            (_, Protocol::Crypt) => server.base.as_deref().map_or(Provider::WebDav, Provider::of_server),
         }
     }
 
@@ -1545,6 +1572,8 @@ impl Provider {
             Protocol::B2 => Provider::B2,
             Protocol::OneDrive => Provider::OneDrive,
             Protocol::Telegram => Provider::Telegram,
+            // No address names an encrypted folder (`Protocol::from_scheme`).
+            Protocol::Crypt => Provider::WebDav,
         }
     }
 }
@@ -2041,7 +2070,7 @@ impl Form {
         let id = self.editing.clone().unwrap_or_else(remote::store::new_id);
         // The host key seen before stays, unless the server is another one now.
         let host_key = self.editing.as_ref().and_then(|id| s.servers.list.iter().find(|sv| sv.id == *id)).filter(|old| old.host == host && old.port == port && old.protocol == protocol).and_then(|old| old.host_key.clone());
-        Ok((Server { id, name, protocol, brand, host, port, user, root, key, host_key, cert, connections, implicit: false }, pasted))
+        Ok((Server { id, name, protocol, brand, host, port, user, root, key, host_key, cert, connections, implicit: false, base_id: String::new(), base_path: Vec::new(), base: None }, pasted))
     }
 }
 
@@ -2144,6 +2173,11 @@ pub fn ask_edit(s: &mut State, id: &str) {
         return;
     }
     if let Some(server) = s.servers.list.iter().find(|sv| sv.id == id).cloned() {
+        // The account form would make it a plain server of the place it's kept.
+        if server.protocol == Protocol::Crypt {
+            s.status = t!("servers.encrypted_folders_have_nothing_to").into();
+            return;
+        }
         s.open_account_form(Form::of(&server));
     }
 }
@@ -2235,7 +2269,7 @@ pub fn toggle_tls(s: &mut State) {
             Protocol::Ftps => Protocol::Ftp,
             Protocol::Dav => Protocol::Davs,
             Protocol::Davs => Protocol::Dav,
-            p @ (Protocol::Sftp | Protocol::Mega | Protocol::Dropbox | Protocol::B2 | Protocol::OneDrive | Protocol::Telegram) => p,
+            p @ (Protocol::Sftp | Protocol::Mega | Protocol::Dropbox | Protocol::B2 | Protocol::OneDrive | Protocol::Telegram | Protocol::Crypt) => p,
         };
         let trimmed = f.host.text.trim_start();
         if let Some((scheme, rest)) = trimmed.split_once("://") {
@@ -2400,7 +2434,11 @@ pub fn checked(s: &mut State, attempt: u64, result: Result<Server, Refusal>, sec
         s.notify_account();
         return;
     }
-    if let Err(e) = s.servers.store.save(server.clone(), secret.as_deref()) {
+    let mut server = server;
+    if server.protocol == Protocol::Crypt {
+        server.base = s.servers.list.iter().find(|sv| sv.id == server.base_id).cloned().map(Box::new);
+    }
+    if let Err(e) = s.servers.store_of(&server).save(server.clone(), secret.as_deref()) {
         form.error = Some(e);
         s.notify_account();
         return;
@@ -2414,9 +2452,28 @@ pub fn checked(s: &mut State, attempt: u64, result: Result<Server, Refusal>, sec
         Some(old) => *old = server.clone(),
         None => s.servers.list.push(server.clone()),
     }
-    // Panes (and what Copiar picked up) on the server as it was go on with it as it is now;
-    // with another folder to start in, the folders under the old one mean nothing there.
     let moved = old_root.is_some_and(|r| r != server.root);
+    renew(s, &server, moved);
+    rebase(s, &server.id);
+    let key = match &server.host_key {
+        Some(k) if !edited => tr!("servers.server_key_key", key = k),
+        _ => String::new(),
+    };
+    s.status = if edited {
+        tr!("servers.server_changed_name_address_key", name = server.name, address = server.address(), key)
+    } else {
+        tr!("servers.server_added_name_address_key", name = server.name, address = server.address(), key)
+    };
+    if !edited {
+        let p = s.active;
+        crate::navigate(s, p, folder(&server, Vec::new()));
+    }
+    s.notify_main();
+}
+
+/// Panes (and what Copiar picked up) on `server` as it was go on with it as it is now; with
+/// another folder to start in (`moved`), the folders under the old one mean nothing there.
+fn renew(s: &mut State, server: &Server, moved: bool) {
     let renew = |l: &mut Location| {
         if let Location::Server { server: sv, path, find } = l
             && sv.id == server.id
@@ -2445,20 +2502,21 @@ pub fn checked(s: &mut State, attempt: u64, result: Result<Server, Refusal>, sec
             crate::switch(s, p, here);
         }
     }
-    let key = match &server.host_key {
-        Some(k) if !edited => tr!("servers.server_key_key", key = k),
-        _ => String::new(),
-    };
-    s.status = if edited {
-        tr!("servers.server_changed_name_address_key", name = server.name, address = server.address(), key)
-    } else {
-        tr!("servers.server_added_name_address_key", name = server.name, address = server.address(), key)
-    };
-    if !edited {
-        let p = s.active;
-        crate::navigate(s, p, folder(&server, Vec::new()));
+}
+
+/// The encrypted folders kept on server `id` take it as it now is, or none once it's gone: in
+/// the list and wherever they're shown. Their connections, made through the old one, go.
+fn rebase(s: &mut State, id: &str) {
+    let base = s.servers.list.iter().find(|sv| sv.id == id).cloned().map(Box::new);
+    let mut on = Vec::new();
+    for f in s.servers.list.iter_mut().filter(|f| f.protocol == Protocol::Crypt && f.base_id == id) {
+        f.base = base.clone();
+        on.push(f.clone());
     }
-    s.notify_main();
+    for f in on {
+        s.servers.pool.forget(&f.id);
+        renew(s, &f, false);
+    }
 }
 
 /// Forgets a server and its password, or a cloud account and its secrets; panes on it go home.
@@ -2471,8 +2529,10 @@ pub fn remove(s: &mut State, id: &str) {
                 return;
             }
         }
+        // An encrypted folder: its entry and its password, never what it holds.
         None => {
-            if let Err(e) = s.servers.store.remove(id) {
+            let store = server.as_ref().map_or_else(|| s.servers.store.clone(), |sv| s.servers.store_of(sv));
+            if let Err(e) = store.remove(id) {
                 crate::fail(s, e);
                 return;
             }
@@ -2494,6 +2554,7 @@ pub fn remove(s: &mut State, id: &str) {
         }
     }
     crate::tabs::purge_locations(s, on, &Location::home());
+    rebase(s, id);
     s.status = match account {
         Some((account, _)) => crate::accounts::removed(account, name),
         None => tr!("servers.server_removed_name", name),
@@ -2829,7 +2890,56 @@ pub(crate) mod tests {
     }
 
     fn server(protocol: Protocol, host: &str, root: &str) -> Server {
-        Server { id: format!("{host}{root}"), name: host.into(), protocol, brand: None, host: host.into(), port: protocol.default_port(), user: "ana".into(), root: root.into(), key: None, host_key: None, cert: None, connections: 4, implicit: false }
+        Server { id: format!("{host}{root}"), name: host.into(), protocol, brand: None, host: host.into(), port: protocol.default_port(), user: "ana".into(), root: root.into(), key: None, host_key: None, cert: None, connections: 4, implicit: false, base_id: String::new(), base_path: Vec::new(), base: None }
+    }
+
+    /// An encrypted folder is saved to and removed from `crypt.json` alone, `servers.json` left
+    /// as it was. It's listed with the server it's kept on, or without one once that's gone,
+    /// and takes that server's edits.
+    #[test]
+    fn encrypted_folders_live_in_a_list_of_their_own() {
+        let dir = std::env::temp_dir().join(format!("oe-servers-crypt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let nas = Server { id: format!("teste-base-{}", std::process::id()), name: "NAS".into(), ..server(Protocol::Sftp, "nas", "/") };
+        let cofre = Server { id: format!("teste-cofre-{}", std::process::id()), name: "Cofre".into(), protocol: Protocol::Crypt, base_id: nas.id.clone(), base_path: vec!["Cofre".into()], ..server(Protocol::Sftp, "", "/") };
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        s.servers.store = Store::at(dir.join("servers.json"));
+        s.servers.store.save(nas.clone(), None).unwrap();
+        let servers_json = || std::fs::read(dir.join("servers.json")).unwrap();
+        let before = servers_json();
+        s.servers.store_of(&cofre).save(cofre.clone(), None).unwrap();
+        assert_eq!(servers_json(), before);
+        assert_eq!(crypt_store(&s.servers.store).servers(), [cofre.clone()]);
+
+        let found = encrypted_folders(&s.servers.store, std::slice::from_ref(&nas));
+        assert_eq!(found[0].base.as_deref(), Some(&nas));
+        assert_eq!(Provider::of_server(&found[0]), Provider::Sftp);
+        assert_eq!(encrypted_folders(&s.servers.store, &[])[0].base, None);
+
+        // The server it's kept on, edited: the folder takes it as it now is.
+        s.servers.list = vec![nas.clone(), found[0].clone()];
+        s.servers.list[0].host = "nas2".into();
+        rebase(&mut s, &nas.id);
+        assert_eq!(s.servers.list[1].base.as_ref().map(|b| b.host.as_str()), Some("nas2"));
+
+        // The account form doesn't open on it.
+        ask_edit(&mut s, &cofre.id);
+        assert!(s.account_form.is_none());
+
+        // Removed: its entry goes from `crypt.json` only.
+        remove(&mut s, &cofre.id);
+        assert!(crypt_store(&s.servers.store).servers().is_empty());
+        assert_eq!(servers_json(), before);
+        assert_eq!(s.servers.list.len(), 1);
+
+        // The server it's kept on removed: the folder stays, with no place to open.
+        s.servers.store_of(&cofre).save(cofre.clone(), None).unwrap();
+        s.servers.list.push(found[0].clone());
+        remove(&mut s, &nas.id);
+        assert_eq!(s.servers.list.iter().map(|sv| (sv.id.as_str(), sv.base.is_some())).collect::<Vec<_>>(), [(cofre.id.as_str(), false)]);
+        assert_eq!(crypt_store(&s.servers.store).servers(), [cofre]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Removing a server: it leaves its store and the list, and the panes, their history and
@@ -3129,7 +3239,7 @@ mod real {
         while std::net::TcpStream::connect(("127.0.0.1", 28097)).is_err() {
             std::thread::sleep(Duration::from_millis(100));
         }
-        let server = Server { id: "teste-app".into(), name: "Teste".into(), protocol: Protocol::Dav, brand: None, host: "127.0.0.1".into(), port: 28097, user: String::new(), root: "/".into(), key: None, host_key: None, cert: None, connections: 4, implicit: false };
+        let server = Server { id: "teste-app".into(), name: "Teste".into(), protocol: Protocol::Dav, brand: None, host: "127.0.0.1".into(), port: 28097, user: String::new(), root: "/".into(), key: None, host_key: None, cert: None, connections: 4, implicit: false, base_id: String::new(), base_path: Vec::new(), base: None };
         let mut s = crate::init();
         s.cache = crate::cache::Cache::memory_only();
         s.servers.list = vec![server.clone()];
@@ -3419,6 +3529,7 @@ mod real {
             cert: None,
             connections,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         };
         let (sftp, dav, ftp) = (mk("c-sftp", Protocol::Sftp, 28501, 4), mk("c-dav", Protocol::Dav, 28502, 4), mk("c-ftp", Protocol::Ftp, 28503, 4));
         let mut s = crate::init();
@@ -3495,7 +3606,7 @@ mod real {
         std::fs::write(base.join("Fotos/2024/praia.jpg"), b"0123456789").unwrap();
         std::fs::write(base.join("Fotos/capa.txt"), b"capa").unwrap();
         let _guard = Served(rclone("sftp", &base, 28520), base.clone());
-        let server = Server { id: "drag".into(), name: "drag".into(), protocol: Protocol::Sftp, brand: None, host: "127.0.0.1".into(), port: 28520, user: "ana".into(), root: "/".into(), key: None, host_key: None, cert: None, connections: 4, implicit: false };
+        let server = Server { id: "drag".into(), name: "drag".into(), protocol: Protocol::Sftp, brand: None, host: "127.0.0.1".into(), port: 28520, user: "ana".into(), root: "/".into(), key: None, host_key: None, cert: None, connections: 4, implicit: false, base_id: String::new(), base_path: Vec::new(), base: None };
         let store = Store::at(base.join("servers.json"));
         store.save(server.clone(), Some("s3nh@")).unwrap();
         let pool = std::sync::Arc::new(Pool::default());
@@ -3542,7 +3653,7 @@ mod real {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let _guard = Served(rclone("webdav", &base, 28530), base.clone());
-        let server = Server { id: "do-drive".into(), name: "do-drive".into(), protocol: Protocol::Dav, brand: None, host: "127.0.0.1".into(), port: 28530, user: "ana".into(), root: "/".into(), key: None, host_key: None, cert: None, connections: 4, implicit: false };
+        let server = Server { id: "do-drive".into(), name: "do-drive".into(), protocol: Protocol::Dav, brand: None, host: "127.0.0.1".into(), port: 28530, user: "ana".into(), root: "/".into(), key: None, host_key: None, cert: None, connections: 4, implicit: false, base_id: String::new(), base_path: Vec::new(), base: None };
         s.servers.store = Store::at(base.join("servers.json"));
         s.servers.store.save(server.clone(), Some("s3nh@")).unwrap();
         let from = Location::Drive { email: email.clone(), space: crate::model::Space::MyDrive, path: Vec::new() };

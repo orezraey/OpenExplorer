@@ -1924,6 +1924,7 @@ mod tests {
             cert: None,
             connections: 1,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         };
         let loc = Location::Server { server: Box::new(server), path: vec![], find: None };
         let mut br = BatchRename::new(loc, vec![file("a.txt"), file("b.txt")], vec![]);
@@ -2270,6 +2271,7 @@ mod tests {
             cert: None,
             connections: 1,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         };
         // A search's results there: each item's id is its path under the folder searched.
         let loc = Location::Server { server: Box::new(server), path: vec!["docs".into()], find: Some("x".into()) };

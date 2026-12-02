@@ -4,6 +4,7 @@
 //! Everything here blocks; the app runs it on background threads.
 
 mod b2;
+mod crypt;
 mod dav;
 mod dropbox;
 mod ftp;
@@ -57,6 +58,9 @@ pub enum Protocol {
     OneDrive,
     /// A Telegram account's storage channel (see `telegram.rs`), kept apart as MEGA is.
     Telegram,
+    /// An encrypted folder on another server or account, in rclone's crypt format (see
+    /// `crypt.rs`); kept apart in `crypt.json` as MEGA is.
+    Crypt,
 }
 
 impl Protocol {
@@ -74,6 +78,7 @@ impl Protocol {
             Protocol::B2 => "Backblaze B2",
             Protocol::OneDrive => "OneDrive",
             Protocol::Telegram => "Telegram",
+            Protocol::Crypt => "Crypt",
         }
     }
 
@@ -99,6 +104,7 @@ impl Protocol {
             Protocol::B2 => "b2",
             Protocol::OneDrive => "onedrive",
             Protocol::Telegram => "telegram",
+            Protocol::Crypt => "crypt",
         }
     }
 
@@ -119,6 +125,8 @@ impl Protocol {
             Protocol::Sftp => 22,
             Protocol::Dav => 80,
             Protocol::Davs | Protocol::Mega | Protocol::Dropbox | Protocol::B2 | Protocol::OneDrive | Protocol::Telegram => 443,
+            // Reached through another server's connection: no port of its own.
+            Protocol::Crypt => 0,
         }
     }
 
@@ -239,6 +247,15 @@ pub struct Server {
     /// or a server found not to greet in the clear when it was added.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub implicit: bool,
+    /// An encrypted folder ([`Protocol::Crypt`]): the id of the server or account it's kept on,
+    /// and the folders from that one's root down to it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base_path: Vec<String>,
+    /// That server or account, as the app found it; `None` once it's gone.
+    #[serde(skip)]
+    pub base: Option<Box<Server>>,
 }
 
 /// The connections a server gets unless told otherwise.
@@ -268,6 +285,7 @@ impl Server {
             cert: None,
             connections: 6,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         }
     }
 
@@ -302,6 +320,7 @@ impl Server {
             cert: None,
             connections: 6,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         }
     }
 
@@ -347,6 +366,9 @@ impl Server {
         // The user id: a name on Telegram is neither unique nor fixed.
         if self.is_telegram() {
             return format!("telegram://{}", self.user);
+        }
+        if self.protocol == Protocol::Crypt {
+            return format!("crypt://{}", self.name);
         }
         let user = if self.user.is_empty() { String::new() } else { format!("{}@", encode_user(&self.user)) };
         let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
@@ -583,6 +605,7 @@ fn open(server: &Server, secret: &str, trust: &tls::Trust) -> Result<Box<dyn Con
         Protocol::B2 => Ok(Box::new(b2::B2::connect(server)?)),
         Protocol::OneDrive => Ok(Box::new(onedrive::OneDrive::connect(server)?)),
         Protocol::Telegram => Ok(Box::new(telegram::Telegram::connect(server)?)),
+        Protocol::Crypt => Ok(Box::new(crypt::connect(server, secret)?)),
     }
 }
 
@@ -879,7 +902,7 @@ mod tests {
     use super::*;
 
     fn server(protocol: Protocol, port: u16) -> Server {
-        Server { id: "x".into(), name: "x".into(), protocol, brand: None, host: "nas".into(), port, user: "ana@casa".into(), root: "/".into(), key: None, host_key: None, cert: None, connections: 4, implicit: false }
+        Server { id: "x".into(), name: "x".into(), protocol, brand: None, host: "nas".into(), port, user: "ana@casa".into(), root: "/".into(), key: None, host_key: None, cert: None, connections: 4, implicit: false, base_id: String::new(), base_path: Vec::new(), base: None }
     }
 
     #[test]

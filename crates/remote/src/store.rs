@@ -1,13 +1,19 @@
 //! The servers the user added: their addresses in `servers.json`, their passwords in the OS
 //! credential store, never on disk in the clear.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use openexplorer_i18n::tr;
 
-use crate::{Result, Server};
+use crate::{Protocol, Result, Server};
 
 const SERVICE: &str = "OpenExplorer servidor";
+
+/// The file the encrypted folders are kept in, beside `servers.json`: an older app meeting
+/// one in `servers.json` would read that whole list as empty.
+pub const CRYPT_FILE: &str = "crypt.json";
 
 /// Where the list is kept: the app's config folder, a temporary one in tests.
 #[derive(Clone, Debug)]
@@ -49,9 +55,15 @@ impl Store {
         if server.is_telegram() {
             return Err(openexplorer_i18n::t!("remote.telegram_accounts_arent_kept_in").into());
         }
+        if server.protocol == Protocol::Crypt && self.file.file_name().is_none_or(|n| n != CRYPT_FILE) {
+            return Err(openexplorer_i18n::t!("remote.encrypted_folders_arent_kept_in").into());
+        }
         match secret {
             Some("") => forget_secret(&server.id),
-            Some(s) => entry(&server.id)?.set_password(s).map_err(|e| tr!("remote.couldnt_keep_the_password_in", error = e))?,
+            Some(s) => {
+                entry(&server.id)?.set_password(s).map_err(|e| tr!("remote.couldnt_keep_the_password_in", error = e))?;
+                held().remove(&server.id);
+            }
             None => {}
         }
         let mut list = self.servers();
@@ -76,13 +88,30 @@ fn entry(id: &str) -> Result<keyring::Entry> {
 }
 
 fn forget_secret(id: &str) {
+    held().remove(id);
     if let Ok(e) = entry(id) {
         let _ = e.delete_credential();
     }
 }
 
-/// The password stored for server `id`, if any.
+/// Passwords kept only while the app runs, by server id (an encrypted folder's, when the user
+/// chose not to keep it on this computer).
+fn held() -> MutexGuard<'static, HashMap<String, String>> {
+    static HELD: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+    HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps `secret` as server `id`'s password until the app closes or the server is forgotten,
+/// without storing it.
+pub fn hold(id: &str, secret: &str) {
+    held().insert(id.to_string(), secret.to_string());
+}
+
+/// The password held or stored for server `id`, if any.
 pub fn secret(id: &str) -> Option<String> {
+    if let Some(s) = held().get(id) {
+        return Some(s.clone());
+    }
     entry(id).ok()?.get_password().ok()
 }
 
@@ -90,4 +119,43 @@ pub fn secret(id: &str) -> Option<String> {
 pub fn new_id() -> String {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     format!("s{nanos:x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crypt_folder() -> Server {
+        Server { id: format!("teste-cofre-{}", std::process::id()), name: "Cofre".into(), protocol: Protocol::Crypt, host: String::new(), port: 0, user: String::new(), ..Server::mega("") }
+    }
+
+    /// An encrypted folder goes to `crypt.json` and never to `servers.json`, which an older app
+    /// still reads whole.
+    #[test]
+    fn encrypted_folders_are_kept_apart() {
+        let dir = std::env::temp_dir().join(format!("oe-store-crypt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let servers = Store::at(dir.join("servers.json"));
+        let nas = Server { id: "nas".into(), protocol: Protocol::Sftp, host: "nas".into(), port: 22, ..Server::mega("ana") };
+        servers.save(nas.clone(), None).unwrap();
+        assert_eq!(servers.save(crypt_folder(), None), Err(openexplorer_i18n::t!("remote.encrypted_folders_arent_kept_in").to_string()));
+        let crypts = Store::at(dir.join(CRYPT_FILE));
+        crypts.save(crypt_folder(), None).unwrap();
+        assert_eq!(crypts.servers(), [crypt_folder()]);
+        // What an older app reads: the list as it was, with no protocol it doesn't know.
+        let text = std::fs::read_to_string(&servers.file).unwrap();
+        assert!(!text.contains("crypt"), "{text}");
+        assert_eq!(serde_json::from_str::<Vec<Server>>(&text).unwrap(), [nas]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A password held for the session is found first, and forgotten with the server.
+    #[test]
+    fn a_held_password_lasts_until_forgotten() {
+        let id = crypt_folder().id;
+        hold(&id, "s3nha");
+        assert_eq!(secret(&id).as_deref(), Some("s3nha"));
+        forget_secret(&id);
+        assert_eq!(held().get(&id), None);
+    }
 }

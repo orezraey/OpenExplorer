@@ -87,6 +87,7 @@ fn accounts(s: &mut State) {
         cert: None,
         connections: 4,
         implicit: false,
+        base_id: String::new(), base_path: Vec::new(), base: None,
     };
     let pcloud = server("pcloud", "pCloud (voce@exemplo.com)", openexplorer_remote::Protocol::Dav, Some(openexplorer_remote::Brand::PCloud), "webdav.pcloud.com", 443, "voce@exemplo.com");
     let nas = server("nas", t!("showcase.home_nas"), openexplorer_remote::Protocol::Sftp, None, "192.168.0.20", 22, "voce");
