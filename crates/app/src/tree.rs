@@ -911,6 +911,33 @@ pub fn lines(s: &State, p: usize) -> Vec<Line> {
     w.out
 }
 
+/// Where each of a tree's `lines` sits for screen readers: a node's 1-based place among the
+/// nodes that share its parent (at the top, its section: what comes before the first heading,
+/// or under one), and how many they are. Headings and notes are no item: `None`.
+pub fn set_positions(lines: &[Line]) -> Vec<Option<(usize, Option<usize>)>> {
+    // Each line's group and place in it; the group open at each depth; how many each group holds.
+    let mut placed = vec![None; lines.len()];
+    let (mut open, mut counts): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    for (i, line) in lines.iter().enumerate() {
+        match line {
+            Line::Heading(_) => open.clear(),
+            Line::Note { .. } => {}
+            Line::Node { depth, .. } => {
+                // A node ends the groups below its depth; the first of a depth starts one.
+                open.truncate(depth + 1);
+                while open.len() <= *depth {
+                    open.push(counts.len());
+                    counts.push(0);
+                }
+                let group = open[*depth];
+                counts[group] += 1;
+                placed[i] = Some((group, counts[group]));
+            }
+        }
+    }
+    placed.into_iter().map(|p| p.map(|(group, at)| (at, Some(counts[group])))).collect()
+}
+
 /// Building a tree's rows, each open node followed by its folders.
 struct Walk<'a> {
     s: &'a State,
@@ -1403,6 +1430,40 @@ mod tests {
         s.tree.open[1].insert(NodeId::Account("a@b".into()));
         s.tree.forget("a@b");
         assert!(s.tree.kids.keys().all(|id| !matches!(id, NodeId::Drive(..))) && !s.tree.open[1].contains(&NodeId::Account("a@b".into())));
+    }
+
+    /// A node's place is among the nodes that share its parent, whatever opened between them;
+    /// headings and notes have none.
+    #[test]
+    fn a_node_is_counted_among_its_siblings() {
+        let (mut s, root) = scene("set-positions");
+        let downloads = local_node(&s.places, root.join("Home/Downloads"));
+        let home = local_node(&s.places, root.join("Home"));
+        let notas = local_node(&s.places, root.join("Home/Notas"));
+        s.tree.kids.insert(NodeId::Desktop, Kids::Ready(vec![downloads.clone(), home.clone()]));
+        s.tree.kids.insert(home.id.clone(), Kids::Ready(vec![downloads.clone(), notas.clone()]));
+        s.tree.kids.insert(notas.id.clone(), Kids::Loading);
+        for id in [NodeId::Desktop, home.id.clone(), notas.id.clone()] {
+            s.tree.open[0].insert(id);
+        }
+        let all = lines(&s, 0);
+        let places = set_positions(&all);
+        let at = |key: &str| all.iter().position(|l| l.key() == key).unwrap_or_else(|| panic!("no row {key}"));
+        let place = |key: &str| places[at(key)];
+        // Under Área de Trabalho: Downloads, then Pessoal, whose own two folders come between.
+        assert_eq!(place(&downloads.id.key()), Some((1, Some(2))));
+        assert_eq!(place(&home.id.key()), Some((2, Some(2))));
+        assert_eq!(place(&format!("{}#2", downloads.id.key())), Some((1, Some(2))));
+        assert_eq!(place(&notas.id.key()), Some((2, Some(2))));
+        for (line, place) in all.iter().zip(&places) {
+            if !matches!(line, Line::Node { .. }) {
+                assert_eq!(*place, None, "{}", line.key());
+            }
+        }
+        // Each section's top nodes count apart: Testes holds only the simulated drive.
+        let last = all.len() - 1;
+        assert!(matches!(all[last - 1], Line::Heading(_)));
+        assert_eq!(places[last], Some((1, Some(1))));
     }
 
     /// A folder moved on the website drops the lists it left and joined; a file changes no tree.

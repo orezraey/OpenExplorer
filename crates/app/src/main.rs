@@ -7200,6 +7200,36 @@ mod tests {
         assert!(current.contains(&last), "{last:?} not among {current:?}");
     }
 
+    /// Screen readers hear a tree folder's place among its siblings, not among every row of the
+    /// tree: the simulated drive is 1 of 1 under its heading, and headings are no item.
+    #[test]
+    fn tree_folders_are_counted_among_their_siblings() {
+        fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+            if v["key"] == key {
+                return Some(v);
+            }
+            v["children"].as_array()?.iter().find_map(|c| find(c, key))
+        }
+        let mut rt = rune::Runtime::new(init(), ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let mut lines = Vec::new();
+        rt.update(|s, _| lines = tree::lines(s, 0));
+        let json = rt.accessibility_json();
+        let tests = lines.iter().rposition(|l| matches!(l, tree::Line::Heading(_))).expect("the Tests heading");
+        assert!(tests > 1, "rows come before the last section: {}", lines.len());
+        let mock = find(&json, &format!("t:{}", lines[tests + 1].key())).expect("the simulated drive's row");
+        assert_eq!((&mock["position"], &mock["setSize"]), (&serde_json::json!(1), &serde_json::json!(1)), "{mock}");
+        for line in &lines {
+            let Some(row) = find(&json, &format!("t:{}", line.key())) else { continue };
+            match line {
+                tree::Line::Heading(_) => assert!(row["position"].is_null(), "a heading counted: {row}"),
+                _ => assert!(row["position"].as_u64() <= row["setSize"].as_u64(), "{row}"),
+            }
+        }
+    }
+
     /// The hover highlight follows the pointer to the row under it and fades when it leaves the
     /// rows, without the view running for it.
     #[test]
