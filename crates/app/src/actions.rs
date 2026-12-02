@@ -1003,13 +1003,7 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
     let who = email.clone();
     // As Google answers each call, the panes showing the two folders take what it did at once
     // (see `crate::placed`), rather than when the whole job is over and both are read again.
-    let (out, wake) = (s.outbox.clone(), s.waker.clone());
-    let tell = move |msg: Msg| {
-        let _ = out.send(msg);
-        if let Some(w) = &wake {
-            w();
-        }
-    };
+    let tell = teller(s);
     // A move leaves a folder; from a view or a search, nothing listed there changes.
     let left_from = drive_folder(&from).is_some().then(|| from.clone());
     let into = to.clone();
@@ -1019,7 +1013,7 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
     // The folders the panes keep up with as Google answers; search results the items left are
     // searched again at the end, where they may or may not still match.
     let folders: Vec<Location> = std::iter::once(to.clone()).chain(left_from.clone()).collect();
-    let (out, wake) = (s.outbox.clone(), s.waker.clone());
+    let settle = teller(s);
     undo::drive_job(s, &email, reload, move |n| transfer_words(op, n), move |d, rec| {
         // Held until the job is over, which lets the next one go.
         let turn = turn;
@@ -1153,10 +1147,7 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
             result
         });
         if all_told.load(Ordering::Relaxed) {
-            let _ = out.send(Msg::Settled(folders));
-            if let Some(w) = &wake {
-                w();
-            }
+            settle(Msg::Settled(folders));
         }
         done
     });
