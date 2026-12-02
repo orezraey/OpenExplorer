@@ -51,7 +51,56 @@ pub struct Previews {
 
 impl Previews {
     pub fn start(&mut self, images: ImageCache) {
+        // JPEG XL, for every decoder: `image` keeps its decoders for the whole process, and a
+        // second call adds nothing (its signatures, a list, are added only the first time).
+        if image::hooks::register_decoding_hook("jxl".into(), Box::new(|r| Ok(Box::new(Jxl(jxl_oxide::integration::JxlDecoder::new(r)?))))) {
+            image::hooks::register_format_detection_hook("jxl".into(), &[0xff, 0x0a], None);
+            image::hooks::register_format_detection_hook("jxl".into(), b"\0\0\0\x0cJXL \r\n\x87\n", None);
+        }
         self.images = Some(images);
+    }
+}
+
+/// jxl-oxide's JPEG XL decoder, saying its pixels need no turning: it hands them upright
+/// already, by the orientation in the file's header. Rune reads the orientation from the Exif,
+/// and a file whose Exif says it again would be turned twice.
+struct Jxl<R>(jxl_oxide::integration::JxlDecoder<R>);
+
+/// The memory jxl-oxide may take a pixel, when that's more than Rune's budget. Rune's is for the
+/// decoded picture alone (256 MiB, less the picture), and jxl-oxide counts its working planes in
+/// it too: a 12 MP photo needs about 26 bytes a pixel, 30 with transparency, so with Rune's it
+/// fails. Never past [`JXL_MOST`]: a photo of up to about 44 MP decodes, a larger one (or a
+/// file claiming to be) says it couldn't be read instead of taking gigabytes.
+const JXL_BYTES_PER_PIXEL: u64 = 36;
+/// The most memory jxl-oxide may take for one image: 1.5 GiB.
+const JXL_MOST: u64 = 3 << 29;
+
+impl<R: Read> image::ImageDecoder for Jxl<R> {
+    fn dimensions(&self) -> (u32, u32) {
+        self.0.dimensions()
+    }
+    fn color_type(&self) -> image::ColorType {
+        self.0.color_type()
+    }
+    fn icc_profile(&mut self) -> image::ImageResult<Option<Vec<u8>>> {
+        self.0.icc_profile()
+    }
+    fn orientation(&mut self) -> image::ImageResult<image::metadata::Orientation> {
+        Ok(image::metadata::Orientation::NoTransforms)
+    }
+    fn set_limits(&mut self, mut limits: image::Limits) -> image::ImageResult<()> {
+        let (w, h) = self.0.dimensions();
+        if let Some(most) = &mut limits.max_alloc {
+            let need = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(JXL_BYTES_PER_PIXEL);
+            *most = (*most).max(need.min(JXL_MOST));
+        }
+        self.0.set_limits(limits)
+    }
+    fn read_image(self, buf: &mut [u8]) -> image::ImageResult<()> {
+        self.0.read_image(buf)
+    }
+    fn read_image_boxed(self: Box<Self>, buf: &mut [u8]) -> image::ImageResult<()> {
+        self.0.read_image(buf)
     }
 }
 
@@ -86,7 +135,7 @@ enum Shown {
 /// The formats this build decodes. Other images (HEIC, RAW) show why there's no preview, and
 /// nothing is downloaded for them.
 fn decodes(e: &Entry) -> bool {
-    matches!(e.ext().as_deref(), Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "ico" | "svg"))
+    matches!(e.ext().as_deref(), Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "ico" | "svg" | "tif" | "tiff" | "avif" | "jxl"))
 }
 
 fn too_large() -> String {
@@ -752,6 +801,97 @@ mod tests {
         let mut s = state_on(0, &["IMG_2041.HEIC", "b.png"], "IMG_2041.HEIC");
         assert!(open(&mut s, 0));
         assert!(matches!(&s.preview.as_ref().unwrap().shown, Shown::Failed(why) if why == t!("preview.no_preview_for_this_format")));
+    }
+
+    /// `bytes` as Space previews them, decoded: as file `name` in a folder here, and as the
+    /// bytes of one in a cloud. The two come out alike.
+    fn previewed(name: &str, bytes: &[u8]) -> Image {
+        let dir = std::env::temp_dir().join("openexplorer-preview-test-formats");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join(name), bytes).unwrap();
+        let mut s = init();
+        s.panes[0] = Pane::new(Location::Local(dir));
+        crate::load(&mut s, 0);
+        s.panes[0].cursor = Some(name.into());
+        s.previews.start(ImageCache::new(Arc::new(|| {})));
+        assert!(open(&mut s, 0), "Space opens on {name}");
+        let Some(Lightbox { shown: Shown::Image(here), .. }) = &s.preview else { panic!("{name} isn't decoding") };
+        let here = here.clone();
+        here.wait().unwrap_or_else(|e| panic!("{name} here: {e:?}"));
+
+        let mut s = state_on(0, &[name], name);
+        s.previews.start(ImageCache::new(Arc::new(|| {})));
+        assert!(open(&mut s, 0));
+        let seq = s.preview.as_ref().unwrap().seq;
+        arrived(&mut s, seq, Ok(bytes.to_vec()));
+        let Some(Lightbox { shown: Shown::Image(cloud), .. }) = &s.preview else { panic!("{name} isn't decoding") };
+        cloud.wait().unwrap_or_else(|e| panic!("{name} from a cloud: {e:?}"));
+        assert_eq!(here.to_rgba(), cloud.to_rgba(), "{name}");
+        here
+    }
+
+    /// The colours of a decoded image's rows, a letter a pixel: R, G, B or W(hite).
+    fn colours(image: &Image) -> Vec<String> {
+        let (w, _, rgba) = image.to_rgba().expect("decoded");
+        let letter = |p: &[u8]| match (p[0] > 128, p[1] > 128, p[2] > 128) {
+            (true, false, false) => 'R',
+            (false, true, false) => 'G',
+            (false, false, true) => 'B',
+            (true, true, true) => 'W',
+            _ => '?',
+        };
+        rgba.chunks(w as usize * 4).map(|row| row.chunks(4).map(letter).collect()).collect()
+    }
+
+    /// The 4×2 picture the JPEG XL and TIFF tests use, its top half red and green, its bottom
+    /// half blue and white.
+    const FOUR_BY_TWO: [&str; 2] = ["RRGG", "BBWW"];
+
+    /// A TIFF decodes (Rune's own `image` reads only PNG, JPEG, GIF, WebP, BMP and ICO).
+    #[test]
+    fn a_tiff_decodes() {
+        let pixels = |x: u32, y: u32| image::Rgb(match (x < 2, y == 0) {
+            (true, true) => [255, 0, 0],
+            (false, true) => [0, 255, 0],
+            (true, false) => [0, 0, 255],
+            (false, false) => [255, 255, 255],
+        });
+        let mut tiff = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_fn(4, 2, pixels).write_to(&mut tiff, image::ImageFormat::Tiff).unwrap();
+        let image = previewed("a.tif", tiff.get_ref());
+        assert_eq!(image.intrinsic_size(), Some([4.0, 2.0]));
+        assert_eq!(colours(&image), FOUR_BY_TWO);
+    }
+
+    /// An AVIF decodes (the file is Rune's, MIT: `tests/data/README.md`).
+    #[test]
+    fn an_avif_decodes() {
+        let image = previewed("hello.avif", include_bytes!("../tests/data/hello-320.avif"));
+        assert_eq!(image.intrinsic_size(), Some([320.0, 200.0]));
+    }
+
+    /// A JPEG XL decodes.
+    #[test]
+    fn a_jpeg_xl_decodes() {
+        let image = previewed("a.jxl", include_bytes!("../tests/data/4x2.jxl"));
+        assert_eq!(image.intrinsic_size(), Some([4.0, 2.0]));
+        assert_eq!(colours(&image), FOUR_BY_TWO);
+    }
+
+    /// A JPEG XL on its side (orientation 6, in its header and again in its Exif) is turned
+    /// upright once: a quarter turn clockwise, not a half turn.
+    #[test]
+    fn a_turned_jpeg_xl_is_turned_upright_once() {
+        let image = previewed("turned.jxl", include_bytes!("../tests/data/4x2-orientation-6.jxl"));
+        assert_eq!(image.intrinsic_size(), Some([2.0, 4.0]));
+        assert_eq!(colours(&image), ["BR", "BR", "WG", "WG"]);
+    }
+
+    /// A phone-sized JPEG XL decodes: 4000×3000, one colour (so the file is small).
+    #[test]
+    fn a_12_mp_jpeg_xl_decodes() {
+        let image = previewed("12mp.jxl", include_bytes!("../tests/data/4000x3000.jxl"));
+        assert_eq!(image.intrinsic_size(), Some([4000.0, 3000.0]));
     }
 
     // In a window: presses and keys.
