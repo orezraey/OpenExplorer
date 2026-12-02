@@ -63,7 +63,8 @@ impl Keys {
         BASE32HEX_NOPAD.encode(&buf).to_ascii_lowercase()
     }
 
-    /// The name stored as `stored`; `None` for a name this password didn't write.
+    /// The name stored as `stored`; `None` for a name this password didn't write, or one that
+    /// isn't a name (see [`a_name`]).
     pub(crate) fn decrypt_name(&self, stored: &str) -> Option<String> {
         let mut buf = BASE32HEX_NOPAD.decode(stored.to_ascii_uppercase().as_bytes()).ok()?;
         if buf.is_empty() || !buf.len().is_multiple_of(16) {
@@ -75,8 +76,14 @@ impl Keys {
             return None;
         }
         buf.truncate(buf.len() - pad);
-        String::from_utf8(buf).ok()
+        String::from_utf8(buf).ok().filter(|n| a_name(n))
     }
+}
+
+/// Whether `name` can be one item's name: not empty, `.` or `..`, and no `/`, `\` or NUL, which
+/// would reach another folder than the one it's listed in.
+fn a_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
 fn xor(a: &mut [u8; 16], b: &[u8; 16]) {
@@ -389,6 +396,27 @@ impl Crypt {
         };
         Some(Item { name, size, ..item })
     }
+
+    /// Deletes what this password wrote in the stored folder `stored`, then the folder, when
+    /// nothing else is left in it: what it can't read (another password's, another program's)
+    /// stays, and so does the folder holding it.
+    fn clear(&mut self, stored: &str) -> Result<()> {
+        for i in self.inner.list(stored)? {
+            let at = crate::join(stored, std::slice::from_ref(&i.name));
+            match self.keys.decrypt_name(&i.name).and_then(|name| Crypt::plain(i, name)) {
+                // A link goes, never what it points to.
+                Some(i) if i.is_dir && !i.link => self.clear(&at)?,
+                Some(_) => self.inner.remove_file(&at)?,
+                None => {}
+            }
+        }
+        match self.inner.list(stored) {
+            Ok(left) if left.is_empty() => self.inner.remove_dir(stored),
+            Ok(_) => Ok(()),
+            // Gone already, as a folder of B2 goes with its last file.
+            Err(e) => if self.inner.stat(stored)?.is_none() { Ok(()) } else { Err(e) },
+        }
+    }
 }
 
 impl Conn for Crypt {
@@ -420,6 +448,9 @@ impl Conn for Crypt {
 
     fn stat(&mut self, path: &str) -> Result<Option<Item>> {
         let name = path.rsplit('/').next().unwrap_or_default().to_string();
+        if !a_name(&name) {
+            return Ok(None);
+        }
         Ok(self.inner.stat(&self.inner_path(path))?.and_then(|i| Crypt::plain(i, name)))
     }
 
@@ -435,8 +466,15 @@ impl Conn for Crypt {
         self.inner.remove_file(&self.inner_path(path))
     }
 
+    /// A folder that looks empty here may hold items this password can't read (sync removes
+    /// folders it emptied): it stays then, as [`Crypt::clear`] leaves it, since a cloud's folder
+    /// delete takes everything inside.
     fn remove_dir(&mut self, path: &str) -> Result<()> {
-        self.inner.remove_dir(&self.inner_path(path))
+        let stored = self.inner_path(path);
+        if !self.inner.list(&stored)?.is_empty() {
+            return Ok(());
+        }
+        self.inner.remove_dir(&stored)
     }
 
     /// Progress counts the plain bytes, so it ends at the file's own size. A file cut where a
@@ -487,10 +525,14 @@ impl Conn for Crypt {
         self.inner.copy(&self.inner_path(from), &self.inner_path(to))
     }
 
-    /// In one go where the inner connection can: with it go the items this password can't
-    /// read, as with rclone.
+    /// A folder item by item, never in one go: items this password can't read are left, and so
+    /// are the folders holding them (see [`Crypt::clear`]).
     fn remove(&mut self, path: &str, is_dir: bool) -> Result<()> {
-        self.inner.remove(&self.inner_path(path), is_dir)
+        if !is_dir || self.is_link(path)? {
+            return self.remove_file(path);
+        }
+        let stored = self.inner_path(path);
+        self.clear(&stored)
     }
 
     fn alive(&mut self) -> bool {
@@ -797,6 +839,53 @@ mod tests {
         assert_eq!(c.list("/"), Ok(Vec::new()));
         std::fs::create_dir(dir.join(Keys::new("outra senha").encrypt_name("Pasta"))).unwrap();
         assert_eq!(c.list("/"), Err(t!("remote.crypt_wrong_password").to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Deleting a folder deletes what this password wrote in it, item by item: a file it can't
+    /// read stays, with the folders that hold it; a folder of its own only goes whole.
+    #[test]
+    fn a_delete_leaves_what_the_password_cant_read() {
+        let dir = temp("remove");
+        let (mut c, _) = crypt(&dir, "/", PASSWORD);
+        for d in ["/Pasta", "/Pasta/Sub", "/Pasta/Vazia", "/Outra"] {
+            c.mkdir(d).unwrap();
+        }
+        for f in ["/Pasta/a.txt", "/Pasta/Sub/b.txt", "/Outra/c.txt"] {
+            c.upload(f, &mut &b"abc"[..], 3, &mut |_| true).unwrap();
+        }
+        let stored = |segs: &[&str]| segs.iter().fold(dir.clone(), |p, s| p.join(keys().encrypt_name(s)));
+        std::fs::write(stored(&["Pasta", "Sub"]).join("estranho.txt"), b"x").unwrap();
+        c.remove("/Pasta", true).unwrap();
+        let names = |c: &mut Crypt, d: &str| c.list(d).unwrap().into_iter().map(|i| i.name).collect::<Vec<_>>();
+        assert_eq!(names(&mut c, "/Pasta"), ["Sub"]);
+        assert_eq!(names(&mut c, "/Pasta/Sub"), Vec::<String>::new());
+        assert!(stored(&["Pasta", "Sub"]).join("estranho.txt").exists(), "a file it can't read went");
+        // Emptied as far as this password sees, as sync leaves a folder: it stays.
+        c.remove_dir("/Pasta/Sub").unwrap();
+        assert!(stored(&["Pasta", "Sub"]).join("estranho.txt").exists(), "a file it can't read went");
+        c.remove("/Outra", true).unwrap();
+        assert!(!stored(&["Outra"]).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stored name that decrypts to no name an item can have (empty, `.`, `..`, or with a
+    /// slash, a backslash or a NUL) isn't shown, nor found.
+    #[test]
+    fn names_that_reach_another_folder_are_hidden() {
+        let dir = temp("names");
+        let (mut c, _) = crypt(&dir, "/", PASSWORD);
+        let mut empty = [16u8; 16];
+        eme(&keys().name, &keys().tweak, &mut empty, true);
+        let bad = [".", "..", "a/b", "a\\b", "a\0b"].map(|n| keys().encrypt_name(n));
+        for name in bad.iter().cloned().chain([BASE32HEX_NOPAD.encode(&empty).to_ascii_lowercase(), keys().encrypt_name("ok.txt")]) {
+            std::fs::write(dir.join(name), sealed(b"x")).unwrap();
+        }
+        assert_eq!(c.list("/").unwrap().into_iter().map(|i| i.name).collect::<Vec<_>>(), ["ok.txt"]);
+        for path in ["/..", "/.", "/a\\b", "/a\0b"] {
+            assert_eq!(c.stat(path), Ok(None), "{path:?}");
+        }
+        assert!(c.stat("/ok.txt").unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

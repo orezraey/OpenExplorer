@@ -703,6 +703,20 @@ impl SyncLocation {
         }
     }
 
+    /// [`SyncLocation::overlaps`], a side in an encrypted folder of `list` taken where it's kept
+    /// (the folder holding it, on its server): beside that folder, or one above or below it, it
+    /// reads the same files.
+    fn overlaps_in(&self, other: &SyncLocation, list: &[Server]) -> bool {
+        let kept = |side: &SyncLocation| match side {
+            SyncLocation::Server { server_id, server_name, path } => match list.iter().find(|f| f.id == *server_id && crate::ui::is_encrypted(f)) {
+                Some(f) => SyncLocation::Server { server_id: f.base_id.clone(), server_name: server_name.clone(), path: f.base_path.iter().chain(path).cloned().collect() },
+                None => side.clone(),
+            },
+            _ => side.clone(),
+        };
+        kept(self).overlaps(&kept(other))
+    }
+
     pub fn from_location(loc: &Location) -> Option<Self> {
         match loc {
             Location::Local(p) => Some(SyncLocation::Local(p.clone())),
@@ -2001,7 +2015,8 @@ pub fn browse_starts(s: &State) -> Vec<(String, Option<crate::sysicons::IconKey>
         let name = if a.name.trim().is_empty() { &a.email } else { &a.name };
         out.push((named(name, "Google Drive"), None, &crate::icons::PROVIDER_GDRIVE, Location::drive(&a.email, Space::MyDrive)));
     }
-    for sv in &s.servers.list {
+    // Not the encrypted folders, which are found in the folders that hold them.
+    for sv in s.servers.list.iter().filter(|sv| !crate::ui::is_encrypted(sv)) {
         let provider = servers::Provider::of_server(sv);
         out.push((named(&sv.name, provider.label()), None, provider.icon(), servers::folder(sv, Vec::new())));
     }
@@ -2140,7 +2155,7 @@ pub fn start_compare(s: &mut State) {
             let mut total_filtered_out = 0usize;
 
             // Before any pair is read: asked here, off the window's thread, for it asks the disk.
-            if let Some((_, left_loc, right_loc)) = valid_pairs.iter().find(|(_, left_loc, right_loc)| left_loc.overlaps(right_loc)) {
+            if let Some((_, left_loc, right_loc)) = valid_pairs.iter().find(|(_, left_loc, right_loc)| left_loc.overlaps_in(right_loc, &servers_list)) {
                 return Err(overlap_refused(left_loc, right_loc));
             }
 
@@ -4791,6 +4806,22 @@ mod tests {
         assert!(server("s", &["home"]).overlaps(&server("s", &["home", "docs"])) && server("s", &["home"]).overlaps(&server("s", &["home"])));
         assert!(!server("s", &["home"]).overlaps(&server("t", &["home"])) && !server("s", &["home", "a"]).overlaps(&server("s", &["home", "b"])));
         assert!(!server("s", &[]).overlaps(&drive("a@b", None, &[])) && !local("data").overlaps(&server("s", &[])));
+    }
+
+    /// An encrypted folder's side is where it's kept: paired with the folder that holds it, or
+    /// one above or below, the pair overlaps; with a folder beside it, or another server's, not.
+    #[test]
+    fn an_encrypted_folder_overlaps_the_folder_holding_it() {
+        let nas = Server { id: "nas".into(), protocol: openexplorer_remote::Protocol::Sftp, ..Server::mega("ana") };
+        let cofre = crate::encrypted::folder_on(&nas, vec!["Docs".into(), "Cofre".into()], "Cofre".into());
+        let list = [nas, cofre.clone()];
+        let side = |id: &str, path: &[&str]| SyncLocation::Server { server_id: id.into(), server_name: id.into(), path: path.iter().map(|p| p.to_string()).collect() };
+        assert!(side(&cofre.id, &[]).overlaps_in(&side("nas", &["Docs"]), &list));
+        assert!(side("nas", &["Docs", "Cofre", "Sub"]).overlaps_in(&side(&cofre.id, &[]), &list));
+        assert!(side(&cofre.id, &["Sub"]).overlaps_in(&side("nas", &["Docs", "Cofre", "Sub", "x"]), &list));
+        assert!(side(&cofre.id, &["Sub"]).overlaps_in(&side(&cofre.id, &[]), &list));
+        assert!(!side(&cofre.id, &[]).overlaps_in(&side("nas", &["Docs", "Other"]), &list));
+        assert!(!side(&cofre.id, &[]).overlaps_in(&side("other", &["Docs"]), &list));
     }
 
     /// What sending files to the system's Recycle Bin costs one at a time and several in one

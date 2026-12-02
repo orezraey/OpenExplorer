@@ -849,7 +849,7 @@ pub fn paste_into(s: &mut State, to: Location) {
 }
 
 /// Copies or moves `items` of `from` into `to`, or says why it can't.
-fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>, to: Location) {
+fn transfer_to(s: &mut State, mut mode: ClipMode, from: Location, items: Vec<Entry>, to: Location) {
     if (matches!(to, Location::Drive { .. }) && drive_folder(&to).is_none()) || (matches!(to, Location::Server { .. }) && !editable(&to)) {
         s.status = why_not(&to);
         return;
@@ -860,6 +860,13 @@ fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>,
             _ => t!("actions.cant_paste_here").into(),
         };
         return;
+    }
+    // An encrypted folder kept in what goes to another place is copied there, the original
+    // left: its entry and password name this place, which moved away it couldn't be opened in.
+    let same_place = matches!((&from, &to), (Location::Server { server: a, .. }, Location::Server { server: b, .. }) if a.id == b.id);
+    let kept_here = mode == ClipMode::Cut && !same_place && crate::encrypted::holds_kept(s, &from, &items);
+    if kept_here {
+        mode = ClipMode::Copy;
     }
     let reload = vec![to.clone(), from.clone()];
     let op = if mode == ClipMode::Cut { Op::Move } else { Op::Copy };
@@ -906,6 +913,9 @@ fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>,
             }
         }
         _ => {}
+    }
+    if kept_here {
+        s.status = t!("encrypted.copying_not_moving_it_holds").into();
     }
 }
 
@@ -1879,6 +1889,11 @@ pub fn parent_and_entry(loc: &Location) -> Option<(Location, Entry)> {
                 Entry { id: name.clone(), name, is_dir: true, size: None, modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None },
             ))
         }
+        // An encrypted folder's top: the folder it's kept in, as its row there.
+        Location::Server { find: None, .. } => {
+            let (parent, name) = crate::encrypted::up(loc)?;
+            Some((parent, Entry { id: name.clone(), name, is_dir: true, size: None, modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None }))
+        }
         _ => None,
     }
 }
@@ -2008,9 +2023,11 @@ pub fn delete(s: &mut State) {
             }
         }
         Location::Server { .. } => {
-            // The encrypted folders in folders deleted are forgotten once those are gone.
+            // The encrypted folders in folders deleted for good are forgotten once those are
+            // gone; in a bin they're kept, for Desfazer to bring them back whole.
             let gone = crate::encrypted::deleting(s, &loc, &items);
-            if let Err(items) = accounts::delete(s, &loc, items, gone.clone()) {
+            let binned = if accounts::keeps_deleted(&loc) { crate::encrypted::Gone::default() } else { gone.clone() };
+            if let Err(items) = accounts::delete(s, &loc, items, binned) {
                 crate::servers::delete(s, &loc, items, vec![loc.clone()], gone);
             }
         }

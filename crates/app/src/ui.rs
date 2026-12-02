@@ -2629,13 +2629,19 @@ pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, 
             let note = tr!("ui.everything_in_the_my_drive", email);
             confirm_delete(k, "empty-trash", t!("ui.empty_trash"), &note, None, t!("common.empty_trash"), actions::empty_trash, false, layer);
         }
-        Dialog::RemoveAccount { provider, who, .. } => {
+        Dialog::RemoveAccount { target, provider, who } => {
             let title = tr!("ui.remove_provider_account", provider);
-            let note = if who.is_empty() {
+            let mut note = if who.is_empty() {
                 tr!("ui.this_account_provider_will_be", provider)
             } else {
                 tr!("ui.the_account_who_provider_will", who, provider)
             };
+            // The encrypted folders kept on it go with it.
+            if let actions::AccountTarget::Server(id) = target
+                && let Some(more) = crate::encrypted::forgotten_with(s, id)
+            {
+                note = format!("{note} {more}");
+            }
             let cancel = Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer).key("cancel");
             let go = danger_button(k, "confirm", t!("ui.remove_account"), actions::confirm_remove_account).default_button();
             small_dialog(k, "remove-account", &title, &note, &icons::TAB_ACCOUNTS, k.c.icon_muted, Vec::new(), el(), vec![cancel, go], 400.0, close, layer);

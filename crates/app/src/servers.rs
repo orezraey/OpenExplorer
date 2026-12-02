@@ -2439,10 +2439,6 @@ pub fn checked(s: &mut State, attempt: u64, result: Result<Server, Refusal>, sec
         s.notify_account();
         return;
     }
-    let mut server = server;
-    if server.protocol == Protocol::Crypt {
-        server.base = s.servers.list.iter().find(|sv| sv.id == server.base_id).cloned().map(Box::new);
-    }
     if let Err(e) = s.servers.store_of(&server).save(server.clone(), secret.as_deref()) {
         form.error = Some(e);
         s.notify_account();
