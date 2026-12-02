@@ -7304,7 +7304,7 @@ mod tests {
         for _ in 0..6 {
             rt.frame(1.0 / 60.0);
         }
-        let thumb = rt.elements().into_iter().find(|e| e.path.contains("bars-viewport-0") && e.key.as_deref() == Some("v-thumb")).expect("the list's thumb").rect;
+        let thumb = rt.elements().into_iter().find(|e| e.path.contains("bars-viewport-0") && e.path.contains("/scroll-bar/") && e.key.as_deref() == Some("thumb")).expect("the list's thumb").rect;
         let (x, mut y) = (thumb[0] + thumb[2] / 2.0, thumb[1] + thumb[3] / 2.0);
         rt.pointer_move(x, y);
         rt.frame(1.0 / 240.0);
