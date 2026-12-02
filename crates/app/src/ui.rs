@@ -175,6 +175,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // panes and through their folder trees. Unfilled, it takes the material's own tint; where
     // the system draws none, Rune paints a near-opaque neutral one.
     let body = if s.acrylic { body.system_material(rune::SystemMaterial::Sidebar) } else { body };
+    // The image preview (Space on an image) over all the rest. The window's size is read only
+    // while it shows: reading it rebuilds the view on every resize.
+    if s.preview.is_some() {
+        let (w, h) = cx.window_size();
+        crate::preview::layer(s, &k, [w, h], cx.env().scale, &mut layer);
+    }
     window_root(body, layer, page)
 }
 
@@ -953,9 +959,14 @@ pub(crate) fn tone_dot(k: &Kit, t: Tone) -> El {
 /// in the light, a faint line around it and a soft shadow under it.
 pub(crate) fn popup_surface(k: &Kit, el: El) -> El {
     el.radius(10.0)
-        .fill(if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base })
+        .fill(popup_fill(k))
         .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }))
         .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(if k.dark { 0.40 } else { 0.14 }), ..Default::default() })
+}
+
+/// [`popup_surface`]'s fill: a step lighter than the page in the dark, white in the light.
+pub(crate) fn popup_fill(k: &Kit) -> Color {
+    if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base }
 }
 
 /// The interface's language as a list, which holds any number of them: Automatic, then each
@@ -2137,7 +2148,7 @@ fn menu_kit(k: &Kit) -> Kit {
     let mut m = k.clone();
     m.radius.md = 12.0;
     m.metrics.popup_row = Some(rune_kit::PopupRowMetrics { height: 28.0, radius: 7.0 });
-    m.c.layer_01 = if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base };
+    m.c.layer_01 = popup_fill(k);
     // The border is this at half strength: as faint as the pop-ups' line.
     m.c.std_border = if k.dark { rune::oklch(0.42, 0.0, 0.0) } else { rune::oklch(0.84, 0.0, 0.0) };
     m.c.border_muted = k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 });

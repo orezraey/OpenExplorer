@@ -42,6 +42,7 @@ mod showcase;
 mod sharing;
 mod places;
 mod power;
+mod preview;
 mod relay;
 mod rule_editor;
 mod rules_meta;
@@ -171,6 +172,8 @@ enum Msg {
     SharedDrives { email: String, names: HashMap<String, String>, roles: HashMap<String, openexplorer_gdrive::DriveCapabilities> },
     /// Partial account failures during a multi-account Google Drive search.
     DriveSearchWarnings { pane: usize, request: u64, warnings: Vec<(String, String)> },
+    /// The bytes of image number `seq` for the preview (see [`preview::arrived`]), or why not.
+    Preview { seq: u64, result: Result<Vec<u8>, String> },
 }
 
 /// Which part of a listing a [`Msg::Listed`] is.
@@ -457,6 +460,12 @@ struct State {
     is_placeholder: bool,
     /// Built-in updater state (latest release, download progress, staged file).
     updater: updater::UpdateState,
+    /// The image preview, open with Space on an image (see [`preview`]).
+    preview: Option<preview::Lightbox>,
+    /// Its zoom, which Rune's preview reads and changes.
+    preview_zoom: rune_kit::ImageZoom,
+    /// What every preview shares: the decoder and which image was asked for last.
+    previews: preview::Previews,
 }
 
 /// Receipt or error passed via `--update-receipt` / `--update-error` on relaunch after an update.
@@ -751,6 +760,9 @@ impl State {
             dialog_in_picker: false,
             is_placeholder: true,
             updater: updater::UpdateState::idle(),
+            preview: None,
+            preview_zoom: Default::default(),
+            previews: Default::default(),
         }
     }
 
@@ -1262,6 +1274,9 @@ fn init() -> State {
         dialog_in_picker: false,
         is_placeholder: false,
         updater: updater::UpdateState::new(),
+        preview: None,
+        preview_zoom: Default::default(),
+        previews: Default::default(),
     };
     if let Some(notice) = STARTUP_UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         match notice {
@@ -1282,6 +1297,7 @@ fn init() -> State {
 fn setup(s: &mut State, waker: Waker) {
     let fixed = tree::fixed_icons(&s.places, &s.local_drives).into_iter().chain(sysicons::home_key());
     s.icons.start(rune::ImageCache::new(waker.clone()), s.outbox.clone(), waker.clone(), fixed);
+    s.previews.start(rune::ImageCache::new(waker.clone()));
     let combined: Waker = Arc::new(move || {
         waker();
         if let Some(aw) = ACCOUNT_WAKER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -1296,6 +1312,10 @@ fn setup(s: &mut State, waker: Waker) {
     });
     s.posters.start(rune::ImageCache::new(combined.clone()));
     s.waker = Some(combined);
+    // A preview a scene opened, before there was a decoder.
+    if s.preview.is_some() {
+        preview::start(s);
+    }
     // Disks mounted or removed while the app runs show in Este Computador at once.
     if !rune::is_headless() {
         tree::read_drive_names(s);
@@ -2064,6 +2084,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     s.drive_search_warnings[pane] = warnings;
                 }
             }
+            Msg::Preview { seq, result } => preview::arrived(s, seq, result),
             Msg::Found { pane, request, result, info } => {
                 if s.live[pane].load(Ordering::Relaxed) != request {
                     continue;
@@ -2206,6 +2227,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= bring_into_view(s, p, tx);
     }
     changed |= dragged_away(s, now, tx);
+    changed |= preview::tick(s, now, tx);
     refresh_drive_map(s);
     // A drag of files held near the edge of a list or tree scrolls it.
     if autoscroll::tick(&mut s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), ui::HEADER_H, now, tx) {
@@ -3472,6 +3494,11 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             return true;
         }
+        // Space on an image shows it over the window, unless it's part of a name being typed.
+        Key::Text(t) if t == " " && plain && !ev.mods.shift && owns && !s.typeahead.typing(p, s.now) && preview::open(s, p) => {
+            tx.focus(rune_kit::image_zoom::KEY, false);
+            return true;
+        }
         // Typing a name's start goes to it.
         Key::Text(t) if plain && owns => {
             let Some(query) = s.typeahead.push(p, t, s.now) else { return false };
@@ -4584,6 +4611,47 @@ fn server_scene(s: &mut State, find: Option<&str>) {
     switch(s, 0, loc);
 }
 
+/// A file of the preview's scenes, its id its name.
+fn preview_entry(name: &str) -> Entry {
+    Entry { id: name.into(), name: name.into(), is_dir: false, size: None, modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None }
+}
+
+/// The left pane on the simulated drive listing `list`, `at` selected and in the preview.
+fn mock_scene(s: &mut State, list: Vec<Entry>, at: &str) {
+    s.panes[0].go(Location::Mock(Vec::new()));
+    s.panes[0].set_entries(Ok(list));
+    click(s, 0, at, Mods::default());
+    preview::open(s, 0);
+}
+
+/// A folder of sample pictures in %TEMP%, the left pane on it, and its landscape in the
+/// preview (`setup` decodes it).
+fn preview_scene(s: &mut State) {
+    let dir = std::env::temp_dir().join("openexplorer-preview-scene");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(dir.join("Plantas"));
+    let landscape = concat!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200" viewBox="0 0 1600 1200">"##,
+        r##"<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b8fd6"/><stop offset="1" stop-color="#e8c9b0"/></linearGradient>"##,
+        r##"<linearGradient id="lake" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c7b3c0"/><stop offset="1" stop-color="#6d86a8"/></linearGradient></defs>"##,
+        r##"<rect width="1600" height="700" fill="url(#sky)"/><circle cx="1090" cy="430" r="90" fill="#fff6dc"/>"##,
+        r##"<path d="M0 540 Q200 430 420 500 T860 470 T1250 420 T1600 470 V700 H0Z" fill="#9aa0c8"/>"##,
+        r##"<path d="M0 620 Q260 520 520 600 T1000 580 T1600 560 V700 H0Z" fill="#6f7fa8"/>"##,
+        r##"<rect y="700" width="1600" height="230" fill="url(#lake)"/>"##,
+        r##"<path d="M0 930 Q400 860 800 900 T1600 880 V1200 H0Z" fill="#4f8a3e"/>"##,
+        r##"<rect x="680" y="860" width="170" height="110" fill="#efe4d0"/><path d="M660 865 L765 790 L870 865Z" fill="#b5483a"/><rect x="745" y="905" width="36" height="65" fill="#6b4a32"/>"##,
+        r##"<path d="M120 1000 L190 760 L260 1000Z M300 1020 L370 700 L440 1020Z M1220 1010 L1300 720 L1380 1010Z M1400 1030 L1470 780 L1540 1030Z" fill="#244a33"/>"##,
+        "</svg>"
+    );
+    let _ = std::fs::write(dir.join("fachada_render_final.svg"), landscape);
+    let _ = std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icon.png"), dir.join("logo.png"));
+    let _ = std::fs::write(dir.join("IMG_2041.HEIC"), "heic");
+    let _ = std::fs::write(dir.join("notas da reunião.txt"), "txt");
+    switch(s, 0, Location::Local(dir));
+    click(s, 0, "fachada_render_final.svg", Mods::default());
+    preview::open(s, 0);
+}
+
 /// A few Drive items for the scenes of Drive's views.
 fn view_sample() -> Vec<Entry> {
     let ago = |days: u64| Some(SystemTime::now() - std::time::Duration::from_secs(days * 86_400));
@@ -5189,6 +5257,20 @@ fn main() {
             ("remove-account", |s| {
                 s.dialog = Some(actions::Dialog::RemoveAccount { target: actions::AccountTarget::GoogleDrive("voce@gmail.com".into()), provider: "Google Drive".into(), who: "voce@gmail.com".into() });
             }),
+            // The image preview (Space on an image) on a folder of images in %TEMP%: a landscape
+            // and the app's icon, a picture this build can't decode, and a text file.
+            ("image-preview", preview_scene),
+            // An image this build can't decode: no preview, and a way to open it.
+            ("image-preview-fallback", |s| {
+                let e = |name: &str, size: u64| Entry { size: Some(size), modified: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_762_000_000)), ..preview_entry(name) };
+                let list = vec![e("IMG_2041.HEIC", 3_250_000), e("IMG_2042.jpg", 2_900_000), e("notas.txt", 3_100)];
+                mock_scene(s, list, "IMG_2041.HEIC");
+            }),
+            // A picture on its way: the simulated drive reads none, so it stays loading.
+            ("image-preview-loading", |s| {
+                let list = ["fachada_render_final.png", "planta_baixa.png", "notas.txt"].map(preview_entry).to_vec();
+                mock_scene(s, list, "fachada_render_final.png");
+            }),
             ("update-ready", |s| {
                 s.updater.support = Ok(updater::InstallKind::WindowsInstalled { install_dir: PathBuf::from(r"C:\Program Files\OpenExplorer") });
                 s.updater.release = Some(updater::Release {
@@ -5403,6 +5485,10 @@ fn main() {
     });
 
     let mut main_app = rune::App::new(main_spec)
+        // A headless capture waits for the preview's picture to decode.
+        .settle_ready(std::time::Duration::from_secs(5), |s: &State| {
+            if s.is_placeholder { SHARED_STATE.with(|c| c.borrow().as_ref().is_none_or(preview::settled)) } else { preview::settled(s) }
+        })
         .titlebar(rune::Titlebar::new(34.0))
         .font_smoothing(initial.text_render.smoothing())
         .args(rune_args(cli.args.into_iter()))
