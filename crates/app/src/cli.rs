@@ -4,14 +4,14 @@
 //! crates keep their usual caches.
 
 use std::collections::HashSet;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
 use openexplorer_gdrive::{Drive, View};
-use openexplorer_i18n::{t, tr};
+use openexplorer_i18n::{t, tn, tr};
 use openexplorer_remote::{Brand, Protocol, Server};
 use serde::Serialize;
 
@@ -67,9 +67,10 @@ pub fn run(args: &[String]) -> i32 {
         _ => {}
     }
 
+    let err_tty = err.is_terminal();
     crate::accounts::start();
     let mut s = init_state();
-    execute(&mut s, cmd, &mut out, &mut err)
+    execute(&mut s, cmd, &mut out, &mut err, err_tty)
 }
 
 fn init_state() -> State {
@@ -113,7 +114,7 @@ enum Command {
     Lsf { path: String, filter: Filter },
     LsJson { path: String },
     Mkdir { path: String },
-    Copy { source: String, dest: String, transfers: Option<u8>, verbose: bool },
+    Copy { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool },
 }
 
 fn help_flag(arg: &str) -> bool {
@@ -231,11 +232,15 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             let mut positional: Vec<String> = Vec::new();
             let mut transfers: Option<u8> = None;
             let mut verbose = false;
+            let mut progress = false;
             let mut i = 0;
             while i < rest.len() {
                 let arg = rest[i].as_str();
                 if arg == "-v" || arg == "--verbose" {
                     verbose = true;
+                    i += 1;
+                } else if arg == "-P" || arg == "--progress" {
+                    progress = true;
                     i += 1;
                 } else if arg == "--transfers" {
                     let Some(val) = rest.get(i + 1) else {
@@ -255,7 +260,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             }
             match positional.len() {
                 0 | 1 => Err(tr!("cli.missing_argument", command = "copy")),
-                2 => Ok(Command::Copy { source: positional.remove(0), dest: positional.remove(0), transfers, verbose }),
+                2 => Ok(Command::Copy { source: positional.remove(0), dest: positional.remove(0), transfers, verbose, progress }),
                 _ => Err(tr!("cli.too_many_arguments", command = "copy")),
             }
         }
@@ -447,7 +452,7 @@ fn names_for_drive(step: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------------------------
 // Command execution
 
-fn execute(s: &mut State, cmd: Command, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+fn execute(s: &mut State, cmd: Command, out: &mut dyn Write, err: &mut dyn Write, err_tty: bool) -> i32 {
     match cmd {
         Command::Version => {
             let _ = writeln!(out, "openexplorer {}", crate::updater::VERSION);
@@ -482,14 +487,17 @@ fn execute(s: &mut State, cmd: Command, out: &mut dyn Write, err: &mut dyn Write
                 EXIT_ERR
             }
         },
-        Command::Copy { source, dest, transfers, verbose } => match cmd_copy(s, &source, &dest, transfers, verbose, err) {
-            Ok(0) => EXIT_OK,
-            Ok(_) => EXIT_ERR,
-            Err(e) => {
-                let _ = writeln!(err, "{e}");
-                EXIT_ERR
+        Command::Copy { source, dest, transfers, verbose, progress } => {
+            let opts = CopyOpts { transfers, verbose, progress, err_tty };
+            match cmd_copy(s, &source, &dest, opts, err) {
+                Ok(0) => EXIT_OK,
+                Ok(_) => EXIT_ERR,
+                Err(e) => {
+                    let _ = writeln!(err, "{e}");
+                    EXIT_ERR
+                }
             }
-        },
+        }
     }
 }
 
@@ -873,9 +881,170 @@ fn dest_existing_flags(s: &mut State, dest_loc: &Location, items: &[Entry]) -> R
     }
 }
 
+#[derive(Clone, Copy)]
+struct CopyOpts {
+    transfers: Option<u8>,
+    verbose: bool,
+    progress: bool,
+    err_tty: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ProgressSnap {
+    done_bytes: u64,
+    total_bytes: u64,
+    all_sized: bool,
+    items_done: usize,
+    items_total: usize,
+    speed_bps: f64,
+    elapsed: Duration,
+}
+
+fn summarize_progress(rows: &[TrackedRow], speed_bps: f64, elapsed: Duration) -> ProgressSnap {
+    let mut done_bytes = 0u64;
+    let mut total_bytes = 0u64;
+    let mut all_sized = true;
+    let mut items_done = 0usize;
+    for row in rows {
+        let p = &row.progress;
+        let stage = p.stage();
+        if p.over() {
+            items_done += 1;
+        }
+        if stage == Stage::Skipped {
+            continue;
+        }
+        done_bytes = done_bytes.saturating_add(p.bytes.load(Ordering::Relaxed));
+        total_bytes = total_bytes.saturating_add(p.total.load(Ordering::Relaxed));
+        if !p.sized.load(Ordering::Relaxed) && !p.over() {
+            all_sized = false;
+        }
+    }
+    ProgressSnap { done_bytes, total_bytes, all_sized, items_done, items_total: rows.len(), speed_bps, elapsed }
+}
+
+/// Formats one live progress line for `-P` / `--progress`.
+///
+/// - When `total_bytes > 0`: `done / total`, `%` (or `-` while unsized), speed, ETA (only when
+///   every row is `sized`, else `-`), elapsed.
+/// - When `total_bytes == 0` and `done_bytes > 0` (unsized stream): bytes moved, speed, ETA `-`,
+///   elapsed.
+/// - When `total_bytes == 0` and `done_bytes == 0` (e.g. Drive server-side copies): items done /
+///   items, elapsed, with no fake percentage.
+fn format_progress_line(snap: &ProgressSnap) -> String {
+    let elapsed = format_elapsed(snap.elapsed);
+    let speed = if snap.speed_bps > 0.0 {
+        format!("{}/s", format_size_exact(snap.speed_bps as u64))
+    } else {
+        "-".to_string()
+    };
+    if snap.total_bytes > 0 {
+        let pair = crate::transfers::pair(snap.done_bytes, snap.total_bytes);
+        let (percent, eta) = if snap.all_sized {
+            let frac = (snap.done_bytes as f64 / snap.total_bytes as f64).min(1.0);
+            let pct = format!("{}%", (frac * 100.0).floor() as u64);
+            let eta = if snap.done_bytes >= snap.total_bytes {
+                crate::transfers::hms(0.0)
+            } else if snap.speed_bps > 0.0 {
+                crate::transfers::hms(snap.total_bytes.saturating_sub(snap.done_bytes) as f64 / snap.speed_bps)
+            } else {
+                "-".to_string()
+            };
+            (pct, eta)
+        } else {
+            ("-".to_string(), "-".to_string())
+        };
+        return tr!("cli.progress_bytes", pair, percent, speed, eta, elapsed);
+    }
+    if snap.done_bytes > 0 {
+        return tr!("cli.progress_unsized", size = format_size_exact(snap.done_bytes), speed, elapsed);
+    }
+    tr!("cli.progress_items", done = snap.items_done, items = tn!("common.items", snap.items_total), elapsed)
+}
+
+struct ProgressLine {
+    enabled: bool,
+    tty: bool,
+    interval: Duration,
+    last_draw: Option<Instant>,
+    last_len: usize,
+    shown_inline: bool,
+}
+
+impl ProgressLine {
+    fn new(enabled: bool, tty: bool) -> ProgressLine {
+        ProgressLine {
+            enabled,
+            tty,
+            interval: if tty { Duration::from_millis(200) } else { Duration::from_secs(1) },
+            last_draw: None,
+            last_len: 0,
+            shown_inline: false,
+        }
+    }
+
+    fn clear(&mut self, err: &mut dyn Write) {
+        if self.shown_inline {
+            let _ = write!(err, "\r{}\r", " ".repeat(self.last_len));
+            let _ = err.flush();
+            self.shown_inline = false;
+            self.last_len = 0;
+        }
+    }
+
+    fn maybe_draw(&mut self, rows: &[TrackedRow], started: Instant, force: bool, err: &mut dyn Write) {
+        if !self.enabled {
+            return;
+        }
+        let now = Instant::now();
+        let ready = match self.last_draw {
+            Some(prev) => force || now.duration_since(prev) >= self.interval,
+            None => {
+                force
+                    || now.duration_since(started) >= Duration::from_millis(200)
+                    || rows.iter().any(|r| r.progress.sized.load(Ordering::Relaxed) || r.progress.bytes.load(Ordering::Relaxed) > 0)
+            }
+        };
+        if !ready {
+            return;
+        }
+        let done_now: u64 = rows
+            .iter()
+            .filter(|r| r.progress.stage() != Stage::Skipped)
+            .map(|r| r.progress.bytes.load(Ordering::Relaxed))
+            .sum();
+        // The average since the start: uploads count their bytes in big jumps, so a speed over
+        // the last redraw alone read 0 B/s for seconds while data flowed, then spiked. Unknown
+        // ("-") for the first second, when one jump would read as a burst.
+        let elapsed = now.duration_since(started);
+        let secs = elapsed.as_secs_f64();
+        let speed_bps = if secs >= 1.0 { done_now as f64 / secs } else { 0.0 };
+        self.last_draw = Some(now);
+
+        let snap = summarize_progress(rows, speed_bps, elapsed);
+        let mut line = format_progress_line(&snap);
+        if self.tty {
+            // One row of an 80-column console at most: a longer line wraps, and `\r` would
+            // only go back to its last row.
+            if line.chars().count() > 79 {
+                line = line.chars().take(79).collect();
+            }
+            let chars = line.chars().count();
+            let pad = self.last_len.saturating_sub(chars);
+            let _ = write!(err, "\r{line}{}", " ".repeat(pad));
+            let _ = err.flush();
+            self.last_len = chars;
+            self.shown_inline = true;
+        } else {
+            let _ = writeln!(err, "{line}");
+            let _ = err.flush();
+        }
+    }
+}
+
 /// Copies `source` into `dest` and returns the count of failed rows.
-fn cmd_copy(s: &mut State, source: &str, dest: &str, transfers_opt: Option<u8>, verbose: bool, err: &mut dyn Write) -> Result<usize, String> {
-    if let Some(n) = transfers_opt {
+fn cmd_copy(s: &mut State, source: &str, dest: &str, opts: CopyOpts, err: &mut dyn Write) -> Result<usize, String> {
+    if let Some(n) = opts.transfers {
         s.settings.uploads = n;
         s.settings.downloads = n;
         s.upload_slots.set_limit(usize::from(n));
@@ -920,6 +1089,7 @@ fn cmd_copy(s: &mut State, source: &str, dest: &str, transfers_opt: Option<u8>, 
         .collect();
 
     let mut tx = rune::Tx::default();
+    let mut progress_line = ProgressLine::new(opts.progress, opts.err_tty);
 
     loop {
         crate::poll(s, started.elapsed().as_secs_f64(), &mut tx);
@@ -931,14 +1101,23 @@ fn cmd_copy(s: &mut State, source: &str, dest: &str, transfers_opt: Option<u8>, 
         for row in &mut rows {
             if !row.reported && row.progress.over() {
                 row.reported = true;
-                report_row(row, verbose, err);
+                if row_will_print(row, opts.verbose) {
+                    progress_line.clear(err);
+                }
+                report_row(row, opts.verbose, err);
             }
         }
         if rows.iter().all(|r| r.progress.over()) {
             break;
         }
+        progress_line.maybe_draw(&rows, started, false, err);
         std::thread::sleep(Duration::from_millis(10));
     }
+
+    if !opts.err_tty && progress_line.last_draw.is_none() {
+        progress_line.maybe_draw(&rows, started, true, err);
+    }
+    progress_line.clear(err);
 
     let elapsed = started.elapsed();
     let (mut bytes, mut copied, mut skipped, mut errors) = (0u64, 0usize, 0usize, 0usize);
@@ -960,6 +1139,14 @@ fn cmd_copy(s: &mut State, source: &str, dest: &str, transfers_opt: Option<u8>, 
 
     write_stats(err, &CopyStats { bytes, copied, skipped, errors, elapsed, transfers: transfers_used, connections: connections.as_deref() });
     Ok(errors)
+}
+
+fn row_will_print(row: &TrackedRow, verbose: bool) -> bool {
+    match row.progress.stage() {
+        Stage::Done | Stage::Skipped => verbose,
+        Stage::Failed | Stage::Cancelled => true,
+        Stage::Waiting | Stage::Running => false,
+    }
 }
 
 fn report_row(row: &TrackedRow, verbose: bool, err: &mut dyn Write) {
@@ -1010,7 +1197,7 @@ mod tests {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let code = match parse_args(&s_vec(args)) {
-            Ok(cmd) => execute(s, cmd, &mut out, &mut err),
+            Ok(cmd) => execute(s, cmd, &mut out, &mut err, false),
             Err(msg) => {
                 let _ = writeln!(err, "{msg}");
                 EXIT_USAGE
@@ -1083,11 +1270,15 @@ mod tests {
         );
         assert_eq!(
             parse_args(&s_vec(&["copy", "a", "b", "--transfers", "4", "-v"])),
-            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: Some(4), verbose: true })
+            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: Some(4), verbose: true, progress: false })
         );
         assert_eq!(
-            parse_args(&s_vec(&["copy", "a", "b", "--transfers=2"])),
-            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: Some(2), verbose: false })
+            parse_args(&s_vec(&["copy", "a", "b", "--transfers=2", "-P"])),
+            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: Some(2), verbose: false, progress: true })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["copy", "--progress", "a", "b"])),
+            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: None, verbose: false, progress: true })
         );
 
         // Usage errors.
@@ -1100,6 +1291,62 @@ mod tests {
         assert!(parse_args(&s_vec(&["mkdir"])).is_err());
         let ver_err = parse_args(&s_vec(&["--version", "extra"])).unwrap_err();
         assert!(ver_err.contains("openexplorer version --help"), "{ver_err}");
+    }
+
+    #[test]
+    fn progress_line_formatting_for_sized_unsized_and_zero_byte_cases() {
+        // Sized: bytes done/total, %, speed, ETA and elapsed.
+        let mib = 1024 * 1024;
+        let sized = format_progress_line(&ProgressSnap {
+            done_bytes: 50 * mib,
+            total_bytes: 200 * mib,
+            all_sized: true,
+            items_done: 1,
+            items_total: 4,
+            speed_bps: (10 * mib) as f64,
+            elapsed: Duration::from_secs(5),
+        });
+        assert!(sized.contains("50,00 / 200,00 MB") && sized.contains("(25%)"), "{sized}");
+        assert!(sized.contains("10,00 MB/s") && sized.contains("0h 0m 15s") && sized.contains("5.00s"), "{sized}");
+
+        // Unsized with partial total: no fake % and ETA is "-".
+        let unsized_partial = format_progress_line(&ProgressSnap {
+            done_bytes: 50 * mib,
+            total_bytes: 200 * mib,
+            all_sized: false,
+            items_done: 0,
+            items_total: 4,
+            speed_bps: (10 * mib) as f64,
+            elapsed: Duration::from_secs(5),
+        });
+        assert!(unsized_partial.contains("50,00 / 200,00 MB") && unsized_partial.contains("(-)"), "{unsized_partial}");
+        assert!(unsized_partial.contains("restante -") && !unsized_partial.contains('%'), "{unsized_partial}");
+
+        // Unsized stream with total == 0 and bytes > 0: bytes moved, speed, ETA "-".
+        let unsized_stream = format_progress_line(&ProgressSnap {
+            done_bytes: 12 * mib,
+            total_bytes: 0,
+            all_sized: false,
+            items_done: 0,
+            items_total: 2,
+            speed_bps: (4 * mib) as f64,
+            elapsed: Duration::from_secs(3),
+        });
+        assert!(unsized_stream.contains("12,00 MB") && unsized_stream.contains("4,00 MB/s") && unsized_stream.contains("restante -"), "{unsized_stream}");
+        assert!(!unsized_stream.contains('%'), "{unsized_stream}");
+
+        // 0-byte / Drive server-side copy: items done / items, no fake %.
+        let drive_like = format_progress_line(&ProgressSnap {
+            done_bytes: 0,
+            total_bytes: 0,
+            all_sized: false,
+            items_done: 2,
+            items_total: 5,
+            speed_bps: 0.0,
+            elapsed: Duration::from_secs(3),
+        });
+        assert!(drive_like.contains("2 / 5 itens") && drive_like.contains("3.00s"), "{drive_like}");
+        assert!(!drive_like.contains('%'), "{drive_like}");
     }
 
     #[test]

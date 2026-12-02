@@ -221,15 +221,17 @@ added in the app, opens no window, and saves nothing to the app's settings or hi
 with a made-up account:
 
 ```
-openexplorer listremotes --long
-openexplorer lsjson "gdrive-ana@example.com:Photos/2026"
-openexplorer mkdir "NAS:Backup/2026"
-openexplorer copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --transfers 4 -v
+openexplorer-cli listremotes --long
+openexplorer-cli lsjson "gdrive-ana@example.com:Photos/2026"
+openexplorer-cli mkdir "NAS:Backup/2026"
+openexplorer-cli copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --transfers 4 -P
 ```
 
+That is on Windows; on Linux and macOS, type `openexplorer` instead of `openexplorer-cli`.
+
 The commands are `version`, `listremotes [--long]`, `lsf <path> [--dirs-only|--files-only]`,
-`lsjson <path>`, `mkdir <path>`, `copy <source> <dest> [--transfers N] [-v]` and `help`;
-`openexplorer <command> --help` explains each one. A path is a local path or
+`lsjson <path>`, `mkdir <path>`, `copy <source> <dest> [--transfers N] [-v] [-P]` and `help`;
+`openexplorer-cli <command> --help` explains each one. A path is a local path or
 `<remote>:<folders>`, with the folders as the address bar shows them. `listremotes` shows the
 remotes' names:
 
@@ -244,17 +246,25 @@ folder when it's missing. Files already at the destination are skipped, like rcl
 `--ignore-existing`: nothing is replaced or deleted. At the end it prints the bytes moved and
 their average speed, how many items were copied, skipped or failed, the time taken and how many
 transfers ran at once. `--transfers` sets how many files go at once on uploads and downloads,
-from 1 to 10 (without it, the number set in the app); `-v` adds a line for each item. Messages
-are in the system's language. The exit code is 0 when everything worked, 1 on an error and 2
-when the command was typed wrong. There is no delete, move or sync.
+from 1 to 10 (without it, the number set in the app); `-v` adds a line for each item. `-P`
+(`--progress`) shows a live line while it copies: the bytes done out of the total, the
+percentage, the current speed, the time left when it's known and the time so far. In a terminal
+the line is redrawn in place; when the output is captured, a new line comes each second.
+Messages are in the system's language. The exit code is 0 when everything worked, 1 on an error
+and 2 when the command was typed wrong. There is no delete, move or sync.
 
-On Windows, Open Explorer is a windowed program, so the console doesn't wait for it: typed by
-hand, the prompt can come back before the output. Scripts and AI agents that capture the output
-get all of it. By hand in PowerShell, add `| Out-String`. The installer puts the program in
-`%ProgramFiles%\OpenExplorer`:
+On Windows, the installer puts `openexplorer-cli.exe` next to the app and adds the app's folder
+to the PATH. Terminals that were already open don't see the new PATH: open a new one.
+`openexplorer-cli` waits for the command and prints like any console program; Ctrl+C or closing
+the terminal stops the work. With no command, it shows the help. Uninstalling removes it and the
+PATH entry.
+
+The portable file has no `openexplorer-cli`. Give it the command directly: scripts and AI agents
+that capture the output get all of it, but typed by hand the prompt can come back before the
+output, so in PowerShell add `| Out-String`:
 
 ```powershell
-& "$env:ProgramFiles\OpenExplorer\openexplorer.exe" listremotes --long | Out-String
+& .\OpenExplorer-<version>-windows-x64-portable.exe listremotes --long | Out-String
 ```
 
 ## Building from source

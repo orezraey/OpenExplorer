@@ -84,8 +84,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-dev libwayland-dev libx11-dev libdbus-1-dev
 
-      - name: Build (Windows, Linux)
-        if: runner.os != 'macOS'
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        env:
+          OPENEXPLORER_GOOGLE_CLIENT_ID: ${{ secrets.OPENEXPLORER_GOOGLE_CLIENT_ID }}
+          OPENEXPLORER_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENEXPLORER_GOOGLE_CLIENT_SECRET }}
+        run: cargo build --release --locked -p openexplorer -p openexplorer-cli
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
         env:
           OPENEXPLORER_GOOGLE_CLIENT_ID: ${{ secrets.OPENEXPLORER_GOOGLE_CLIENT_ID }}
           OPENEXPLORER_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENEXPLORER_GOOGLE_CLIENT_SECRET }}
@@ -112,7 +119,7 @@ jobs:
           Copy-Item target/release/openexplorer.exe "dist/$env:PKG-portable.exe"
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Null }
-          & $iscc /Q "/DAppVersion=$env:VERSION" "/DSourceExe=$PWD\target\release\openexplorer.exe" "/DOutputName=$env:PKG-setup" installer/openexplorer.iss
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DSourceExe=$PWD\target\release\openexplorer.exe" "/DLauncherExe=$PWD\target\release\openexplorer-cli.exe" "/DOutputName=$env:PKG-setup" installer/openexplorer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # The installer installs, the search service joins it, and uninstalling takes both away.
@@ -124,6 +131,11 @@ jobs:
           Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
           $app = "$env:ProgramFiles\OpenExplorer"
           if (-not (Test-Path "$app\openexplorer.exe")) { throw "not installed in $app" }
+          if (-not (Test-Path "$app\openexplorer-cli.exe")) { throw "launcher not installed in $app" }
+          $cliVer = & "$app\openexplorer-cli.exe" version | Out-String
+          if ($LASTEXITCODE -ne 0 -or $cliVer.Trim() -ne "openexplorer $env:VERSION") { throw "launcher version failed: exit=$LASTEXITCODE out=$cliVer" }
+          $pathAfter = ([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';') | ForEach-Object { $_.Trim().TrimEnd('\') }
+          if ($pathAfter -notcontains $app) { throw "machine PATH missing $app after install" }
           if (-not (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Open Explorer.lnk")) { throw "no Start menu shortcut" }
           Start-Process "$app\openexplorer.exe" -ArgumentList 'index', 'install' -Wait
           if (-not (Get-Service OpenExplorerIndex -ErrorAction SilentlyContinue)) { throw "the search service didn't install" }
@@ -132,7 +144,10 @@ jobs:
           for ($i = 0; $i -lt 60 -and (Test-Path "$app\openexplorer.exe"); $i++) { Start-Sleep -Seconds 1 }
           if (Get-Service OpenExplorerIndex -ErrorAction SilentlyContinue) { throw "the search service stayed after uninstalling" }
           if (Test-Path "$app\openexplorer.exe") { throw "the app stayed after uninstalling" }
-          "installed, search service added, both removed"
+          if (Test-Path "$app\openexplorer-cli.exe") { throw "the launcher stayed after uninstalling" }
+          $pathGone = ([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';') | ForEach-Object { $_.Trim().TrimEnd('\') }
+          if ($pathGone -contains $app) { throw "machine PATH still contains $app after uninstall" }
+          "installed, CLI and PATH verified, search service added, all removed"
 
       # The executable (also the search service) in a .tar.gz, which keeps its permission to run:
       # a bare file downloaded by a browser loses it.

@@ -19,8 +19,9 @@ pub const ARG: &str = "index";
 pub(crate) const LANGUAGE: &str = "--language";
 
 /// Attaches to the parent terminal in release builds (`windows_subsystem = "windows"`) when
-/// neither stdout nor stderr is already redirected, so CLI commands like `openexplorer index
-/// console --walk` and `openexplorer index uninstall` print to PowerShell / cmd.
+/// stdout or stderr isn't already redirected, keeping the one that is, so CLI commands like
+/// `openexplorer index console --walk` and `openexplorer copy -P a b > out.txt` print to
+/// PowerShell / cmd.
 #[cfg(windows)]
 pub fn attach_parent_console() {
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
@@ -30,14 +31,20 @@ pub fn attach_parent_console() {
     unsafe extern "system" {
         fn AttachConsole(dwProcessId: u32) -> i32;
         fn GetStdHandle(nStdHandle: u32) -> isize;
+        fn SetStdHandle(nStdHandle: u32, hHandle: isize) -> i32;
     }
     unsafe {
         let out = GetStdHandle(STD_OUTPUT_HANDLE);
         let err = GetStdHandle(STD_ERROR_HANDLE);
         let has_out = out != 0 && out != INVALID_HANDLE;
         let has_err = err != 0 && err != INVALID_HANDLE;
-        if !has_out && !has_err {
-            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        if (!has_out || !has_err) && AttachConsole(ATTACH_PARENT_PROCESS) != 0 {
+            if has_out {
+                let _ = SetStdHandle(STD_OUTPUT_HANDLE, out);
+            }
+            if has_err {
+                let _ = SetStdHandle(STD_ERROR_HANDLE, err);
+            }
         }
     }
 }

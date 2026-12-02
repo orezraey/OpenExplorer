@@ -227,15 +227,17 @@ servidores já adicionados no app, não abre janela e não grava nada nas config
 histórico do app. Exemplos, com uma conta inventada:
 
 ```
-openexplorer listremotes --long
-openexplorer lsjson "gdrive-ana@example.com:Photos/2026"
-openexplorer mkdir "NAS:Backup/2026"
-openexplorer copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --transfers 4 -v
+openexplorer-cli listremotes --long
+openexplorer-cli lsjson "gdrive-ana@example.com:Photos/2026"
+openexplorer-cli mkdir "NAS:Backup/2026"
+openexplorer-cli copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --transfers 4 -P
 ```
 
+Isso é no Windows; no Linux e no macOS, digite `openexplorer` no lugar de `openexplorer-cli`.
+
 Os comandos são `version`, `listremotes [--long]`, `lsf <caminho> [--dirs-only|--files-only]`,
-`lsjson <caminho>`, `mkdir <caminho>`, `copy <origem> <destino> [--transfers N] [-v]` e `help`;
-`openexplorer <comando> --help` explica cada um. Um caminho é um caminho local ou
+`lsjson <caminho>`, `mkdir <caminho>`, `copy <origem> <destino> [--transfers N] [-v] [-P]` e
+`help`; `openexplorer-cli <comando> --help` explica cada um. Um caminho é um caminho local ou
 `<remoto>:<pastas>`, com as pastas como a barra de endereço mostra. O `listremotes` mostra os
 nomes dos remotos:
 
@@ -251,17 +253,25 @@ do rclone: nada é substituído nem excluído. No fim ele mostra os bytes movido
 média, quantos itens foram copiados, pulados ou deram erro, o tempo gasto e quantas
 transferências correram ao mesmo tempo. O `--transfers` define quantos arquivos vão ao mesmo
 tempo em envios e downloads, de 1 a 10 (sem ele, o número escolhido no app); o `-v` mostra uma
-linha para cada item. As mensagens saem no idioma do sistema. O código de saída é 0 quando tudo
-deu certo, 1 quando houve erro e 2 quando o comando foi digitado errado. Não há excluir, mover
-nem sincronizar.
+linha para cada item. O `-P` (`--progress`) mostra uma linha ao vivo enquanto copia: os bytes
+feitos do total, a porcentagem, a velocidade do momento, o tempo restante quando ele é conhecido
+e o tempo até ali. Num terminal a linha é redesenhada no lugar; quando a saída é capturada, vem
+uma linha nova a cada segundo. As mensagens saem no idioma do sistema. O código de saída é 0
+quando tudo deu certo, 1 quando houve erro e 2 quando o comando foi digitado errado. Não há
+excluir, mover nem sincronizar.
 
-No Windows, o Open Explorer é um programa de janela, então o console não espera por ele:
-digitado à mão, o prompt pode voltar antes da saída. Scripts e agentes de IA que capturam a saída
-recebem tudo. À mão no PowerShell, acrescente `| Out-String`. O instalador põe o programa em
-`%ProgramFiles%\OpenExplorer`:
+No Windows, o instalador põe o `openexplorer-cli.exe` ao lado do app e acrescenta a pasta do app
+ao PATH. Terminais que já estavam abertos não veem o PATH novo: abra outro. O `openexplorer-cli`
+espera o comando terminar e mostra a saída como qualquer programa de console; Ctrl+C ou fechar o
+terminal para o trabalho. Sem comando, ele mostra a ajuda. Desinstalar remove o programa e a
+entrada do PATH.
+
+O arquivo portátil não tem o `openexplorer-cli`. Passe o comando direto a ele: scripts e agentes
+de IA que capturam a saída recebem tudo, mas digitado à mão o prompt pode voltar antes da saída,
+então no PowerShell acrescente `| Out-String`:
 
 ```powershell
-& "$env:ProgramFiles\OpenExplorer\openexplorer.exe" listremotes --long | Out-String
+& .\OpenExplorer-<versão>-windows-x64-portable.exe listremotes --long | Out-String
 ```
 
 ## Compilar
