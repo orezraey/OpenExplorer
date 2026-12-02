@@ -6,8 +6,10 @@ edition.workspace = true
 [dependencies]
 # `avif`: the image preview opens AVIF photos (rav1d, in Rust, on every platform).
 rune = { workspace = true, features = ["avif"] }
-# `markdown`: the release notes in the update window.
+# `markdown`: the release notes in the update window, and Markdown files in the preview.
 rune-kit = { workspace = true, features = ["markdown"] }
+# The preview reads text files in UTF-16 and Windows-1252 too.
+encoding_rs = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 openexplorer-dropbox = { path = "../dropbox" }
 openexplorer-b2 = { path = "../b2" }

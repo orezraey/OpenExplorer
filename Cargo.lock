@@ -3786,6 +3786,7 @@ dependencies = [
  "arboard",
  "chrono",
  "crc32fast",
+ "encoding_rs",
  "hex",
  "image",
  "imagesize",
