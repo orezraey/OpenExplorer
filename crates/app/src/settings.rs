@@ -325,6 +325,14 @@ pub struct Settings {
     /// system's sidebar material (macOS) or blur (Wayland), from the next start. Windows has its
     /// Acrylic through `mica` and `material`.
     pub acrylic: bool,
+    /// Opções › Geral › Abrir com o sistema, as last chosen: the system opens the app at login,
+    /// with `--autostart`. The switch shows what the system itself says ([`login_shown`]).
+    pub open_at_login: bool,
+    /// Opened by the system at login, the app starts hidden in the tray (Windows and Linux).
+    pub start_in_tray: bool,
+    /// Closing the main window leaves the app in the tray while a scheduled task is on, so it
+    /// runs (Windows and Linux; see `tray::close_to_tray`).
+    pub close_to_tray: bool,
 }
 
 impl Settings {
@@ -372,7 +380,55 @@ impl Default for Settings {
             zebra_stripes: true,
             resize_sync: false,
             acrylic: false,
+            open_at_login: false,
+            start_in_tray: false,
+            close_to_tray: false,
         }
+    }
+}
+
+/// The login item: this program, opened with `--autostart` (macOS opens the app without it).
+fn login_item() -> rune::LoginItemOptions {
+    rune::LoginItemOptions::new().arg(crate::AUTOSTART)
+}
+
+/// Asks the system, off the window's thread, whether it opens the app at login.
+pub fn read_login_item(s: &crate::State) {
+    if cfg!(test) || rune::is_headless() || crate::in_scene() {
+        return;
+    }
+    crate::background(s, |emit| emit(crate::Msg::LoginItem { status: rune::login_item::status_with(&login_item()), error: None }));
+}
+
+/// Abrir com o sistema turned `on` or off: the choice kept, and the system asked off the window's
+/// thread to open the app at login or not. The switch moves at once; the answer corrects it.
+pub fn set_open_at_login(s: &mut crate::State, on: bool) {
+    s.settings.open_at_login = on;
+    if !crate::in_scene() {
+        s.settings.save();
+    }
+    s.login_item = Some(if on { rune::LoginItemStatus::Enabled } else { rune::LoginItemStatus::Disabled });
+    s.login_item_error = false;
+    // A scene opened in a window shows the switch move, and registers nothing.
+    if cfg!(test) || rune::is_headless() || crate::in_scene() {
+        return;
+    }
+    crate::background(s, move |emit| {
+        let options = login_item();
+        let (status, error) = match rune::login_item::set_enabled_with(on, &options) {
+            Ok(status) => (status, None),
+            Err(e) => (rune::login_item::status_with(&options), Some(e.to_string())),
+        };
+        emit(crate::Msg::LoginItem { status, error });
+    });
+}
+
+/// Whether Abrir com o sistema shows on: as the system says, when it says; else as last chosen.
+pub fn login_shown(s: &crate::State) -> bool {
+    use rune::LoginItemStatus::{Disabled, Enabled, RequiresApproval};
+    match s.login_item {
+        Some(status @ (Enabled | Disabled | RequiresApproval)) => status == Enabled,
+        _ => s.settings.open_at_login,
     }
 }
 

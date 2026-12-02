@@ -111,12 +111,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let queue_menu = transfer_context(s, &k, &mut layer);
     let address_menu = address_context(s, &k, false, &mut layer);
     let address_field_menu = address_field_context(s, &k, false, &mut layer);
+    // The window's height, so Opções, Registrar conta and the task editor always fit inside
+    // short windows from the very first frame they open.
+    let window_h = (s.dialog.is_some() || s.tasks.editor.is_some()).then(|| cx.layout_with("window", |r| r[3])).flatten();
     if !s.dialog_in_picker {
-        // The window's height, so Opções and Registrar conta always fit inside short windows
-        // from the very first frame they open.
-        let window_h = s.dialog.is_some().then(|| cx.layout_with("window", |r| r[3])).flatten();
         dialog(s, &k, window_h, backdrop, &mut layer);
     }
+    crate::tasks_ui::dialogs(s, &k, window_h, &mut layer);
     quit_question(s, &k, &mut layer);
     // Linux: a menu Rune asks for (a text field's Recortar, Copiar, Colar), as the system draws
     // none there.
@@ -128,6 +129,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         MainTab::Explore => panes(s, &k, see_through, &mut layer),
         MainTab::Accounts => accounts_hub(s, &k),
         MainTab::Sync => crate::sync_ui::sync_view(s, &k, backdrop, &mut layer),
+        MainTab::Tasks => crate::tasks_ui::tasks_view(s, &k, backdrop, &mut layer),
     };
     let toolbar_el = toolbar(s, &k, &mut layer);
     let page = if see_through { Color::TRANSPARENT } else { k.c.page };
@@ -166,6 +168,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     }
                     MainTab::Accounts => crate::refresh_all_quotas(s),
                     MainTab::Sync => crate::sync::start_compare(s),
+                    MainTab::Tasks => crate::tasks_ui::reload(s),
                 }
                 return true;
             }
@@ -262,6 +265,10 @@ fn toggle_clear_completed(s: &mut State) {
 
 fn reset_settings(s: &mut State, tx: &mut Tx) {
     let (was_hidden, had_mica) = (s.settings.show_hidden, s.settings.mica);
+    // Abrir com o sistema goes back off, for the system too.
+    if crate::settings::login_shown(s) || s.settings.open_at_login {
+        crate::settings::set_open_at_login(s, false);
+    }
     // Where the window was isn't an option: it stays.
     s.settings = crate::settings::Settings { window: s.settings.window, ..Default::default() };
     // The limits on transfers at once go back too, for those running now as well.
@@ -1190,6 +1197,48 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .child(divider())
                 .child(control_row("row-language", t!("ui.language"), t!("ui.automatic_follows_windows_language"), language));
 
+            // Ao iniciar e fechar: opening at login, and the tray, so scheduled tasks run. macOS
+            // has no tray (see `tray::start`): only the first row there.
+            let login_desc = if s.login_item_error {
+                t!("ui.couldnt_change_it_the_system")
+            } else if s.login_item == Some(rune::LoginItemStatus::RequiresApproval) {
+                t!("ui.turned_off_in_the_systems")
+            } else {
+                t!("ui.open_explorer_opens_by_itself")
+            };
+            let mut startup_card = card_box("card-startup").child(switch_row(
+                "opt-open-at-login",
+                t!("ui.open_with_the_system"),
+                login_desc,
+                None,
+                crate::settings::login_shown(s),
+                |s| {
+                    let on = !crate::settings::login_shown(s);
+                    crate::settings::set_open_at_login(s, on);
+                },
+            ));
+            if !cfg!(target_os = "macos") {
+                startup_card = startup_card
+                    .child(divider())
+                    .child(switch_row(
+                        "opt-start-in-tray",
+                        t!("ui.open_minimized_in_the_tray"),
+                        t!("ui.only_when_it_opens_with"),
+                        None,
+                        st.start_in_tray,
+                        |s| change_settings(s, |c| c.start_in_tray = !c.start_in_tray),
+                    ))
+                    .child(divider())
+                    .child(switch_row(
+                        "opt-close-to-tray",
+                        t!("ui.closing_the_window_keeps_the"),
+                        t!("ui.only_while_scheduled_tasks_are"),
+                        Some((t!("ui.windows_and_linux"), rune_kit::BadgeVariant::Subtle)),
+                        st.close_to_tray,
+                        |s| change_settings(s, |c| c.close_to_tray = !c.close_to_tray),
+                    ));
+            }
+
             let purge_badge = st.skip_recycle_bin.then_some((t!("ui.permanent"), rune_kit::BadgeVariant::Accent));
             let files_card = card_box("card-files")
                 .child(switch_row(
@@ -1266,6 +1315,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
 
             opt_page(k, "page-general", t!("common.general"))
                 .child(opt_group(k, Some(t!("ui.appearance")), appearance, None))
+                .child(opt_group(k, Some(t!("ui.on_start_and_close")), startup_card, None))
                 .child(opt_group(k, Some(t!("ui.files")), files_card, None))
                 .child(opt_group(k, Some(t!("ui.updates")), updates_card, None))
                 .child(opt_group(k, Some(t!("ui.about")), about_card, None))
@@ -1738,6 +1788,10 @@ fn tab_terms(tab: crate::settings::OptionsTab) -> Vec<&'static str> {
             t!("ui.app_theme"),
             t!("ui.interface_font"),
             t!("ui.language"),
+            t!("ui.on_start_and_close"),
+            t!("ui.open_with_the_system"),
+            t!("ui.open_minimized_in_the_tray"),
+            t!("ui.closing_the_window_keeps_the"),
             t!("ui.files"),
             t!("ui.show_hidden_files"),
             t!("ui.dont_move_local_files_to"),
@@ -2147,14 +2201,14 @@ fn queue_totals(s: &State, k: &Kit) -> El {
 
 /// A menu spaced and edged as the app's pop-ups: 5 points around its rows and on each side of
 /// a separator, and a faint line around it.
-fn spaced(menu: rune_kit::Menu) -> rune_kit::Menu {
+pub(crate) fn spaced(menu: rune_kit::Menu) -> rune_kit::Menu {
     menu.padding(5.0).separator_spacing(5.0, 5.0).inner_border(1.0)
 }
 
 /// The kit a right-click menu is built with: drawn as [`popup_surface`] (white in the light, a
 /// step lighter than the page in the dark, rounder corners, a faint line), its rows rounded
 /// and its separators as faint.
-fn menu_kit(k: &Kit) -> Kit {
+pub(crate) fn menu_kit(k: &Kit) -> Kit {
     let mut m = k.clone();
     m.radius.md = 12.0;
     m.metrics.popup_row = Some(rune_kit::PopupRowMetrics { height: 28.0, radius: 7.0 });
@@ -4386,7 +4440,8 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let waiting_oauth = s.login.is_some() || s.servers.onedrive.login.is_some() || s.servers.dropbox_login.is_some();
     let total_accounts = s.accounts.len() + s.servers.list.len();
 
-    let nav_tab = |key: &'static str, tab: MainTab, glyph: &'static Icon, label: &str, badge: Option<usize>, busy_dot: bool| -> El {
+    // `running`: words in a blue pill after the label, as Agendar's while a task runs.
+    let nav_tab = |key: &'static str, tab: MainTab, glyph: &'static Icon, label: &str, badge: Option<usize>, busy_dot: bool, running: Option<String>| -> El {
         let on = s.main_tab == tab;
         let ink = if on { k.c.text_accent } else { k.c.text_base };
         let icon_ink = if on { k.c.text_accent } else { k.c.icon_muted };
@@ -4401,7 +4456,19 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(icon(glyph, 16.0).color(icon_ink))
             .child(text(label.to_string()).font(font).color(ink));
 
-        if busy_dot {
+        if let Some(words) = running {
+            let (_, fill, ink) = tone(k, Tone::Blue);
+            inner = inner.child(
+                row()
+                    .key(format!("{key}-running"))
+                    .h(16.0)
+                    .px(6.0)
+                    .center()
+                    .radius(8.0)
+                    .fill(fill)
+                    .child(text(words).font(rune::TextStyle { weight: 500.0, ..k.ty.caption() }).color(ink)),
+            );
+        } else if busy_dot {
             inner = inner.child(el().size(6.0, 6.0).radius(3.0).fill(k.c.text_accent));
         } else if let Some(count) = badge.filter(|&n| n > 0) {
             let pill_bg = if on {
@@ -4445,10 +4512,13 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_press(move |s: &mut State| crate::set_main_tab(s, tab))
     };
 
+    // One task runs at a time across the app.
+    let tasks_running = s.tasks.sched.running.is_some().then(|| tn!("ui.n_running", 1));
     let refresh_help = match s.main_tab {
         MainTab::Explore => t!("ui.reload_the_current_folder"),
         MainTab::Accounts => t!("ui.refresh_storage_usage_across_accounts"),
         MainTab::Sync => t!("ui.compare_configured_folders"),
+        MainTab::Tasks => t!("ui.reload_the_scheduled_tasks"),
     };
 
     let view_label = t!("ui.view");
@@ -4524,9 +4594,10 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .center_y()
         .fill(k.c.bg_base)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(nav_tab("tab-explore", MainTab::Explore, &icons::TAB_EXPLORE, t!("ui.explore"), None, false))
-        .child(nav_tab("tab-accounts", MainTab::Accounts, &icons::TAB_ACCOUNTS, t!("common.accounts"), Some(total_accounts), waiting_oauth))
-        .child(nav_tab("tab-sync", MainTab::Sync, &icons::TAB_SYNC, t!("ui.sync"), None, s.sync.is_busy()))
+        .child(nav_tab("tab-explore", MainTab::Explore, &icons::TAB_EXPLORE, t!("ui.explore"), None, false, None))
+        .child(nav_tab("tab-accounts", MainTab::Accounts, &icons::TAB_ACCOUNTS, t!("common.accounts"), Some(total_accounts), waiting_oauth, None))
+        .child(nav_tab("tab-sync", MainTab::Sync, &icons::TAB_SYNC, t!("ui.sync"), None, s.sync.is_busy(), None))
+        .child(nav_tab("tab-tasks", MainTab::Tasks, &crate::tasks_ui::TAB_ICON, t!("ui.scheduled_tasks"), None, false, tasks_running))
         .child(sep())
         .child(
             tool(k, "reload-all", &icons::REFRESH, t!("common.refresh"), true, |s: &mut State, _| match s.main_tab {
@@ -4537,6 +4608,7 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 }
                 MainTab::Accounts => crate::refresh_all_quotas(s),
                 MainTab::Sync => crate::sync::start_compare(s),
+                MainTab::Tasks => crate::tasks_ui::reload(s),
             })
             .help(refresh_help)
             .help_keys(["F5"]),
