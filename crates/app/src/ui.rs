@@ -7896,7 +7896,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
     let key = list_key(p);
     let viewport = s.edges[p].list.on(viewport);
     // How far apart the rows are that scroll up and down, for the thumb's steps
-    // (`scrollbars::steer`): List's columns scroll sideways until it runs in rows.
+    // (the kit's `ScrollBarStyle::row_pitch`): List's columns scroll sideways until it runs in rows.
     let pitch = match mode {
         ViewMode::Details => s.zoom[p].row_height(),
         ViewMode::List if n > LIST_HORIZ_MAX => ROW_H,

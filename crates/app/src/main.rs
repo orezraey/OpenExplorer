@@ -7300,6 +7300,11 @@ mod tests {
             assert!(x + w <= v[0] + 0.5, "{:?} shows under the vertical bar at {v:?}: {:?}", r.key, r.visible);
             assert!(y + hh <= h[1] + 0.5, "{:?} shows under the horizontal bar at {h:?}: {:?}", r.key, r.visible);
         }
+        // The kit draws its bars in those gutters (its strip told to end a gutter past the
+        // viewport's edge), not over the list's edge.
+        let (strip, strip_x) = (in_bars("scroll-bar").expect("the vertical bar"), in_bars("scroll-bar-x").expect("the horizontal bar"));
+        assert!(strip[0] >= v[0] - 0.5 && strip[0] + strip[2] <= v[0] + v[2] + 0.5, "the vertical bar {strip:?} outside its gutter {v:?}");
+        assert!(strip_x[1] >= h[1] - 0.5 && strip_x[1] + strip_x[3] <= h[1] + h[3] + 0.5, "the horizontal bar {strip_x:?} outside its gutter {h:?}");
     }
 
     /// The list's thumb dragged: a nudge after a rest moves the list exactly as far as a pixel of
