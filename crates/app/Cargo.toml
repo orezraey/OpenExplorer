@@ -45,6 +45,9 @@ resvg = { version = "0.45", default-features = false, features = ["raster-images
 image = { version = "0.25", default-features = false, features = ["tiff"] }
 # JPEG XL for the image preview, a decoder added to that same `image` (`Previews::start`).
 jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
+# PDFs in the preview (`preview_pdf.rs`), drawn in Rust on every platform, with the standard
+# fonts and character maps built in for PDFs that don't embed them.
+hayro = "0.9"
 # The TMDB and TVDB keys, kept like the accounts' credentials.
 keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
 

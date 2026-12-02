@@ -111,6 +111,8 @@ pub fn language(e: &Entry) -> Option<&'static str> {
 pub struct Doc {
     text: String,
     view: View,
+    /// A document to read rather than a file: its sheet this many points wide.
+    width: Option<f32>,
 }
 
 enum View {
@@ -131,6 +133,8 @@ struct Lines {
     last: u32,
     /// Text wraps at the sheet's width; code scrolls sideways.
     wrap: bool,
+    /// The lines' numbers show beside them.
+    numbers: bool,
 }
 
 /// A row: its bytes in the text, and its line's number on the line's first row (0 on the rows
@@ -176,14 +180,19 @@ impl Doc {
 /// File `path`'s bytes for document `seq`: at most [`CAP`], and none once another file is
 /// wanted (`latest` moved on).
 pub fn read_file(path: &Path, latest: &AtomicU64, seq: u64) -> Result<Vec<u8>, String> {
+    read_capped(path, latest, seq, CAP)
+}
+
+/// File `path`'s bytes for file `seq`, as [`read_file`] reads them, at most `cap`.
+pub fn read_capped(path: &Path, latest: &AtomicU64, seq: u64, cap: u64) -> Result<Vec<u8>, String> {
     let file = std::fs::File::open(path).map_err(|_| t!("preview.couldnt_read_this_file").to_string())?;
     let mut out = Vec::new();
-    file.take(CAP + 1).read_to_end(&mut out).map_err(|_| t!("preview.couldnt_read_this_file").to_string())?;
+    file.take(cap + 1).read_to_end(&mut out).map_err(|_| t!("preview.couldnt_read_this_file").to_string())?;
     if latest.load(Ordering::Relaxed) != seq {
         return Err(String::new());
     }
-    if out.len() as u64 > CAP {
-        return Err(crate::preview::too_large(CAP));
+    if out.len() as u64 > cap {
+        return Err(crate::preview::too_large(cap));
     }
     Ok(out)
 }
@@ -193,7 +202,7 @@ pub fn read_file(path: &Path, latest: &AtomicU64, seq: u64) -> Result<Vec<u8>, S
 pub fn prepare(bytes: Vec<u8>, form: Form, lang: Option<&str>) -> Result<Doc, String> {
     let text = decode(bytes).ok_or_else(|| t!("preview.this_file_isnt_text").to_string())?;
     if form == Form::Markdown && text.len() <= MARKDOWN_CAP {
-        return Ok(Doc { text, view: View::Markdown });
+        return Ok(Doc { text, view: View::Markdown, width: None });
     }
     let (text, rows, widest) = index(&text);
     if rows.len() > MAX_ROWS {
@@ -202,7 +211,7 @@ pub fn prepare(bytes: Vec<u8>, form: Form, lang: Option<&str>) -> Result<Doc, St
     let last = rows.iter().map(|r| r.number).max().unwrap_or(1);
     let highlights = if form == Form::Plain { Vec::new() } else { rune_kit::syntax::builtin(lang, &text) };
     // Only code keeps its lines whole; text, and Markdown too long to format, wrap.
-    Ok(Doc { text, view: View::Lines(Lines { rows, highlights, widest, last, wrap: form != Form::Code }) })
+    Ok(Doc { text, view: View::Lines(Lines { rows, highlights, widest, last, wrap: form != Form::Code, numbers: true }), width: None })
 }
 
 /// `bytes` as text: by their byte-order mark (UTF-8, UTF-16), else as UTF-8, else as
@@ -278,6 +287,11 @@ fn spans(highlights: &[Highlight], start: usize, end: usize, theme: &SyntaxTheme
         .collect()
 }
 
+/// Zoom level `level` a step up (`by` 1), down (-1), or back to 100% (0).
+pub fn step(level: usize, by: i32) -> usize {
+    if by == 0 { NORMAL } else { level.saturating_add_signed(by as isize).min(LEVELS.len() - 1) }
+}
+
 /// The text's size at zoom level `level` (an index of [`LEVELS`]), as a factor.
 pub fn scale(level: usize) -> f32 {
     LEVELS[level.min(LEVELS.len() - 1)] as f32 / 100.0
@@ -288,15 +302,21 @@ pub fn scroll_key(seq: u64) -> String {
     format!("preview-doc-{seq}")
 }
 
-/// The sheet `doc` shows on, as wide as `wide` says, its text at zoom level `level`.
-pub fn sheet(s: &State, k: &Kit, doc: &Doc, seq: u64, level: usize, wide: bool, window: [f32; 2]) -> El {
+/// The sheet document `seq` shows on, which `doc` finds in the state: as wide as `wide` says
+/// (or as its own width, a document to read), its text at zoom level `level`.
+pub fn sheet(s: &State, k: &Kit, doc: fn(&State) -> Option<&Doc>, seq: u64, level: usize, wide: bool, window: [f32; 2]) -> El {
+    let Some(shown) = doc(s) else { return el() };
     let full = (window[0] - 2.0 * SIDE).max(0.0);
-    let w = if wide { full } else { full.min(READING_W) };
+    let w = match shown.width {
+        Some(w) => full.min(w),
+        None if wide => full,
+        None => full.min(READING_W),
+    };
     let h = (window[1] - 2.0 * TOP).max(0.0);
     let key = scroll_key(seq);
-    let inner = match &doc.view {
-        View::Markdown => markdown(k, doc, seq, level, if wide { 48.0 } else { 40.0 }, &key),
-        View::Lines(lines) => rows(s, k, lines, seq, level, &key),
+    let inner = match &shown.view {
+        View::Markdown => markdown(k, shown, seq, level, if wide { 48.0 } else { 40.0 }, &key),
+        View::Lines(lines) => rows(s, k, lines, doc, seq, level, &key),
     };
     let body = col().key("preview-doc-sheet").size(w, h).clip_rounded(10.0).on_background_press(|_: &mut State| {}).child(inner);
     ui::popup_surface(k, body).absolute(((window[0] - w) / 2.0).max(0.0), TOP)
@@ -366,8 +386,9 @@ fn markdown_style(k: &Kit, z: f32) -> MarkdownStyle {
         .table_outline(Some(line))
 }
 
-/// Lines with their numbers: only the rows in view are built.
-fn rows(s: &State, k: &Kit, lines: &Lines, seq: u64, level: usize, key: &str) -> El {
+/// Lines, with their numbers unless a document to read, which `doc` finds in the state: only
+/// the rows in view are built.
+fn rows(s: &State, k: &Kit, lines: &Lines, doc: fn(&State) -> Option<&Doc>, seq: u64, level: usize, key: &str) -> El {
     let z = scale(level);
     let font = TextStyle { size: FONT * z, line_height: ROW_H * z, ..k.ty.mono };
     let row_h = ROW_H * z;
@@ -377,17 +398,20 @@ fn rows(s: &State, k: &Kit, lines: &Lines, seq: u64, level: usize, key: &str) ->
     let number_w = (28.0 * z).max(digits * column).ceil();
     // Plain words (names, keys) in the text's colour: Rune's theme greys them.
     let theme = SyntaxTheme::from_kit(k).with(Syntax::Variable, k.c.text_base).with(Syntax::Property, k.c.text_base);
-    let (faint, ink, wrap) = (k.c.text_faint, k.c.text_base, lines.wrap);
+    let (faint, ink, wrap, numbers) = (k.c.text_faint, k.c.text_base, lines.wrap, lines.numbers);
     let build = move |s: &State, i: usize| {
-        let Some(doc) = crate::preview::doc(s) else { return el() };
+        let Some(doc) = doc(s) else { return el() };
         let View::Lines(lines) = &doc.view else { return el() };
         let Some(r) = lines.rows.get(i) else { return el() };
         let (start, end) = (r.start as usize, r.end as usize);
-        let number = if r.number > 0 { r.number.to_string() } else { String::new() };
-        let number = text(number).font(font).color(faint).align(Align::End).w(number_w).min_w(number_w);
         let line = rich(&doc.text[start..end], spans(&lines.highlights, start, end, &theme)).font(font).color(ink);
         let line = if wrap { line.grow(1.0).w(0.0).min_w(0.0) } else { line.nowrap() };
-        let row = row().gap(NUMBER_GAP).child(number).child(line);
+        let row = if numbers {
+            let number = if r.number > 0 { r.number.to_string() } else { String::new() };
+            row().gap(NUMBER_GAP).child(text(number).font(font).color(faint).align(Align::End).w(number_w).min_w(number_w)).child(line)
+        } else {
+            row().child(line)
+        };
         if wrap { row.w_full().items_start().min_h(row_h) } else { row.h(row_h) }
     };
     // The level in the keys, so rows measured at another size aren't taken as they were.
@@ -413,18 +437,18 @@ fn rows(s: &State, k: &Kit, lines: &Lines, seq: u64, level: usize, key: &str) ->
 
 /// The zoom bar under a document, as Rune's under an image (`image_zoom`'s, which is its own):
 /// −, the level (back to 100%), +, a divider and close, with the same keys and sizes, so it
-/// sits where Rune's does.
+/// sits where Rune's does. The level reads `words`; `zoom` takes a step up (1), down (-1) or
+/// back to 100% (0); `close` closes what it's under.
 #[allow(deprecated)]
-pub fn zoom_bar(k: &Kit, level: usize) -> El {
+pub fn zoom_bar(k: &Kit, words: String, zoom: fn(&mut State, i32), close: fn(&mut State, &mut Tx)) -> El {
     let tnum = k.ty.ui.features("'tnum' 1");
-    let words = format!("{}%", LEVELS[level.min(LEVELS.len() - 1)]);
     let normal = t!("preview.normal_size");
     let level = Button::new(normal)
         .variant(ButtonVariant::GhostMuted)
         .size(rune_kit::ButtonSize::Small)
         .help(normal)
         .label_with(move |_, ink| text(words).font(tnum).color(ink))
-        .on_press_tx(|s: &mut State, _: &mut Tx| crate::preview::zoom_text(s, 0))
+        .on_press_tx(move |s: &mut State, _: &mut Tx| zoom(s, 0))
         .build(k)
         .key("image-preview-zoom-level")
         .min_w(58.0);
@@ -432,11 +456,11 @@ pub fn zoom_bar(k: &Kit, level: usize) -> El {
         IconButton::new(glyph)
             .variant(IconButtonVariant::Ghost)
             .label(rune::labels::label(label))
-            .on_press_tx(move |s: &mut State, _: &mut Tx| crate::preview::zoom_text(s, by))
+            .on_press_tx(move |s: &mut State, _: &mut Tx| zoom(s, by))
             .build(k)
             .key(key)
     };
-    let close = IconButton::new(k.glyph.close).variant(IconButtonVariant::Ghost).label(rune::labels::label(rune::Label::Close)).on_press_tx(crate::preview::close).build(k).key(rune_kit::image_zoom::CLOSE_KEY);
+    let close = IconButton::new(k.glyph.close).variant(IconButtonVariant::Ghost).label(rune::labels::label(rune::Label::Close)).on_press_tx(close).build(k).key(rune_kit::image_zoom::CLOSE_KEY);
     let bar = row()
         .key("image-preview-controls")
         .gap(2.0)
@@ -453,15 +477,20 @@ pub fn zoom_bar(k: &Kit, level: usize) -> El {
     row().pin(Some(0.0), None, Some(0.0), Some(12.0)).justify_center().child(k.elevate(bar, &k.elevation.floating))
 }
 
-/// A document's own keys: the arrows up and down, Page Up and Page Down, Home and End scroll
-/// it; +, − and 0 (with Ctrl or not) size its text.
-pub fn key(s: &mut State, ev: &KeyEvent, seq: u64, tx: &mut Tx) -> bool {
+/// Document `seq`'s own keys: the arrows up and down, Page Up and Page Down, Home and End
+/// scroll it; +, − and 0 (with Ctrl or not) size its text by `zoom` (see [`keys`]).
+pub fn key(s: &mut State, ev: &KeyEvent, seq: u64, zoom: fn(&mut State, i32), tx: &mut Tx) -> bool {
+    keys(s, ev, scroll_key(seq), scrolled(seq), zoom, tx)
+}
+
+/// The keys of a view keyed `scroll`, scrolled `y` down: the arrows up and down, Page Up and
+/// Page Down, Home and End scroll it; +, − and 0 (with Ctrl or not) zoom it by `zoom`, which
+/// takes a step up (1), down (-1) or back to 100% (0).
+pub fn keys(s: &mut State, ev: &KeyEvent, scroll: String, y: f32, zoom: fn(&mut State, i32), tx: &mut Tx) -> bool {
     let m = ev.mods;
     if m.alt || m.logo {
         return false;
     }
-    let scroll = scroll_key(seq);
-    let y = scrolled(seq);
     let size = match &ev.key {
         Key::Text(t) if !m.cmd && !m.ctrl => t.as_str(),
         Key::Command(c) => match c {
@@ -503,7 +532,7 @@ pub fn key(s: &mut State, ev: &KeyEvent, seq: u64, tx: &mut Tx) -> bool {
         "0" => 0,
         _ => return false,
     };
-    crate::preview::zoom_text(s, by);
+    zoom(s, by);
     true
 }
 

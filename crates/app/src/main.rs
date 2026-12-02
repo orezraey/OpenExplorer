@@ -43,6 +43,7 @@ mod sharing;
 mod places;
 mod power;
 mod preview;
+mod preview_pdf;
 mod preview_text;
 mod relay;
 mod rule_editor;
@@ -178,6 +179,9 @@ enum Msg {
     /// Text file number `seq` for the preview, read and ready (see [`preview::arrived_doc`]),
     /// or why not.
     PreviewDoc { seq: u64, result: Result<preview_text::Doc, String> },
+    /// What PDF number `seq`'s thread brought for the preview: its pages, or one drawn (see
+    /// [`preview::arrived_pdf`]).
+    PreviewPdf { seq: u64, got: preview_pdf::Got },
 }
 
 /// Which part of a listing a [`Msg::Listed`] is.
@@ -2090,6 +2094,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
             Msg::Preview { seq, result } => preview::arrived(s, seq, result),
             Msg::PreviewDoc { seq, result } => preview::arrived_doc(s, seq, result),
+            Msg::PreviewPdf { seq, got } => preview::arrived_pdf(s, seq, got),
             Msg::Found { pane, request, result, info } => {
                 if s.live[pane].load(Ordering::Relaxed) != request {
                     continue;
@@ -4658,7 +4663,8 @@ fn preview_scene(s: &mut State) {
 }
 
 /// A folder of sample files in %TEMP% (a README, a Rust file, a spreadsheet as CSV, notes, a
-/// picture and a PDF), the left pane on it, and `name` in the preview.
+/// picture, a 12-page manual and a PDF that needs a password), the left pane on it, and `name`
+/// in the preview.
 fn text_preview_scene(s: &mut State, name: &str) {
     let dir = std::env::temp_dir().join("openexplorer-text-preview-scene");
     let _ = std::fs::remove_dir_all(&dir);
@@ -4749,7 +4755,9 @@ mod tests {
     let notes = "Reunião de obra, 28/11\n\nPresentes: cliente, arquiteta e mestre de obras.\n\n1. Fundação: o fornecedor de concreto subiu o preço em 8%. Pedir mais dois orçamentos antes de fechar e conferir se o prazo de entrega muda com a troca.\n2. Esquadrias: medidas conferidas na planta revisada.\n\tFalta a da janela do banheiro.\n3. Próxima reunião na sexta, às 9h.\n";
     let _ = std::fs::write(dir.join("notas da reunião.txt"), notes);
     let _ = std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icon.png"), dir.join("logo.png"));
-    let _ = std::fs::write(dir.join("Contrato assinado.pdf"), "pdf");
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let _ = std::fs::copy(data.join("manual.pdf"), dir.join("Manual do usuário.pdf"));
+    let _ = std::fs::copy(data.join("3-pages-password.pdf"), dir.join("Contrato assinado.pdf"));
     switch(s, 0, Location::Local(dir));
     click(s, 0, name, Mods::default());
     preview::open(s, 0);
@@ -5386,6 +5394,27 @@ fn main() {
             ("text-preview-plain", |s| text_preview_scene(s, "notas da reunião.txt")),
             // A Rust file in the preview: coloured, numbered, full width.
             ("text-preview-code", |s| text_preview_scene(s, "budget.rs")),
+            // A 12-page manual in the preview: its pages at 91%, under each other (`setup`
+            // reads it and draws the pages in view).
+            ("pdf-preview", |s| text_preview_scene(s, "Manual do usuário.pdf")),
+            // The same, its pages as wide as the room between the arrows (the header's button).
+            ("pdf-preview-wide", |s| {
+                text_preview_scene(s, "Manual do usuário.pdf");
+                preview::toggle_width(s);
+            }),
+            // The manual at 200%, wider than the window, scrolled sideways to its right end:
+            // the pages' bars on strips of their own, 4 points off the pages.
+            ("pdf-preview-zoomed", |s| {
+                text_preview_scene(s, "Manual do usuário.pdf");
+                preview::pdf_scene_zoom(s, 200);
+            }),
+            // The manual in the dark theme: the pages stay white.
+            ("pdf-preview-dark", |s| {
+                text_preview_scene(s, "Manual do usuário.pdf");
+                s.settings.theme = settings::Theme::Dark;
+            }),
+            // A PDF that needs a password: no preview, and why.
+            ("pdf-preview-password", |s| text_preview_scene(s, "Contrato assinado.pdf")),
             // A picture on its way: the simulated drive reads none, so it stays loading.
             ("image-preview-loading", |s| {
                 let list = ["fachada_render_final.png", "planta_baixa.png", "notas.txt"].map(preview_entry).to_vec();

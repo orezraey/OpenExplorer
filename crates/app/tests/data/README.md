@@ -1,4 +1,4 @@
-The image preview's test files (`src/preview.rs`).
+The preview's test files (`src/preview.rs`, `src/preview_pdf.rs`).
 
 - `hello-320.avif`: from Rune (`www/public/img/hello-320.avif`, github.com/anomalyco/rune),
   under its MIT License: Copyright (c) 2026 Anomaly. Permission is hereby granted, free of
@@ -22,3 +22,16 @@ The image preview's test files (`src/preview.rs`).
   `exiftool -m -n -Orientation=6 4x2-orientation-6.jxl`.
 - `4000x3000.jxl`: a 12 MP picture of one colour, lossy, so the file stays small:
   `magick -size 4000x3000 xc:"#3366aa" -depth 8 -quality 90 4000x3000.jxl`.
+- `3-pages.pdf`, `3-pages-password.pdf` and `manual.pdf`: written by hand for these tests (PDF
+  objects and an xref table put together by a short Python script, no PDF library), with the
+  standard Helvetica fonts, which the files don't embed. `3-pages.pdf` has an A4 page with a
+  black square 100 pt a side, 100 pt in from its top-left corner; a US Letter page with a black
+  bar across its top; and an A4 page turned a quarter (`/Rotate 90`), so it shows 842 × 595.
+  `3-pages-password.pdf` holds the first two pages and an upright A4, encrypted with RC4 (40-bit,
+  revision 2), user password `secret`. `manual.pdf` is a made-up 12-page user manual (headings,
+  paragraphs, a figure of grey boxes) for the PDF scenes in `src/main.rs`. `mixed-sizes.pdf`, made
+  the same way, has 40 pages: the first A4 landscape (842 × 595, by its MediaBox), the rest A4
+  upright, each with its number in large type under a grey bar, so its pages are of two
+  heights. Each file's second
+  line is a comment holding a NUL byte, so Git keeps it binary and never changes its line ends
+  (that would move the offsets in its xref table).
