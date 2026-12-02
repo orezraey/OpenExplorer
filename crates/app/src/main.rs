@@ -7225,7 +7225,11 @@ mod tests {
             let Some(row) = find(&json, &format!("t:{}", line.key())) else { continue };
             match line {
                 tree::Line::Heading(_) => assert!(row["position"].is_null(), "a heading counted: {row}"),
-                _ => assert!(row["position"].as_u64() <= row["setSize"].as_u64(), "{row}"),
+                tree::Line::Node { .. } => {
+                    let (at, of) = (row["position"].as_u64(), row["setSize"].as_u64());
+                    assert!(at.is_some_and(|at| at >= 1 && of.is_some_and(|of| at <= of)), "a folder without its place: {row}");
+                }
+                tree::Line::Note { .. } => {}
             }
         }
     }
