@@ -1,7 +1,7 @@
 //! Encrypted folders on screen (the format is `remote`'s `crypt.rs`): New encrypted folder, the
 //! padlock on the folder that holds one, opening it (asking its password when this computer
 //! doesn't keep it), Open as encrypted folder for one made elsewhere, and its entry following
-//! the folder renamed or deleted here. An encrypted folder is a place of its own
+//! the folder renamed, moved or deleted here. An encrypted folder is a place of its own
 //! (`Protocol::Crypt`), listed with the accounts in `Servers::list` but shown only inside the
 //! folder that holds it.
 
@@ -48,9 +48,12 @@ pub struct Unlock {
     pub to: Location,
     pub new: bool,
     pub password: TextEdit,
+    /// The password again, asked once the folder was found empty: with nothing in it to check
+    /// the password against, it's taken when typed the same twice.
+    pub repeat: Option<TextEdit>,
     pub reveal: bool,
     pub remember: bool,
-    pub error: Option<String>,
+    pub error: Option<(Field, String)>,
     /// The check under way, if any: an answer to another is late, and dropped.
     pub checking: Option<u64>,
 }
@@ -60,10 +63,11 @@ pub enum Answer {
     /// `folder` was made where it's kept: it's kept now, with its password, and the panes
     /// showing `reload` read again, saying `said`.
     Made { folder: Box<Server>, secret: String, remember: bool, reload: Vec<Location>, said: String },
-    /// Password check `attempt` ended.
-    Checked { attempt: u64, result: Result<(), String> },
-    /// Folder `from` of server `id` was renamed to `to`: the encrypted folders in it follow.
-    Renamed { id: String, from: Vec<String>, to: Vec<String> },
+    /// Password check `attempt` ended: `true` when the folder holds nothing it could be
+    /// checked against.
+    Checked { attempt: u64, result: Result<bool, String> },
+    /// The folders holding encrypted folders `ids` were deleted: they're forgotten.
+    Deleted(Vec<String>),
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -101,13 +105,41 @@ pub fn of_entry<'a>(s: &'a State, loc: &Location, e: &Entry) -> Option<&'a Serve
 /// Where going to `loc` lands: in the encrypted folder kept there or above it, if there's one
 /// (its folders read as stored there are names only it can read).
 pub fn opened(s: &State, loc: Location) -> Location {
+    opened_in(&s.servers.list, loc)
+}
+
+fn opened_in(list: &[Server], loc: Location) -> Location {
     if let Location::Server { server, path, find: None } = &loc
         && server.protocol != Protocol::Crypt
-        && let Some(f) = s.servers.list.iter().find(|f| f.protocol == Protocol::Crypt && f.base_id == server.id && path.starts_with(&f.base_path))
+        && let Some(f) = list.iter().find(|f| f.protocol == Protocol::Crypt && f.base_id == server.id && path.starts_with(&f.base_path))
     {
         return folder(f, path[f.base_path.len()..].to_vec());
     }
     loc
+}
+
+/// The panes and tabs other than pane `but` showing a folder an encrypted folder now opens (or
+/// a folder in it), and their Back and Forward, go into the encrypted folder.
+fn show_opened(s: &mut State, but: usize) {
+    let list = s.servers.list.clone();
+    let open = |steps: &mut Vec<Location>| steps.iter_mut().for_each(|l| *l = opened_in(&list, l.clone()));
+    for p in 0..crate::layout::MAX_PANES {
+        open(&mut s.panes[p].back);
+        open(&mut s.panes[p].forward);
+        for pane in s.tabs[p].items.iter_mut().filter_map(|slot| slot.pane.as_mut()) {
+            open(&mut pane.back);
+            open(&mut pane.forward);
+            let to = opened_in(&list, pane.loc.clone());
+            if to != pane.loc {
+                pane.go(to);
+                pane.loading = true;
+            }
+        }
+        let to = opened_in(&list, s.panes[p].loc.clone());
+        if p != but && !s.tabs[p].is_picker() && to != s.panes[p].loc {
+            crate::switch(s, p, to);
+        }
+    }
 }
 
 /// The step of `loc`'s path that is its encrypted folder, which the path bar marks with a
@@ -275,6 +307,7 @@ fn ask(s: &mut State, p: usize, folder: Server, to: Location, new: bool) {
         to,
         new,
         password: TextEdit::new("").secure(),
+        repeat: None,
         reveal: false,
         remember: true,
         error: None,
@@ -302,7 +335,7 @@ pub fn open_as_target(s: &State, p: usize) -> Option<Entry> {
 }
 
 /// Open: the password is tried on a thread, over a connection of its own (the pool's may hold
-/// keys from another one).
+/// keys from another one). In a folder found empty, it's taken once typed the same twice.
 pub fn submit_unlock(s: &mut State) {
     static ATTEMPTS: AtomicU64 = AtomicU64::new(1);
     let Some(Dialog::Unlock(u)) = &mut s.dialog else { return };
@@ -310,8 +343,15 @@ pub fn submit_unlock(s: &mut State) {
         return;
     }
     if u.password.text.is_empty() {
-        u.error = Some(t!("encrypted.type_the_password").into());
+        u.error = Some((Field::Password, t!("encrypted.type_the_password").into()));
         return;
+    }
+    if let Some(repeat) = &u.repeat {
+        if repeat.text != u.password.text {
+            u.error = Some((Field::Repeat, t!("encrypted.the_passwords_dont_match").into()));
+            return;
+        }
+        return unlocked(s);
     }
     let attempt = ATTEMPTS.fetch_add(1, Ordering::Relaxed);
     u.checking = Some(attempt);
@@ -319,41 +359,119 @@ pub fn submit_unlock(s: &mut State) {
     background(s, move |emit| {
         let result = catch_panic(t!("common.work_on_the_server"), || {
             let mut c = openexplorer_remote::connect(&folder, Some(&secret))?;
-            c.list("/").map(|_| ())
+            c.list("/").map(|items| items.is_empty())
         });
         emit(Msg::Encrypted(Answer::Checked { attempt, result }));
     });
 }
 
-// ---------------------------------------------------------------------------------------------
-// Following the folder that holds one
-
-/// Excluir (or Excluir permanentemente) of `items` in `loc`: the encrypted folders in those
-/// folders are forgotten, with their passwords. Nothing of what they hold is touched here.
-pub fn forget_deleted(s: &mut State, loc: &Location, items: &[Entry]) {
-    let Location::Server { server, .. } = loc else { return };
-    let gone: Vec<String> = items
-        .iter()
-        .filter(|e| e.is_dir)
-        .flat_map(|e| {
-            let segs = segs_of(loc, e);
-            under(&s.servers.list, &server.id, &segs).map(|f| f.id.clone()).collect::<Vec<_>>()
-        })
-        .collect();
-    for id in gone {
-        servers::remove(s, &id);
+/// The password opens the folder: it's kept, and the pane goes in (the others showing it as
+/// stored too, when it was opened as an encrypted folder just now).
+fn unlocked(s: &mut State) {
+    let Some(Dialog::Unlock(u)) = s.dialog.take() else { return };
+    if let Err(e) = keep(s, &u.folder, &u.password.text, u.remember, u.new) {
+        s.dialog = Some(Dialog::Unlock(Box::new(Unlock { error: Some((Field::Password, e)), ..*u })));
+        return;
+    }
+    // Connections made with a password that no longer opens it go.
+    s.servers.pool.forget(&u.folder.id);
+    if u.new {
+        show_opened(s, u.pane);
+    }
+    if s.panes[u.pane].loc == u.to {
+        crate::load(s, u.pane);
+    } else {
+        crate::navigate(s, u.pane, u.to);
     }
 }
 
-/// What a rename of folder `item` in `loc` to `name` says once done, if encrypted folders are
-/// kept in it: their entries follow it then (see [`Answer::Renamed`]).
-pub fn renamed(s: &State, loc: &Location, item: &Entry, name: &str) -> Option<Msg> {
-    let Location::Server { server, .. } = loc else { return None };
-    let from = segs_of(loc, item);
-    under(&s.servers.list, &server.id, &from).next()?;
-    let mut to = from.clone();
-    *to.last_mut()? = name.to_string();
-    Some(Msg::Encrypted(Answer::Renamed { id: server.id.clone(), from, to }))
+// ---------------------------------------------------------------------------------------------
+// Following the folder that holds one
+
+/// The encrypted folders kept in folders being deleted (Excluir, Excluir permanentemente), by
+/// the path of the folder deleted on its server. The job deleting them says when one is gone
+/// ([`Gone::done`], or [`Gone::all`] once all of it is): its encrypted folders are forgotten
+/// then, with their passwords ([`Answer::Deleted`]); a delete that fails forgets none.
+#[derive(Clone, Default)]
+pub struct Gone {
+    out: Option<std::sync::mpsc::Sender<Msg>>,
+    folders: Vec<(String, Vec<String>)>,
+}
+
+impl Gone {
+    /// The folder at `path` was deleted.
+    pub fn done(&self, path: &str) {
+        let Some(out) = &self.out else { return };
+        for (at, ids) in &self.folders {
+            if at == path {
+                let _ = out.send(Msg::Encrypted(Answer::Deleted(ids.clone())));
+            }
+        }
+    }
+
+    /// Everything the delete was asked for was deleted.
+    pub fn all(&self) {
+        for (at, _) in &self.folders {
+            self.done(at);
+        }
+    }
+}
+
+/// What deleting `items` of `loc` forgets once done (see [`Gone`]). Nothing of what the
+/// encrypted folders hold is touched here.
+pub fn deleting(s: &State, loc: &Location, items: &[Entry]) -> Gone {
+    let Location::Server { server, .. } = loc else { return Gone::default() };
+    let folders: Vec<(String, Vec<String>)> = items
+        .iter()
+        .filter(|e| e.is_dir)
+        .filter_map(|e| {
+            let segs = segs_of(loc, e);
+            let ids: Vec<String> = under(&s.servers.list, &server.id, &segs).map(|f| f.id.clone()).collect();
+            (!ids.is_empty()).then(|| (server.path(&segs), ids))
+        })
+        .collect();
+    Gone { out: (!folders.is_empty()).then(|| s.outbox.clone()), folders }
+}
+
+/// The steps from server `sv`'s folder down to `path`, one of its full paths (the other way of
+/// [`Server::path`]).
+fn segs_in(sv: &Server, path: &str) -> Option<Vec<String>> {
+    let rest = path.strip_prefix(sv.root.trim_end_matches('/'))?;
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
+    }
+    Some(rest.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect())
+}
+
+/// Items moved (renamed too) on servers by one action, each `(server, from, to)` in full paths:
+/// the encrypted folders kept in them follow, the one that is the item itself taking its new
+/// name, and so do the panes in them. All the moves are matched against where each folder was,
+/// so a batch's swaps and chains move each once.
+pub fn moved(s: &mut State, moves: &[(Server, String, String)]) {
+    let mut changed: Vec<Server> = Vec::new();
+    for f in s.servers.list.iter_mut().filter(|f| f.protocol == Protocol::Crypt) {
+        let found = moves.iter().find_map(|(sv, from, to)| {
+            let from = segs_in(sv, from).filter(|from| sv.id == f.base_id && !from.is_empty() && f.base_path.starts_with(from))?;
+            Some((from, segs_in(sv, to)?))
+        });
+        let Some((from, to)) = found else { continue };
+        if f.base_path == from {
+            f.name = to.last().cloned().unwrap_or_default();
+        }
+        f.base_path = to.iter().chain(&f.base_path[from.len()..]).cloned().collect();
+        changed.push(f.clone());
+    }
+    for f in &changed {
+        if let Err(e) = s.servers.store_of(f).save(f.clone(), None) {
+            crate::fail(s, e);
+        }
+    }
+    // Their connections and the panes in them take the new place.
+    let mut bases: Vec<String> = changed.into_iter().map(|f| f.base_id).collect();
+    bases.dedup();
+    for id in bases {
+        servers::rebase(s, &id);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -372,42 +490,27 @@ pub fn arrived(s: &mut State, answer: Answer) {
                 return;
             }
             u.checking = None;
-            if let Err(e) = result {
-                u.error = Some(if e == t!("remote.crypt_wrong_password") { t!("encrypted.wrong_password_try_again").into() } else { e });
-                // Selected, so typing again replaces it.
-                let n = u.password.text.len();
-                u.password.set_selection(0, n);
-                return;
-            }
-            let Some(Dialog::Unlock(u)) = s.dialog.take() else { return };
-            if let Err(e) = keep(s, &u.folder, &u.password.text, u.remember, u.new) {
-                s.dialog = Some(Dialog::Unlock(Box::new(Unlock { error: Some(e), ..*u })));
-                return;
-            }
-            // Connections made with a password that no longer opens it go.
-            s.servers.pool.forget(&u.folder.id);
-            if s.panes[u.pane].loc == u.to {
-                crate::load(s, u.pane);
-            } else {
-                crate::navigate(s, u.pane, u.to);
+            match result {
+                Err(e) => {
+                    let e = if e == t!("remote.crypt_wrong_password") { t!("encrypted.wrong_password_try_again").into() } else { e };
+                    u.error = Some((Field::Password, e));
+                    // Selected, so typing again replaces it.
+                    let n = u.password.text.len();
+                    u.password.set_selection(0, n);
+                }
+                // Nothing to check it against: asked again, for a typo not to lock the files
+                // away.
+                Ok(true) => {
+                    u.repeat = Some(TextEdit::new("").secure());
+                    u.error = None;
+                }
+                Ok(false) => unlocked(s),
             }
         }
-        Answer::Renamed { id, from, to } => {
-            let mut moved = Vec::new();
-            for f in s.servers.list.iter_mut().filter(|f| f.protocol == Protocol::Crypt && f.base_id == id && f.base_path.starts_with(&from)) {
-                if f.base_path == from {
-                    f.name = to.last().cloned().unwrap_or_default();
-                }
-                f.base_path = to.iter().chain(&f.base_path[from.len()..]).cloned().collect();
-                moved.push(f.clone());
+        Answer::Deleted(ids) => {
+            for id in ids {
+                servers::remove(s, &id);
             }
-            for f in &moved {
-                if let Err(e) = s.servers.store_of(f).save(f.clone(), None) {
-                    crate::fail(s, e);
-                }
-            }
-            // Their connections and the panes in them take the new place.
-            servers::rebase(s, &id);
         }
     }
 }
@@ -425,6 +528,16 @@ fn create_part(s: &mut State, pick: fn(&mut Create) -> &mut TextEdit) -> &mut Te
 fn unlock_part(s: &mut State) -> &mut TextEdit {
     match &mut s.dialog {
         Some(Dialog::Unlock(u)) => &mut u.password,
+        _ => &mut s.name_edit,
+    }
+}
+
+fn repeat_part(s: &mut State) -> &mut TextEdit {
+    match &mut s.dialog {
+        Some(Dialog::Unlock(u)) => match &mut u.repeat {
+            Some(repeat) => repeat,
+            None => &mut u.password,
+        },
         _ => &mut s.name_edit,
     }
 }
@@ -489,8 +602,9 @@ pub fn create_dialog(k: &Kit, c: &Create, layer: &mut Vec<El>) {
     small_dialog(k, "new-encrypted", title, t!("encrypted.files_are_encrypted_on_this"), &crate::icons::M_FOLDER_LOCK, k.c.text_accent, extra, el(), vec![cancel, create], 440.0, close, layer);
 }
 
-/// Open "name": its password, Remember, Cancel and Open.
+/// Open "name": its password (twice, in a folder found empty), Remember, Cancel and Open.
 pub fn unlock_dialog(k: &Kit, u: &Unlock, layer: &mut Vec<El>) {
+    let ring = |field: Field| u.error.as_ref().is_some_and(|(f, _)| *f == field);
     let eye = eye_toggle(k, "pass-eye", u.reveal, |s| {
         if let Some(Dialog::Unlock(u)) = &mut s.dialog {
             u.reveal = !u.reveal;
@@ -499,14 +613,29 @@ pub fn unlock_dialog(k: &Kit, u: &Unlock, layer: &mut Vec<El>) {
     let field = TextInput::new(&u.password)
         .width(None)
         .label(t!("common.password"))
-        .invalid(u.error.is_some())
+        .invalid(ring(Field::Password))
         .revealed(u.reveal)
         .trailing(eye)
         .on_edit(unlock_part)
         .on_submit(|s: &mut State, _: &mut Tx| submit_unlock(s))
         .build(k);
-    let mut extra = vec![opt_card(k, "fields").child(acct_line(k, "password", t!("common.password"), field))];
-    if let Some(e) = &u.error {
+    let mut fields = opt_card(k, "fields").child(acct_line(k, "password", t!("common.password"), field));
+    if let Some(repeat) = &u.repeat {
+        let input = TextInput::new(repeat)
+            .width(None)
+            .label(t!("encrypted.repeat_password"))
+            .invalid(ring(Field::Repeat))
+            .revealed(u.reveal)
+            .on_edit(repeat_part)
+            .on_submit(|s: &mut State, _: &mut Tx| submit_unlock(s))
+            .build(k);
+        fields = fields.child(opt_divider(k)).child(acct_line(k, "repeat", t!("encrypted.repeat_password"), input));
+    }
+    let mut extra = vec![fields];
+    if u.repeat.is_some() {
+        extra.push(text(t!("encrypted.this_folder_is_empty_so")).key("empty-note").font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+    }
+    if let Some((_, e)) = &u.error {
         extra.push(error_line(k, e));
     }
     extra.push(remember_row(k, u.remember, |s| {
@@ -582,50 +711,271 @@ mod tests {
         assert_eq!(servers::address_text(&folder(&cofre, segs(&["Sub"]))), servers::address_text(&folder(&nas, segs(&["Docs", "Cofre", "Sub"]))));
     }
 
-    /// Made, an encrypted folder is kept in `crypt.json` and never in `servers.json`; renaming
-    /// the folder that holds it moves its entry along, and deleting it forgets the entry.
-    #[test]
-    fn made_kept_apart_renamed_and_deleted_with_its_folder() {
-        let dir_path = std::env::temp_dir().join(format!("oe-encrypted-{}", std::process::id()));
+    /// A place for `crypt.json` and `servers.json` of its own, and server `nas` (kept on a port
+    /// nothing answers, so a job on it fails at once) holding encrypted folder `Docs/Cofre`, its
+    /// password held for this run.
+    fn kept_scene(tag: &str) -> (State, std::path::PathBuf, Server, Server) {
+        let dir_path = std::env::temp_dir().join(format!("oe-encrypted-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir_path);
         let mut s = crate::init();
         s.cache = crate::cache::Cache::memory_only();
         s.servers.store = Store::at(dir_path.join("servers.json"));
-        let nas = account(&format!("teste-nas-{}", std::process::id()), Protocol::Sftp);
+        let nas = Server { host: "127.0.0.1".into(), port: 1, root: "/srv".into(), ..account(&format!("teste-nas-{tag}-{}", std::process::id()), Protocol::Sftp) };
         s.servers.store.save(nas.clone(), None).unwrap();
-        let servers_json = std::fs::read(dir_path.join("servers.json")).unwrap();
         s.servers.list = vec![nas.clone()];
         let made = folder_on(&nas, segs(&["Docs", "Cofre"]), "Cofre".into());
-        // Not remembered: held for this run, nothing written to the credential store.
         arrived(&mut s, Answer::Made { folder: Box::new(made.clone()), secret: "s3nha".into(), remember: false, reload: Vec::new(), said: String::new() });
+        // Its Done, answered at once, is no job's.
+        while s.inbox.try_recv().is_ok() {}
+        (s, dir_path, nas, made)
+    }
+
+    fn kept(dir_path: &std::path::Path) -> Vec<Server> {
+        Store::at(dir_path.join(openexplorer_remote::store::CRYPT_FILE)).servers()
+    }
+
+    /// The answers of background work, taken in, up to the job's own end.
+    fn settle(s: &mut State) -> Result<String, String> {
+        loop {
+            match s.inbox.recv_timeout(std::time::Duration::from_secs(30)).expect("the job answers") {
+                Msg::Encrypted(answer) => arrived(s, answer),
+                Msg::Undo(answer) => crate::undo::arrived(s, answer),
+                Msg::Done { result, .. } => return result,
+                _ => {}
+            }
+        }
+    }
+
+    /// Made, an encrypted folder is kept in `crypt.json` and never in `servers.json`, its
+    /// password held when not remembered.
+    #[test]
+    fn made_kept_apart() {
+        let (s, dir_path, nas, made) = kept_scene("made");
+        let servers_json = Store::at(dir_path.join("servers.json")).servers();
+        assert_eq!(servers_json, [nas]);
         assert_eq!(openexplorer_remote::store::secret(&made.id).as_deref(), Some("s3nha"));
-        assert_eq!(std::fs::read(dir_path.join("servers.json")).unwrap(), servers_json);
-        let kept = || Store::at(dir_path.join(openexplorer_remote::store::CRYPT_FILE)).servers();
-        assert_eq!(kept().iter().map(|f| (f.id.clone(), f.base_path.clone())).collect::<Vec<_>>(), [(made.id.clone(), segs(&["Docs", "Cofre"]))]);
+        assert_eq!(kept(&dir_path).iter().map(|f| (f.id.clone(), f.base_path.clone())).collect::<Vec<_>>(), [(made.id.clone(), segs(&["Docs", "Cofre"]))]);
         assert!(s.servers.list.iter().any(|f| f.id == made.id));
+        let _ = std::fs::remove_dir_all(dir_path);
+    }
 
-        // The folder above it renamed: the entry follows, saved, and so does a pane inside.
-        s.panes[0].go(folder(&made, segs(&["Sub"])));
-        let docs = folder(&nas, Vec::new());
-        let Some(Msg::Encrypted(answer)) = renamed(&s, &docs, &dir("Docs"), "Papers") else { panic!("no rename to follow") };
-        assert!(renamed(&s, &docs, &dir("Photos"), "Pics").is_none());
-        arrived(&mut s, answer);
-        assert_eq!(kept()[0].base_path, segs(&["Papers", "Cofre"]));
-        let Location::Server { server, .. } = &s.panes[0].loc else { panic!() };
-        assert_eq!(server.base_path, segs(&["Papers", "Cofre"]));
-        // The folder itself renamed: its name too.
-        let Some(Msg::Encrypted(answer)) = renamed(&s, &folder(&nas, segs(&["Papers"])), &dir("Cofre"), "Vault") else { panic!() };
-        arrived(&mut s, answer);
-        assert_eq!((kept()[0].name.as_str(), kept()[0].base_path.clone()), ("Vault", segs(&["Papers", "Vault"])));
+    /// The folder holding one deleted (Excluir or Excluir permanentemente): asked, it's still
+    /// kept while the delete runs, and a delete that fails keeps it. Once the job says its
+    /// folder is gone, it's forgotten, password and all; `servers.json` stays.
+    #[test]
+    fn deleted_with_its_folder_only_once_gone() {
+        let (mut s, dir_path, nas, made) = kept_scene("deleted");
+        let servers_json = std::fs::read(dir_path.join("servers.json")).unwrap();
+        let top = folder(&nas, Vec::new());
+        let still_kept = |s: &State| {
+            assert_eq!(kept(&dir_path).len(), 1);
+            assert!(s.servers.list.iter().any(|f| f.id == made.id));
+            assert_eq!(openexplorer_remote::store::secret(&made.id).as_deref(), Some("s3nha"));
+        };
+        s.dialog = Some(Dialog::Purge { loc: top.clone(), items: vec![dir("Docs")] });
+        actions::purge(&mut s);
+        still_kept(&s);
+        assert!(settle(&mut s).is_err(), "nothing answers on the server's port");
+        still_kept(&s);
+        s.dialog = Some(Dialog::Delete { pane: 0, loc: top.clone(), items: vec![dir("Docs")] });
+        actions::delete(&mut s);
+        still_kept(&s);
+        assert!(settle(&mut s).is_err());
+        still_kept(&s);
 
-        // Deleting a folder above it: the entry and the password go; servers.json stays.
-        forget_deleted(&mut s, &docs, &[dir("Photos")]);
-        assert_eq!(kept().len(), 1);
-        forget_deleted(&mut s, &docs, &[dir("Papers")]);
-        assert!(kept().is_empty());
+        // The job tells each folder it deleted: another folder forgets nothing, this one it.
+        let gone = deleting(&s, &top, &[dir("Docs"), dir("Photos"), Entry { is_dir: false, ..dir("Cofre") }]);
+        gone.done("/srv/Photos");
+        let _ = s.outbox.send(Msg::Done { reload: Vec::new(), result: Ok(String::new()) });
+        assert!(settle(&mut s).is_ok());
+        still_kept(&s);
+        gone.done("/srv/Docs");
+        let _ = s.outbox.send(Msg::Done { reload: Vec::new(), result: Ok(String::new()) });
+        assert!(settle(&mut s).is_ok());
+        assert!(kept(&dir_path).is_empty());
         assert!(!s.servers.list.iter().any(|f| f.id == made.id));
         assert_eq!(openexplorer_remote::store::secret(&made.id), None);
         assert_eq!(std::fs::read(dir_path.join("servers.json")).unwrap(), servers_json);
+        let _ = std::fs::remove_dir_all(dir_path);
+    }
+
+    /// The record of `moves` (from, to) done on `server`: each step takes one back.
+    fn record(server: &Server, moves: &[(&str, &str)]) -> crate::undo::Record {
+        let steps = moves.iter().map(|(from, to)| crate::undo::Step::ServerMove { server: server.clone(), from: to.to_string(), to: from.to_string() }).collect();
+        crate::undo::Record { what: String::new(), steps, reload: Vec::new() }
+    }
+
+    fn did(server: &Server, moves: &[(&str, &str)]) -> crate::undo::Answer {
+        crate::undo::Answer::Did { record: Some(record(server, moves)), reload: Vec::new(), result: Ok(String::new()) }
+    }
+
+    /// The folder holding one, or a folder above it, renamed or moved (one at a time or in a
+    /// batch, its swaps included), and that undone or redone: the entry follows, saved, its
+    /// name with it when the folder itself is renamed, and so does a pane inside.
+    #[test]
+    fn moved_renamed_and_undone_with_its_folder() {
+        let (mut s, dir_path, nas, made) = kept_scene("moved");
+        let path = |s: &State| (kept(&dir_path)[0].base_path.clone(), s.servers.list.iter().find(|f| f.id == made.id).unwrap().base_path.clone());
+        s.panes[0].go(folder(&made, segs(&["Sub"])));
+        // Moved into Archive (Recortar and Colar), as `move_within` records it.
+        crate::undo::arrived(&mut s, did(&nas, &[("/srv/Docs", "/srv/Archive/Docs")]));
+        assert_eq!(path(&s), (segs(&["Archive", "Docs", "Cofre"]), segs(&["Archive", "Docs", "Cofre"])));
+        let Location::Server { server, .. } = &s.panes[0].loc else { panic!() };
+        assert_eq!(server.base_path, segs(&["Archive", "Docs", "Cofre"]));
+        // Undone: the undo's record of what it did takes it back.
+        let back = record(&nas, &[("/srv/Archive/Docs", "/srv/Docs")]);
+        crate::undo::arrived(&mut s, crate::undo::Answer::Undid { redo: false, back: Some(back), left: None, reload: Vec::new(), result: Ok(String::new()) });
+        assert_eq!(path(&s).0, segs(&["Docs", "Cofre"]));
+        // A batch rename swapping Docs and Other: it moves once.
+        crate::undo::arrived(&mut s, did(&nas, &[("/srv/Docs", "/srv/Other"), ("/srv/Other", "/srv/Docs")]));
+        assert_eq!(path(&s).0, segs(&["Other", "Cofre"]));
+        // The folder itself renamed: its name too.
+        crate::undo::arrived(&mut s, did(&nas, &[("/srv/Other/Cofre", "/srv/Other/Vault")]));
+        assert_eq!((kept(&dir_path)[0].name.clone(), path(&s).0), ("Vault".to_string(), segs(&["Other", "Vault"])));
+        // The same paths moved on another server, or a folder beside it: nothing follows.
+        let other = account("other", Protocol::Sftp);
+        crate::undo::arrived(&mut s, did(&Server { root: "/srv".into(), ..other }, &[("/srv/Other", "/srv/Else")]));
+        crate::undo::arrived(&mut s, did(&nas, &[("/srv/Oth", "/srv/Else")]));
+        assert_eq!(path(&s).0, segs(&["Other", "Vault"]));
+        let _ = std::fs::remove_dir_all(dir_path);
+    }
+
+    /// Server `nas` holding encrypted folder `Docs/Cofre`, not kept anywhere, its password not
+    /// known: what the guard against plain files among encrypted ones is tried on.
+    fn guarded() -> (State, Server, Server) {
+        let mut s = crate::init();
+        let nas = Server { host: "127.0.0.1".into(), port: 1, ..account(&format!("teste-guard-{}", std::process::id()), Protocol::Sftp) };
+        let cofre = folder_on(&nas, segs(&["Docs", "Cofre"]), "Cofre".into());
+        s.servers.list = vec![nas.clone(), cofre.clone()];
+        s.panes[0] = crate::model::Pane::new(Location::Local(std::env::temp_dir()));
+        (s, nas, cofre)
+    }
+
+    /// Going to the folder that holds one, or a folder in it (opening it, its address typed, its
+    /// tree row: all go through `navigate`), goes into the encrypted folder, asking its password.
+    #[test]
+    fn going_to_its_folder_goes_into_it() {
+        let (mut s, nas, cofre) = guarded();
+        crate::navigate(&mut s, 0, folder(&nas, segs(&["Docs", "Cofre", "Sub"])));
+        let Some(Dialog::Unlock(u)) = &s.dialog else { panic!("no password asked") };
+        assert_eq!((u.folder.id.as_str(), &u.to), (cofre.id.as_str(), &folder(&cofre, segs(&["Sub"]))));
+        assert_ne!(s.panes[0].loc, folder(&nas, segs(&["Docs", "Cofre", "Sub"])));
+    }
+
+    /// A pane showing the folder that holds one, the other pane's items dragged onto its row:
+    /// they'd land in the encrypted folder.
+    #[test]
+    fn a_drag_onto_its_row_lands_in_it() {
+        let (mut s, nas, cofre) = guarded();
+        s.settings.pane_layout = crate::settings::PaneLayout::Two;
+        s.panes[1] = crate::model::Pane::new(folder(&nas, segs(&["Docs"])));
+        s.panes[1].set_entries(Ok(vec![dir("Cofre"), dir("Fotos")]));
+        let map = crate::drop_map(&s, 0, &["nota.txt".into()]);
+        let spots = &map.panes.iter().find(|spots| spots.p == 1).expect("the right pane").list.3;
+        let into = |spot: &Option<crate::Spot>| match spot {
+            Some(crate::Spot::Into { to, .. }) => Some(to.clone()),
+            _ => None,
+        };
+        assert_eq!(into(&spots[0]), Some(folder(&cofre, Vec::new())));
+        assert_eq!(into(&spots[1]), Some(folder(&nas, segs(&["Docs", "Fotos"]))));
+    }
+
+    /// Files from another app let go on its row in the list go up into the encrypted folder.
+    #[test]
+    fn files_dropped_on_its_row_go_into_it() {
+        let (mut s, nas, cofre) = guarded();
+        let file = std::env::temp_dir().join(format!("oe-encrypted-drop-{}.txt", std::process::id()));
+        std::fs::write(&file, "oi").unwrap();
+        s.settings.pane_layout = crate::settings::PaneLayout::Two;
+        s.panes[1] = crate::model::Pane::new(folder(&nas, segs(&["Docs"])));
+        s.panes[1].set_entries(Ok(vec![dir("Cofre")]));
+        let mut rt = rune::Runtime::new(s, crate::ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let at = rt.find(&crate::row_key("Cofre")).expect("its row is drawn");
+        rt.drop_files_with(vec![file.clone()], Some(at), rune::Mods::default(), rune::DragOperations::COPY, Some(rune::DragOperation::Copy));
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        let mut to = None;
+        rt.update(|s, _| to = s.transfers.last().map(|t| t.to.text.clone()));
+        assert_eq!(to, Some(servers::end(&folder(&cofre, Vec::new()), None).text));
+        let _ = std::fs::remove_file(file);
+    }
+
+    /// Sync's Procurar pasta with its folder selected chooses the encrypted folder.
+    #[test]
+    fn picked_for_sync_it_is_the_encrypted_folder() {
+        let (mut s, nas, cofre) = guarded();
+        let picker = crate::layout::PICKER_PANE;
+        s.panes[picker] = crate::model::Pane::new(folder(&nas, segs(&["Docs"])));
+        s.panes[picker].set_entries(Ok(vec![dir("Cofre")]));
+        s.panes[picker].selected = ["Cofre".to_string()].into();
+        assert_eq!(crate::sync::browse_chosen(&s), folder(&cofre, Vec::new()));
+    }
+
+    /// Open on an empty encrypted folder: nothing to check the password against, so it's asked
+    /// again and taken only when both match.
+    #[test]
+    fn an_empty_folder_asks_its_password_twice() {
+        let (mut s, dir_path, nas, _) = kept_scene("empty");
+        let found = folder_on(&nas, segs(&["Rclone"]), "Rclone".into());
+        ask(&mut s, 0, found.clone(), folder_of(&found), true);
+        let type_in = |s: &mut State, password: &str, repeat: Option<&str>| {
+            let Some(Dialog::Unlock(u)) = &mut s.dialog else { panic!("the dialog closed") };
+            u.password = TextEdit::new(password).secure();
+            u.remember = false;
+            if let Some(repeat) = repeat {
+                u.repeat = Some(TextEdit::new(repeat).secure());
+            }
+        };
+        let not_kept = |s: &State| !s.servers.list.iter().any(|f| f.id == found.id) && openexplorer_remote::store::secret(&found.id).is_none();
+        type_in(&mut s, "s3nha", None);
+        if let Some(Dialog::Unlock(u)) = &mut s.dialog {
+            u.checking = Some(7);
+        }
+        arrived(&mut s, Answer::Checked { attempt: 7, result: Ok(true) });
+        let Some(Dialog::Unlock(u)) = &s.dialog else { panic!("taken unchecked") };
+        assert!(u.repeat.is_some() && u.error.is_none());
+        assert!(not_kept(&s));
+        type_in(&mut s, "s3nha", Some("s3nhA"));
+        submit_unlock(&mut s);
+        let Some(Dialog::Unlock(u)) = &s.dialog else { panic!("taken unmatched") };
+        assert_eq!(u.error, Some((Field::Repeat, t!("encrypted.the_passwords_dont_match").to_string())));
+        assert!(not_kept(&s));
+        type_in(&mut s, "s3nha", Some("s3nha"));
+        submit_unlock(&mut s);
+        assert!(s.dialog.is_none());
+        assert_eq!(openexplorer_remote::store::secret(&found.id).as_deref(), Some("s3nha"));
+        assert_eq!(kept(&dir_path).len(), 2);
+        assert_eq!(s.panes[0].loc, folder_of(&found));
+        let _ = std::fs::remove_dir_all(dir_path);
+    }
+
+    /// Opened as an encrypted folder, the folder shows opened in the other panes and tabs that
+    /// show it (or a folder in it) as stored, and in their Back.
+    #[test]
+    fn opened_as_encrypted_the_other_panes_go_in() {
+        let (mut s, dir_path, nas, _) = kept_scene("open-as");
+        let raw = |path: &[&str]| folder(&nas, segs(path));
+        s.panes[1] = crate::model::Pane::new(raw(&["Rclone", "Sub"]));
+        s.panes[1].back.push(raw(&["Rclone"]));
+        s.panes[2] = crate::model::Pane::new(raw(&["Rclone"]));
+        crate::tabs::open_new_tab(&mut s, 2, Location::Local(std::env::temp_dir()));
+        let found = folder_on(&nas, segs(&["Rclone"]), "Rclone".into());
+        ask(&mut s, 0, found.clone(), folder_of(&found), true);
+        if let Some(Dialog::Unlock(u)) = &mut s.dialog {
+            u.password = TextEdit::new("s3nha").secure();
+            u.remember = false;
+            u.checking = Some(7);
+        }
+        arrived(&mut s, Answer::Checked { attempt: 7, result: Ok(false) });
+        assert!(s.dialog.is_none());
+        assert_eq!(s.panes[0].loc, folder_of(&found));
+        assert_eq!(s.panes[1].loc, folder(&found, segs(&["Sub"])));
+        assert_eq!(s.panes[1].back.last(), Some(&folder_of(&found)));
+        let tab = s.tabs[2].items.iter().find_map(|slot| slot.pane.as_ref()).expect("the tab left");
+        assert_eq!(tab.loc, folder_of(&found));
         let _ = std::fs::remove_dir_all(dir_path);
     }
 }

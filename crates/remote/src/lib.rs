@@ -970,7 +970,8 @@ mod tests {
         let left: Vec<&str> = st.idle.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(left, ["outra"]);
         assert_eq!(st.era.get("cofre"), Some(&1));
-        // An encrypted folder's connections count against the account's limit.
+        // An encrypted folder gets as many connections as its account allows, counted apart
+        // from the account's own.
         let mut base = server(Protocol::Sftp, 22);
         base.connections = 2;
         let mut folder = server(Protocol::Crypt, 0);

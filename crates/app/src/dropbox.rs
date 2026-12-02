@@ -326,7 +326,7 @@ pub fn delete_note() -> &'static str {
 
 /// Excluir: the items go to Dropbox's deleted files (several in one batch), and Desfazer brings
 /// them back.
-pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>) {
+pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>, gone: crate::encrypted::Gone) {
     let Some((server, _)) = at(loc) else { return };
     let server = server.clone();
     let reload = panes_on(s, &server.id);
@@ -352,6 +352,7 @@ pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>) {
             }
         }
         if failed.is_empty() {
+            gone.all();
             Ok(tr!("dropbox.deleted_from_dropbox_items_it", items = crate::actions::count(done)))
         } else {
             Err(failed.join("\n"))

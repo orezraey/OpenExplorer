@@ -253,6 +253,8 @@ struct Opener<'a> {
     /// `None` until the header came.
     nonce: Option<[u8; 24]>,
     buf: Vec<u8>,
+    /// The plain bytes written so far.
+    written: u64,
 }
 
 fn damaged() -> io::Error {
@@ -261,7 +263,7 @@ fn damaged() -> io::Error {
 
 impl<'a> Opener<'a> {
     fn new(out: &'a mut dyn Write, key: [u8; 32]) -> Opener<'a> {
-        Opener { out, key, nonce: None, buf: Vec::with_capacity(SEALED) }
+        Opener { out, key, nonce: None, buf: Vec::with_capacity(SEALED), written: 0 }
     }
 
     /// Takes the header, or opens a block and writes it out.
@@ -277,15 +279,24 @@ impl<'a> Opener<'a> {
                 open(&self.key, nonce, &mut self.buf).ok_or_else(damaged)?;
                 bump(nonce);
                 self.out.write_all(&self.buf[TAG..])?;
+                self.written += (self.buf.len() - TAG) as u64;
             }
         }
         self.buf.clear();
         Ok(())
     }
 
-    fn finish(mut self) -> Result<()> {
-        let whole = self.nonce.is_some() && (self.buf.is_empty() || self.buf.len() > TAG && self.take().is_ok());
-        if whole { Ok(()) } else { Err(t!("remote.crypt_damaged_file").into()) }
+    /// `None` when the end shows the file whole: its last block, shorter, opened. Ended where a
+    /// block ends, it may have been cut there: the plain bytes written, for the file's size to
+    /// tell (see [`Crypt::download`]).
+    fn finish(mut self) -> Result<Option<u64>> {
+        if self.nonce.is_none() {
+            return Err(t!("remote.crypt_damaged_file").into());
+        }
+        if self.buf.is_empty() {
+            return Ok(Some(self.written));
+        }
+        if self.buf.len() > TAG && self.take().is_ok() { Ok(None) } else { Err(t!("remote.crypt_damaged_file").into()) }
     }
 }
 
@@ -307,6 +318,13 @@ impl Write for Opener<'_> {
     fn flush(&mut self) -> io::Result<()> {
         self.out.flush()
     }
+}
+
+/// Whether `name` reads as one rclone stored, with some password: lowercase base32hex, no dot,
+/// of whole 16-byte blocks.
+fn looks_encrypted(name: &str) -> bool {
+    name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'v').contains(&b))
+        && BASE32HEX_NOPAD.decode(name.to_ascii_uppercase().as_bytes()).is_ok_and(|b| !b.is_empty() && b.len().is_multiple_of(16))
 }
 
 /// An encrypted folder: the connection `inner` to where it's kept, `root` its folder there.
@@ -355,18 +373,26 @@ impl Crypt {
 
 impl Conn for Crypt {
     /// Items this password didn't write (their name doesn't decrypt) aren't shown, as rclone
-    /// doesn't show them. A folder where none does was most likely written with another one.
+    /// doesn't show them. A folder where none does, but some look written by rclone, was most
+    /// likely written with another password; one of other files only (`desktop.ini`,
+    /// `.DS_Store`) is empty.
     fn list(&mut self, dir: &str) -> Result<Vec<Item>> {
         let stored = self.inner.list(&self.inner_path(dir))?;
-        let had = stored.len();
+        let (mut ours, mut theirs) = (false, false);
         let items: Vec<Item> = stored
             .into_iter()
-            .filter_map(|i| {
-                let name = self.keys.decrypt_name(&i.name)?;
-                Crypt::plain(i, name)
+            .filter_map(|i| match self.keys.decrypt_name(&i.name) {
+                Some(name) => {
+                    ours = true;
+                    Crypt::plain(i, name)
+                }
+                None => {
+                    theirs |= looks_encrypted(&i.name);
+                    None
+                }
             })
             .collect();
-        if items.is_empty() && had > 0 {
+        if theirs && !ours {
             return Err(t!("remote.crypt_wrong_password").into());
         }
         Ok(items)
@@ -393,12 +419,20 @@ impl Conn for Crypt {
         self.inner.remove_dir(&self.inner_path(path))
     }
 
-    /// Progress counts the plain bytes, so it ends at the file's own size.
+    /// Progress counts the plain bytes, so it ends at the file's own size. A file cut where a
+    /// block ends reads as whole, block by block: when it ends there, its size is asked for, to
+    /// tell (most files end in a shorter block and need no asking).
     fn download(&mut self, path: &str, out: &mut dyn Write, progress: Progress) -> Result<()> {
         let stored = self.inner_path(path);
         let mut opener = Opener::new(out, self.keys.data);
         self.inner.download(&stored, &mut opener, &mut |n| progress(plain_part(n)))?;
-        opener.finish()
+        if let Some(written) = opener.finish()?
+            && let Some(size) = self.inner.stat(&stored)?.and_then(|i| i.size)
+            && decrypted_size(size) != Some(written)
+        {
+            return Err(t!("remote.crypt_damaged_file").into());
+        }
+        Ok(())
     }
 
     /// The inner connection is sent the stored bytes, sealed as they're read; progress counts
@@ -566,10 +600,12 @@ mod tests {
         bytes: Vec<u8>,
     }
 
-    /// A folder on this computer standing for a server, which notes what it's given.
+    /// A folder on this computer standing for a server, which notes what it's given. With
+    /// `cut`, a download stops after that many bytes, as a connection dropped there would.
     struct Disk {
         dir: PathBuf,
         seen: Arc<Mutex<Seen>>,
+        cut: Option<usize>,
     }
 
     impl Disk {
@@ -580,7 +616,7 @@ mod tests {
     }
 
     fn item(name: String, m: &std::fs::Metadata) -> Item {
-        Item { name, is_dir: m.is_dir(), size: m.is_file().then(|| m.len()), modified: m.modified().ok(), link: false }
+        Item { name, is_dir: m.is_dir(), size: m.is_file().then_some(m.len()), modified: m.modified().ok(), link: false }
     }
 
     impl Conn for Disk {
@@ -606,7 +642,10 @@ mod tests {
         }
         fn download(&mut self, path: &str, out: &mut dyn Write, progress: Progress) -> Result<()> {
             let mut f = std::fs::File::open(self.at(path)).map_err(|e| e.to_string())?;
-            crate::pump(&mut f, out, progress).map(|_| ())
+            match self.cut {
+                Some(n) => crate::pump(&mut f.take(n as u64), out, progress).map(|_| ()),
+                None => crate::pump(&mut f, out, progress).map(|_| ()),
+            }
         }
         fn upload(&mut self, path: &str, src: &mut dyn Read, len: u64, progress: Progress) -> Result<()> {
             let mut bytes = Vec::new();
@@ -638,7 +677,7 @@ mod tests {
     /// An encrypted folder at `root` of a disk folder `dir`, and what the disk was given.
     fn crypt(dir: &Path, root: &str, password: &str) -> (Crypt, Arc<Mutex<Seen>>) {
         let seen = Arc::new(Mutex::new(Seen::default()));
-        let disk = Disk { dir: dir.to_path_buf(), seen: seen.clone() };
+        let disk = Disk { dir: dir.to_path_buf(), seen: seen.clone(), cut: None };
         (Crypt::new(Box::new(disk), root.into(), password), seen)
     }
 
@@ -707,6 +746,38 @@ mod tests {
         unseen();
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&local);
+    }
+
+    /// A file cut where a block ends opens block by block: its size, asked for then, says it was
+    /// cut. One whose size is whole blocks reads whole.
+    #[test]
+    fn a_file_cut_at_a_block_end_is_refused() {
+        let dir = temp("cut");
+        let (mut c, _) = crypt(&dir, "/", PASSWORD);
+        let (long, whole) = (pattern(200000), pattern(BLOCK));
+        c.upload("/long.bin", &mut &long[..], long.len() as u64, &mut |_| true).unwrap();
+        c.upload("/whole.bin", &mut &whole[..], whole.len() as u64, &mut |_| true).unwrap();
+        let disk = Disk { dir: dir.clone(), seen: Arc::default(), cut: Some(HEADER + SEALED) };
+        let mut cut = Crypt::new(Box::new(disk), "/".into(), PASSWORD);
+        let mut out = Vec::new();
+        assert_eq!(cut.download("/long.bin", &mut out, &mut |_| true), Err(t!("remote.crypt_damaged_file").to_string()));
+        assert_eq!(get(&mut cut, "/whole.bin"), whole);
+        assert_eq!(get(&mut c, "/long.bin"), long);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder holding only files no password wrote (a system's own) is empty, not one of
+    /// another password; one name of another password among them says it is.
+    #[test]
+    fn a_folder_of_other_files_only_is_empty() {
+        let dir = temp("foreign");
+        std::fs::write(dir.join("desktop.ini"), b"x").unwrap();
+        std::fs::write(dir.join(".DS_Store"), b"x").unwrap();
+        let (mut c, _) = crypt(&dir, "/", PASSWORD);
+        assert_eq!(c.list("/"), Ok(Vec::new()));
+        std::fs::create_dir(dir.join(Keys::new("outra senha").encrypt_name("Pasta"))).unwrap();
+        assert_eq!(c.list("/"), Err(t!("remote.crypt_wrong_password").to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// No password opens nothing, nor does a folder whose place is gone; neither tries to log in

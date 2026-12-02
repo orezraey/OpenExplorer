@@ -2008,9 +2008,10 @@ pub fn delete(s: &mut State) {
             }
         }
         Location::Server { .. } => {
-            crate::encrypted::forget_deleted(s, &loc, &items);
-            if let Err(items) = accounts::delete(s, &loc, items) {
-                crate::servers::delete(s, &loc, items, vec![loc.clone()]);
+            // The encrypted folders in folders deleted are forgotten once those are gone.
+            let gone = crate::encrypted::deleting(s, &loc, &items);
+            if let Err(items) = accounts::delete(s, &loc, items, gone.clone()) {
+                crate::servers::delete(s, &loc, items, vec![loc.clone()], gone);
             }
         }
         Location::Computer | Location::Mock(_) => return not_here(s, pane),
@@ -2069,10 +2070,11 @@ pub fn purge(s: &mut State) {
         return;
     }
     if let Location::Server { .. } = &loc {
-        crate::encrypted::forget_deleted(s, &loc, &items);
+        // The encrypted folders in folders deleted are forgotten once those are gone.
+        let gone = crate::encrypted::deleting(s, &loc, &items);
         // A cloud account may delete for good its own way; if not, the servers' deleting does.
-        if let Err(items) = accounts::purge(s, &loc, items) {
-            crate::servers::delete(s, &loc, items, vec![loc.clone()]);
+        if let Err(items) = accounts::purge(s, &loc, items, gone.clone()) {
+            crate::servers::delete(s, &loc, items, vec![loc.clone()], gone);
         }
         s.status = tr!("actions.deleting_forever_items", items = count(n));
         return;

@@ -284,7 +284,7 @@ fn nodes_of(a: &Account, loc: &Location, items: &[Entry]) -> Result<Vec<Node>, S
 }
 
 /// Excluir outside the Rubbish Bin: the items go to it, as on the website.
-pub fn trash(s: &mut State, loc: &Location, items: Vec<Entry>) {
+pub fn trash(s: &mut State, loc: &Location, items: Vec<Entry>, gone: crate::encrypted::Gone) {
     let Some((server, _)) = at(loc) else { return };
     let server = server.clone();
     let reload = panes_on(s, &server.id);
@@ -295,13 +295,14 @@ pub fn trash(s: &mut State, loc: &Location, items: Vec<Entry>) {
             a.trash(&node).map_err(|err| if i == 0 { err } else { tr!("mega.error_already_in_the_rubbish", error = err, done = i) })?;
             rec.add([Step::MegaRestore { server: at_server.clone(), node: node.handle.to_string(), name: node.name }]);
         }
+        gone.all();
         Ok(tr!("mega.moved_to_the_mega_rubbish", items = crate::actions::count(n)))
     });
 }
 
 /// Excluir permanentemente, confirmed: each item is found by what the pane shows (a twin in the
 /// bin can't take its place) and deleted for good.
-pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>) {
+pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>, gone: crate::encrypted::Gone) {
     let Some((server, _)) = at(loc) else { return };
     let server = server.clone();
     let reload = panes_on(s, &server.id);
@@ -314,6 +315,7 @@ pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>) {
             for (i, node) in nodes_of(a, &loc, &items)?.iter().enumerate() {
                 a.delete(node).map_err(|err| if i == 0 { err } else { tr!("mega.error_already_deleted_for_good", error = err, done = i) })?;
             }
+            gone.all();
             Ok(tr!("mega.deleted_for_good_items", items = crate::actions::count(n)))
         },
         move |result| Msg::Done { reload, result },

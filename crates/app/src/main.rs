@@ -4916,6 +4916,15 @@ fn main() {
                 }
                 encrypted::arrived(s, encrypted::Answer::Checked { attempt: 7, result: Err(t!("remote.crypt_wrong_password").into()) });
             }),
+            // An empty one: nothing to check the password against, so it's asked again.
+            ("crypt-empty", |s| {
+                crypt_unlock_scene(s);
+                if let Some(actions::Dialog::Unlock(u)) = &mut s.dialog {
+                    u.password = rune::TextEdit::new("hunter22").secure();
+                    u.checking = Some(7);
+                }
+                encrypted::arrived(s, encrypted::Answer::Checked { attempt: 7, result: Ok(true) });
+            }),
             // Today's Nova pasta there.
             ("crypt-new-folder", |s| {
                 crypt_scene(s, false);

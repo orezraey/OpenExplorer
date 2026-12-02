@@ -1104,20 +1104,24 @@ pub fn move_within(s: &mut State, from: &Location, items: Vec<Entry>, to: &Locat
 }
 
 /// Deletes `items` of `loc` from the server, for good.
-pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>, reload: Vec<Location>) {
+pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>, reload: Vec<Location>, gone: crate::encrypted::Gone) {
     let Location::Server { server, .. } = loc else { return };
     let paths: Vec<(String, bool)> = items.iter().filter_map(|e| path_of(loc, e).map(|p| (p, e.is_dir))).collect();
-    let n = paths.len();
-    job(s, server, reload, move |c| {
-        let pinned = pin_all(c, &paths.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>());
-        for (i, ((path, is_dir), at)) in paths.iter().zip(&pinned).enumerate() {
-            c.remove(at, *is_dir).map_err(|e| {
-                let done = if i == 0 { String::new() } else { tr!("common.already_deleted_for_good_done", done = i) };
-                tr!("common.couldnt_delete_path_error_done", path, error = e, done)
-            })?;
-        }
-        Ok(tn!("servers.deleted_for_good", n))
-    });
+    job(s, server, reload, move |c| delete_each(c, &paths, &gone));
+}
+
+/// Deletes each of `paths` (and whether it's a folder) in turn, up to the first that fails,
+/// telling `gone` of each deleted.
+fn delete_each(c: &mut dyn Conn, paths: &[(String, bool)], gone: &crate::encrypted::Gone) -> Result<String, String> {
+    let pinned = pin_all(c, &paths.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>());
+    for (i, ((path, is_dir), at)) in paths.iter().zip(&pinned).enumerate() {
+        c.remove(at, *is_dir).map_err(|e| {
+            let done = if i == 0 { String::new() } else { tr!("common.already_deleted_for_good_done", done = i) };
+            tr!("common.couldnt_delete_path_error_done", path, error = e, done)
+        })?;
+        gone.done(path);
+    }
+    Ok(tn!("servers.deleted_for_good", paths.len()))
 }
 
 /// Renames `item` of `loc` to `name`, or with no item makes folder `name` in the folder shown.
@@ -1128,14 +1132,10 @@ pub fn name(s: &mut State, loc: &Location, item: Option<Entry>, name: String) {
         Some(item) => {
             let Some(from) = path_of(loc, &item) else { return };
             let to = child(from.rsplit_once('/').map_or("", |(d, _)| d), &name);
-            // The encrypted folders kept in it follow it once it's renamed.
-            let follow = crate::encrypted::renamed(s, loc, &item, &name).map(|msg| (s.outbox.clone(), msg));
+            // The encrypted folders kept in it follow it by what's recorded (`undo::arrived`).
             let (what, at) = (tr!("common.rename_name_to_new_name", name = item.name, new_name = name), Server::clone(server));
             undo::server_job(s, server, reload, move |_| what, move |c, rec| {
                 c.rename(&from, &to)?;
-                if let Some((out, msg)) = follow {
-                    let _ = out.send(msg);
-                }
                 rec.add([undo::Step::ServerMove { server: at, from: to, to: from }]);
                 Ok(tr!("common.renamed_to_name", name))
             });
@@ -2524,7 +2524,8 @@ pub(crate) fn rebase(s: &mut State, id: &str) {
     }
 }
 
-/// Forgets a server and its password, or a cloud account and its secrets; panes on it go home.
+/// Forgets a server and its password, or a cloud account and its secrets, and the encrypted
+/// folders kept on it with theirs; panes on them go home.
 pub fn remove(s: &mut State, id: &str) {
     let server = s.servers.list.iter().find(|sv| sv.id == id).cloned();
     let account = server.as_ref().and_then(|sv| Some((Account::of(sv)?, sv)));
@@ -2534,7 +2535,7 @@ pub fn remove(s: &mut State, id: &str) {
                 return;
             }
         }
-        // An encrypted folder: its entry and its password, never what it holds.
+        // A server, or an encrypted folder: its entry and its password, never what it holds.
         None => {
             let store = server.as_ref().map_or_else(|| s.servers.store.clone(), |sv| s.servers.store_of(sv));
             if let Err(e) = store.remove(id) {
@@ -2542,6 +2543,11 @@ pub fn remove(s: &mut State, id: &str) {
                 return;
             }
         }
+    }
+    // The encrypted folders kept on it go with it, the same way.
+    let folders: Vec<String> = s.servers.list.iter().filter(|f| f.protocol == Protocol::Crypt && f.base_id == id).map(|f| f.id.clone()).collect();
+    for f in folders {
+        remove(s, &f);
     }
     s.servers.pool.forget(id);
     let name = server.as_ref().map(|sv| sv.name.as_str()).unwrap_or_default();
@@ -2903,8 +2909,8 @@ pub(crate) mod tests {
     }
 
     /// An encrypted folder is saved to and removed from `crypt.json` alone, `servers.json` left
-    /// as it was. It's listed with the server it's kept on, or without one once that's gone,
-    /// and takes that server's edits.
+    /// as it was. It's listed with the server it's kept on, takes that server's edits, and goes
+    /// with it, password and all.
     #[test]
     fn encrypted_folders_live_in_a_list_of_their_own() {
         let dir = std::env::temp_dir().join(format!("oe-servers-crypt-{}", std::process::id()));
@@ -2919,7 +2925,7 @@ pub(crate) mod tests {
         let before = servers_json();
         s.servers.store_of(&cofre).save(cofre.clone(), None).unwrap();
         assert_eq!(servers_json(), before);
-        assert_eq!(crypt_store(&s.servers.store).servers(), [cofre.clone()]);
+        assert_eq!(crypt_store(&s.servers.store).servers(), std::slice::from_ref(&cofre));
 
         let found = encrypted_folders(&s.servers.store, std::slice::from_ref(&nas));
         assert_eq!(found[0].base.as_deref(), Some(&nas));
@@ -2942,13 +2948,79 @@ pub(crate) mod tests {
         assert_eq!(servers_json(), before);
         assert_eq!(s.servers.list.len(), 1);
 
-        // The server it's kept on removed: the folder stays, with no place to open.
+        // The server it's kept on removed: the folder's entry and password go too, and a pane in
+        // it goes home.
         s.servers.store_of(&cofre).save(cofre.clone(), None).unwrap();
+        remote::store::hold(&cofre.id, "s3nha");
         s.servers.list.push(found[0].clone());
+        s.panes[0].loc = folder(&found[0], Vec::new());
         remove(&mut s, &nas.id);
-        assert_eq!(s.servers.list.iter().map(|sv| (sv.id.as_str(), sv.base.is_some())).collect::<Vec<_>>(), [(cofre.id.as_str(), false)]);
-        assert_eq!(crypt_store(&s.servers.store).servers(), [cofre]);
+        assert!(s.servers.list.is_empty());
+        assert!(crypt_store(&s.servers.store).servers().is_empty());
+        assert_eq!(remote::store::secret(&cofre.id), None);
+        assert!(!matches!(s.panes[0].loc, Location::Server { .. }));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A server where every folder deletes but the one at `.0`.
+    struct Refuses(&'static str);
+
+    impl Conn for Refuses {
+        fn list(&mut self, _: &str) -> remote::Result<Vec<Item>> {
+            Ok(Vec::new())
+        }
+        fn stat(&mut self, _: &str) -> remote::Result<Option<Item>> {
+            Ok(None)
+        }
+        fn mkdir(&mut self, _: &str) -> remote::Result<()> {
+            Ok(())
+        }
+        fn rename(&mut self, _: &str, _: &str) -> remote::Result<()> {
+            Ok(())
+        }
+        fn remove_file(&mut self, _: &str) -> remote::Result<()> {
+            Ok(())
+        }
+        fn remove_dir(&mut self, path: &str) -> remote::Result<()> {
+            if path == self.0 { Err("refused".into()) } else { Ok(()) }
+        }
+        fn download(&mut self, _: &str, _: &mut dyn std::io::Write, _: remote::Progress) -> remote::Result<()> {
+            Ok(())
+        }
+        fn upload(&mut self, _: &str, _: &mut dyn std::io::Read, _: u64, _: remote::Progress) -> remote::Result<()> {
+            Ok(())
+        }
+        fn home(&mut self) -> remote::Result<String> {
+            Ok("/".into())
+        }
+        fn is_link(&mut self, _: &str) -> remote::Result<bool> {
+            Ok(false)
+        }
+        fn alive(&mut self) -> bool {
+            true
+        }
+    }
+
+    /// Deleting folders stops at the first that fails: the encrypted folders kept in each one
+    /// deleted before it are told gone, and the rest aren't.
+    #[test]
+    fn a_delete_tells_each_folder_it_deleted() {
+        let mut s = crate::init();
+        let nas = server(Protocol::Sftp, "nas", "/srv");
+        let in_folder = |dir: &str| crate::encrypted::folder_on(&nas, vec![dir.into(), "Cofre".into()], "Cofre".into());
+        let (a, b, c) = (in_folder("A"), in_folder("B"), in_folder("C"));
+        s.servers.list = vec![nas.clone(), a.clone(), b.clone(), c.clone()];
+        let dirs: Vec<Entry> = ["A", "B", "C"].iter().map(|name| entry(Item { name: name.to_string(), is_dir: true, size: None, modified: None, link: false })).collect();
+        let gone = crate::encrypted::deleting(&s, &folder(&nas, Vec::new()), &dirs);
+        let paths: Vec<(String, bool)> = ["/srv/A", "/srv/B", "/srv/C"].iter().map(|p| (p.to_string(), true)).collect();
+        assert!(delete_each(&mut Refuses("/srv/B"), &paths, &gone).is_err());
+        let mut told = Vec::new();
+        while let Ok(msg) = s.inbox.try_recv() {
+            if let Msg::Encrypted(crate::encrypted::Answer::Deleted(ids)) = msg {
+                told.extend(ids);
+            }
+        }
+        assert_eq!(told, [a.id]);
     }
 
     /// Removing a server: it leaves its store and the list, and the panes, their history and
