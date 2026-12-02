@@ -95,12 +95,6 @@ icon24!(COPY_RIGHT, "copy-right", r##"<path d="m6 17 5-5-5-5" fill="none" stroke
 // Lucide `chevrons-left`.
 icon24!(COPY_LEFT, "copy-left", r##"<path d="m11 17-5-5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m18 17-5-5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);
 
-// The arrows at the ends of a scroll bar, in `currentColor`.
-icon!(SCROLL_UP, "scroll-up", r##"<path d="M8 4L13 11H3Z" fill="currentColor"/>"##);
-icon!(SCROLL_DOWN, "scroll-down", r##"<path d="M8 12L13 5H3Z" fill="currentColor"/>"##);
-icon!(SCROLL_LEFT, "scroll-left", r##"<path d="M4 8L11 3V13Z" fill="currentColor"/>"##);
-icon!(SCROLL_RIGHT, "scroll-right", r##"<path d="M12 8L5 3V13Z" fill="currentColor"/>"##);
-
 // The search field's magnifier, in `currentColor`.
 // Lucide `search`.
 icon24!(SEARCH, "search", r##"<path d="m21 21-4.34-4.34" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="11" cy="11" r="8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##);

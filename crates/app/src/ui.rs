@@ -6981,6 +6981,8 @@ pub(crate) fn tree_view(s: &State, k: &Kit, p: usize, wrap: impl FnOnce(El) -> E
     // A point short of it, so no rounding at a fractional scale makes a sideways bar.
     let min_w = tree_content_width(&lines).max(s.layout.tree[p] - crate::scrollbars::GUTTER - 1.0);
     let (keys, kit, n) = (lines.clone(), k.clone(), lines.len());
+    // Screen readers say a folder's place among its siblings ("2 of 3"), not among every row.
+    let places = crate::tree::set_positions(&lines);
     let rows = col()
         .key("tree")
         .w_full()
@@ -6988,6 +6990,7 @@ pub(crate) fn tree_view(s: &State, k: &Kit, p: usize, wrap: impl FnOnce(El) -> E
         .pb(6.0)
         .growth(GrowthSpec::default())
         .virtual_rows(n, ROW_H, move |_: &State, i| Cow::Owned(format!("t:{}", keys[i].key())), move |s: &State, i| tree_line(s, &kit, p, &lines[i]))
+        .virtual_row_set_pos(move |i| places.get(i).copied().flatten())
         .virtual_rows_version((s.tree.version, s.panes[p].moves, s.accounts.len(), s.servers.list.len(), crate::drop_row_of(s, p, false).map(str::to_string)));
     let at = crate::tree::cursor(s, p).map(|c| format!("t:{c}")).unwrap_or_default();
     // Opening or closing a node lands at once, as in Explorer, rather than sliding its rows.
@@ -7907,7 +7910,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
     let key = list_key(p);
     let viewport = s.edges[p].list.on(viewport);
     // How far apart the rows are that scroll up and down, for the thumb's steps
-    // (`scrollbars::steer`): List's columns scroll sideways until it runs in rows.
+    // (the kit's `ScrollBarStyle::row_pitch`): List's columns scroll sideways until it runs in rows.
     let pitch = match mode {
         ViewMode::Details => s.zoom[p].row_height(),
         ViewMode::List if n > LIST_HORIZ_MAX => ROW_H,

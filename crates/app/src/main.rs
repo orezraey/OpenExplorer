@@ -5461,6 +5461,7 @@ fn main() {
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
+    .wheel_curve(WHEEL)
     .font_smoothing(initial.text_render.smoothing())
     .turn_scope(enter_turn, leave_turn)
     // Linux has no system pop-up menu: the fields' menu is drawn in the window, as in the main
@@ -5490,6 +5491,7 @@ fn main() {
             if s.is_placeholder { SHARED_STATE.with(|c| c.borrow().as_ref().is_none_or(preview::settled)) } else { preview::settled(s) }
         })
         .titlebar(rune::Titlebar::new(34.0))
+        .wheel_curve(WHEEL)
         .font_smoothing(initial.text_render.smoothing())
         .args(rune_args(cli.args.into_iter()))
         .turn_scope(enter_main_turn, leave_main_turn)
@@ -5631,6 +5633,7 @@ fn main() {
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
+    .wheel_curve(WHEEL)
     .font_smoothing(initial.text_render.smoothing())
     .turn_scope(enter_turn, leave_turn)
     .on_close(|s, _| {
@@ -5694,6 +5697,7 @@ fn main() {
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
+    .wheel_curve(WHEEL)
     .font_smoothing(initial.text_render.smoothing())
     .turn_scope(enter_turn, leave_turn)
     .on_window(rule_editor_window_created)
@@ -5717,6 +5721,7 @@ fn main() {
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
+    .wheel_curve(WHEEL)
     .font_smoothing(initial.text_render.smoothing())
     .turn_scope(enter_picker_turn, leave_picker_turn)
     .on_window(picker_window_created)
@@ -5803,6 +5808,12 @@ fn accounts_hub_scene(s: &mut State) {
     s.panes[1].go(Location::drive("caua@gmail.com", Space::MyDrive));
     s.main_tab = MainTab::Accounts;
 }
+
+/// How a mouse-wheel notch glides in every window: off at once and slowing to a stop (a
+/// critically damped 0.24 s spring, 10% of a notch in about 21 ms and half in 65), not Rune's
+/// default ease-in-out, whose slow start blurs rows that look alike. Rune's own notch path, so the
+/// hover leaves a row that moves away and a held press doesn't click after the scroll.
+const WHEEL: rune::WheelCurve = rune::WheelCurve::FastStart;
 
 /// Rune's flags: what the command line says, with scroll bars always shown on Windows unless
 /// it says otherwise. Rune reads the "Show scroll bars" preference only on macOS and elsewhere
@@ -7275,6 +7286,40 @@ mod tests {
         assert!(current.contains(&last), "{last:?} not among {current:?}");
     }
 
+    /// Screen readers hear a tree folder's place among its siblings, not among every row of the
+    /// tree: the simulated drive is 1 of 1 under its heading, and headings are no item.
+    #[test]
+    fn tree_folders_are_counted_among_their_siblings() {
+        fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+            if v["key"] == key {
+                return Some(v);
+            }
+            v["children"].as_array()?.iter().find_map(|c| find(c, key))
+        }
+        let mut rt = rune::Runtime::new(init(), ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let mut lines = Vec::new();
+        rt.update(|s, _| lines = tree::lines(s, 0));
+        let json = rt.accessibility_json();
+        let tests = lines.iter().rposition(|l| matches!(l, tree::Line::Heading(_))).expect("the Tests heading");
+        assert!(tests > 1, "rows come before the last section: {}", lines.len());
+        let mock = find(&json, &format!("t:{}", lines[tests + 1].key())).expect("the simulated drive's row");
+        assert_eq!((&mock["position"], &mock["setSize"]), (&serde_json::json!(1), &serde_json::json!(1)), "{mock}");
+        for line in &lines {
+            let Some(row) = find(&json, &format!("t:{}", line.key())) else { continue };
+            match line {
+                tree::Line::Heading(_) => assert!(row["position"].is_null(), "a heading counted: {row}"),
+                tree::Line::Node { .. } => {
+                    let (at, of) = (row["position"].as_u64(), row["setSize"].as_u64());
+                    assert!(at.is_some_and(|at| at >= 1 && of.is_some_and(|of| at <= of)), "a folder without its place: {row}");
+                }
+                tree::Line::Note { .. } => {}
+            }
+        }
+    }
+
     /// The hover highlight follows the pointer to the row under it and fades when it leaves the
     /// rows, without the view running for it.
     #[test]
@@ -7375,6 +7420,11 @@ mod tests {
             assert!(x + w <= v[0] + 0.5, "{:?} shows under the vertical bar at {v:?}: {:?}", r.key, r.visible);
             assert!(y + hh <= h[1] + 0.5, "{:?} shows under the horizontal bar at {h:?}: {:?}", r.key, r.visible);
         }
+        // The kit draws its bars in those gutters (its strip told to end a gutter past the
+        // viewport's edge), not over the list's edge.
+        let (strip, strip_x) = (in_bars("scroll-bar").expect("the vertical bar"), in_bars("scroll-bar-x").expect("the horizontal bar"));
+        assert!(strip[0] >= v[0] - 0.5 && strip[0] + strip[2] <= v[0] + v[2] + 0.5, "the vertical bar {strip:?} outside its gutter {v:?}");
+        assert!(strip_x[1] >= h[1] - 0.5 && strip_x[1] + strip_x[3] <= h[1] + h[3] + 0.5, "the horizontal bar {strip_x:?} outside its gutter {h:?}");
     }
 
     /// The list's thumb dragged: a nudge after a rest moves the list exactly as far as a pixel of
@@ -7390,7 +7440,7 @@ mod tests {
         for _ in 0..6 {
             rt.frame(1.0 / 60.0);
         }
-        let thumb = rt.elements().into_iter().find(|e| e.path.contains("bars-viewport-0") && e.key.as_deref() == Some("v-thumb")).expect("the list's thumb").rect;
+        let thumb = rt.elements().into_iter().find(|e| e.path.contains("bars-viewport-0") && e.path.contains("/scroll-bar/") && e.key.as_deref() == Some("thumb")).expect("the list's thumb").rect;
         let (x, mut y) = (thumb[0] + thumb[2] / 2.0, thumb[1] + thumb[3] / 2.0);
         rt.pointer_move(x, y);
         rt.frame(1.0 / 240.0);
