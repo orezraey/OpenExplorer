@@ -6,9 +6,13 @@
 //! A file on this computer decodes on Rune's worker straight from its path. One in a cloud or on
 //! a server is read into memory on a thread first, then decodes from there. The newest image
 //! asked for wins: a read for one left behind stops, and what it brings is dropped.
+//!
+//! On Windows, a file on this computer Rune can't show (HEIC, camera RAW, over 8192 pixels a
+//! side) shows the large thumbnail Windows makes of it instead, when Windows can make one.
 
 use std::cell::Cell;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -121,11 +125,15 @@ pub struct Lightbox {
     shown: Shown,
     /// The image had decoded at the last `poll`.
     landed: bool,
+    /// Windows was asked for this image's thumbnail: it isn't asked twice.
+    asked_shell: bool,
 }
 
 enum Shown {
     /// Its bytes are on their way (or nothing reads them here: the simulated drive).
     Loading,
+    /// Windows' thumbnail of a file here is on its way; if it has none, why there's no picture.
+    Shell(String),
     /// Decoding, or decoded.
     Image(Image),
     /// No picture, and why.
@@ -133,7 +141,9 @@ enum Shown {
 }
 
 /// The formats this build decodes. Other images (HEIC, RAW) show why there's no preview, and
-/// nothing is downloaded for them.
+/// nothing is downloaded for them; on Windows, one here shows Windows' thumbnail. RAW files stay
+/// away from the decoder even when shaped like a TIFF (NEF, ARW, DNG): it would show the small
+/// picture inside, or the sensor's data, as if it were the photo.
 fn decodes(e: &Entry) -> bool {
     matches!(e.ext().as_deref(), Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "ico" | "svg" | "tif" | "tiff" | "avif" | "jxl"))
 }
@@ -180,7 +190,7 @@ pub fn open(s: &mut State, p: usize) -> bool {
     let selection = pane.selected.len() >= 2 && pane.selected.contains(cursor);
     let items: Vec<Entry> = pane.entries.iter().filter(|e| e.kind() == Kind::Image && (!selection || pane.selected.contains(&e.id))).cloned().collect();
     let Some(at) = items.iter().position(|e| e.id == cursor) else { return false };
-    let lightbox = Lightbox { pane: p, loc: pane.loc.clone(), items, at, seq: 0, moves: pane.moves, selection, shown: Shown::Loading, landed: false };
+    let lightbox = Lightbox { pane: p, loc: pane.loc.clone(), items, at, seq: 0, moves: pane.moves, selection, shown: Shown::Loading, landed: false, asked_shell: false };
     s.preview = Some(lightbox);
     s.preview_zoom.reset();
     start(s);
@@ -197,22 +207,29 @@ pub fn start(s: &mut State) {
     lb.landed = false;
     let e = lb.items[lb.at].clone();
     let loc = lb.loc.clone();
+    let here = matches!(loc, Location::Local(_) | Location::Found(_));
     lb.shown = if !decodes(&e) {
-        Shown::Failed(t!("preview.no_preview_for_this_format").into())
+        let why = t!("preview.no_preview_for_this_format").into();
+        if cfg!(windows) && here { Shown::Shell(why) } else { Shown::Failed(why) }
     } else if e.size.is_some_and(|n| n > CAP) {
-        Shown::Failed(too_large())
+        if cfg!(windows) && here { Shown::Shell(too_large()) } else { Shown::Failed(too_large()) }
     } else {
         Shown::Loading
     };
-    if !matches!(lb.shown, Shown::Loading) {
+    lb.asked_shell = matches!(lb.shown, Shown::Shell(_));
+    if !matches!(lb.shown, Shown::Loading | Shown::Shell(_)) {
         return;
     }
     let Some(images) = &s.previews.images else { return };
     match &loc {
         Location::Local(_) | Location::Found(_) => {
             if let Some(path) = loc.local_path(&e) {
-                let (side, scale) = VIEWPORT.with(Cell::get);
-                lb.shown = Shown::Image(images.file(path, side, scale));
+                if lb.asked_shell {
+                    from_shell(s, path, seq);
+                } else {
+                    let (side, scale) = VIEWPORT.with(Cell::get);
+                    lb.shown = Shown::Image(images.file(path, side, scale));
+                }
             }
         }
         Location::Drive { .. } | Location::DriveSearch(_) => {
@@ -278,6 +295,16 @@ pub fn arrived(s: &mut State, seq: u64, result: Result<Vec<u8>, String>) {
     if lb.seq != seq {
         return;
     }
+    if let Shown::Shell(why) = &lb.shown {
+        let Some(images) = &s.previews.images else { return };
+        lb.shown = match result.ok().and_then(unpack) {
+            Some((w, h, px)) => Shown::Image(images.rgba(w, h, px)),
+            None => Shown::Failed(why.clone()),
+        };
+        // `tick` sees it decoded, as it saw the image Rune refused.
+        lb.landed = false;
+        return;
+    }
     lb.shown = match result {
         Ok(bytes) => match (&s.previews.images, imagesize::blob_size(&bytes)) {
             // Too many pixels to decode: said before trying, from the header.
@@ -287,6 +314,84 @@ pub fn arrived(s: &mut State, seq: u64, result: Result<Vec<u8>, String>) {
         },
         Err(e) => Shown::Failed(e),
     };
+}
+
+/// The longest side Windows' thumbnail is asked for: a 4K screen's.
+#[cfg(windows)]
+const SHELL_SIDE: i32 = 3840;
+
+/// Asks Windows, on a thread, for its thumbnail of file `path` as image `seq`. What comes back
+/// is its RGBA pixels with their width and height after them (see [`unpack`]).
+fn from_shell(s: &State, path: PathBuf, seq: u64) {
+    let latest = s.previews.latest.clone();
+    crate::background(s, move |emit| {
+        let result = crate::catch_panic(t!("preview.read_the_image"), || {
+            let (w, h, mut px) = shell_thumbnail(&path, || keep_going(&latest, seq, 0))?;
+            px.extend(w.to_le_bytes());
+            px.extend(h.to_le_bytes());
+            Ok(px)
+        });
+        emit(Msg::Preview { seq, result });
+    });
+}
+
+/// The pixels [`from_shell`] packed: RGBA, then the width and the height. `None` when the sizes
+/// don't add up.
+fn unpack(mut px: Vec<u8>) -> Option<(u32, u32, Vec<u8>)> {
+    let at = px.len().checked_sub(8)?;
+    let w = u32::from_le_bytes(px[at..at + 4].try_into().ok()?);
+    let h = u32::from_le_bytes(px[at + 4..].try_into().ok()?);
+    px.truncate(at);
+    (w > 0 && h > 0 && (w as usize).checked_mul(h as usize)?.checked_mul(4)? == at).then_some((w, h, px))
+}
+
+/// Windows' large thumbnail of file `path`, at most [`SHELL_SIDE`] a side, as straight-alpha RGBA:
+/// the one Explorer shows, from the codecs installed (Microsoft's HEIF and Raw Image Extensions).
+/// Stops before making it once `wanted` says no.
+#[cfg(windows)]
+fn shell_thumbnail(path: &Path, wanted: impl Fn() -> bool) -> Result<(u32, u32, Vec<u8>), String> {
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY};
+    use windows::core::HSTRING;
+    // One thumbnail at a time: arrows held through a folder of RAW photos would otherwise
+    // decode them all at once. One left behind while it waited is skipped below.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: COM for this thread, undone below when this call set it up.
+    let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let result = (|| {
+        // SAFETY: a NUL-terminated path; the factory is released before COM is undone.
+        let factory: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }.map_err(|e| e.to_string())?;
+        if !wanted() {
+            return Err(String::new());
+        }
+        let size = SIZE { cx: SHELL_SIDE, cy: SHELL_SIDE };
+        // SAFETY: the bitmap handed over is ours, deleted below.
+        let bitmap = unsafe { factory.GetImage(size, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY) }.map_err(|e| e.to_string())?;
+        let rgba = crate::sysicons::bitmap_rgba(bitmap.0, MAX_SIDE as i32);
+        // SAFETY: as above.
+        let _ = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
+        let (w, h, mut px) = rgba.ok_or_else(String::new)?;
+        // A picture without transparency comes with its alpha all zero.
+        if px.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+            for p in px.as_chunks_mut::<4>().0 {
+                p[3] = 255;
+            }
+        }
+        Ok((w, h, px))
+    })();
+    if init.is_ok() {
+        // SAFETY: this call's own COM set-up.
+        unsafe { CoUninitialize() };
+    }
+    result
+}
+
+#[cfg(not(windows))]
+fn shell_thumbnail(_: &Path, _: impl Fn() -> bool) -> Result<(u32, u32, Vec<u8>), String> {
+    Err(String::new())
 }
 
 /// Steps `by` images, coming round at either end, and moves the pane's cursor along.
@@ -366,11 +471,20 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         lb.landed = true;
         changed = true;
         // A file here that didn't decode: its header says whether it's too large or unreadable
-        // (just read by the decoder, so this read comes from the system's cache).
+        // (just read by the decoder, so this read comes from the system's cache). Too large, on
+        // Windows, it shows Windows' thumbnail when there's one.
         if image.error().is_some()
             && let Some(path) = lb.loc.local_path(&lb.items[lb.at])
         {
-            lb.shown = Shown::Failed(undecoded(imagesize::size(&path)));
+            let size = imagesize::size(&path);
+            if cfg!(windows) && !lb.asked_shell && too_wide(&size) {
+                lb.shown = Shown::Shell(undecoded(size));
+                lb.asked_shell = true;
+                let seq = lb.seq;
+                from_shell(s, path, seq);
+            } else {
+                lb.shown = Shown::Failed(undecoded(size));
+            }
         }
     }
     if s.preview_zoom.gliding() {
@@ -379,10 +493,12 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Whether a headless `--settle` capture can be taken: no image is still decoding.
+/// Whether a headless `--settle` capture can be taken: no image is still decoding, nor Windows'
+/// thumbnail on its way.
 pub fn settled(s: &State) -> bool {
     match &s.preview {
         Some(Lightbox { shown: Shown::Image(image), .. }) => image.is_ready(),
+        Some(Lightbox { shown: Shown::Shell(_), .. }) => false,
         _ => true,
     }
 }
@@ -427,7 +543,7 @@ pub fn layer(s: &State, k: &Kit, window: [f32; 2], scale: f32, layer: &mut Vec<E
     } else {
         let card = match &lb.shown {
             Shown::Image(image) if image.is_ready() => fallback(k, e, t!("preview.couldnt_read_this_image")),
-            Shown::Loading | Shown::Image(_) => loading(k, e),
+            Shown::Loading | Shown::Shell(_) | Shown::Image(_) => loading(k, e),
             Shown::Failed(why) => fallback(k, e, why),
         };
         waiting_root().child(card)
@@ -556,7 +672,6 @@ fn fallback(k: &Kit, e: &Entry, why: &str) -> El {
 mod tests {
     use super::*;
     use crate::model::Pane;
-    use std::path::PathBuf;
     use crate::{init, pane_key};
 
     fn entry(name: &str) -> Entry {
@@ -645,7 +760,8 @@ mod tests {
     }
 
     /// Runs `poll` until the preview has its answer: a picture decoded and seen by `tick`, or
-    /// why there's none.
+    /// why there's none. Up to a minute: Windows' thumbnail of a large file takes a while, more
+    /// with the other tests running.
     fn pump(s: &mut State) {
         for _ in 0..6000 {
             crate::poll(s, 0.0, &mut Tx::default());
@@ -659,7 +775,8 @@ mod tests {
     }
 
     /// A file here with too many pixels: the decoder refuses it, and the preview then says why
-    /// from its header.
+    /// from its header (on Windows, once Windows has no thumbnail of it either: this one is only
+    /// a header).
     #[test]
     fn a_file_here_with_too_many_pixels_says_so() {
         let dir = std::env::temp_dir().join("openexplorer-preview-test-big");
@@ -669,6 +786,89 @@ mod tests {
         pump(&mut s);
         let too_many = tr!("preview.too_many_pixels", side = MAX_SIDE);
         assert!(matches!(&s.preview.as_ref().unwrap().shown, Shown::Failed(why) if *why == too_many));
+        assert_eq!(s.preview.as_ref().unwrap().asked_shell, cfg!(windows));
+    }
+
+    /// A real 9000×6000 PNG here, too large for Rune: on Windows it shows Windows' thumbnail,
+    /// upright and in its colours (red on top, blue below), at most [`SHELL_SIDE`] a side.
+    #[cfg(windows)]
+    #[test]
+    fn a_huge_png_here_shows_windows_thumbnail() {
+        let dir = std::env::temp_dir().join("openexplorer-preview-test-huge");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("huge.png");
+        let picture = image::RgbImage::from_fn(9000, 6000, |_, y| image::Rgb(if y < 3000 { [255, 0, 0] } else { [0, 0, 255] }));
+        picture.save_with_format(&path, image::ImageFormat::Png).unwrap();
+
+        // Once straight, timed: a new file (just written), so Windows makes its thumbnail.
+        let started = std::time::Instant::now();
+        let (w, h, _) = shell_thumbnail(&path, || true).expect("Windows has a thumbnail of a PNG");
+        eprintln!("Windows' thumbnail of 9000×6000: {w}×{h} in {:?}", started.elapsed());
+
+        let mut s = opened_here(dir, "huge.png");
+        pump(&mut s);
+        let Some(Lightbox { shown: Shown::Image(image), asked_shell: true, .. }) = &s.preview else { panic!("no thumbnail shown") };
+        assert!(image.error().is_none());
+        let (tw, th, rgba) = image.to_rgba().expect("decoded");
+        assert_eq!((tw, th), (w, h), "the preview shows what Windows made");
+        assert_eq!(tw.max(th), 3840, "the long side asked for");
+        assert_eq!(tw * 2, th * 3, "3:2 as the file");
+        let at = |x: u32, y: u32| &rgba[((y * tw + x) * 4) as usize..][..4];
+        assert_eq!(at(tw / 2, th / 8), [255, 0, 0, 255], "red on top");
+        assert_eq!(at(tw / 2, th * 7 / 8), [0, 0, 255, 255], "blue below");
+    }
+
+    /// Windows' thumbnail comes as RGBA with its width and height after: those that add up come
+    /// back whole, the rest not at all.
+    #[test]
+    fn a_thumbnail_unpacks_only_when_its_sizes_add_up() {
+        let packed = |w: u32, h: u32, px: usize| {
+            let mut b: Vec<u8> = (0..px).map(|i| i as u8).collect();
+            b.extend(w.to_le_bytes());
+            b.extend(h.to_le_bytes());
+            b
+        };
+        let (w, h, px) = unpack(packed(3, 2, 24)).expect("3×2 is 24 bytes");
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(px, (0..24u8).collect::<Vec<_>>());
+        assert!(unpack(packed(2, 3, 20)).is_none(), "too few pixels");
+        assert!(unpack(packed(0, 3, 0)).is_none(), "no width");
+        assert!(unpack(packed(u32::MAX, u32::MAX, 4)).is_none(), "sizes that overflow");
+        assert!(unpack(vec![1, 2, 3]).is_none(), "shorter than the sizes");
+    }
+
+    /// A file here that only claims to be a HEIC (noise, the same each run): no thumbnail from
+    /// Windows either, so the preview says the format has none.
+    #[test]
+    fn a_broken_heic_here_has_no_preview() {
+        let dir = std::env::temp_dir().join("openexplorer-preview-test-heic");
+        let _ = std::fs::create_dir_all(&dir);
+        let noise: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        std::fs::write(dir.join("broken.heic"), noise).unwrap();
+        let mut s = opened_here(dir, "broken.heic");
+        pump(&mut s);
+        assert!(matches!(&s.preview.as_ref().unwrap().shown, Shown::Failed(why) if why == t!("preview.no_preview_for_this_format")));
+    }
+
+    /// A camera RAW shaped like a TIFF (as NEF and DNG are) never reaches Rune's decoder, which
+    /// would read it as one: on Windows it goes to Windows, elsewhere it has no preview.
+    #[test]
+    fn a_raw_shaped_like_a_tiff_skips_the_decoder() {
+        let dir = std::env::temp_dir().join("openexplorer-preview-test-raw");
+        let _ = std::fs::create_dir_all(&dir);
+        let mut tiff = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(4, 2, image::Rgb([255, 0, 0])).write_to(&mut tiff, image::ImageFormat::Tiff).unwrap();
+        for name in ["photo.nef", "photo.dng"] {
+            std::fs::write(dir.join(name), tiff.get_ref()).unwrap();
+            assert!(!decodes(&entry(name)), "{name}");
+            let s = opened_here(dir.clone(), name);
+            let shown = &s.preview.as_ref().unwrap().shown;
+            if cfg!(windows) {
+                assert!(matches!(shown, Shown::Shell(why) if why == t!("preview.no_preview_for_this_format")), "{name}");
+            } else {
+                assert!(matches!(shown, Shown::Failed(why) if why == t!("preview.no_preview_for_this_format")), "{name}");
+            }
+        }
     }
 
     /// A space while a name is being typed is part of the name: "a c" reaches "a c.png" past
