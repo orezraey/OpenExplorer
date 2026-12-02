@@ -2124,8 +2124,8 @@ mod tests {
         rt.update(|_, _| {});
         rt.frame(0.016);
         let all = rt.elements();
-        let bars = all.iter().position(|e| !e.exiting && e.key.as_deref() == Some(&format!("bars-{}", super::TABLE_VIEW))).expect("the table's bars");
-        let bar = all.iter().find(|e| !e.exiting && e.parent == Some(bars) && e.key.as_deref() == Some("h-track")).map(|e| e.rect).expect("a bar along the bottom");
+        let bars = format!("bars-{}", super::TABLE_VIEW);
+        let bar = all.iter().find(|e| !e.exiting && e.path.contains(&bars) && e.key.as_deref() == Some("scroll-bar-x")).map(|e| e.rect).expect("a bar along the bottom");
         assert!(bar[2] > 200.0 && bar[1] > table[1] + table[3] - 30.0, "the bar along the bottom: {bar:?} of {table:?}");
         assert_eq!(columns(&rt), at_rest, "the gutter moves no column");
 
