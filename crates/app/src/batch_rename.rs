@@ -512,23 +512,14 @@ pub fn submit(s: &mut State) {
             );
         }
         Location::Drive { email, .. } => {
-            let who = email.clone();
+            let (who, tell, here) = (email.clone(), actions::teller(s), loc.clone());
             let reload = actions::account_panes_and(s, email, &loc);
             undo::drive_job(
                 s,
                 email,
                 reload,
                 move |n| tr!("batch_rename.batch_rename_items", items = undo::items(n)),
-                move |d, rec| {
-                    let mut done = 0usize;
-                    for (item, shown_name) in pairs {
-                        let raw = typed(&shown_name);
-                        let file = d.rename(&item.id, &raw).map_err(|e| batch_err(done, &shown(&item.name), &e))?;
-                        rec.add([Step::DriveRename { email: who.clone(), id: item.id, from: file.name, to: item.name }]);
-                        done += 1;
-                    }
-                    Ok(batch_done_msg(done))
-                },
+                move |d, rec| rename_on_drive(pairs, &here, &who, rec, &tell, |id, name| d.rename(id, name)),
             );
         }
         Location::Server { server, .. } => {
@@ -586,23 +577,14 @@ pub fn submit(s: &mut State) {
                 }
             }
             for (email, group) in by_account {
-                let who = email.clone();
+                let (who, tell, here) = (email.clone(), actions::teller(s), loc.clone());
                 let reload = actions::account_panes_and(s, &email, &loc);
                 undo::drive_job(
                     s,
                     &email,
                     reload,
                     move |n| tr!("batch_rename.batch_rename_items", items = undo::items(n)),
-                    move |d, rec| {
-                        let mut done = 0usize;
-                        for (item, shown_name) in group {
-                            let raw = typed(&shown_name);
-                            let file = d.rename(&item.id, &raw).map_err(|e| batch_err(done, &shown(&item.name), &e))?;
-                            rec.add([Step::DriveRename { email: who.clone(), id: item.id, from: file.name, to: item.name }]);
-                            done += 1;
-                        }
-                        Ok(batch_done_msg(done))
-                    },
+                    move |d, rec| rename_on_drive(group, &here, &who, rec, &tell, |id, name| d.rename(id, name)),
                 );
             }
         }
@@ -648,6 +630,32 @@ fn run_local_batch(jobs: Vec<(PathBuf, String)>, rec: &undo::Rec) -> Result<Stri
     // One step takes them all back, as separate moves would each find their name still taken.
     rec.add_items([Step::MoveMany { moves: moves.into_iter().map(|(from, to)| (to, from)).collect() }], n);
     Ok(batch_done_msg(n))
+}
+
+/// Renames each Drive item of `pairs`, listed in `loc` of account `who`, to its new name as
+/// shown, one after another through `rename` (Google's answer). Each new name shows in the
+/// panes as soon as Google answers it, not when the whole batch is over; a folder whose every
+/// item went isn't read again at the end (see `actions::rename_settled`), one where an item
+/// failed is.
+fn rename_on_drive(
+    pairs: Vec<(Entry, String)>,
+    loc: &Location,
+    who: &str,
+    rec: &undo::Rec,
+    tell: &impl Fn(crate::Msg),
+    mut rename: impl FnMut(&str, &str) -> Result<openexplorer_gdrive::DriveFile, String>,
+) -> Result<String, String> {
+    let mut done = 0usize;
+    for (item, shown_name) in pairs {
+        let file = rename(&item.id, &typed(&shown_name)).map_err(|e| batch_err(done, &shown(&item.name), &e))?;
+        rec.add([Step::DriveRename { email: who.to_string(), id: item.id.clone(), from: file.name.clone(), to: item.name.clone() }]);
+        tell(actions::renamed_on_drive(loc, &item, file));
+        done += 1;
+    }
+    if let Some(msg) = actions::rename_settled(loc) {
+        tell(msg);
+    }
+    Ok(batch_done_msg(done))
 }
 
 fn batch_done_msg(done: usize) -> String {
@@ -2503,5 +2511,75 @@ mod tests {
         let p = br.preview();
         assert_eq!(p.rows[0].next, "b");
         assert!(p.rows[0].error.is_some());
+    }
+
+    /// A Drive batch rename shows each new name as soon as Google answers it, before the next
+    /// item is asked: the row takes its sorted place, still selected. Once every item went, the
+    /// folder isn't read again; a batch that failed partway reads it again at the end. Search
+    /// results keep where each item was found, and are searched again at the end.
+    #[test]
+    fn a_drive_batch_rename_shows_each_name_as_google_answers() {
+        use crate::model::{DriveOrigin, Space};
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        let loc = Location::Drive { email: "t@t".into(), space: Space::MyDrive, path: vec![("a".into(), "a".into())] };
+        s.panes[0].go(loc.clone());
+        s.panes[0].set_entries(Ok(vec![file("a.txt"), file("b.txt"), file("c.txt")]));
+        s.panes[0].selected = ["a.txt".to_string()].into();
+        let names = |s: &State| s.panes[0].entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        let answer = |id: &str, name: &str| openexplorer_gdrive::DriveFile {
+            id: id.into(),
+            name: name.into(),
+            is_dir: false,
+            size: Some(1024),
+            modified: None,
+            mime: "text/plain".into(),
+            target: None,
+            starred: false,
+            md5: None,
+            drive_id: None,
+            owned_by_me: None,
+        };
+        let done = |s: &mut State| {
+            s.outbox.send(crate::Msg::Done { reload: vec![loc.clone()], result: Ok(String::new()) }).unwrap();
+            crate::poll(s, 0.0, &mut Tx::default());
+        };
+
+        let (tell, rec) = (actions::teller(&s), undo::Rec::default());
+        let pairs = vec![(file("a.txt"), "z.txt".to_string()), (file("b.txt"), "y.txt".to_string())];
+        let mut asked = 0;
+        let result = rename_on_drive(pairs, &loc, "t@t", &rec, &tell, |id, name| {
+            if asked == 1 {
+                crate::poll(&mut s, 0.0, &mut Tx::default());
+                assert_eq!(names(&s), ["b.txt", "c.txt", "z.txt"], "the first shows before the second is asked");
+            }
+            asked += 1;
+            Ok(answer(id, name))
+        });
+        assert!(result.is_ok());
+        crate::poll(&mut s, 0.0, &mut Tx::default());
+        assert_eq!(names(&s), ["c.txt", "y.txt", "z.txt"]);
+        assert_eq!(s.panes[0].selected, ["a.txt".to_string()].into(), "still selected under its new name");
+        done(&mut s);
+        assert!(!s.panes[0].loading, "every item went: not read again");
+
+        // The second item fails: the first shows at once all the same, and the end reads the
+        // folder again.
+        let pairs = vec![(file("c.txt"), "x.txt".to_string()), (file("y.txt"), "w.txt".to_string())];
+        let result = rename_on_drive(pairs, &loc, "t@t", &rec, &tell, |id, name| if id == "c.txt" { Ok(answer(id, name)) } else { Err("no".into()) });
+        assert!(result.is_err());
+        crate::poll(&mut s, 0.0, &mut Tx::default());
+        assert_eq!(names(&s), ["x.txt", "y.txt", "z.txt"]);
+        done(&mut s);
+        assert!(s.panes[0].loading, "read again");
+
+        // In search results the item keeps where it was found, and the search runs again.
+        let found = Location::DriveSearch(Box::new(crate::model::DriveSearch { text: "nota".into() }));
+        let origin = DriveOrigin { email: "t@t".into(), shared_drive: None, owned_by_me: true, label: "My Drive".into() };
+        let item = Entry { drive_origin: Some(Box::new(origin)), ..file("n.txt") };
+        let crate::Msg::Placed(placed) = actions::renamed_on_drive(&found, &item, answer("n.txt", "m.txt")) else { panic!("not placed") };
+        let (_, arrived) = placed.arrived.expect("arrived");
+        assert_eq!((arrived.name.as_str(), arrived.drive_origin.map(|o| o.email)), ("m.txt", Some("t@t".to_string())));
+        assert!(actions::rename_settled(&found).is_none());
     }
 }

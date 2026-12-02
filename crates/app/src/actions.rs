@@ -1162,12 +1162,42 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
     });
 }
 
-/// One item a Drive job moved, copied or replaced, as Google answered (see `crate::placed`).
+/// One item a Drive job moved, copied, replaced or renamed, as Google answered (see
+/// `crate::placed`).
 pub(crate) struct Placed {
     /// The folder it left, and its id: moved out, or replaced by one that arrived.
     pub left: Option<(Location, String)>,
-    /// The folder it arrived in, and the item as Google now has it there.
+    /// The folder it arrived in, and the item as Google now has it there: a renamed item
+    /// arrives where it already was, and takes the place of its old row.
     pub arrived: Option<(Location, Entry)>,
+}
+
+/// Sends `msg` to the window from a job's thread, and wakes it to take it at once.
+pub(crate) fn teller(s: &State) -> impl Fn(Msg) + Send + 'static {
+    let (out, wake) = (s.outbox.clone(), s.waker.clone());
+    move |msg| {
+        let _ = out.send(msg);
+        if let Some(w) = &wake {
+            w();
+        }
+    }
+}
+
+/// The [`Msg::Placed`] for Drive item `item`, listed in `loc`, which Google just renamed as
+/// `file` says: its row shows the new name at once, rather than when the whole job is over
+/// and the folder is read again. It keeps where a search found it, which Google's answer
+/// doesn't tell.
+pub(crate) fn renamed_on_drive(loc: &Location, item: &Entry, file: DriveFile) -> Msg {
+    let entry = Entry { drive_origin: item.drive_origin.clone(), ..crate::entry_of(file) };
+    Msg::Placed(Box::new(Placed { left: None, arrived: Some((loc.clone(), entry)) }))
+}
+
+/// What a Drive rename job in `loc` sends once every item is renamed: a folder, whose panes
+/// took each new name as Google answered, isn't read again at the end ([`Msg::Settled`]).
+/// Search results and the views (Recentes, Com estrela) are, as a new name may change what
+/// they list.
+pub(crate) fn rename_settled(loc: &Location) -> Option<Msg> {
+    drive_folder(loc).is_some().then(|| Msg::Settled(vec![loc.clone()]))
 }
 
 /// Copies or moves `sources` into the folder `dst` on a background thread, a row each in the
@@ -2292,22 +2322,21 @@ pub fn apply_name_in(s: &mut State, pane: usize, loc: Location, item: Option<Ent
                 Ok(tr!("common.folder_name_created", name))
             });
         }
-        (Location::Drive { email, .. }, Some(item)) => {
+        (Location::Drive { .. } | Location::DriveSearch(_), Some(item)) => {
+            let email = match &loc {
+                Location::Drive { email, .. } => Some(email.clone()),
+                _ => item_account(&loc, &item).map(str::to_string),
+            };
+            let Some(email) = email else { return };
             let what = tr!("actions.rename_shown_to_shown_name", shown = shown(&item.name), shown_name);
-            let who = email.clone();
-            undo::drive_job(s, email, account_panes_and(s, email, &loc), move |_| what, move |d, rec| {
-                let file = d.rename(&item.id, &name)?;
-                rec.add([Step::DriveRename { email: who, id: item.id, from: file.name, to: item.name }]);
-                Ok(tr!("actions.renamed_to_shown_name", shown_name))
-            });
-        }
-        (Location::DriveSearch(_), Some(item)) => {
-            let Some(email) = item_account(&loc, &item).map(str::to_string) else { return };
-            let what = tr!("actions.rename_shown_to_shown_name", shown = shown(&item.name), shown_name);
-            let who = email.clone();
+            let (who, tell, here) = (email.clone(), teller(s), loc.clone());
             undo::drive_job(s, &email, account_panes_and(s, &email, &loc), move |_| what, move |d, rec| {
                 let file = d.rename(&item.id, &name)?;
-                rec.add([Step::DriveRename { email: who, id: item.id, from: file.name, to: item.name }]);
+                rec.add([Step::DriveRename { email: who, id: item.id.clone(), from: file.name.clone(), to: item.name.clone() }]);
+                tell(renamed_on_drive(&here, &item, file));
+                if let Some(msg) = rename_settled(&here) {
+                    tell(msg);
+                }
                 Ok(tr!("actions.renamed_to_shown_name", shown_name))
             });
         }

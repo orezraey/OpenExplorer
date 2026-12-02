@@ -109,7 +109,7 @@ enum Msg {
     DriveNames(Vec<(PathBuf, String)>),
     /// A file operation finished: reload the panes showing `reload`, and say how it went.
     Done { reload: Vec<Location>, result: Result<String, String> },
-    /// A Drive job moved, copied or replaced one item, as Google just answered: the panes
+    /// A Drive job moved, copied, replaced or renamed one item, as Google just answered: the panes
     /// showing those folders, and the listings kept of them, take it at once (see [`placed`]).
     Placed(Box<actions::Placed>),
     /// A Drive job's folders, every change of which the panes took as it happened (see
@@ -2706,7 +2706,8 @@ fn changed_here(s: &mut State, reload: &[Location]) {
 
 /// [`Msg::Placed`]: an item leaves the folder it was moved out of, or replaced in, and arrives
 /// where Google put it, in the panes showing those folders and in the listings kept of them, as
-/// soon as Google answered, without reading the folders again. A folder moving also changes
+/// soon as Google answered, without reading the folders again; a renamed item's new row takes
+/// the place of its old one, which has the same id. A folder moving also changes
 /// the tree's folders there. A pane still reading that folder may get an answer from before
 /// the change: it's read again at the job's end (see [`State::relist`]).
 fn placed(s: &mut State, what: actions::Placed) {
