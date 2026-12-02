@@ -7385,6 +7385,39 @@ mod tests {
         rt.pointer_up(x, y);
     }
 
+    /// A click on Details' track below the thumb pages by the rows in view, not counting the
+    /// column header's height as rows (rune#3202): the next page starts right where it should.
+    #[test]
+    fn a_track_click_pages_by_the_rows_under_the_header() {
+        let mut s = init();
+        s.panes[0].set_entries(Ok(entries(0, 2272)));
+        s.panes[0].view_mode = model::ViewMode::Details;
+        let pitch = s.zoom[0].row_height();
+        let scroll = s.views[0].scroll.clone();
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        let all = rt.elements();
+        let in_bars = |key: &str| all.iter().find(|e| !e.exiting && e.path.contains("bars-viewport-0") && e.key.as_deref() == Some(key)).map(|e| e.rect);
+        let (thumb, head, viewport) = (in_bars("thumb").expect("the thumb"), in_bars("v-head").expect("the header's gutter"), in_bars("viewport-0").expect("the viewport"));
+        let visible = viewport[3] - head[3];
+        // The kit's page over evenly spaced rows: 90% of what's in view, in whole rows plus a quarter.
+        let page = |seen: f32| ((seen * 0.9 / pitch - 0.25).round() + 0.25) * pitch;
+        assert!(head[3] > 0.0 && page(visible) != page(viewport[3]), "the header must change the page: {head:?} {viewport:?}");
+        let (x, y) = (thumb[0] + thumb[2] / 2.0, thumb[1] + thumb[3] + 40.0);
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 240.0);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 240.0);
+        rt.pointer_up(x, y);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let moved = scroll.get().y;
+        assert!((moved - page(visible)).abs() < 0.5, "paged {moved}, the rows in view make {} (with the header {})", page(visible), page(viewport[3]));
+    }
+
     /// What scrolling Details costs on the frames that bring new rows in: Rune mounts them
     /// without running the view (a remount, not a rebuild) when the lists whose rows move allow
     /// it. 2 000 items in
