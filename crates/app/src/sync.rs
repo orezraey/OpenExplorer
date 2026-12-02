@@ -2022,7 +2022,7 @@ pub fn browse_chosen(s: &State) -> Location {
         _ => None,
     };
     match one {
-        Some(e) => crate::folder_in(&pane.loc, e),
+        Some(e) => crate::encrypted::opened(s, crate::folder_in(&pane.loc, e)),
         None => pane.loc.clone(),
     }
 }

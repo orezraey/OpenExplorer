@@ -121,6 +121,8 @@ pub fn tab_header(s: &State, loc: &Location) -> (Option<IconKey>, &'static Icon,
             (None, &icons::PROVIDER_GDRIVE, label)
         }
         Location::DriveSearch(_) => (None, &icons::PROVIDER_GDRIVE, t!("tabs.all_accounts").into()),
+        // An encrypted folder by its name and padlock, wherever in it the tab is.
+        Location::Server { server, .. } if crate::ui::is_encrypted(server) => (None, &icons::FOLDER_LOCK, server.name.clone()),
         Location::Server { server, .. } => {
             let provider = Provider::of_server(server);
             let label = match provider {

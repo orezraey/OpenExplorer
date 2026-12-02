@@ -578,6 +578,40 @@ pub(crate) fn acct_lock(k: &Kit, words: &str) -> El {
         .child(text(words.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().grow(1.0).w(0.0).min_w(0.0))
 }
 
+/// The eye at the end of a password field: shows what was typed, or hides it again.
+pub(crate) fn eye_toggle(k: &Kit, key: &'static str, revealed: bool, flip: fn(&mut State)) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(if revealed { t!("ui.hide_password") } else { t!("ui.show_password") })
+        .preserve_focus_on_press(true)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .size(22.0, 22.0)
+        .center()
+        .radius(k.radius.sm)
+        .hover(k.c.hover)
+        .cursor(Cursor::Pointer)
+        .on_press(flip)
+        .child(icon(if revealed { k.glyph.eye_off } else { k.glyph.eye }, 15.0).color(k.c.icon_muted))
+}
+
+/// A warning that must not be missed (a password that, lost, loses the files): the orange
+/// tone's triangle and the words on a strip of its fill, as wide as the cards around it.
+pub(crate) fn warn_strip(k: &Kit, key: &'static str, words: &str) -> El {
+    let (base, fill, _) = tone(k, Tone::Orange);
+    row()
+        .key(key)
+        .w_full()
+        .px(14.0)
+        .py(11.0)
+        .gap(10.0)
+        .radius(10.0)
+        .fill(fill)
+        .child(row().h(16.0).center_y().child(icon(&icons::TRIANGLE_ALERT, 15.0).color(base)))
+        .child(text(words.to_string()).font(k.ty.text_xsmall).color(k.c.text_base).wrap().grow(1.0).w(0.0).min_w(0.0))
+}
+
 /// A paragraph of an account's form, between its cards.
 pub(crate) fn acct_note(k: &Kit, words: &str) -> El {
     row().w_full().px(2.0).child(text(words.to_string()).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0))
@@ -2329,6 +2363,14 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
         }
     });
 
+    // Nova pasta criptografada, where one can be kept.
+    let crypt_item = loc.clone().filter(crate::encrypted::offered).map(|to| {
+        MenuItem::new(t!("encrypted.new_encrypted_folder")).key("tree-menu-new-encrypted").icon(&icons::M_FOLDER_LOCK).on_select(move |s: &mut State| {
+            s.tree_menu = None;
+            crate::encrypted::ask_create(s, p, to.clone());
+        })
+    });
+
     let props_pe = parent_entry;
     let props_item = MenuItem::new(t!("common.properties")).key("tree-menu-properties").icon(&icons::M_PROPERTIES).disabled(!can_props).on_select(move |s: &mut State| {
         s.tree_menu = None;
@@ -2337,7 +2379,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
         }
     });
 
-    spaced(context_menu("tree-menu", anchor, Some(at)))
+    let mut menu = spaced(context_menu("tree-menu", anchor, Some(at)))
         .min_width(210.0)
         .item(expand_item)
         .separator()
@@ -2348,8 +2390,11 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
         .item(del_item)
         .item(ren_item)
         .separator()
-        .item(new_folder_item)
-        .separator()
+        .item(new_folder_item);
+    if let Some(crypt_item) = crypt_item {
+        menu = menu.item(crypt_item);
+    }
+    menu.separator()
         .item(props_item)
         .on_close(|s: &mut State| s.tree_menu = None)
         .build(&menu_kit(k), layer)
@@ -2395,6 +2440,10 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
         if actions::shows_results(&s.panes[p].loc) {
             menu = menu.item(item(t!("ui.show_in_folder"), &icons::M_SHOW_IN_FOLDER, "", n == 1, actions::show_in_folder));
         }
+        // A folder made by rclone or on another computer.
+        if crate::encrypted::open_as_target(s, p).is_some() {
+            menu = menu.min_width(250.0).item(item(t!("encrypted.open_as_encrypted_folder"), &icons::M_FOLDER_LOCK, "", true, crate::encrypted::ask_open_as));
+        }
         menu = menu
             .separator()
             .item(item(t!("ui.cut"), &icons::M_CUT, "Ctrl+X", actions::cuttable(&s.panes[p].loc), |s, p, _| actions::pick_up(s, p, ClipMode::Cut)))
@@ -2438,6 +2487,12 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
         menu = menu.separator().item(item(t!("ui.unfinished_uploads"), &icons::M_PROPERTIES, "", true, crate::b2::ask_unfinished));
     }
     menu = menu.separator().item(item(t!("common.new_folder"), &icons::M_NEW_FOLDER, "Ctrl+Shift+N", editable, actions::ask_new_folder));
+    if crate::encrypted::offered(&s.panes[p].loc) {
+        menu = menu.item(item(t!("encrypted.new_encrypted_folder"), &icons::M_FOLDER_LOCK, "", true, |s, p, _| {
+            let loc = s.panes[p].loc.clone();
+            crate::encrypted::ask_create(s, p, loc);
+        }));
+    }
     // What was deleted from a Dropbox folder, to bring back.
     if crate::dropbox::shows_folder(s, p) {
         menu = menu.item(item(t!("ui.deleted_items"), &icons::M_RESTORE, "", true, crate::dropbox::show_deleted));
@@ -2622,6 +2677,8 @@ pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, 
             let act = Button::new(act_label).variant(ButtonVariant::Submit).on_press(actions::submit_name).build(k).default_button().cursor(Cursor::Pointer);
             small_dialog(k, "name", modal_title, "", glyph, k.c.text_accent, extra, el(), vec![cancel, act], 400.0, close, layer);
         }
+        Dialog::NewEncrypted(c) => crate::encrypted::create_dialog(k, c, layer),
+        Dialog::Unlock(u) => crate::encrypted::unlock_dialog(k, u, layer),
         Dialog::Properties(p) => props_dialog(s, k, p, layer),
         Dialog::Options(opt) => options_dialog(s, k, opt, window_h, backdrop, layer),
         Dialog::Conflict(prompt) => conflict_dialog(k, prompt, layer),
@@ -2785,12 +2842,17 @@ fn fingerprint_lines(fp: &str) -> String {
     format!("{}\n{}", groups[..half].join(":"), groups[half..].join(":"))
 }
 
+/// Whether `sv` is an encrypted folder (see `crate::encrypted`), listed with the accounts.
+pub(crate) fn is_encrypted(sv: &openexplorer_remote::Server) -> bool {
+    sv.protocol == openexplorer_remote::Protocol::Crypt
+}
+
 /// How many accounts or servers of `provider` are already connected.
 fn connected_count(s: &State, provider: crate::servers::Provider) -> usize {
     use crate::servers::Provider;
     match provider {
         Provider::GoogleDrive => s.accounts.len(),
-        other => s.servers.list.iter().filter(|sv| Provider::of_server(sv) == other).count(),
+        other => s.servers.list.iter().filter(|sv| !is_encrypted(sv) && Provider::of_server(sv) == other).count(),
     }
 }
 
@@ -3252,28 +3314,11 @@ fn account_configure_body(
         .child(rune_kit::Badge::new(badge_text).variant(badge_variant).standard().build(k))
         .children(about);
 
-    let eye_toggle = |key: &'static str, revealed: bool, flip: fn(&mut State)| -> El {
-        row()
-            .key(key)
-            .role("button")
-            .label(if revealed { t!("ui.hide_password") } else { t!("ui.show_password") })
-            .preserve_focus_on_press(true)
-            .focusable(true)
-            .focus_ring(2.0, 1.0, k.c.border_focus)
-            .size(22.0, 22.0)
-            .center()
-            .radius(k.radius.sm)
-            .hover(k.c.hover)
-            .cursor(Cursor::Pointer)
-            .on_press(flip)
-            .child(icon(if revealed { k.glyph.eye_off } else { k.glyph.eye }, 15.0).color(k.c.icon_muted))
-    };
-
     let (inner, actions) = match f.provider {
         Provider::OneDrive => crate::onedrive::configure(s, k, f, banner, close_account_win, layer),
         Provider::Dropbox => crate::dropbox::account_step(s, k, f, banner, close_account_win, layer),
         Provider::B2 => {
-            let eye = eye_toggle("pass-eye", f.reveal_password, |s| {
+            let eye = eye_toggle(k, "pass-eye", f.reveal_password, |s| {
                 if let Some(f) = &mut s.account_form {
                     f.reveal_password = !f.reveal_password;
                 }
@@ -3281,7 +3326,7 @@ fn account_configure_body(
             crate::b2::form(k, f, banner, eye, close_account_win, layer)
         }
         Provider::Telegram => {
-            let eye = eye_toggle("pass-eye", f.reveal_password, |s| {
+            let eye = eye_toggle(k, "pass-eye", f.reveal_password, |s| {
                 if let Some(f) = &mut s.account_form {
                     f.reveal_password = !f.reveal_password;
                 }
@@ -3302,7 +3347,7 @@ fn account_configure_body(
                     .placeholder(t!("ui.123456_abc_apps_googleusercontent_com"))
                     .on_edit(|s: &mut State| account_part(s, |f| &mut f.client_id))
                     .on_submit(|s: &mut State, tx: &mut Tx| crate::servers::submit_google(s, tx));
-                let secret_eye = eye_toggle("secret-eye", f.reveal_secret, |s| {
+                let secret_eye = eye_toggle(k, "secret-eye", f.reveal_secret, |s| {
                     if let Some(f) = &mut s.account_form {
                         f.reveal_secret = !f.reveal_secret;
                     }
@@ -3361,7 +3406,7 @@ fn account_configure_body(
                 .on_edit(|s: &mut State| account_part(s, |f| &mut f.user))
                 .on_submit(|s: &mut State, _: &mut Tx| crate::mega::submit(s))
                 .build(k);
-            let pass_eye = eye_toggle("pass-eye", f.reveal_password, |s| {
+            let pass_eye = eye_toggle(k, "pass-eye", f.reveal_password, |s| {
                 if let Some(f) = &mut s.account_form {
                     f.reveal_password = !f.reveal_password;
                 }
@@ -3428,7 +3473,7 @@ fn account_configure_body(
                 line(key, label, input(label, edit, placeholder, pick))
             };
 
-            let pass_eye = eye_toggle("pass-eye", f.reveal_password, |s| {
+            let pass_eye = eye_toggle(k, "pass-eye", f.reveal_password, |s| {
                 if let Some(f) = &mut s.account_form {
                     f.reveal_password = !f.reveal_password;
                 }
@@ -4300,6 +4345,10 @@ pub(crate) fn entry_icon(s: &State, loc: &Location, e: &crate::model::Entry, siz
     if kind == Kind::FolderLink {
         return icon(fallback, size);
     }
+    // A folder holding an encrypted folder: the app's padlock folder, saying so.
+    if crate::encrypted::of_entry(s, loc, e).is_some() {
+        return icon(&icons::FOLDER_LOCK, size).help(t!("encrypted.encrypted_folder"));
+    }
     // A disk in Este Computador: its own icon, as the tree shows it.
     if *loc == Location::Computer {
         return shell_icon(s, sysicons::key_for(e, loc).as_ref(), &icons::DISK, size);
@@ -4361,7 +4410,7 @@ fn tool<F: Fn(&mut State, &mut Tx) + 'static>(k: &Kit, key: &str, glyph: &'stati
 fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let sep = || el().w(1.0).h(20.0).mx(6.0).fill(k.c.border_weak);
     let waiting_oauth = s.login.is_some() || s.servers.onedrive.login.is_some() || s.servers.dropbox_login.is_some();
-    let total_accounts = s.accounts.len() + s.servers.list.len();
+    let total_accounts = s.accounts.len() + s.servers.list.iter().filter(|sv| !is_encrypted(sv)).count();
 
     let nav_tab = |key: &'static str, tab: MainTab, glyph: &'static Icon, label: &str, badge: Option<usize>, busy_dot: bool| -> El {
         let on = s.main_tab == tab;
@@ -4636,7 +4685,8 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
     }
 
     // 2. Cloud accounts & remote servers in `s.servers.list`
-    for sv in &s.servers.list {
+    // Encrypted folders show inside the folder that holds each, not as accounts.
+    for sv in s.servers.list.iter().filter(|sv| !is_encrypted(sv)) {
         let provider = Provider::of_server(sv);
         let in_pane = |p: usize| matches!(&s.panes[p].loc, Location::Server { server, .. } if server.id == sv.id);
 
@@ -6268,6 +6318,7 @@ fn path_bar(s: &State, k: &Kit, p: usize) -> El {
     let mut path = bar.key("crumbs").clip_soft(8.0).on_secondary_press(move |s: &mut State, at: rune::PointerPress, _: &mut Tx| s.address_menu = Some((p, at)));
     let steps = crumbs(&s.panes[p].loc);
     let last = steps.len().saturating_sub(1);
+    let lock = crate::encrypted::lock_step(&s.panes[p].loc);
     for (i, c) in steps.into_iter().enumerate() {
         if i > 0 {
             path = path.child(icon(&icons::CHEVRON, 12.0).color(k.c.icon_faint));
@@ -6287,6 +6338,8 @@ fn path_bar(s: &State, k: &Kit, p: usize) -> El {
                 .hover(k.c.hover)
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State| navigate(s, p, to.clone()))
+                // An encrypted folder's step, by a padlock.
+                .children((lock == Some(i)).then(|| row().pr(4.0).child(icon(k.glyph.lock, 12.0).color(k.c.icon_muted))))
                 .child(
                     text(c.label.clone())
                         .font(k.ty.text_small)
@@ -6791,7 +6844,7 @@ fn can_go_up(s: &State, loc: &Location) -> bool {
         Location::Computer | Location::Found(_) | Location::DriveSearch(_) => false,
         Location::Mock(segs) => !segs.is_empty(),
         Location::Drive { space, path, .. } => !path.is_empty() || matches!(space, Space::Shared { .. }),
-        Location::Server { path, find, .. } => !path.is_empty() || find.is_some(),
+        Location::Server { path, find, .. } => !path.is_empty() || find.is_some() || crate::encrypted::up(loc).is_some(),
     }
 }
 
@@ -7114,7 +7167,8 @@ fn folder_drop(el: El, s: &State, p: usize, e: &crate::model::Entry, lit: (Color
     if !e.is_dir {
         return el;
     }
-    let to = crate::folder_in(&s.panes[p].loc, e);
+    // The folder holding an encrypted folder takes it into the encrypted folder, never beside it.
+    let to = crate::encrypted::opened(s, crate::folder_in(&s.panes[p].loc, e));
     let el = if crate::drop_row_of(s, p, true) == Some(e.id.as_str()) { el.fill(lit.0).outline(1.5, -1.5, lit.1) } else { el };
     let (drop_to, feedback_to, hover_to, move_to) = (to.clone(), to.clone(), to.clone(), to.clone());
     let (name, id, move_id, own) = (shown(&e.name), e.id.clone(), e.id.clone(), std::ffi::OsString::from(&e.name));

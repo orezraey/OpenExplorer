@@ -1128,9 +1128,14 @@ pub fn name(s: &mut State, loc: &Location, item: Option<Entry>, name: String) {
         Some(item) => {
             let Some(from) = path_of(loc, &item) else { return };
             let to = child(from.rsplit_once('/').map_or("", |(d, _)| d), &name);
+            // The encrypted folders kept in it follow it once it's renamed.
+            let follow = crate::encrypted::renamed(s, loc, &item, &name).map(|msg| (s.outbox.clone(), msg));
             let (what, at) = (tr!("common.rename_name_to_new_name", name = item.name, new_name = name), Server::clone(server));
             undo::server_job(s, server, reload, move |_| what, move |c, rec| {
                 c.rename(&from, &to)?;
+                if let Some((out, msg)) = follow {
+                    let _ = out.send(msg);
+                }
                 rec.add([undo::Step::ServerMove { server: at, from: to, to: from }]);
                 Ok(tr!("common.renamed_to_name", name))
             });
@@ -2506,7 +2511,7 @@ fn renew(s: &mut State, server: &Server, moved: bool) {
 
 /// The encrypted folders kept on server `id` take it as it now is, or none once it's gone: in
 /// the list and wherever they're shown. Their connections, made through the old one, go.
-fn rebase(s: &mut State, id: &str) {
+pub(crate) fn rebase(s: &mut State, id: &str) {
     let base = s.servers.list.iter().find(|sv| sv.id == id).cloned().map(Box::new);
     let mut on = Vec::new();
     for f in s.servers.list.iter_mut().filter(|f| f.protocol == Protocol::Crypt && f.base_id == id) {
@@ -2672,6 +2677,10 @@ pub fn address_text(loc: &Location) -> String {
     let Location::Server { server, path, .. } = loc else { return String::new() };
     if server.is_b2() {
         return crate::b2::address_text(path);
+    }
+    // An encrypted folder's, as the place it's kept: typed back, it leads in again.
+    if let Some(base) = server.base.as_deref().filter(|_| server.protocol == Protocol::Crypt) {
+        return address_text(&folder(base, server.base_path.iter().chain(path).cloned().collect()));
     }
     format!("{}{}", server.address(), server.path(path))
 }

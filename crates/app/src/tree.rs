@@ -299,12 +299,26 @@ fn remote_node(server: &openexplorer_remote::Server, path: Vec<String>) -> Node 
         Some(name) if server.is_mega() && path.len() == 1 && crate::mega::area_of(&path) == Some(openexplorer_mega::Area::Incoming) => (name.clone(), None, &icons::SHARED_WITH_ME),
         Some(name) if crate::onedrive::bin_node(server, &path) => (name.clone(), None, &icons::TRASH),
         Some(name) => (name.clone(), Some(IconKey::Folder), &icons::FOLDER),
+        // An encrypted folder's top, where the folder that holds it would be.
+        None if crate::ui::is_encrypted(server) => (server.name.clone(), None, &icons::FOLDER_LOCK),
         None => (server.name.clone(), None, crate::servers::Provider::of_server(server).icon()),
     };
     let to = crate::servers::folder(server, path.clone());
     // A OneDrive Lixeira's folders don't open.
     let opens = !crate::onedrive::bin_node(server, &path);
     Node { id: NodeId::Server(server.id.clone(), path), label, icon, fallback, to: Some(to), opens }
+}
+
+/// `nodes`, each folder holding an encrypted folder standing as that encrypted folder's top:
+/// a click opens it, and its folders are the encrypted folder's.
+fn with_encrypted(list: &[openexplorer_remote::Server], nodes: Vec<Node>) -> Vec<Node> {
+    nodes
+        .into_iter()
+        .map(|n| match &n.id {
+            NodeId::Server(id, path) => crate::encrypted::at(list, id, path).map_or(n, |f| remote_node(f, Vec::new())),
+            _ => n,
+        })
+        .collect()
 }
 
 fn sorted(mut nodes: Vec<Node>) -> Vec<Node> {
@@ -400,7 +414,7 @@ fn load(s: &mut State, node: &Node) {
             let kept = crate::accounts::kept_folders(&server, &path, show_hidden);
             let shown = kept.is_some();
             if let Some(names) = kept {
-                s.tree.kids.insert(id.clone(), Kids::Ready(nodes(&server, &path, names)));
+                s.tree.kids.insert(id.clone(), Kids::Ready(with_encrypted(&s.servers.list, nodes(&server, &path, names))));
                 s.tree.version += 1;
             }
             background(s, move |emit| {
@@ -690,6 +704,7 @@ pub fn arrived(s: &mut State, id: NodeId, hidden: Option<bool>, result: Result<V
     if hidden.is_some_and(|h| h != s.settings.show_hidden) {
         return;
     }
+    let result = result.map(|nodes| with_encrypted(&s.servers.list, nodes));
     s.tree.kids.insert(id, result.map_or_else(Kids::Failed, Kids::Ready));
     s.tree.version += 1;
 }
@@ -727,7 +742,7 @@ pub fn learn(s: &mut State, p: usize) {
         (NodeId::Local(at), Location::Local(_)) => dirs.map(|e| local_node(&s.places, at.join(&e.name))).collect(),
         (NodeId::Drive(email, _), Location::Drive { space: Space::SharedDrives, .. }) => dirs.map(|e| shared_drive_node(email, e.id.clone(), e.name.clone())).collect(),
         (NodeId::Drive(email, _), Location::Drive { space, path, .. }) => dirs.map(|e| drive_folder_node(email, space.clone(), extend(path, opened(e), &e.name))).collect(),
-        (NodeId::Server(..), Location::Server { server, path, find: None }) => dirs.map(|e| remote_node(server, extend_segs(path, &e.name))).collect(),
+        (NodeId::Server(..), Location::Server { server, path, find: None }) => with_encrypted(&s.servers.list, dirs.map(|e| remote_node(server, extend_segs(path, &e.name))).collect()),
         _ => return,
     };
     s.tree.kids.insert(node.id, Kids::Ready(sorted(kids)));
@@ -785,7 +800,12 @@ fn chain(s: &State, loc: &Location) -> Vec<Node> {
         Location::Found(f) => f.within.as_ref().map(|w| local_chain(s, w)).unwrap_or_default(),
         Location::Mock(segs) => (0..=segs.len()).map(|i| mock_node(segs[..i].to_vec())).collect(),
         Location::DriveSearch(_) => Vec::new(),
-        Location::Server { server, path, .. } => (0..=path.len()).map(|i| remote_node(server, path[..i].to_vec())).collect(),
+        // An encrypted folder hangs where it's kept: the folders down to it, then its own.
+        Location::Server { server, path, .. } => {
+            let base = server.base.as_deref().filter(|_| crate::ui::is_encrypted(server));
+            let above: Vec<Node> = base.map(|b| (0..server.base_path.len()).map(|i| remote_node(b, server.base_path[..i].to_vec())).collect()).unwrap_or_default();
+            above.into_iter().chain((0..=path.len()).map(|i| remote_node(server, path[..i].to_vec()))).collect()
+        }
         Location::Drive { email, space, path } => {
             let mut out = vec![account_node(email)];
             match space {
@@ -894,13 +914,15 @@ pub fn lines(s: &State, p: usize) -> Vec<Line> {
             }
         }
     }
-    if !s.accounts.is_empty() || !s.servers.list.is_empty() {
+    // Encrypted folders show inside the folder that holds each, not as accounts.
+    let accounts = || s.servers.list.iter().filter(|sv| !crate::ui::is_encrypted(sv));
+    if !s.accounts.is_empty() || accounts().next().is_some() {
         w.out.push(Line::Heading(t!("common.accounts")));
     }
     for a in &s.accounts {
         w.node(account_node(&a.email), 0);
     }
-    for server in &s.servers.list {
+    for server in accounts() {
         w.node(remote_node(server, Vec::new()), 0);
     }
     // Sincronizar's Procurar pasta leaves out the simulated drive, which can't be synchronized.
@@ -1005,6 +1027,18 @@ pub fn stage(s: &mut State, p: usize, siblings: &[&str]) {
         }
         s.tree.kids.insert(node.id.clone(), Kids::Ready(sorted(kids)));
     }
+    s.tree.follow[p] = false;
+    s.tree.version += 1;
+}
+
+/// Pane `p`'s tree with the node of server folder `at` open, holding the folders `names`:
+/// scenes, which mustn't read the accounts they show.
+pub fn stage_server(s: &mut State, p: usize, at: &Location, names: &[&str]) {
+    let Some(node) = chain(s, at).pop() else { return };
+    let Some(Location::Server { server, path, .. }) = &node.to else { return };
+    let kids = with_encrypted(&s.servers.list, names.iter().map(|n| remote_node(server, extend_segs(path, n))).collect());
+    s.tree.open[p].insert(node.id.clone());
+    s.tree.kids.insert(node.id, Kids::Ready(sorted(kids)));
     s.tree.follow[p] = false;
     s.tree.version += 1;
 }

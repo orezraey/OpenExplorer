@@ -55,6 +55,10 @@ pub enum Dialog {
     NewFolder { pane: usize, loc: Location, error: Option<String> },
     /// Renaming a folder from the navigation tree (`State::name_edit`).
     Rename { pane: usize, loc: Location, item: Entry, error: Option<String> },
+    /// Nova pasta criptografada.
+    NewEncrypted(Box<crate::encrypted::Create>),
+    /// Abrir "pasta": the password of an encrypted folder this computer doesn't keep.
+    Unlock(Box<crate::encrypted::Unlock>),
     Properties(Box<Props>),
     /// Opções: appearance, file behaviour, transfers and logs, applied as they change.
     Options(Box<crate::settings::OptionsView>),
@@ -2004,6 +2008,7 @@ pub fn delete(s: &mut State) {
             }
         }
         Location::Server { .. } => {
+            crate::encrypted::forget_deleted(s, &loc, &items);
             if let Err(items) = accounts::delete(s, &loc, items) {
                 crate::servers::delete(s, &loc, items, vec![loc.clone()]);
             }
@@ -2064,6 +2069,7 @@ pub fn purge(s: &mut State) {
         return;
     }
     if let Location::Server { .. } = &loc {
+        crate::encrypted::forget_deleted(s, &loc, &items);
         // A cloud account may delete for good its own way; if not, the servers' deleting does.
         if let Err(items) = accounts::purge(s, &loc, items) {
             crate::servers::delete(s, &loc, items, vec![loc.clone()]);
