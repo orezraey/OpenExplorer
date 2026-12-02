@@ -225,13 +225,15 @@ openexplorer-cli listremotes --long
 openexplorer-cli lsjson "gdrive-ana@example.com:Photos/2026"
 openexplorer-cli mkdir "NAS:Backup/2026"
 openexplorer-cli copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --transfers 4 -P
+openexplorer-cli move "C:\Photos\2025" "gdrive-ana@example.com:Photos/2025" --dry-run
 ```
 
 That is on Windows; on Linux and macOS, type `openexplorer` instead of `openexplorer-cli`.
 
 The commands are `version`, `listremotes [--long]`, `lsf <path> [--dirs-only|--files-only]`,
-`lsjson <path>`, `mkdir <path>`, `copy <source> <dest> [--transfers N] [-v] [-P]` and `help`;
-`openexplorer-cli <command> --help` explains each one. A path is a local path or
+`lsjson <path>`, `mkdir <path>`, `copy <source> <dest> [--transfers N] [-v] [-P]`,
+`move <source> <dest> [--transfers N] [-v] [-P] [--dry-run]`, `deletefile <file> [--dry-run]`,
+`purge <folder> [--dry-run]` and `help`; `openexplorer-cli <command> --help` explains each one. A path is a local path or
 `<remote>:<folders>`, with the folders as the address bar shows them. `listremotes` shows the
 remotes' names:
 
@@ -250,8 +252,20 @@ from 1 to 10 (without it, the number set in the app); `-v` adds a line for each 
 (`--progress`) shows a live line while it copies: the bytes done out of the total, the
 percentage, the current speed, the time left when it's known and the time so far. In a terminal
 the line is redrawn in place; when the output is captured, a new line comes each second.
+
+`move` works like `copy`, and each item leaves the source only after it has arrived. Items
+skipped because they already exist at the destination stay at the source. What leaves the PC
+goes to the Recycle Bin, what leaves Google Drive goes to its trash, and from other places it
+goes as the app's Cut does: off FTP, SFTP and WebDAV servers and Telegram, which keep no
+trash, each item is deleted for good once it has arrived, as in rclone. `deletefile` sends one file, and `purge` one folder with everything
+in it, to the Recycle Bin or the service's trash. Both refuse where deleting would be permanent:
+FTP, SFTP and WebDAV servers, Telegram, network shares, MEGA's Rubbish Bin, and the PC when
+"Don't move local files to the Recycle Bin" is on in the app. They also refuse the root of a
+disk or account, a folder given to `deletefile` and a file given to `purge`. With `--dry-run`,
+`move`, `deletefile` and `purge` only show what they would do and change nothing.
+
 Messages are in the system's language. The exit code is 0 when everything worked, 1 on an error
-and 2 when the command was typed wrong. There is no delete, move or sync.
+(a refusal included) and 2 when the command was typed wrong. There is no sync.
 
 On Windows, the installer puts `openexplorer-cli.exe` next to the app and adds the app's folder
 to the PATH. Terminals that were already open don't see the new PATH: open a new one.
