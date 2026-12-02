@@ -27,7 +27,7 @@ use crate::{AccountRef, Msg, State, background, catch_panic};
 const TIME_TOLERANCE: Duration = Duration::from_secs(2);
 
 /// Maximum directory recursion depth to guard against symlink cycles.
-const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_DEPTH: usize = 64;
 
 // ---------------------------------------------------------------------------------------------
 // Sync modes, rules, and filters
@@ -1194,6 +1194,8 @@ pub struct SyncState {
     pub saved: Vec<SavedSync>,
     pub rows: Vec<CompareRow>,
     pub filtered_out_count: usize,
+    /// Set when the last comparison hit [`MAX_DEPTH`] and skipped deeper subfolders.
+    pub(crate) hit_max_depth: bool,
     pub phase: SyncPhase,
     pub progress_text: String,
     pub done_count: usize,
@@ -1519,6 +1521,7 @@ impl SyncState {
             saved,
             rows: Vec::new(),
             filtered_out_count: 0,
+            hit_max_depth: false,
             phase: SyncPhase::Idle,
             progress_text: String::new(),
             done_count: 0,
@@ -1567,7 +1570,7 @@ pub enum Answer {
     },
     CompareFinished {
         job: u64,
-        result: Result<(Vec<CompareRow>, usize), String>,
+        result: Result<(Vec<CompareRow>, usize, bool), String>,
     },
     RowStatus {
         job: u64,
@@ -1612,11 +1615,12 @@ pub fn arrived(s: &mut State, ans: Answer) -> bool {
             s.sync.phase = SyncPhase::Idle;
             s.sync.cancel = None;
             match result {
-                Ok((rows, filtered_out)) => {
+                Ok((rows, filtered_out, hit_max_depth)) => {
                     let planned = rows.iter().filter(|r| r.enabled && r.action != SyncAction::None).count();
                     let total = rows.len();
                     s.sync.set_rows(rows);
                     s.sync.filtered_out_count = filtered_out;
+                    s.sync.hit_max_depth = hit_max_depth;
                     s.sync.progress_text = tr!("sync.comparison_complete", items = tn!("common.items", total), actions = tn!("sync.action_count", planned));
                     s.status = s.sync.progress_text.clone();
                 }
@@ -2111,6 +2115,7 @@ pub fn start_compare(s: &mut State) {
     s.sync.phase = SyncPhase::Comparing;
     s.sync.clear_rows();
     s.sync.filtered_out_count = 0;
+    s.sync.hit_max_depth = false;
     s.sync.progress_text = t!("sync.reading_folders").into();
     s.sync.open_menu = None;
 
@@ -2138,6 +2143,7 @@ pub fn start_compare(s: &mut State) {
             let now = SystemTime::now();
             let mut all_rows = Vec::new();
             let mut total_filtered_out = 0usize;
+            let hit_max_depth = AtomicBool::new(false);
 
             // Before any pair is read: asked here, off the window's thread, for it asks the disk.
             if let Some((_, left_loc, right_loc)) = valid_pairs.iter().find(|(_, left_loc, right_loc)| left_loc.overlaps(right_loc)) {
@@ -2152,7 +2158,7 @@ pub fn start_compare(s: &mut State) {
                 say(t!("sync.reading_folders").into());
                 let reading = |seen: usize| say(tn!("sync.reading_folders_count", seen));
                 let (left_map, right_map) =
-                    scan_both(left_loc, right_loc, &options.filter, show_hidden, &pool, &servers_list, &drives, &cancel, &reading)?;
+                    scan_both_inner(left_loc, right_loc, &options.filter, show_hidden, &pool, &servers_list, &drives, &cancel, &hit_max_depth, &reading)?;
                 if cancel.load(Ordering::Relaxed) {
                     return Err(t!("sync.comparison_cancelled").into());
                 }
@@ -2172,28 +2178,15 @@ pub fn start_compare(s: &mut State) {
             for (idx, row) in all_rows.iter_mut().enumerate() {
                 row.id = idx;
             }
-            Ok((all_rows, total_filtered_out))
+            Ok((all_rows, total_filtered_out, hit_max_depth.load(Ordering::Relaxed)))
         });
         emit(Msg::Sync(Answer::CompareFinished { job, result }));
     });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn scan_location(
-    root: &SyncLocation,
-    filter: &SyncFilter,
-    show_hidden: bool,
-    pool: &Pool,
-    servers_list: &[Server],
-    drives: &HashMap<String, Arc<Drive>>,
-    cancel: &AtomicBool,
-    seen: &AtomicUsize,
-) -> Result<Scanned, String> {
-    scan_location_limited(root, filter, show_hidden, None, pool, servers_list, drives, cancel, seen)
-}
-
-/// Like [`scan_location`], with an optional `max_depth` (`1` = direct children only, `None` =
-/// [`MAX_DEPTH`]) so callers that only need shallow trees don't walk deeper folders.
+/// Scans `root` with an optional `max_depth` (`1` = direct children only, `None` =
+/// [`MAX_DEPTH`]) so callers that only need shallow trees don't walk deeper folders. Returns the
+/// scanned map and whether [`MAX_DEPTH`] was hit (deeper subfolders were skipped).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_location_limited(
     root: &SyncLocation,
@@ -2205,6 +2198,24 @@ pub(crate) fn scan_location_limited(
     drives: &HashMap<String, Arc<Drive>>,
     cancel: &AtomicBool,
     seen: &AtomicUsize,
+) -> Result<(Scanned, bool), String> {
+    let hit = AtomicBool::new(false);
+    let scanned = scan_location_inner(root, filter, show_hidden, max_depth, pool, servers_list, drives, cancel, seen, &hit)?;
+    Ok((scanned, hit.load(Ordering::Relaxed)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_location_inner(
+    root: &SyncLocation,
+    filter: &SyncFilter,
+    show_hidden: bool,
+    max_depth: Option<usize>,
+    pool: &Pool,
+    servers_list: &[Server],
+    drives: &HashMap<String, Arc<Drive>>,
+    cancel: &AtomicBool,
+    seen: &AtomicUsize,
+    hit_max_depth: &AtomicBool,
 ) -> Result<Scanned, String> {
     let depth_limit = max_depth.map_or(MAX_DEPTH, |d| d.saturating_sub(1).min(MAX_DEPTH));
     let mut out = BTreeMap::new();
@@ -2213,7 +2224,7 @@ pub(crate) fn scan_location_limited(
             if !dir.is_dir() {
                 return Err(tr!("sync.folder_not_found_dir", dir = dir.display()));
             }
-            return scan_local(dir, filter, show_hidden, depth_limit, cancel, seen);
+            return scan_local(dir, filter, show_hidden, depth_limit, cancel, seen, hit_max_depth);
         }
         SyncLocation::Drive { email, shared_drive_id, path, .. } => {
             let drive = drives
@@ -2224,7 +2235,7 @@ pub(crate) fn scan_location_limited(
                 .map(|(id, _)| id.as_str())
                 .or(shared_drive_id.as_deref())
                 .unwrap_or("root");
-            return scan_drive(drive, folder_id, shared_drive_id.as_deref(), filter, depth_limit, cancel, seen);
+            return scan_drive(drive, folder_id, shared_drive_id.as_deref(), filter, depth_limit, cancel, seen, hit_max_depth);
         }
         SyncLocation::Server { server_id, path, .. } => {
             let server = servers_list
@@ -2233,7 +2244,7 @@ pub(crate) fn scan_location_limited(
                 .ok_or_else(|| t!("sync.server_not_found").to_string())?;
             let base = server.path(path);
             servers::with(pool, server, |conn| {
-                scan_server_dir_limited(conn, &base, "", 0, depth_limit, filter, show_hidden, cancel, seen, &mut out)
+                scan_server_dir_limited(conn, &base, "", 0, depth_limit, filter, show_hidden, cancel, seen, hit_max_depth, &mut out)
             })?;
         }
     }
@@ -2244,7 +2255,7 @@ pub(crate) fn scan_location_limited(
 /// same server: that one is asked for one folder at a time. `tell` hears how many items were
 /// seen so far, a few times a second.
 #[allow(clippy::too_many_arguments)]
-fn scan_both(
+fn scan_both_inner(
     left: &SyncLocation,
     right: &SyncLocation,
     filter: &SyncFilter,
@@ -2253,10 +2264,11 @@ fn scan_both(
     servers_list: &[Server],
     drives: &HashMap<String, Arc<Drive>>,
     cancel: &AtomicBool,
+    hit_max_depth: &AtomicBool,
     tell: &dyn Fn(usize),
 ) -> Result<(Scanned, Scanned), String> {
     let seen = AtomicUsize::new(0);
-    let scan = |loc: &SyncLocation| scan_location(loc, filter, show_hidden, pool, servers_list, drives, cancel, &seen);
+    let scan = |loc: &SyncLocation| scan_location_inner(loc, filter, show_hidden, None, pool, servers_list, drives, cancel, &seen, hit_max_depth);
     let reading = || tell(seen.load(Ordering::Relaxed));
     let failed = || Err::<Scanned, String>(t!("sync.internal_error_reading_the_folder").into());
     let one_server = matches!((left, right), (SyncLocation::Server { server_id: a, .. }, SyncLocation::Server { server_id: b, .. }) if a == b);
@@ -2272,6 +2284,38 @@ fn scan_both(
         }
     });
     Ok((l?, r?))
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn scan_both(
+    left: &SyncLocation,
+    right: &SyncLocation,
+    filter: &SyncFilter,
+    show_hidden: bool,
+    pool: &Pool,
+    servers_list: &[Server],
+    drives: &HashMap<String, Arc<Drive>>,
+    cancel: &AtomicBool,
+    tell: &dyn Fn(usize),
+) -> Result<(Scanned, Scanned), String> {
+    let hit = AtomicBool::new(false);
+    scan_both_inner(left, right, filter, show_hidden, pool, servers_list, drives, cancel, &hit, tell)
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn scan_location(
+    root: &SyncLocation,
+    filter: &SyncFilter,
+    show_hidden: bool,
+    pool: &Pool,
+    servers_list: &[Server],
+    drives: &HashMap<String, Arc<Drive>>,
+    cancel: &AtomicBool,
+    seen: &AtomicUsize,
+) -> Result<Scanned, String> {
+    scan_location_limited(root, filter, show_hidden, None, pool, servers_list, drives, cancel, seen).map(|(s, _)| s)
 }
 
 /// Waits until `done` says so, calling `tell` a few times a second meanwhile.
@@ -2322,7 +2366,8 @@ fn walk<A: Send>(
     cancel: &AtomicBool,
     read: impl Fn(&Folder<A>, &mut Vec<(String, ScannedItem)>, &mut Vec<Folder<A>>) -> Result<(), String> + Sync,
 ) -> Result<Scanned, String> {
-    walk_limited(root, readers, MAX_DEPTH, cancel, read)
+    let hit = AtomicBool::new(false);
+    walk_limited(root, readers, MAX_DEPTH, cancel, &hit, read)
 }
 
 fn walk_limited<A: Send>(
@@ -2330,6 +2375,7 @@ fn walk_limited<A: Send>(
     readers: usize,
     depth_limit: usize,
     cancel: &AtomicBool,
+    hit_max_depth: &AtomicBool,
     read: impl Fn(&Folder<A>, &mut Vec<(String, ScannedItem)>, &mut Vec<Folder<A>>) -> Result<(), String> + Sync,
 ) -> Result<Scanned, String> {
     let state = Mutex::new(Walking { queue: vec![Folder { at: root, rel: String::new(), depth: 0 }], reading: 0, error: None });
@@ -2356,7 +2402,15 @@ fn walk_limited<A: Send>(
             let mut w = state.lock().unwrap();
             w.reading -= 1;
             match done {
-                Ok(()) if w.error.is_none() && !cancel.load(Ordering::Relaxed) => w.queue.extend(inside.into_iter().filter(|f| f.depth <= depth_limit)),
+                Ok(()) if w.error.is_none() && !cancel.load(Ordering::Relaxed) => {
+                    for f in inside {
+                        if f.depth <= depth_limit {
+                            w.queue.push(f);
+                        } else if f.depth > MAX_DEPTH {
+                            hit_max_depth.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
                 Ok(()) => w.queue.clear(),
                 Err(e) => {
                     w.error.get_or_insert(e);
@@ -2394,8 +2448,16 @@ fn local_readers() -> usize {
 /// How many Drive folders are listed at a time, as when items are dragged out of the app.
 const DRIVE_READERS: usize = 6;
 
-fn scan_local(root: &Path, filter: &SyncFilter, show_hidden: bool, depth_limit: usize, cancel: &AtomicBool, seen: &AtomicUsize) -> Result<Scanned, String> {
-    walk_limited(root.to_path_buf(), local_readers(), depth_limit, cancel, |folder, items, inside| {
+fn scan_local(
+    root: &Path,
+    filter: &SyncFilter,
+    show_hidden: bool,
+    depth_limit: usize,
+    cancel: &AtomicBool,
+    seen: &AtomicUsize,
+    hit_max_depth: &AtomicBool,
+) -> Result<Scanned, String> {
+    walk_limited(root.to_path_buf(), local_readers(), depth_limit, cancel, hit_max_depth, |folder, items, inside| {
         let mut entries = Vec::new();
         crate::model::read_local_each(&folder.at, show_hidden, |e, link| entries.push((e, link))).map_err(|e| e.to_string())?;
         seen.fetch_add(entries.len(), Ordering::Relaxed);
@@ -2430,8 +2492,18 @@ fn drive_link(is_dir: bool, target: Option<&str>) -> bool {
     is_dir && target.is_some()
 }
 
-fn scan_drive(drive: &Drive, root_id: &str, shared_drive: Option<&str>, filter: &SyncFilter, depth_limit: usize, cancel: &AtomicBool, seen: &AtomicUsize) -> Result<Scanned, String> {
-    walk_limited(root_id.to_string(), DRIVE_READERS, depth_limit, cancel, |folder, items, inside| {
+#[allow(clippy::too_many_arguments)]
+fn scan_drive(
+    drive: &Drive,
+    root_id: &str,
+    shared_drive: Option<&str>,
+    filter: &SyncFilter,
+    depth_limit: usize,
+    cancel: &AtomicBool,
+    seen: &AtomicUsize,
+    hit_max_depth: &AtomicBool,
+) -> Result<Scanned, String> {
+    walk_limited(root_id.to_string(), DRIVE_READERS, depth_limit, cancel, hit_max_depth, |folder, items, inside| {
         let mut files = Vec::new();
         drive.list(&folder.at, shared_drive, |page, _| {
             seen.fetch_add(page.len(), Ordering::Relaxed);
@@ -2478,7 +2550,8 @@ fn scan_server_dir(
     seen: &AtomicUsize,
     out: &mut BTreeMap<String, ScannedItem>,
 ) -> Result<(), String> {
-    scan_server_dir_limited(conn, remote_dir, prefix, depth, MAX_DEPTH, filter, show_hidden, cancel, seen, out)
+    let hit = AtomicBool::new(false);
+    scan_server_dir_limited(conn, remote_dir, prefix, depth, MAX_DEPTH, filter, show_hidden, cancel, seen, &hit, out)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2492,6 +2565,7 @@ fn scan_server_dir_limited(
     show_hidden: bool,
     cancel: &AtomicBool,
     seen: &AtomicUsize,
+    hit_max_depth: &AtomicBool,
     out: &mut BTreeMap<String, ScannedItem>,
 ) -> Result<(), String> {
     if depth > depth_limit || cancel.load(Ordering::Relaxed) {
@@ -2537,7 +2611,9 @@ fn scan_server_dir_limited(
                 );
             }
             if depth < depth_limit {
-                scan_server_dir_limited(conn, &child_remote, &rel, depth + 1, depth_limit, filter, show_hidden, cancel, seen, out)?;
+                scan_server_dir_limited(conn, &child_remote, &rel, depth + 1, depth_limit, filter, show_hidden, cancel, seen, hit_max_depth, out)?;
+            } else if depth >= MAX_DEPTH {
+                hit_max_depth.store(true, Ordering::Relaxed);
             }
         } else {
             out.insert(

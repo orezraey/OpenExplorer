@@ -1,11 +1,11 @@
 //! Command-line mode modeled on rclone: `version`, `listremotes`, `lsf`, `lsjson`, `lsd`, `ls`,
-//! `lsl`, `size`, `about`, `check`, `mkdir`, `copy`, `move`, `deletefile`, `purge` and `help`,
-//! operating on the accounts and servers already connected in Open Explorer without opening a
-//! window. `settings.json` and `history.json` are never written; the cloud crates keep their
-//! usual caches.
+//! `lsl`, `size`, `about`, `check`, `speedtest`, `mkdir`, `copy`, `copyto`, `move`, `moveto`,
+//! `deletefile`, `purge` and `help`, operating on the accounts and servers already connected in
+//! Open Explorer without opening a window. `settings.json` and `history.json` are never written;
+//! the cloud crates keep their usual caches.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,7 +14,10 @@ use std::time::{Duration, Instant, SystemTime};
 use openexplorer_gdrive::{Drive, View};
 use openexplorer_i18n::{t, tn, tr};
 use openexplorer_remote::{Brand, Protocol, Server};
+use rand::rngs::SmallRng;
+use rand::{Rng, SeedableRng};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::actions::{self, ClipMode, Dialog};
 use crate::address::{self, Reached, Root, Target, Way};
@@ -46,9 +49,12 @@ pub fn handles(args: &[String]) -> bool {
                 | "size"
                 | "about"
                 | "check"
+                | "speedtest"
                 | "mkdir"
                 | "copy"
+                | "copyto"
                 | "move"
+                | "moveto"
                 | "deletefile"
                 | "purge"
                 | "help"
@@ -124,9 +130,12 @@ enum HelpTopic {
     Size,
     About,
     Check,
+    Speedtest,
     Mkdir,
     Copy,
+    CopyTo,
     Move,
+    MoveTo,
     DeleteFile,
     Purge,
 }
@@ -151,11 +160,14 @@ enum Command {
     Size { path: String, json: bool },
     About { remote: String, json: bool },
     Check { source: String, dest: String, one_way: bool },
+    Speedtest { target: String, size: u64, files: usize, transfers: Option<u8>, json: bool },
     Mkdir { path: String },
-    Copy { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool, json: bool },
-    Move { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool, dry_run: bool, json: bool },
-    DeleteFile { path: String, dry_run: bool },
-    Purge { path: String, dry_run: bool },
+    Copy { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool, update: bool, json: bool },
+    CopyTo { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool, update: bool, json: bool },
+    Move { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool, update: bool, dry_run: bool, json: bool },
+    MoveTo { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool, update: bool, dry_run: bool, json: bool },
+    DeleteFile { path: String, dry_run: bool, permanent: bool },
+    Purge { path: String, dry_run: bool, permanent: bool },
 }
 
 fn help_flag(arg: &str) -> bool {
@@ -223,9 +235,12 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 Some("size") => HelpTopic::Size,
                 Some("about") => HelpTopic::About,
                 Some("check") => HelpTopic::Check,
+                Some("speedtest") => HelpTopic::Speedtest,
                 Some("mkdir") => HelpTopic::Mkdir,
                 Some("copy") => HelpTopic::Copy,
+                Some("copyto") => HelpTopic::CopyTo,
                 Some("move") => HelpTopic::Move,
+                Some("moveto") => HelpTopic::MoveTo,
                 Some("deletefile") => HelpTopic::DeleteFile,
                 Some("purge") => HelpTopic::Purge,
                 Some("help") => HelpTopic::Main,
@@ -306,6 +321,12 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             let (source, dest, one_way) = parse_check_args(rest)?;
             Ok(Command::Check { source, dest, one_way })
         }
+        "speedtest" => {
+            if rest.iter().any(|a| help_flag(a)) {
+                return Ok(Command::Help(HelpTopic::Speedtest));
+            }
+            parse_speedtest_args(rest)
+        }
         "mkdir" => {
             if rest.iter().any(|a| help_flag(a)) {
                 return Ok(Command::Help(HelpTopic::Mkdir));
@@ -318,7 +339,14 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 return Ok(Command::Help(HelpTopic::Copy));
             }
             let t = parse_transfer_args("copy", false, rest)?;
-            Ok(Command::Copy { source: t.source, dest: t.dest, transfers: t.transfers, verbose: t.verbose, progress: t.progress, json: t.json })
+            Ok(Command::Copy { source: t.source, dest: t.dest, transfers: t.transfers, verbose: t.verbose, progress: t.progress, update: t.update, json: t.json })
+        }
+        "copyto" => {
+            if rest.iter().any(|a| help_flag(a)) {
+                return Ok(Command::Help(HelpTopic::CopyTo));
+            }
+            let t = parse_transfer_args("copyto", false, rest)?;
+            Ok(Command::CopyTo { source: t.source, dest: t.dest, transfers: t.transfers, verbose: t.verbose, progress: t.progress, update: t.update, json: t.json })
         }
         "move" => {
             if rest.iter().any(|a| help_flag(a)) {
@@ -331,6 +359,23 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 transfers: t.transfers,
                 verbose: t.verbose,
                 progress: t.progress,
+                update: t.update,
+                dry_run: t.dry_run,
+                json: t.json,
+            })
+        }
+        "moveto" => {
+            if rest.iter().any(|a| help_flag(a)) {
+                return Ok(Command::Help(HelpTopic::MoveTo));
+            }
+            let t = parse_transfer_args("moveto", true, rest)?;
+            Ok(Command::MoveTo {
+                source: t.source,
+                dest: t.dest,
+                transfers: t.transfers,
+                verbose: t.verbose,
+                progress: t.progress,
+                update: t.update,
                 dry_run: t.dry_run,
                 json: t.json,
             })
@@ -339,15 +384,15 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             if rest.iter().any(|a| help_flag(a)) {
                 return Ok(Command::Help(HelpTopic::DeleteFile));
             }
-            let (path, dry_run) = parse_delete_args("deletefile", rest)?;
-            Ok(Command::DeleteFile { path, dry_run })
+            let (path, dry_run, permanent) = parse_delete_args("deletefile", rest)?;
+            Ok(Command::DeleteFile { path, dry_run, permanent })
         }
         "purge" => {
             if rest.iter().any(|a| help_flag(a)) {
                 return Ok(Command::Help(HelpTopic::Purge));
             }
-            let (path, dry_run) = parse_delete_args("purge", rest)?;
-            Ok(Command::Purge { path, dry_run })
+            let (path, dry_run, permanent) = parse_delete_args("purge", rest)?;
+            Ok(Command::Purge { path, dry_run, permanent })
         }
         other => Err(tr!("cli.unknown_command", command = other)),
     }
@@ -454,12 +499,95 @@ fn parse_check_args(rest: &[String]) -> Result<(String, String, bool), String> {
     }
 }
 
+const DEFAULT_SPEEDTEST_SIZE: u64 = 100 * 1024 * 1024;
+
+fn parse_byte_size(raw: &str) -> Result<u64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(tr!("cli.invalid_size", value = raw));
+    }
+    let split = trimmed.find(|c: char| !c.is_ascii_digit()).unwrap_or(trimmed.len());
+    let (num_str, unit) = trimmed.split_at(split);
+    let n: u64 = num_str.parse().map_err(|_| tr!("cli.invalid_size", value = raw))?;
+    if n == 0 {
+        return Err(tr!("cli.invalid_size", value = raw));
+    }
+    let mult: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1024,
+        "m" | "mb" | "mib" => 1024 * 1024,
+        "g" | "gb" | "gib" => 1024 * 1024 * 1024,
+        _ => return Err(tr!("cli.invalid_size", value = raw)),
+    };
+    n.checked_mul(mult).ok_or_else(|| tr!("cli.invalid_size", value = raw))
+}
+
+fn parse_positive_usize(raw: &str, err_fn: impl FnOnce() -> String) -> Result<usize, String> {
+    match raw.parse::<usize>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => Err(err_fn()),
+    }
+}
+
+fn parse_speedtest_args(rest: &[String]) -> Result<Command, String> {
+    let mut target: Option<String> = None;
+    let mut size = DEFAULT_SPEEDTEST_SIZE;
+    let mut files = 1usize;
+    let mut transfers: Option<u8> = None;
+    let mut json = false;
+    let mut i = 0;
+    while i < rest.len() {
+        let arg = rest[i].as_str();
+        if arg == "--json" {
+            json = true;
+            i += 1;
+        } else if arg == "--size" {
+            let Some(val) = rest.get(i + 1) else {
+                return Err(t!("cli.missing_size_value").into());
+            };
+            size = parse_byte_size(val)?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--size=") {
+            size = parse_byte_size(val)?;
+            i += 1;
+        } else if arg == "--files" {
+            let Some(val) = rest.get(i + 1) else {
+                return Err(t!("cli.missing_files_value").into());
+            };
+            files = parse_positive_usize(val, || tr!("cli.invalid_files", value = val))?;
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--files=") {
+            files = parse_positive_usize(val, || tr!("cli.invalid_files", value = val))?;
+            i += 1;
+        } else if arg == "--transfers" {
+            let Some(val) = rest.get(i + 1) else {
+                return Err(tr!("cli.missing_transfers_value", max = MAX_AT_ONCE));
+            };
+            transfers = Some(parse_transfers(val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--transfers=") {
+            transfers = Some(parse_transfers(val)?);
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(tr!("cli.unknown_flag", flag = arg));
+        } else if target.is_some() {
+            return Err(err_too_many_args("speedtest"));
+        } else {
+            target = Some(rest[i].clone());
+            i += 1;
+        }
+    }
+    let target = target.ok_or_else(|| err_missing_arg("speedtest"))?;
+    Ok(Command::Speedtest { target, size, files, transfers, json })
+}
+
 struct ParsedTransfer {
     source: String,
     dest: String,
     transfers: Option<u8>,
     verbose: bool,
     progress: bool,
+    update: bool,
     dry_run: bool,
     json: bool,
 }
@@ -469,6 +597,7 @@ fn parse_transfer_args(command: &str, allow_dry_run: bool, rest: &[String]) -> R
     let mut transfers: Option<u8> = None;
     let mut verbose = false;
     let mut progress = false;
+    let mut update = false;
     let mut dry_run = false;
     let mut json = false;
     let mut i = 0;
@@ -479,6 +608,9 @@ fn parse_transfer_args(command: &str, allow_dry_run: bool, rest: &[String]) -> R
             i += 1;
         } else if arg == "-P" || arg == "--progress" {
             progress = true;
+            i += 1;
+        } else if arg == "-u" || arg == "--update" {
+            update = true;
             i += 1;
         } else if arg == "--json" {
             json = true;
@@ -507,17 +639,20 @@ fn parse_transfer_args(command: &str, allow_dry_run: bool, rest: &[String]) -> R
     }
     match positional.len() {
         0 | 1 => Err(err_missing_arg(command)),
-        2 => Ok(ParsedTransfer { source: positional.remove(0), dest: positional.remove(0), transfers, verbose, progress, dry_run, json }),
+        2 => Ok(ParsedTransfer { source: positional.remove(0), dest: positional.remove(0), transfers, verbose, progress, update, dry_run, json }),
         _ => Err(err_too_many_args(command)),
     }
 }
 
-fn parse_delete_args(command: &str, rest: &[String]) -> Result<(String, bool), String> {
+fn parse_delete_args(command: &str, rest: &[String]) -> Result<(String, bool, bool), String> {
     let mut path: Option<String> = None;
     let mut dry_run = false;
+    let mut permanent = false;
     for arg in rest {
         if arg == "--dry-run" {
             dry_run = true;
+        } else if arg == "--permanent" {
+            permanent = true;
         } else if arg.starts_with('-') {
             return Err(tr!("cli.unknown_flag", flag = arg));
         } else if path.is_some() {
@@ -527,7 +662,7 @@ fn parse_delete_args(command: &str, rest: &[String]) -> Result<(String, bool), S
         }
     }
     let path = path.ok_or_else(|| err_missing_arg(command))?;
-    Ok((path, dry_run))
+    Ok((path, dry_run, permanent))
 }
 
 fn parse_single_path(command: &str, rest: &[String]) -> Result<String, String> {
@@ -581,9 +716,12 @@ fn help_text_with(topic: HelpTopic, name: &str) -> String {
         HelpTopic::Size => tr!("cli.help_size", name),
         HelpTopic::About => tr!("cli.help_about", name),
         HelpTopic::Check => tr!("cli.help_check", name),
+        HelpTopic::Speedtest => tr!("cli.help_speedtest", name, max = MAX_AT_ONCE),
         HelpTopic::Mkdir => tr!("cli.help_mkdir", name),
         HelpTopic::Copy => tr!("cli.help_copy", name, max = MAX_AT_ONCE),
+        HelpTopic::CopyTo => tr!("cli.help_copyto", name, max = MAX_AT_ONCE),
         HelpTopic::Move => tr!("cli.help_move", name, max = MAX_AT_ONCE),
+        HelpTopic::MoveTo => tr!("cli.help_moveto", name, max = MAX_AT_ONCE),
         HelpTopic::DeleteFile => tr!("cli.help_deletefile", name),
         HelpTopic::Purge => tr!("cli.help_purge", name),
     }
@@ -811,6 +949,14 @@ fn execute(s: &mut State, cmd: Command, out: &mut dyn Write, err: &mut dyn Write
                 EXIT_ERR
             }
         },
+        Command::Speedtest { target, size, files, transfers, json } => match cmd_speedtest(s, &target, size, files, transfers, json, out, err) {
+            Ok(true) => EXIT_OK,
+            Ok(false) => EXIT_ERR,
+            Err(e) => {
+                let _ = writeln!(err, "{e}");
+                EXIT_ERR
+            }
+        },
         Command::Mkdir { path } => match cmd_mkdir(s, &path) {
             Ok(()) => EXIT_OK,
             Err(e) => {
@@ -818,8 +964,8 @@ fn execute(s: &mut State, cmd: Command, out: &mut dyn Write, err: &mut dyn Write
                 EXIT_ERR
             }
         },
-        Command::Copy { source, dest, transfers, verbose, progress, json } => {
-            let opts = TransferOpts { mode: ClipMode::Copy, transfers, verbose, progress, dry_run: false, json, err_tty };
+        Command::Copy { source, dest, transfers, verbose, progress, update, json } => {
+            let opts = TransferOpts { mode: ClipMode::Copy, transfers, verbose, progress, update, dry_run: false, json, err_tty };
             match cmd_transfer(s, &source, &dest, opts, out, err) {
                 Ok(0) => EXIT_OK,
                 Ok(_) => EXIT_ERR,
@@ -829,8 +975,19 @@ fn execute(s: &mut State, cmd: Command, out: &mut dyn Write, err: &mut dyn Write
                 }
             }
         }
-        Command::Move { source, dest, transfers, verbose, progress, dry_run, json } => {
-            let opts = TransferOpts { mode: ClipMode::Cut, transfers, verbose, progress, dry_run, json, err_tty };
+        Command::CopyTo { source, dest, transfers, verbose, progress, update, json } => {
+            let opts = TransferOpts { mode: ClipMode::Copy, transfers, verbose, progress, update, dry_run: false, json, err_tty };
+            match cmd_transfer_to(s, &source, &dest, opts, out, err) {
+                Ok(0) => EXIT_OK,
+                Ok(_) => EXIT_ERR,
+                Err(e) => {
+                    let _ = writeln!(err, "{e}");
+                    EXIT_ERR
+                }
+            }
+        }
+        Command::Move { source, dest, transfers, verbose, progress, update, dry_run, json } => {
+            let opts = TransferOpts { mode: ClipMode::Cut, transfers, verbose, progress, update, dry_run, json, err_tty };
             match cmd_transfer(s, &source, &dest, opts, out, err) {
                 Ok(0) => EXIT_OK,
                 Ok(_) => EXIT_ERR,
@@ -840,14 +997,25 @@ fn execute(s: &mut State, cmd: Command, out: &mut dyn Write, err: &mut dyn Write
                 }
             }
         }
-        Command::DeleteFile { path, dry_run } => match cmd_delete(s, &path, false, dry_run, out) {
+        Command::MoveTo { source, dest, transfers, verbose, progress, update, dry_run, json } => {
+            let opts = TransferOpts { mode: ClipMode::Cut, transfers, verbose, progress, update, dry_run, json, err_tty };
+            match cmd_transfer_to(s, &source, &dest, opts, out, err) {
+                Ok(0) => EXIT_OK,
+                Ok(_) => EXIT_ERR,
+                Err(e) => {
+                    let _ = writeln!(err, "{e}");
+                    EXIT_ERR
+                }
+            }
+        }
+        Command::DeleteFile { path, dry_run, permanent } => match cmd_delete(s, &path, false, dry_run, permanent, out) {
             Ok(()) => EXIT_OK,
             Err(e) => {
                 let _ = writeln!(err, "{e}");
                 EXIT_ERR
             }
         },
-        Command::Purge { path, dry_run } => match cmd_delete(s, &path, true, dry_run, out) {
+        Command::Purge { path, dry_run, permanent } => match cmd_delete(s, &path, true, dry_run, permanent, out) {
             Ok(()) => EXIT_OK,
             Err(e) => {
                 let _ = writeln!(err, "{e}");
@@ -1583,7 +1751,7 @@ fn list_entries(s: &mut State, raw: &str, recursive: bool, max_depth: Option<usi
             }
             let cancel = AtomicBool::new(false);
             let seen = AtomicUsize::new(0);
-            let scanned = sync::scan_location_limited(
+            let (scanned, hit_max_depth) = sync::scan_location_limited(
                 &sync_loc,
                 &SyncFilter::default(),
                 true,
@@ -1594,6 +1762,9 @@ fn list_entries(s: &mut State, raw: &str, recursive: bool, max_depth: Option<usi
                 &cancel,
                 &seen,
             )?;
+            if hit_max_depth {
+                let _ = writeln!(err, "{}", tr!("cli.notice_max_depth", max = sync::MAX_DEPTH));
+            }
             let mut ordered: Vec<(String, sync::ScannedItem)> = scanned
                 .into_iter()
                 .filter(|(rel, _)| max_depth.is_none_or(|d| rel_depth(rel) <= d))
@@ -1876,6 +2047,9 @@ fn cmd_check(s: &mut State, source: &str, dest: &str, one_way: bool, err: &mut d
     if !s.status_alert.is_empty() {
         return Err(s.status_alert.clone());
     }
+    if s.sync.hit_max_depth {
+        let _ = writeln!(err, "{}", tr!("cli.notice_max_depth", max = sync::MAX_DEPTH));
+    }
 
     let mut diffs = 0usize;
     let mut matched = 0usize;
@@ -1937,12 +2111,25 @@ fn cmd_mkdir(s: &mut State, path: &str) -> Result<(), String> {
     ensure_folder(s, path).map(|_| ())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DestExisting {
+    None,
+    File,
+    Dir,
+}
+
 struct TrackedRow {
     name: String,
     is_dir: bool,
-    existed: bool,
+    dest_existing: DestExisting,
     progress: Arc<Progress>,
     reported: bool,
+}
+
+impl TrackedRow {
+    fn is_type_clash(&self) -> bool {
+        (self.is_dir && self.dest_existing == DestExisting::File) || (!self.is_dir && self.dest_existing == DestExisting::Dir)
+    }
 }
 
 fn format_elapsed(d: Duration) -> String {
@@ -1997,8 +2184,10 @@ fn concurrency_used(s: &State, from: &Location, to: &Location) -> (usize, Option
 
 struct TransferStats<'a> {
     mode: ClipMode,
+    update: bool,
     bytes: u64,
     done: usize,
+    replaced: usize,
     skipped: usize,
     partly_moved: usize,
     errors: usize,
@@ -2017,6 +2206,7 @@ struct TransferStatsJson {
     copied: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     moved: Option<usize>,
+    replaced: usize,
     skipped: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     partly_moved: Option<usize>,
@@ -2044,6 +2234,7 @@ fn write_stats_json(out: &mut dyn Write, st: &TransferStats<'_>) {
         bytes_per_second: bps,
         copied,
         moved,
+        replaced: st.replaced,
         skipped: st.skipped,
         partly_moved,
         kept,
@@ -2072,17 +2263,24 @@ fn write_stats(err: &mut dyn Write, st: &TransferStats<'_>) {
         "0 B/s".to_string()
     };
     let _ = writeln!(err, "{}", tr!("cli.stats_transferred", size = format_size_exact(st.bytes), speed));
+    let show_replaced = st.update || st.replaced > 0;
     match st.mode {
         ClipMode::Copy => {
-            let _ = writeln!(err, "{}", tr!("cli.stats_counts", copied = st.done, skipped = st.skipped, errors = st.errors));
+            let line = if show_replaced {
+                tr!("cli.stats_counts_update", copied = st.done, replaced = st.replaced, skipped = st.skipped, errors = st.errors)
+            } else {
+                tr!("cli.stats_counts", copied = st.done, skipped = st.skipped, errors = st.errors)
+            };
+            let _ = writeln!(err, "{line}");
         }
         ClipMode::Cut => {
             let kept = st.skipped + st.partly_moved + st.errors;
-            let _ = writeln!(
-                err,
-                "{}",
+            let line = if show_replaced {
+                tr!("cli.stats_move_counts_update", moved = st.done, replaced = st.replaced, skipped = st.skipped, kept, errors = st.errors)
+            } else {
                 tr!("cli.stats_move_counts", moved = st.done, skipped = st.skipped, kept, errors = st.errors)
-            );
+            };
+            let _ = writeln!(err, "{line}");
         }
     }
     let _ = writeln!(err, "{}", tr!("cli.stats_elapsed", elapsed = format_elapsed(st.elapsed)));
@@ -2096,25 +2294,53 @@ fn write_stats(err: &mut dyn Write, st: &TransferStats<'_>) {
     }
 }
 
-/// Records which top-level folder items in `items` already exist in `dest_loc`, so a merged
-/// folder that moved 0 bytes is counted as skipped without misclassifying new empty/zero-byte
-/// folders.
-fn dest_existing_flags(s: &mut State, dest_loc: &Location, items: &[Entry]) -> Result<Vec<bool>, String> {
-    if !items.iter().any(|e| e.is_dir) {
-        return Ok(vec![false; items.len()]);
+/// Records which top-level items in `items` already exist in `dest_loc` (and whether each existing
+/// item is a file or folder), so merged 0-byte folders, `--update` replacements, and file/folder
+/// clashes are classified honestly without mutating the transfer engines.
+fn dest_existing_info(s: &mut State, dest_loc: &Location, items: &[Entry], need_files: bool) -> Result<Vec<DestExisting>, String> {
+    if !need_files && !items.iter().any(|e| e.is_dir) {
+        return Ok(vec![DestExisting::None; items.len()]);
     }
     match dest_loc {
         Location::Local(dir) => Ok(items
             .iter()
-            .map(|e| e.is_dir && (dir.join(&e.name).exists() || dir.join(crate::ops::windows_name(&e.name)).exists()))
+            .map(|e| {
+                let meta = std::fs::metadata(dir.join(&e.name))
+                    .or_else(|_| std::fs::metadata(dir.join(crate::ops::windows_name(&e.name))));
+                match meta {
+                    Ok(m) if m.is_dir() => DestExisting::Dir,
+                    Ok(_) => DestExisting::File,
+                    Err(_) => DestExisting::None,
+                }
+            })
             .collect()),
         Location::Server { .. } => {
-            let names: HashSet<String> = list_pane(s, dest_loc.clone())?.into_iter().map(|e| e.name.to_lowercase()).collect();
-            Ok(items.iter().map(|e| e.is_dir && names.contains(&e.name.to_lowercase())).collect())
+            let map: HashMap<String, bool> = list_pane(s, dest_loc.clone())?
+                .into_iter()
+                .map(|e| (e.name.to_lowercase(), e.is_dir))
+                .collect();
+            Ok(items
+                .iter()
+                .map(|e| match map.get(&e.name.to_lowercase()) {
+                    Some(true) => DestExisting::Dir,
+                    Some(false) => DestExisting::File,
+                    None => DestExisting::None,
+                })
+                .collect())
         }
         _ => {
-            let names: HashSet<String> = list_pane(s, dest_loc.clone())?.into_iter().map(|e| e.name).collect();
-            Ok(items.iter().map(|e| e.is_dir && names.contains(&e.name)).collect())
+            let map: HashMap<String, bool> = list_pane(s, dest_loc.clone())?
+                .into_iter()
+                .map(|e| (e.name, e.is_dir))
+                .collect();
+            Ok(items
+                .iter()
+                .map(|e| match map.get(&e.name) {
+                    Some(true) => DestExisting::Dir,
+                    Some(false) => DestExisting::File,
+                    None => DestExisting::None,
+                })
+                .collect())
         }
     }
 }
@@ -2125,6 +2351,7 @@ struct TransferOpts {
     transfers: Option<u8>,
     verbose: bool,
     progress: bool,
+    update: bool,
     dry_run: bool,
     json: bool,
     err_tty: bool,
@@ -2320,14 +2547,223 @@ fn remaining_source_dirs(s: &mut State, mode: ClipMode, from_loc: &Location, row
     still
 }
 
-/// Copies or moves `source` into `dest` and returns the count of failed rows.
-fn cmd_transfer(s: &mut State, source: &str, dest: &str, opts: TransferOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<usize, String> {
-    if let Some(n) = opts.transfers {
+struct TransferRunResult {
+    bytes: u64,
+    done: usize,
+    replaced: usize,
+    skipped: usize,
+    partly_moved: usize,
+    errors: usize,
+    elapsed: Duration,
+    transfers: usize,
+    connections: Option<String>,
+    connections_num: Option<ConnectionsJson>,
+}
+
+impl TransferRunResult {
+    fn as_stats(&self, mode: ClipMode, update: bool) -> TransferStats<'_> {
+        TransferStats {
+            mode,
+            update,
+            bytes: self.bytes,
+            done: self.done,
+            replaced: self.replaced,
+            skipped: self.skipped,
+            partly_moved: self.partly_moved,
+            errors: self.errors,
+            elapsed: self.elapsed,
+            transfers: self.transfers,
+            connections: self.connections.as_deref(),
+            connections_num: self.connections_num,
+        }
+    }
+}
+
+fn apply_transfer_limit(s: &mut State, transfers: Option<u8>) {
+    if let Some(n) = transfers {
         s.settings.uploads = n;
         s.settings.downloads = n;
         s.upload_slots.set_limit(usize::from(n));
         s.download_slots.set_limit(usize::from(n));
     }
+}
+
+/// Runs a transfer of `items` from `from_loc` into `dest_loc` through `actions::transfer_to`,
+/// answering conflicts with `Choice::ReplaceNewer` (`opts.update`) or `Choice::Skip`.
+fn run_transfer_locs(
+    s: &mut State,
+    from_loc: Location,
+    items: Vec<Entry>,
+    dest_loc: Location,
+    opts: TransferOpts,
+    err: &mut dyn Write,
+) -> Result<TransferRunResult, String> {
+    let (transfers_used, connections, connections_num) = concurrency_used(s, &from_loc, &dest_loc);
+    let started = Instant::now();
+    if items.is_empty() {
+        return Ok(TransferRunResult {
+            bytes: 0,
+            done: 0,
+            replaced: 0,
+            skipped: 0,
+            partly_moved: 0,
+            errors: 0,
+            elapsed: started.elapsed(),
+            transfers: transfers_used,
+            connections,
+            connections_num,
+        });
+    }
+
+    let existed = dest_existing_info(s, &dest_loc, &items, opts.update)?;
+    let before = s.transfers.len();
+    s.status.clear();
+    s.status_seen.clear();
+    s.status_alert.clear();
+    actions::transfer_to(s, opts.mode, from_loc.clone(), items.clone(), dest_loc);
+    if s.transfers.len() == before {
+        let msg = if s.status.is_empty() { t!("actions.cant_paste_here").into() } else { s.status.clone() };
+        return Err(msg);
+    }
+
+    let mut rows: Vec<TrackedRow> = s.transfers[before..]
+        .iter()
+        .enumerate()
+        .map(|(i, t)| TrackedRow {
+            name: items.get(i).map_or_else(|| t.from.text.clone(), |e| e.name.clone()),
+            is_dir: items.get(i).is_some_and(|e| e.is_dir),
+            dest_existing: existed.get(i).copied().unwrap_or(DestExisting::None),
+            progress: t.progress.clone(),
+            reported: false,
+        })
+        .collect();
+
+    let mut tx = rune::Tx::default();
+    let mut progress_line = ProgressLine::new(opts.progress, opts.err_tty);
+    let defer_remote_dir = opts.mode == ClipMode::Cut && !matches!(from_loc, Location::Local(_));
+    let conflict_choice = if opts.update { Choice::ReplaceNewer } else { Choice::Skip };
+    let mut clash_renamed: HashMap<String, String> = HashMap::new();
+
+    loop {
+        crate::poll(s, started.elapsed().as_secs_f64(), &mut tx);
+        // Never leave a conflict dialog unanswered (that would hang the worker).
+        while let Some(Dialog::Conflict(prompt)) = &mut s.dialog {
+            let clash = if opts.update
+                && prompt.src.is_dir != prompt.dst.is_dir
+                && crate::conflict::apply_choice(conflict_choice, prompt.src.modified, prompt.dst.modified) == crate::conflict::Decision::Replace
+            {
+                Some((prompt.src.name.clone(), prompt.renamed.clone()))
+            } else {
+                None
+            };
+            prompt.apply_all = true;
+            actions::answer_conflict(s, Some(conflict_choice));
+            if let Some((orig, renamed)) = clash {
+                clash_renamed.insert(orig, renamed);
+            }
+        }
+        for row in &mut rows {
+            if !row.reported && row.progress.over() {
+                if defer_remote_dir && row.is_dir && row.progress.stage() == Stage::Done {
+                    continue;
+                }
+                row.reported = true;
+                if row_will_print(row, opts.verbose, opts.update) {
+                    progress_line.clear(err);
+                }
+                let still_at_source = match &from_loc {
+                    Location::Local(src_dir) if opts.mode == ClipMode::Cut && row.is_dir => src_dir.join(&row.name).exists(),
+                    _ => false,
+                };
+                report_row(row, opts.mode, opts.update, still_at_source, opts.verbose, clash_renamed.get(&row.name).map(String::as_str), err);
+            }
+        }
+        if rows.iter().all(|r| r.progress.over()) {
+            break;
+        }
+        progress_line.maybe_draw(&rows, started, false, err);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    if !opts.err_tty && progress_line.last_draw.is_none() {
+        progress_line.maybe_draw(&rows, started, true, err);
+    }
+    progress_line.clear(err);
+
+    let elapsed = started.elapsed();
+    // Drain the batch's trailing Msg::Done so follow-up operations (e.g. copyto rename or
+    // speedtest cleanup) don't mistake this transfer's status message for their own.
+    let drain_started = Instant::now();
+    while s.status.is_empty() && s.status_alert.is_empty() && drain_started.elapsed() < Duration::from_secs(2) {
+        crate::poll(s, started.elapsed().as_secs_f64(), &mut tx);
+        if s.status.is_empty() && s.status_alert.is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let still_dirs = remaining_source_dirs(s, opts.mode, &from_loc, &rows);
+    for row in &mut rows {
+        if !row.reported {
+            row.reported = true;
+            report_row(
+                row,
+                opts.mode,
+                opts.update,
+                still_dirs.contains(&row.name),
+                opts.verbose,
+                clash_renamed.get(&row.name).map(String::as_str),
+                err,
+            );
+        }
+    }
+
+    let (mut bytes, mut done, mut replaced, mut skipped, mut partly_moved, mut errors) = (0u64, 0usize, 0usize, 0usize, 0usize, 0usize);
+    for row in &rows {
+        match row.progress.stage() {
+            Stage::Done => {
+                let moved = row.progress.bytes.load(Ordering::Relaxed);
+                if opts.update && row.is_type_clash() {
+                    done += 1;
+                    bytes = bytes.saturating_add(moved);
+                } else if opts.update && !row.is_dir && row.dest_existing == DestExisting::File {
+                    replaced += 1;
+                    bytes = bytes.saturating_add(moved);
+                } else if opts.mode == ClipMode::Cut && row.is_dir && still_dirs.contains(&row.name) {
+                    // Still at the source: nothing of it moved is a skip, else a partial move.
+                    if moved == 0 {
+                        skipped += 1;
+                    } else {
+                        partly_moved += 1;
+                        bytes = bytes.saturating_add(moved);
+                    }
+                } else if opts.mode == ClipMode::Copy && row.is_dir && moved == 0 && row.dest_existing == DestExisting::Dir {
+                    skipped += 1;
+                } else {
+                    done += 1;
+                    bytes = bytes.saturating_add(moved);
+                }
+            }
+            Stage::Skipped => skipped += 1,
+            Stage::Failed | Stage::Cancelled | Stage::Waiting | Stage::Running => errors += 1,
+        }
+    }
+
+    Ok(TransferRunResult {
+        bytes,
+        done,
+        replaced,
+        skipped,
+        partly_moved,
+        errors,
+        elapsed,
+        transfers: transfers_used,
+        connections,
+        connections_num,
+    })
+}
+
+/// Copies or moves `source` into `dest` and returns the count of failed rows.
+fn cmd_transfer(s: &mut State, source: &str, dest: &str, opts: TransferOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<usize, String> {
+    apply_transfer_limit(s, opts.transfers);
 
     let ResolvedSource { loc: from_loc, items, is_dir: src_is_dir } = resolve_source(s, source)?;
     let resolved_dest = validate_dest(s, &from_loc, src_is_dir, dest)?;
@@ -2347,161 +2783,48 @@ fn cmd_transfer(s: &mut State, source: &str, dest: &str, opts: TransferOpts, out
     let dest_loc = ensure_folder(s, dest)?;
     check_dest_relation(&from_loc, src_is_dir, &dest_loc)?;
 
-    let (transfers_used, connections, connections_num) = concurrency_used(s, &from_loc, &dest_loc);
-    let started = Instant::now();
-    if items.is_empty() {
-        emit_stats(
-            out,
-            err,
-            opts.json,
-            &TransferStats {
-                mode: opts.mode,
-                bytes: 0,
-                done: 0,
-                skipped: 0,
-                partly_moved: 0,
-                errors: 0,
-                elapsed: started.elapsed(),
-                transfers: transfers_used,
-                connections: connections.as_deref(),
-                connections_num,
-            },
-        );
-        return Ok(0);
-    }
-
-    let existed = dest_existing_flags(s, &dest_loc, &items)?;
-    let before = s.transfers.len();
-    s.status.clear();
-    actions::transfer_to(s, opts.mode, from_loc.clone(), items.clone(), dest_loc);
-    if s.transfers.len() == before {
-        let msg = if s.status.is_empty() { t!("actions.cant_paste_here").into() } else { s.status.clone() };
-        return Err(msg);
-    }
-
-    let mut rows: Vec<TrackedRow> = s.transfers[before..]
-        .iter()
-        .enumerate()
-        .map(|(i, t)| TrackedRow {
-            name: items.get(i).map_or_else(|| t.from.text.clone(), |e| e.name.clone()),
-            is_dir: items.get(i).is_some_and(|e| e.is_dir),
-            existed: existed.get(i).copied().unwrap_or(false),
-            progress: t.progress.clone(),
-            reported: false,
-        })
-        .collect();
-
-    let mut tx = rune::Tx::default();
-    let mut progress_line = ProgressLine::new(opts.progress, opts.err_tty);
-    let defer_remote_dir = opts.mode == ClipMode::Cut && !matches!(from_loc, Location::Local(_));
-
-    loop {
-        crate::poll(s, started.elapsed().as_secs_f64(), &mut tx);
-        // Never leave a conflict dialog unanswered (that would hang the worker).
-        while let Some(Dialog::Conflict(prompt)) = &mut s.dialog {
-            prompt.apply_all = true;
-            actions::answer_conflict(s, Some(Choice::Skip));
-        }
-        for row in &mut rows {
-            if !row.reported && row.progress.over() {
-                if defer_remote_dir && row.is_dir && row.progress.stage() == Stage::Done {
-                    continue;
-                }
-                row.reported = true;
-                if row_will_print(row, opts.verbose) {
-                    progress_line.clear(err);
-                }
-                let still_at_source = match &from_loc {
-                    Location::Local(src_dir) if opts.mode == ClipMode::Cut && row.is_dir => src_dir.join(&row.name).exists(),
-                    _ => false,
-                };
-                report_row(row, opts.mode, still_at_source, opts.verbose, err);
-            }
-        }
-        if rows.iter().all(|r| r.progress.over()) {
-            break;
-        }
-        progress_line.maybe_draw(&rows, started, false, err);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-
-    if !opts.err_tty && progress_line.last_draw.is_none() {
-        progress_line.maybe_draw(&rows, started, true, err);
-    }
-    progress_line.clear(err);
-
-    let elapsed = started.elapsed();
-    let still_dirs = remaining_source_dirs(s, opts.mode, &from_loc, &rows);
-    for row in &mut rows {
-        if !row.reported {
-            row.reported = true;
-            report_row(row, opts.mode, still_dirs.contains(&row.name), opts.verbose, err);
-        }
-    }
-
-    let (mut bytes, mut done, mut skipped, mut partly_moved, mut errors) = (0u64, 0usize, 0usize, 0usize, 0usize);
-    for row in &rows {
-        match row.progress.stage() {
-            Stage::Done => {
-                let moved = row.progress.bytes.load(Ordering::Relaxed);
-                if opts.mode == ClipMode::Cut && row.is_dir && still_dirs.contains(&row.name) {
-                    // Still at the source: nothing of it moved is a skip, else a partial move.
-                    if moved == 0 {
-                        skipped += 1;
-                    } else {
-                        partly_moved += 1;
-                        bytes = bytes.saturating_add(moved);
-                    }
-                } else if opts.mode == ClipMode::Copy && row.is_dir && moved == 0 && row.existed {
-                    skipped += 1;
-                } else {
-                    done += 1;
-                    bytes = bytes.saturating_add(moved);
-                }
-            }
-            Stage::Skipped => skipped += 1,
-            Stage::Failed | Stage::Cancelled | Stage::Waiting | Stage::Running => errors += 1,
-        }
-    }
-
-    emit_stats(
-        out,
-        err,
-        opts.json,
-        &TransferStats {
-            mode: opts.mode,
-            bytes,
-            done,
-            skipped,
-            partly_moved,
-            errors,
-            elapsed,
-            transfers: transfers_used,
-            connections: connections.as_deref(),
-            connections_num,
-        },
-    );
-    Ok(errors)
+    let res = run_transfer_locs(s, from_loc, items, dest_loc, opts, err)?;
+    emit_stats(out, err, opts.json, &res.as_stats(opts.mode, opts.update));
+    Ok(res.errors)
 }
 
-fn row_will_print(row: &TrackedRow, verbose: bool) -> bool {
+fn row_will_print(row: &TrackedRow, verbose: bool, update: bool) -> bool {
     match row.progress.stage() {
+        Stage::Done if update && row.is_type_clash() => true,
         Stage::Done | Stage::Skipped => verbose,
         Stage::Failed | Stage::Cancelled => true,
         Stage::Waiting | Stage::Running => false,
     }
 }
 
-fn report_row(row: &TrackedRow, mode: ClipMode, still_at_source: bool, verbose: bool, err: &mut dyn Write) {
+fn report_row(
+    row: &TrackedRow,
+    mode: ClipMode,
+    update: bool,
+    still_at_source: bool,
+    verbose: bool,
+    clash_renamed: Option<&str>,
+    err: &mut dyn Write,
+) {
     match row.progress.stage() {
         Stage::Done => {
+            if update && row.is_type_clash() {
+                let line = match clash_renamed {
+                    Some(renamed) => tr!("cli.item_clash_kept_both_as", name = row.name, renamed),
+                    None => tr!("cli.item_clash_kept_both", name = row.name),
+                };
+                let _ = writeln!(err, "{line}");
+                return;
+            }
             if verbose {
                 let moved = row.progress.bytes.load(Ordering::Relaxed);
-                if mode == ClipMode::Cut && row.is_dir && still_at_source && moved == 0 {
+                if update && !row.is_dir && row.dest_existing == DestExisting::File {
+                    let _ = writeln!(err, "{}", tr!("cli.item_replaced", name = row.name, size = format_size_exact(moved)));
+                } else if mode == ClipMode::Cut && row.is_dir && still_at_source && moved == 0 {
                     let _ = writeln!(err, "{}", tr!("cli.item_skipped", name = row.name));
                 } else if mode == ClipMode::Cut && row.is_dir && still_at_source {
                     let _ = writeln!(err, "{}", tr!("cli.item_partly_moved", name = row.name));
-                } else if mode == ClipMode::Copy && row.is_dir && moved == 0 && row.existed {
+                } else if mode == ClipMode::Copy && row.is_dir && moved == 0 && row.dest_existing == DestExisting::Dir {
                     let _ = writeln!(err, "{}", tr!("cli.item_skipped", name = row.name));
                 } else {
                     let line = match mode {
@@ -2525,9 +2848,363 @@ fn report_row(row: &TrackedRow, mode: ClipMode, still_at_source: bool, verbose: 
     }
 }
 
+/// Splits a full target path for `copyto`/`moveto` into `(parent_spec, target_name)`.
+/// Refuses roots (no file/folder name).
+fn split_dest_path(raw: &str) -> Result<(String, String), String> {
+    match parse_spec(raw) {
+        PathSpec::Local(local) => {
+            let path = parse_local_path(local)?;
+            if let Some((_, share)) = crate::network::unc(&path)
+                && share.is_empty()
+            {
+                return Err(tr!("cli.invalid_dest_path", path = raw));
+            }
+            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()) else {
+                return Err(tr!("cli.invalid_dest_path", path = raw));
+            };
+            let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+                return Err(tr!("cli.invalid_dest_path", path = raw));
+            };
+            Ok((parent.display().to_string(), name))
+        }
+        PathSpec::Remote { name: remote, path } => {
+            let trimmed = path.trim_matches('/');
+            if trimmed.is_empty() {
+                return Err(tr!("cli.invalid_dest_path", path = raw));
+            }
+            match trimmed.rsplit_once('/') {
+                Some((parent, leaf)) if !leaf.is_empty() => Ok((format!("{remote}:{parent}"), leaf.to_string())),
+                _ => Ok((format!("{remote}:"), trimmed.to_string())),
+            }
+        }
+    }
+}
+
+fn names_match(loc: &Location, a: &str, b: &str) -> bool {
+    match loc {
+        Location::Local(_) if cfg!(windows) => a.to_lowercase() == b.to_lowercase(),
+        Location::Server { .. } => a.to_lowercase() == b.to_lowercase(),
+        _ => a == b,
+    }
+}
+
+/// Checks whether `name` already exists in `parent_loc`, letting the local filesystem decide on
+/// local disks (exact NTFS case-folding) and falling back to Unicode-aware `names_match`.
+fn dest_has_name(parent_loc: &Location, entries: &[Entry], name: &str) -> bool {
+    if let Location::Local(dir) = parent_loc
+        && std::fs::symlink_metadata(dir.join(name)).is_ok()
+    {
+        return true;
+    }
+    entries.iter().any(|e| names_match(parent_loc, &e.name, name))
+}
+
+fn exact_name_matches(parent: &Location, entry_name: &str, target: &str) -> bool {
+    entry_name == target || (matches!(parent, Location::Drive { .. }) && crate::model::shown(entry_name) == target)
+}
+
+/// Resolves an existing folder location without creating it (`Ok(None)` if it does not exist yet).
+fn existing_folder_loc(s: &mut State, raw: &str) -> Result<Option<Location>, String> {
+    match parse_spec(raw) {
+        PathSpec::Local(local) => {
+            let path = parse_local_path(local)?;
+            match std::fs::metadata(&path) {
+                Ok(m) if m.is_dir() => Ok(Some(address::reach_local(&path)?.loc)),
+                Ok(_) => Err(tr!("cli.dest_is_file", path = raw)),
+                Err(_) => Ok(None),
+            }
+        }
+        PathSpec::Remote { name, path } => {
+            let remote = find_remote(s, name)?;
+            match remote.kind {
+                RemoteKind::Drive { email } => {
+                    let way = drive_way(&email, path)?;
+                    let drive = drive_for(s, &email)?;
+                    match address::reach_drive(&drive, email, way) {
+                        Ok(Reached { loc, reveal: None }) => Ok(Some(loc)),
+                        Ok(Reached { reveal: Some(_), .. }) => Err(tr!("cli.dest_is_file", path = raw)),
+                        Err(_) => Ok(None),
+                    }
+                }
+                RemoteKind::Server(server) => {
+                    let loc = server_location(&server, path, raw)?;
+                    let segs = match &loc {
+                        Location::Server { path, .. } => path.clone(),
+                        _ => Vec::new(),
+                    };
+                    if segs.is_empty() {
+                        return Ok(Some(loc));
+                    }
+                    let full = server.path(&segs);
+                    match servers::with(&s.servers.pool, &server, |c| c.stat(&full))? {
+                        Some(item) if item.is_dir => Ok(Some(loc)),
+                        Some(_) => Err(tr!("cli.dest_is_file", path = raw)),
+                        None => Ok(None),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn child_folder_loc(parent: &Location, entry: &Entry) -> Option<Location> {
+    match parent {
+        Location::Local(dir) => Some(Location::Local(dir.join(&entry.name))),
+        Location::Server { server, path, .. } => {
+            let mut segs = path.clone();
+            segs.push(entry.name.clone());
+            Some(servers::folder(server, segs))
+        }
+        Location::Drive { email, space, path } => {
+            let mut segs = path.clone();
+            segs.push((entry.id.clone(), entry.name.clone()));
+            Some(Location::Drive { email: email.clone(), space: space.clone(), path: segs })
+        }
+        _ => None,
+    }
+}
+
+/// Renames `entry` inside `parent` to `new_name` through the app's `ask_rename_item` +
+/// `submit_name` path, then proves via a fresh listing that `new_name` exists.
+fn rename_via_app(s: &mut State, parent: Location, entry: Entry, new_name: &str) -> Result<(), String> {
+    s.panes[0].loc = parent.clone();
+    s.dialog = None;
+    s.status.clear();
+    s.status_seen.clear();
+    s.status_alert.clear();
+
+    actions::ask_rename_item(s, 0, parent.clone(), entry);
+    if !matches!(s.dialog, Some(Dialog::Rename { .. })) {
+        let msg = if !s.status_alert.is_empty() {
+            s.status_alert.clone()
+        } else if !s.status.is_empty() {
+            s.status.clone()
+        } else {
+            t!("batch_rename.items_cant_be_renamed_here").into()
+        };
+        return Err(msg);
+    }
+
+    s.name_edit = rune::TextEdit::new(new_name);
+    actions::submit_name(s);
+
+    if let Some(Dialog::Rename { error: Some(err), .. }) = s.dialog.take() {
+        return Err(err);
+    }
+    s.dialog = None;
+
+    let expected_ok = [
+        tr!("common.renamed_to_name", name = new_name),
+        tr!("actions.renamed_to_shown_name", shown_name = new_name),
+    ];
+    let mut tx = rune::Tx::default();
+    let started = Instant::now();
+    let timeout = Duration::from_secs(5 * 60);
+    while started.elapsed() < timeout {
+        crate::poll(s, started.elapsed().as_secs_f64(), &mut tx);
+        if !s.status_alert.is_empty() || expected_ok.contains(&s.status) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let alert = s.status_alert.clone();
+    let status = s.status.clone();
+
+    let after = list_pane(s, parent.clone())?;
+    if after.iter().any(|e| exact_name_matches(&parent, &e.name, new_name)) {
+        if !alert.is_empty() {
+            return Err(alert);
+        }
+        return Ok(());
+    }
+    if !alert.is_empty() {
+        Err(alert)
+    } else if !status.is_empty() {
+        Err(status)
+    } else {
+        Err(tr!("cli.path_not_found", path = new_name))
+    }
+}
+
+/// Copies or moves a single file or folder (`source`) to an exact target path/name (`dest`).
+fn cmd_transfer_to(s: &mut State, source: &str, dest: &str, opts: TransferOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<usize, String> {
+    apply_transfer_limit(s, opts.transfers);
+
+    let (src_parent, src_entry) = resolve_item(s, source)?;
+    let (dest_parent_spec, target_name) = split_dest_path(dest)?;
+
+    // Check folder-into-itself / folder-into-descendant when source is a folder.
+    let existing_parent = existing_folder_loc(s, &dest_parent_spec)?;
+    let preview_parent_loc = match &existing_parent {
+        Some(loc) => loc.clone(),
+        None => match parse_spec(&dest_parent_spec) {
+            PathSpec::Local(local) => Location::Local(parse_local_path(local)?),
+            PathSpec::Remote { name, path } => {
+                let remote = find_remote(s, name)?;
+                match remote.kind {
+                    RemoteKind::Server(sv) => server_location(&sv, path, &dest_parent_spec)?,
+                    RemoteKind::Drive { email } => Location::Drive { email, space: Space::MyDrive, path: Vec::new() },
+                }
+            }
+        },
+    };
+    if let Some(why) = actions::name_problem(&preview_parent_loc, &target_name) {
+        return Err(why);
+    }
+
+    if src_entry.is_dir
+        && let Some(src_dir_loc) = child_folder_loc(&src_parent, &src_entry)
+    {
+        let _ = validate_dest(s, &src_dir_loc, true, &dest_parent_spec)?;
+    }
+
+    let same_parent = existing_parent.as_ref().is_some_and(|p| p == &src_parent);
+    let exact_same_name = src_entry.name == target_name;
+    let same_name = names_match(&preview_parent_loc, &src_entry.name, &target_name);
+    let in_place_rename = opts.mode == ClipMode::Cut && same_parent && !exact_same_name;
+    if same_parent && (exact_same_name || (same_name && !in_place_rename)) {
+        return Err(t!("cli.same_source_and_dest").into());
+    }
+
+    if let Some(parent_loc) = &existing_parent {
+        let dest_entries = list_pane(s, parent_loc.clone())?;
+        if in_place_rename {
+            // Case-only rename on a case-insensitive place targets the item itself; only refuse
+            // when a different entry already holds `target_name`.
+            if !same_name && dest_has_name(parent_loc, &dest_entries, &target_name) {
+                return Err(tr!("cli.copyto_dest_exists", path = dest));
+            }
+            if same_name && dest_entries.iter().any(|e| e.id != src_entry.id && e.name == target_name) {
+                return Err(tr!("cli.copyto_dest_exists", path = dest));
+            }
+        } else if !same_name {
+            if dest_has_name(parent_loc, &dest_entries, &src_entry.name) {
+                return Err(tr!("cli.copyto_source_name_clash", name = src_entry.name));
+            }
+            if dest_has_name(parent_loc, &dest_entries, &target_name) {
+                return Err(tr!("cli.copyto_dest_exists", path = dest));
+            }
+        }
+    }
+
+    if opts.dry_run {
+        let resolved_src = display_item(&src_parent, &src_entry);
+        let src_label = if src_entry.is_dir { format!("{resolved_src}/") } else { resolved_src };
+        let fake_dest_entry = Entry { name: target_name.clone(), ..src_entry.clone() };
+        let resolved_dst = display_item(&preview_parent_loc, &fake_dest_entry);
+        let _ = writeln!(out, "{}", tr!("cli.dry_run_move", name = src_label, dest = resolved_dst));
+        return Ok(0);
+    }
+
+    if in_place_rename {
+        let started = Instant::now();
+        let (transfers_used, connections, connections_num) = concurrency_used(s, &src_parent, &src_parent);
+        rename_via_app(s, src_parent, src_entry, &target_name)?;
+        emit_stats(
+            out,
+            err,
+            opts.json,
+            &TransferStats {
+                mode: opts.mode,
+                update: opts.update,
+                bytes: 0,
+                done: 1,
+                replaced: 0,
+                skipped: 0,
+                partly_moved: 0,
+                errors: 0,
+                elapsed: started.elapsed(),
+                transfers: transfers_used,
+                connections: connections.as_deref(),
+                connections_num,
+            },
+        );
+        return Ok(0);
+    }
+
+    let dest_parent = ensure_folder(s, &dest_parent_spec)?;
+    if src_entry.is_dir
+        && let Some(src_dir_loc) = child_folder_loc(&src_parent, &src_entry)
+    {
+        check_dest_relation(&src_dir_loc, true, &dest_parent)?;
+    }
+
+    let res = run_transfer_locs(s, src_parent, vec![src_entry.clone()], dest_parent.clone(), opts, err)?;
+    if res.errors > 0 {
+        emit_stats(out, err, opts.json, &res.as_stats(opts.mode, opts.update));
+        return Ok(res.errors);
+    }
+    if res.done == 0 && res.replaced == 0 {
+        return Err(tr!("cli.copyto_nothing_transferred", path = dest));
+    }
+    if same_name {
+        emit_stats(out, err, opts.json, &res.as_stats(opts.mode, opts.update));
+        return Ok(0);
+    }
+
+    // Transfer succeeded under `src_entry.name`; rename to `target_name` via the app's rename path.
+    let copied = list_pane(s, dest_parent.clone())?
+        .into_iter()
+        .find(|e| names_match(&dest_parent, &e.name, &src_entry.name))
+        .ok_or_else(|| tr!("cli.path_not_found", path = src_entry.name))?;
+
+    if let Err(e) = rename_via_app(s, dest_parent, copied, &target_name) {
+        let msg = match opts.mode {
+            ClipMode::Copy => tr!("cli.copyto_rename_failed", name = src_entry.name, error = e),
+            ClipMode::Cut => tr!("cli.moveto_rename_failed", name = src_entry.name, error = e),
+        };
+        return Err(msg);
+    }
+
+    emit_stats(out, err, opts.json, &res.as_stats(opts.mode, opts.update));
+    Ok(0)
+}
+
+/// Permanently deletes `entry` inside `parent` through `Dialog::Purge` → `actions::purge`,
+/// polls until completion, and proves via a fresh parent listing that the item is gone.
+fn run_purge_and_verify(s: &mut State, parent: Location, entry: Entry, resolved: &str) -> Result<(), String> {
+    s.panes[0].loc = parent.clone();
+    s.dialog = Some(Dialog::Purge { loc: parent.clone(), items: vec![entry.clone()] });
+    s.status.clear();
+    s.status_seen.clear();
+    s.status_alert.clear();
+
+    let pending = tr!("actions.deleting_forever_items", items = tn!("common.items", 1));
+    actions::purge(s);
+    let mut tx = rune::Tx::default();
+    let started = Instant::now();
+    let timeout = Duration::from_secs(30 * 60);
+    while started.elapsed() < timeout {
+        crate::poll(s, started.elapsed().as_secs_f64(), &mut tx);
+        if !s.status_alert.is_empty() || (!s.status.is_empty() && s.status != pending) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let alert = s.status_alert.clone();
+    let status = s.status.clone();
+
+    let after = list_pane(s, parent)?;
+    if after.iter().any(|e| e.id == entry.id) {
+        let msg = if !alert.is_empty() {
+            alert
+        } else if !status.is_empty() && status != pending {
+            status
+        } else {
+            tr!("cli.delete_still_present", path = resolved)
+        };
+        return Err(msg);
+    }
+    if !alert.is_empty() {
+        return Err(alert);
+    }
+    Ok(())
+}
+
 /// Moves one file (`expect_dir == false`) or one folder (`expect_dir == true`) to the Recycle Bin
-/// or cloud trash. Refuses permanent deletes, roots, and file/folder mismatches.
-fn cmd_delete(s: &mut State, raw: &str, expect_dir: bool, dry_run: bool, out: &mut dyn Write) -> Result<(), String> {
+/// or cloud trash. Places without a trash require `--permanent`; places with a trash still use the
+/// trash even when `--permanent` is passed. Refuses roots and file/folder mismatches.
+fn cmd_delete(s: &mut State, raw: &str, expect_dir: bool, dry_run: bool, permanent: bool, out: &mut dyn Write) -> Result<(), String> {
     let (parent, entry) = resolve_item(s, raw)?;
     let resolved = display_item(&parent, &entry);
     if expect_dir && !entry.is_dir {
@@ -2547,7 +3224,14 @@ fn cmd_delete(s: &mut State, raw: &str, expect_dir: bool, dry_run: bool, out: &m
     match s.dialog.as_ref() {
         Some(Dialog::Purge { .. }) => {
             s.dialog = None;
-            Err(t!("cli.delete_permanent_refused").into())
+            if !permanent {
+                return Err(t!("cli.delete_permanent_refused").into());
+            }
+            if dry_run {
+                let _ = writeln!(out, "{}", tr!("cli.dry_run_delete_permanent", path = resolved));
+                return Ok(());
+            }
+            run_purge_and_verify(s, parent, entry, &resolved)
         }
         Some(Dialog::Delete { loc, .. }) => {
             let local = matches!(loc, Location::Local(_) | Location::Found(_));
@@ -2607,6 +3291,302 @@ fn cmd_delete(s: &mut State, raw: &str, expect_dir: bool, dry_run: bool, out: &m
             Err(msg)
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Speedtest
+
+#[derive(Serialize)]
+struct SpeedPhaseJson {
+    bytes: u64,
+    seconds: f64,
+    bytes_per_second: u64,
+    transfers: usize,
+    connections: Option<ConnectionsJson>,
+}
+
+#[derive(Serialize)]
+struct SpeedtestJson {
+    upload: SpeedPhaseJson,
+    download: SpeedPhaseJson,
+    verified: bool,
+}
+
+fn sha256_file(path: &std::path::Path) -> Result<(u64, [u8; 32]), String> {
+    let mut file = std::fs::File::open(path).map_err(|e| tr!("common.couldnt_open_local_error", local = path.display(), error = e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf).map_err(|e| tr!("common.couldnt_read_local_error", local = path.display(), error = e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total += n as u64;
+    }
+    Ok((total, hasher.finalize().into()))
+}
+
+fn write_random_file(path: &std::path::Path, size: u64, rng: &mut SmallRng) -> Result<[u8; 32], String> {
+    let mut file = std::fs::File::create(path).map_err(|e| tr!("common.couldnt_write_the_file_error", error = e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; (size as usize).clamp(1, 1024 * 1024)];
+    let mut left = size;
+    while left > 0 {
+        let chunk = (left as usize).min(buf.len());
+        rng.fill_bytes(&mut buf[..chunk]);
+        file.write_all(&buf[..chunk]).map_err(|e| tr!("common.couldnt_write_the_file_error", error = e))?;
+        hasher.update(&buf[..chunk]);
+        left -= chunk as u64;
+    }
+    file.flush().map_err(|e| tr!("common.couldnt_write_the_file_error", error = e))?;
+    Ok(hasher.finalize().into())
+}
+
+fn create_child_folder(s: &mut State, parent: &Location, name: &str) -> Result<Location, String> {
+    match parent {
+        Location::Local(dir) => {
+            let child = dir.join(name);
+            std::fs::create_dir(&child).map_err(|e| tr!("cli.couldnt_create_folder", path = child.display(), error = e))?;
+            Ok(Location::Local(child))
+        }
+        Location::Server { server, path, .. } => {
+            let mut segs = path.clone();
+            segs.push(name.to_string());
+            let full = server.path(&segs);
+            servers::with(&s.servers.pool, server, |c| c.mkdir(&full))?;
+            Ok(servers::folder(server, segs))
+        }
+        Location::Drive { email, space, path } => {
+            let drive = drive_for(s, email)?;
+            let parent_id = match path.last() {
+                Some((id, _)) => id.as_str(),
+                None => match space {
+                    Space::MyDrive => "root",
+                    Space::Shared { id, .. } => id.as_str(),
+                    _ => return Err(tr!("cli.cant_create_here", path = display_location(parent))),
+                },
+            };
+            let created = drive.create_folder(name, parent_id)?;
+            let mut segs = path.clone();
+            segs.push((created.id, created.name));
+            Ok(Location::Drive { email: email.clone(), space: space.clone(), path: segs })
+        }
+        _ => Err(tr!("cli.cant_create_here", path = display_location(parent))),
+    }
+}
+
+/// Returns `true` only when every item in `listed` is a file whose name is one we generated
+/// (never a folder, never a foreign name). A subset is allowed so partial uploads still clean up.
+fn verify_speedtest_folder_contents(listed: &[Entry], expected: &HashSet<String>) -> bool {
+    listed.iter().all(|e| !e.is_dir && expected.contains(&e.name))
+}
+
+/// Verifies the speedtest remote folder holds only our generated files and permanently deletes it
+/// through `Dialog::Purge` → `actions::purge`. Refuses (leaving the folder intact) if any foreign
+/// item is present.
+fn cleanup_speedtest_remote(
+    s: &mut State,
+    parent_loc: &Location,
+    test_loc: &Location,
+    folder_name: &str,
+    expected: &HashSet<String>,
+) -> Result<(), String> {
+    let listed = list_pane(s, test_loc.clone())?;
+    if !verify_speedtest_folder_contents(&listed, expected) {
+        return Err(tr!("cli.speedtest_cleanup_refused", path = display_location(test_loc)));
+    }
+    let parent_entries = list_pane(s, parent_loc.clone())?;
+    let entry = parent_entries
+        .into_iter()
+        .find(|e| e.is_dir && names_match(parent_loc, &e.name, folder_name))
+        .ok_or_else(|| tr!("cli.path_not_found", path = display_location(test_loc)))?;
+    run_purge_and_verify(s, parent_loc.clone(), entry, &display_location(test_loc))
+}
+
+fn phase_json(res: &TransferRunResult) -> SpeedPhaseJson {
+    let secs = res.elapsed.as_secs_f64();
+    let bps = if res.bytes > 0 && secs > 0.0 {
+        (res.bytes as f64 / secs) as u64
+    } else {
+        0
+    };
+    SpeedPhaseJson {
+        bytes: res.bytes,
+        seconds: secs,
+        bytes_per_second: bps,
+        transfers: res.transfers,
+        connections: res.connections_num,
+    }
+}
+
+fn format_speed(bytes: u64, elapsed: Duration) -> String {
+    let secs = elapsed.as_secs_f64();
+    if bytes > 0 && secs > 0.0 {
+        format!("{}/s", format_size_exact((bytes as f64 / secs) as u64))
+    } else {
+        "0 B/s".to_string()
+    }
+}
+
+/// Runs a round-trip speedtest (random upload → download → size + SHA-256 verification → safe
+/// permanent cleanup) inside `target`. Returns `Ok(true)` if verified and cleaned up, `Ok(false)`
+/// if verification failed.
+#[allow(clippy::too_many_arguments)]
+fn cmd_speedtest(
+    s: &mut State,
+    target: &str,
+    size: u64,
+    files: usize,
+    transfers: Option<u8>,
+    json: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<bool, String> {
+    apply_transfer_limit(s, transfers);
+
+    let parent_loc = match resolve_listing_target(s, target)? {
+        ListingTarget::Dir(loc) => loc,
+        ListingTarget::File { .. } => return Err(tr!("cli.expected_folder_not_file", path = target)),
+    };
+
+    let mut rng = SmallRng::seed_from_u64(rand::random());
+    let mut suffix = [0u8; 4];
+    rng.fill_bytes(&mut suffix);
+    let hex_suffix = format!("{:02x}{:02x}{:02x}{:02x}", suffix[0], suffix[1], suffix[2], suffix[3]);
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let folder_name = format!("oe-speedtest-{stamp}-{hex_suffix}");
+
+    // Refuse if the generated folder name somehow already exists.
+    let existing = list_pane(s, parent_loc.clone())?;
+    if existing.iter().any(|e| names_match(&parent_loc, &e.name, &folder_name)) {
+        return Err(tr!("cli.speedtest_folder_exists", path = folder_name));
+    }
+
+    struct LocalGuard(PathBuf);
+    impl Drop for LocalGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let work_root = std::env::temp_dir().join(format!("{folder_name}-local-{}", std::process::id()));
+    let up_dir = work_root.join("up");
+    let down_dir = work_root.join("down");
+    std::fs::create_dir_all(&up_dir).map_err(|e| tr!("common.couldnt_create_the_temporary_folder", error = e))?;
+    std::fs::create_dir_all(&down_dir).map_err(|e| tr!("common.couldnt_create_the_temporary_folder", error = e))?;
+    let _local_guard = LocalGuard(work_root);
+
+    let mut expected_files: Vec<(String, u64, [u8; 32])> = Vec::with_capacity(files);
+    let mut expected_names: HashSet<String> = HashSet::with_capacity(files);
+    for idx in 1..=files {
+        let name = format!("oe-speedtest-{idx:04}.bin");
+        let hash = write_random_file(&up_dir.join(&name), size, &mut rng)?;
+        expected_names.insert(name.clone());
+        expected_files.push((name, size, hash));
+    }
+
+    let test_loc = create_child_folder(s, &parent_loc, &folder_name)?;
+    let up_items = list_pane(s, Location::Local(up_dir.clone()))?;
+    let quiet_opts = TransferOpts {
+        mode: ClipMode::Copy,
+        transfers,
+        verbose: false,
+        progress: false,
+        update: false,
+        dry_run: false,
+        json: false,
+        err_tty: false,
+    };
+
+    let run_io = (|| -> Result<(TransferRunResult, TransferRunResult), String> {
+        let up_res = run_transfer_locs(s, Location::Local(up_dir), up_items, test_loc.clone(), quiet_opts, err)?;
+        let remote_items: Vec<Entry> = list_pane(s, test_loc.clone())?
+            .into_iter()
+            .filter(|e| !e.is_dir && expected_names.contains(&e.name))
+            .collect();
+        let down_res = run_transfer_locs(s, test_loc.clone(), remote_items, Location::Local(down_dir.clone()), quiet_opts, err)?;
+        Ok((up_res, down_res))
+    })();
+
+    let (up_res, down_res) = match run_io {
+        Ok(pair) => pair,
+        Err(run_err) => {
+            if let Err(clean_err) = cleanup_speedtest_remote(s, &parent_loc, &test_loc, &folder_name, &expected_names) {
+                return Err(format!("{run_err}\n{clean_err}"));
+            }
+            return Err(run_err);
+        }
+    };
+
+    let mut verified = up_res.errors == 0 && down_res.errors == 0;
+    if verified {
+        for (name, exp_size, exp_hash) in &expected_files {
+            match sha256_file(&down_dir.join(name)) {
+                Ok((got_size, got_hash)) if got_size == *exp_size && got_hash == *exp_hash => {}
+                _ => {
+                    verified = false;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Cleanup remote folder permanently only after proving it contains solely our generated files.
+    cleanup_speedtest_remote(s, &parent_loc, &test_loc, &folder_name, &expected_names)?;
+
+    if json {
+        let payload = SpeedtestJson {
+            upload: phase_json(&up_res),
+            download: phase_json(&down_res),
+            verified,
+        };
+        let encoded = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+        let _ = writeln!(out, "{encoded}");
+    } else {
+        let _ = writeln!(
+            out,
+            "{}",
+            tr!(
+                "cli.speedtest_upload",
+                size = format_size_exact(up_res.bytes),
+                elapsed = format_elapsed(up_res.elapsed),
+                speed = format_speed(up_res.bytes, up_res.elapsed)
+            )
+        );
+        match up_res.connections.as_deref() {
+            Some(c) => {
+                let _ = writeln!(out, "{}", tr!("cli.stats_transfers_connections", transfers = up_res.transfers, connections = c));
+            }
+            None => {
+                let _ = writeln!(out, "{}", tr!("cli.stats_transfers", transfers = up_res.transfers));
+            }
+        }
+        let _ = writeln!(
+            out,
+            "{}",
+            tr!(
+                "cli.speedtest_download",
+                size = format_size_exact(down_res.bytes),
+                elapsed = format_elapsed(down_res.elapsed),
+                speed = format_speed(down_res.bytes, down_res.elapsed)
+            )
+        );
+        match down_res.connections.as_deref() {
+            Some(c) => {
+                let _ = writeln!(out, "{}", tr!("cli.stats_transfers_connections", transfers = down_res.transfers, connections = c));
+            }
+            None => {
+                let _ = writeln!(out, "{}", tr!("cli.stats_transfers", transfers = down_res.transfers));
+            }
+        }
+        if verified {
+            let _ = writeln!(out, "{}", t!("cli.speedtest_verified"));
+        } else {
+            let _ = writeln!(err, "{}", t!("cli.speedtest_verify_failed"));
+        }
+    }
+    Ok(verified)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2685,9 +3665,12 @@ mod tests {
         assert!(handles(&s_vec(&["check", "a", "b"])));
         assert!(handles(&s_vec(&["mkdir", "a"])));
         assert!(handles(&s_vec(&["copy", "a", "b"])));
+        assert!(handles(&s_vec(&["copyto", "a", "b"])));
         assert!(handles(&s_vec(&["move", "a", "b"])));
+        assert!(handles(&s_vec(&["moveto", "a", "b"])));
         assert!(handles(&s_vec(&["deletefile", "a"])));
         assert!(handles(&s_vec(&["purge", "a"])));
+        assert!(handles(&s_vec(&["speedtest", "a"])));
         assert!(handles(&s_vec(&["help"])));
         assert!(!handles(&s_vec(&["rmdir", "a"])));
         assert!(!handles(&s_vec(&["--scene", "stress"])));
@@ -2747,30 +3730,50 @@ mod tests {
         );
         assert_eq!(
             parse_args(&s_vec(&["copy", "a", "b", "--transfers", "4", "-v"])),
-            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: Some(4), verbose: true, progress: false, json: false })
+            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: Some(4), verbose: true, progress: false, update: false, json: false })
         );
         assert_eq!(
-            parse_args(&s_vec(&["copy", "a", "b", "--transfers=2", "-P", "--json"])),
-            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: Some(2), verbose: false, progress: true, json: true })
+            parse_args(&s_vec(&["copy", "a", "b", "--transfers=2", "-P", "--json", "-u"])),
+            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: Some(2), verbose: false, progress: true, update: true, json: true })
         );
         assert_eq!(
-            parse_args(&s_vec(&["copy", "--progress", "a", "b"])),
-            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: None, verbose: false, progress: true, json: false })
+            parse_args(&s_vec(&["copy", "--progress", "--update", "a", "b"])),
+            Ok(Command::Copy { source: "a".into(), dest: "b".into(), transfers: None, verbose: false, progress: true, update: true, json: false })
         );
         assert_eq!(
-            parse_args(&s_vec(&["move", "a", "b", "--transfers", "3", "-v", "-P", "--json"])),
+            parse_args(&s_vec(&["copyto", "a", "b", "-u", "-v"])),
+            Ok(Command::CopyTo { source: "a".into(), dest: "b".into(), transfers: None, verbose: true, progress: false, update: true, json: false })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["move", "a", "b", "--transfers", "3", "-v", "-P", "--update", "--json"])),
             Ok(Command::Move {
                 source: "a".into(),
                 dest: "b".into(),
                 transfers: Some(3),
                 verbose: true,
                 progress: true,
+                update: true,
                 dry_run: false,
                 json: true,
             })
         );
+        assert_eq!(
+            parse_args(&s_vec(&["moveto", "a", "b", "-u", "--dry-run"])),
+            Ok(Command::MoveTo {
+                source: "a".into(),
+                dest: "b".into(),
+                transfers: None,
+                verbose: false,
+                progress: false,
+                update: true,
+                dry_run: true,
+                json: false,
+            })
+        );
         assert!(parse_args(&s_vec(&["move", "a", "b", "--json", "--dry-run"])).is_err());
+        assert!(parse_args(&s_vec(&["moveto", "a", "b", "--json", "--dry-run"])).is_err());
         assert!(parse_args(&s_vec(&["copy", "a", "b", "--json", "--dry-run"])).is_err());
+        assert!(parse_args(&s_vec(&["copyto", "a", "b", "--dry-run"])).is_err());
         assert_eq!(
             parse_args(&s_vec(&["move", "--dry-run", "a", "b"])),
             Ok(Command::Move {
@@ -2779,35 +3782,79 @@ mod tests {
                 transfers: None,
                 verbose: false,
                 progress: false,
+                update: false,
                 dry_run: true,
                 json: false,
             })
         );
-        assert_eq!(parse_args(&s_vec(&["deletefile", "a"])), Ok(Command::DeleteFile { path: "a".into(), dry_run: false }));
         assert_eq!(
-            parse_args(&s_vec(&["deletefile", "--dry-run", "a"])),
-            Ok(Command::DeleteFile { path: "a".into(), dry_run: true })
+            parse_args(&s_vec(&["deletefile", "a"])),
+            Ok(Command::DeleteFile { path: "a".into(), dry_run: false, permanent: false })
         );
-        assert_eq!(parse_args(&s_vec(&["purge", "a"])), Ok(Command::Purge { path: "a".into(), dry_run: false }));
-        assert_eq!(parse_args(&s_vec(&["purge", "a", "--dry-run"])), Ok(Command::Purge { path: "a".into(), dry_run: true }));
+        assert_eq!(
+            parse_args(&s_vec(&["deletefile", "--dry-run", "--permanent", "a"])),
+            Ok(Command::DeleteFile { path: "a".into(), dry_run: true, permanent: true })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["purge", "a"])),
+            Ok(Command::Purge { path: "a".into(), dry_run: false, permanent: false })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["purge", "a", "--dry-run", "--permanent"])),
+            Ok(Command::Purge { path: "a".into(), dry_run: true, permanent: true })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["speedtest", "NAS:"])),
+            Ok(Command::Speedtest {
+                target: "NAS:".into(),
+                size: DEFAULT_SPEEDTEST_SIZE,
+                files: 1,
+                transfers: None,
+                json: false,
+            })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["speedtest", "NAS:Tmp", "--size", "20M", "--files=4", "--transfers", "3", "--json"])),
+            Ok(Command::Speedtest {
+                target: "NAS:Tmp".into(),
+                size: 20 * 1024 * 1024,
+                files: 4,
+                transfers: Some(3),
+                json: true,
+            })
+        );
+        assert_eq!(parse_byte_size("512K"), Ok(512 * 1024));
+        assert_eq!(parse_byte_size("20m"), Ok(20 * 1024 * 1024));
+        assert_eq!(parse_byte_size("2G"), Ok(2 * 1024 * 1024 * 1024));
+        assert_eq!(parse_byte_size("1024"), Ok(1024));
+        assert!(parse_byte_size("0").is_err());
+        assert!(parse_byte_size("0M").is_err());
+        assert!(parse_byte_size("10T").is_err());
+        assert!(parse_byte_size("abc").is_err());
         assert_eq!(parse_args(&s_vec(&["help", "lsd"])), Ok(Command::Help(HelpTopic::Lsd)));
         assert_eq!(parse_args(&s_vec(&["help", "ls"])), Ok(Command::Help(HelpTopic::Ls)));
         assert_eq!(parse_args(&s_vec(&["help", "lsl"])), Ok(Command::Help(HelpTopic::Lsl)));
         assert_eq!(parse_args(&s_vec(&["help", "size"])), Ok(Command::Help(HelpTopic::Size)));
         assert_eq!(parse_args(&s_vec(&["help", "about"])), Ok(Command::Help(HelpTopic::About)));
         assert_eq!(parse_args(&s_vec(&["help", "check"])), Ok(Command::Help(HelpTopic::Check)));
+        assert_eq!(parse_args(&s_vec(&["help", "copyto"])), Ok(Command::Help(HelpTopic::CopyTo)));
         assert_eq!(parse_args(&s_vec(&["help", "move"])), Ok(Command::Help(HelpTopic::Move)));
+        assert_eq!(parse_args(&s_vec(&["help", "moveto"])), Ok(Command::Help(HelpTopic::MoveTo)));
         assert_eq!(parse_args(&s_vec(&["help", "deletefile"])), Ok(Command::Help(HelpTopic::DeleteFile)));
         assert_eq!(parse_args(&s_vec(&["help", "purge"])), Ok(Command::Help(HelpTopic::Purge)));
+        assert_eq!(parse_args(&s_vec(&["help", "speedtest"])), Ok(Command::Help(HelpTopic::Speedtest)));
         assert_eq!(parse_args(&s_vec(&["lsd", "--help"])), Ok(Command::Help(HelpTopic::Lsd)));
         assert_eq!(parse_args(&s_vec(&["ls", "-h"])), Ok(Command::Help(HelpTopic::Ls)));
         assert_eq!(parse_args(&s_vec(&["lsl", "--help"])), Ok(Command::Help(HelpTopic::Lsl)));
         assert_eq!(parse_args(&s_vec(&["size", "-h"])), Ok(Command::Help(HelpTopic::Size)));
         assert_eq!(parse_args(&s_vec(&["about", "--help"])), Ok(Command::Help(HelpTopic::About)));
         assert_eq!(parse_args(&s_vec(&["check", "-h"])), Ok(Command::Help(HelpTopic::Check)));
+        assert_eq!(parse_args(&s_vec(&["copyto", "--help"])), Ok(Command::Help(HelpTopic::CopyTo)));
         assert_eq!(parse_args(&s_vec(&["move", "--help"])), Ok(Command::Help(HelpTopic::Move)));
+        assert_eq!(parse_args(&s_vec(&["moveto", "-h"])), Ok(Command::Help(HelpTopic::MoveTo)));
         assert_eq!(parse_args(&s_vec(&["deletefile", "-h"])), Ok(Command::Help(HelpTopic::DeleteFile)));
         assert_eq!(parse_args(&s_vec(&["purge", "--help"])), Ok(Command::Help(HelpTopic::Purge)));
+        assert_eq!(parse_args(&s_vec(&["speedtest", "-h"])), Ok(Command::Help(HelpTopic::Speedtest)));
 
         // Usage errors.
         assert!(parse_args(&s_vec(&["lsf", "a", "--dirs-only", "--files-only"])).is_err());
@@ -2838,6 +3885,16 @@ mod tests {
         assert!(parse_args(&s_vec(&["purge"])).is_err());
         assert!(parse_args(&s_vec(&["purge", "a", "b"])).is_err());
         assert!(parse_args(&s_vec(&["purge", "a", "--bad-flag"])).is_err());
+        assert!(parse_args(&s_vec(&["speedtest"])).is_err());
+        assert!(parse_args(&s_vec(&["speedtest", "a", "b"])).is_err());
+        assert!(parse_args(&s_vec(&["speedtest", "a", "--size", "0"])).is_err());
+        assert!(parse_args(&s_vec(&["speedtest", "a", "--size"])).is_err());
+        assert!(parse_args(&s_vec(&["speedtest", "a", "--files", "0"])).is_err());
+        assert!(parse_args(&s_vec(&["speedtest", "a", "--files"])).is_err());
+        assert!(parse_args(&s_vec(&["speedtest", "a", "--transfers", "0"])).is_err());
+        assert!(parse_args(&s_vec(&["speedtest", "a", "--bad-flag"])).is_err());
+        assert!(parse_args(&s_vec(&["copyto", "only-one"])).is_err());
+        assert!(parse_args(&s_vec(&["moveto", "only-one"])).is_err());
         assert!(parse_args(&s_vec(&["rmdir", "a"])).is_err());
         assert!(parse_args(&s_vec(&["lsjson"])).is_err());
         assert!(parse_args(&s_vec(&["mkdir"])).is_err());
@@ -3261,6 +4318,25 @@ mod tests {
         assert_eq!(code, EXIT_ERR, "{err}");
         assert!(err.contains(&refused), "{err}");
         assert!(served.join("Upload/sub/info.txt").is_file(), "refused purge must not delete folder");
+
+        // With --permanent, deletefile removes the file on WebDAV.
+        let (code, _, err) = run_on(&mut s, &["deletefile", "LocalDAV:Upload/file.bin", "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(!served.join("Upload/file.bin").exists(), "permanent deletefile must remove file");
+
+        // speedtest round-trip on WebDAV verifies SHA-256 and leaves no oe-speedtest-* folder behind.
+        let (code, out, err) = run_on(&mut s, &["speedtest", "LocalDAV:", "--size", "4M", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("speedtest json");
+        assert_eq!(v["verified"], true, "{v}");
+        assert_eq!(v["upload"]["bytes"], 4 * 1024 * 1024);
+        assert_eq!(v["download"]["bytes"], 4 * 1024 * 1024);
+        let leftovers: Vec<_> = std::fs::read_dir(&served)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("oe-speedtest-"))
+            .collect();
+        assert!(leftovers.is_empty(), "speedtest must clean up its remote folder: {leftovers:?}");
     }
 
     #[test]
@@ -4089,5 +5165,602 @@ mod tests {
         assert!(err_missing_arg_with("lsf", "openexplorer-cli").contains("openexplorer-cli lsf --help"));
         assert!(err_too_many_args_with("version", "openexplorer-cli").contains("openexplorer-cli version --help"));
         assert!(err_unknown_remote_with("nosuch", "openexplorer-cli").contains("openexplorer-cli listremotes"));
+    }
+
+    fn set_mtime(path: &Path, time: std::time::SystemTime) {
+        let f = std::fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(time).unwrap();
+    }
+
+    #[test]
+    fn deletes_for_good_predicate_matches_gui_delete_vs_purge_cases() {
+        let mut s = clean_state();
+        let tmp = TempDir::new("del-pred");
+        let local_loc = Location::Local(tmp.path().to_path_buf());
+        let dummy_file = Entry {
+            id: "f1".into(),
+            name: "f.txt".into(),
+            is_dir: false,
+            size: Some(4),
+            modified: None,
+            target: None,
+            mime: None,
+            md5: None,
+            starred: false,
+            drive_origin: None,
+        };
+
+        // Helper asserting deletes_for_good and ask_delete_item agree on Delete vs Purge.
+        let check = |s: &mut State, loc: &Location, expected_permanent: bool, label: &str| {
+            assert_eq!(actions::deletes_for_good(s, loc), expected_permanent, "{label}: deletes_for_good");
+            s.dialog = None;
+            actions::ask_delete_item(s, 0, loc.clone(), dummy_file.clone());
+            let got_purge = matches!(s.dialog, Some(Dialog::Purge { .. }));
+            let got_delete = matches!(s.dialog, Some(Dialog::Delete { .. }));
+            assert!(got_purge || got_delete, "{label}: expected Delete or Purge dialog, got {:?}", s.dialog.is_some());
+            assert_eq!(got_purge, expected_permanent, "{label}: ask_delete_item dialog mismatch");
+        };
+
+        // Local disk with Recycle Bin on vs off.
+        s.settings.skip_recycle_bin = false;
+        check(&mut s, &local_loc, false, "local recycle bin on");
+        s.settings.skip_recycle_bin = true;
+        check(&mut s, &local_loc, true, "local skip_recycle_bin");
+        s.settings.skip_recycle_bin = false;
+
+        // Windows network UNC path is always permanent.
+        #[cfg(windows)]
+        {
+            let unc = Location::Local(PathBuf::from(r"\\server\share\dir"));
+            check(&mut s, &unc, true, "windows unc");
+        }
+
+        // WebDAV server has no trash -> permanent.
+        let dav = Server {
+            id: "pred-dav".into(),
+            name: "DAV".into(),
+            protocol: Protocol::Dav,
+            brand: None,
+            host: "127.0.0.1".into(),
+            port: 8080,
+            user: String::new(),
+            root: "/".into(),
+            key: None,
+            host_key: None,
+            cert: None,
+            connections: 2,
+            implicit: false,
+        };
+        check(&mut s, &servers::folder(&dav, vec!["Sub".into()]), true, "webdav");
+
+        // Telegram has no trash -> permanent.
+        let tg = Server::telegram(7200, "PredTG");
+        check(&mut s, &servers::folder(&tg, vec!["Area".into()]), true, "telegram");
+
+        // Dropbox keeps deleted items -> not permanent.
+        let db = Server::dropbox("pred@cli.teste");
+        check(&mut s, &servers::folder(&db, vec!["Area".into()]), false, "dropbox");
+
+        // MEGA: Cloud Drive goes to Rubbish Bin (false), Rubbish Bin & inside Incoming share delete for good (true).
+        let mega_sv = Server::mega("pred-mega@cli.teste");
+        check(&mut s, &servers::folder(&mega_sv, vec!["Cloud Drive".into()]), false, "mega cloud drive");
+        assert!(actions::deletes_for_good(&s, &servers::folder(&mega_sv, vec!["Rubbish Bin".into()])));
+        check(
+            &mut s,
+            &servers::folder(&mega_sv, vec!["Incoming shares".into(), "TheirFolder".into()]),
+            true,
+            "mega incoming share subfolder",
+        );
+    }
+
+    #[test]
+    fn permanent_delete_and_purge_require_flag_and_delete_for_good() {
+        let tg_fake = Arc::new(TelegramFake::new());
+        let tg_id = 7201;
+        openexplorer_telegram::open::adopt(
+            tg_id,
+            Arc::new(openexplorer_telegram::Account::open(tg_id, "CliTGPerm", Box::new(tg_fake.clone()), None)),
+        );
+
+        let mut s = clean_state();
+        s.servers.list = vec![Server::telegram(tg_id, "CliTGPerm")];
+
+        let tmp = TempDir::new("perm-del");
+        let dir = tmp.path().join("work");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.txt"), b"local-a").unwrap();
+        std::fs::write(dir.join("sub/b.txt"), b"local-b").unwrap();
+
+        // Seed Telegram fake as well.
+        let (code, _, err) = run_on(&mut s, &["mkdir", "telegram-CliTGPerm:Area"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let (code, _, err) = run_on(&mut s, &["copy", &dir.display().to_string(), "telegram-CliTGPerm:Area"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+
+        let refused: String = t!("cli.delete_permanent_refused").into();
+
+        // 1. Local with skip_recycle_bin = true: refused without --permanent.
+        s.settings.skip_recycle_bin = true;
+        let a_path = dir.join("a.txt").display().to_string();
+        let sub_path = dir.join("sub").display().to_string();
+        let (code, _, err) = run_on(&mut s, &["deletefile", &a_path]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&refused), "{err}");
+        assert!(dir.join("a.txt").is_file());
+
+        // --dry-run --permanent prints permanent message and leaves intact.
+        let (code, out, err) = run_on(&mut s, &["deletefile", &a_path, "--dry-run", "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.contains("a.txt"), "{out}");
+        assert!(dir.join("a.txt").is_file());
+
+        // --permanent actually deletes file & folder permanently.
+        let (code, _, err) = run_on(&mut s, &["deletefile", &a_path, "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(!dir.join("a.txt").exists());
+
+        let (code, _, err) = run_on(&mut s, &["purge", &sub_path, "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(!dir.join("sub").exists());
+
+        // 2. Telegram (always permanent): refused without --permanent, allowed with --permanent.
+        let (code, _, err) = run_on(&mut s, &["deletefile", "telegram-CliTGPerm:Area/a.txt"]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&refused), "{err}");
+
+        let (code, out, err) = run_on(&mut s, &["deletefile", "telegram-CliTGPerm:Area/a.txt", "--dry-run", "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.contains("Area/a.txt"), "{out}");
+
+        let (code, _, err) = run_on(&mut s, &["deletefile", "telegram-CliTGPerm:Area/a.txt", "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+
+        let (code, _, err) = run_on(&mut s, &["purge", "telegram-CliTGPerm:Area/sub", "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+
+        let (code, out, err) = run_on(&mut s, &["lsf", "telegram-CliTGPerm:Area"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.trim().is_empty(), "expected empty Area after permanent delete/purge, got:\n{out}");
+
+        // 3. Roots and type mismatches are still refused even with --permanent.
+        let (code, _, err) = run_on(&mut s, &["purge", "telegram-CliTGPerm:", "--permanent"]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        std::fs::write(dir.join("still_file.txt"), b"x").unwrap();
+        let (code, _, err) = run_on(&mut s, &["purge", &dir.join("still_file.txt").display().to_string(), "--permanent"]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(dir.join("still_file.txt").is_file());
+        let (code, _, err) = run_on(&mut s, &["deletefile", &dir.display().to_string(), "--permanent"]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(dir.is_dir());
+    }
+
+    #[test]
+    fn update_replaces_only_newer_reports_clash_and_move_keeps_older() {
+        let tmp = TempDir::new("update-flag");
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(dst.join("clash")).unwrap();
+
+        let now = std::time::SystemTime::now();
+        let t_old = now - Duration::from_secs(7200);
+        let t_mid = now - Duration::from_secs(3600);
+        let t_new = now - Duration::from_secs(60);
+
+        // newer.txt: src newer than dst -> should replace
+        std::fs::write(src.join("newer.txt"), b"from-src-newer").unwrap();
+        std::fs::write(dst.join("newer.txt"), b"old-dst").unwrap();
+        set_mtime(&src.join("newer.txt"), t_new);
+        set_mtime(&dst.join("newer.txt"), t_old);
+
+        // older.txt: src older than dst -> should skip
+        std::fs::write(src.join("older.txt"), b"from-src-older").unwrap();
+        std::fs::write(dst.join("older.txt"), b"newer-dst").unwrap();
+        set_mtime(&src.join("older.txt"), t_old);
+        set_mtime(&dst.join("older.txt"), t_new);
+
+        // same.txt: same mtime -> should skip
+        std::fs::write(src.join("same.txt"), b"from-src-same").unwrap();
+        std::fs::write(dst.join("same.txt"), b"dst-same").unwrap();
+        set_mtime(&src.join("same.txt"), t_mid);
+        set_mtime(&dst.join("same.txt"), t_mid);
+
+        // fresh.txt: missing at dst -> should copy
+        std::fs::write(src.join("fresh.txt"), b"brand-new").unwrap();
+        set_mtime(&src.join("fresh.txt"), t_mid);
+
+        // clash: file at src newer than folder at dst -> kept both as "clash (2)" and reported
+        // unconditionally on stderr (never silently counted as replaced).
+        std::fs::write(dst.join("clash/inside.txt"), b"stay").unwrap();
+        std::fs::write(src.join("clash"), b"clash-file").unwrap();
+        set_mtime(&src.join("clash"), now + Duration::from_secs(10));
+
+        let mut s = clean_state();
+        let (code, out, err) = run_on(&mut s, &["copy", &src.display().to_string(), &dst.display().to_string(), "--update", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("copy --update --json");
+        assert_eq!(v["replaced"], 1, "{v}");
+        assert_eq!(v["copied"], 2, "{v}"); // fresh.txt + clash (kept both as clash (2))
+        assert_eq!(v["skipped"], 2, "{v}"); // older.txt + same.txt
+        assert_eq!(v["errors"], 0, "{v}");
+        // Clash notice must appear on stderr even without -v.
+        assert!(err.contains("clash"), "expected file/folder clash notice on stderr, got:\n{err}");
+
+        assert_eq!(std::fs::read(dst.join("newer.txt")).unwrap(), b"from-src-newer");
+        assert_eq!(std::fs::read(dst.join("older.txt")).unwrap(), b"newer-dst");
+        assert_eq!(std::fs::read(dst.join("same.txt")).unwrap(), b"dst-same");
+        assert_eq!(std::fs::read(dst.join("fresh.txt")).unwrap(), b"brand-new");
+        assert!(dst.join("clash").is_dir() && dst.join("clash/inside.txt").is_file());
+
+        // Human output with -v mentions replaced count.
+        let src2 = tmp.path().join("src2");
+        let dst2 = tmp.path().join("dst2");
+        std::fs::create_dir_all(&src2).unwrap();
+        std::fs::create_dir_all(&dst2).unwrap();
+        std::fs::write(src2.join("up.txt"), b"v2").unwrap();
+        std::fs::write(dst2.join("up.txt"), b"v1").unwrap();
+        set_mtime(&src2.join("up.txt"), t_new);
+        set_mtime(&dst2.join("up.txt"), t_old);
+        let (code, _, err) = run_on(&mut s, &["copy", &src2.display().to_string(), &dst2.display().to_string(), "-u", "-v"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(err.contains(&tr!("cli.item_replaced", name = "up.txt", size = format_size_exact(2))), "{err}");
+        assert!(err.contains(&tr!("cli.stats_counts_update", copied = 0, replaced = 1, skipped = 0, errors = 0)), "{err}");
+
+        // move --update removes moved/replaced sources and keeps older source at source.
+        let msrc = tmp.path().join("msrc");
+        let mdst = tmp.path().join("mdst");
+        std::fs::create_dir_all(&msrc).unwrap();
+        std::fs::create_dir_all(&mdst).unwrap();
+        std::fs::write(msrc.join("newer.txt"), b"move-newer").unwrap();
+        std::fs::write(mdst.join("newer.txt"), b"old-dst").unwrap();
+        set_mtime(&msrc.join("newer.txt"), t_new);
+        set_mtime(&mdst.join("newer.txt"), t_old);
+
+        std::fs::write(msrc.join("older.txt"), b"move-older").unwrap();
+        std::fs::write(mdst.join("older.txt"), b"keep-dst").unwrap();
+        set_mtime(&msrc.join("older.txt"), t_old);
+        set_mtime(&mdst.join("older.txt"), t_new);
+
+        let (code, out, err) = run_on(&mut s, &["move", &msrc.display().to_string(), &mdst.display().to_string(), "--update", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("move --update --json");
+        assert_eq!(v["replaced"], 1, "{v}");
+        assert_eq!(v["moved"], 0, "{v}");
+        assert_eq!(v["skipped"], 1, "{v}");
+        assert_eq!(v["kept"], 1, "{v}");
+        assert!(!msrc.join("newer.txt").exists(), "replaced source must be removed by move --update");
+        assert_eq!(std::fs::read(mdst.join("newer.txt")).unwrap(), b"move-newer");
+        assert!(msrc.join("older.txt").is_file(), "skipped older source must remain at source");
+        assert_eq!(std::fs::read(mdst.join("older.txt")).unwrap(), b"keep-dst");
+    }
+
+    #[test]
+    fn speedtest_local_and_dropbox_fake_and_foreign_file_blocks_cleanup() {
+        let tmp = TempDir::new("speedtest");
+        let local_target = tmp.path().join("target");
+        std::fs::create_dir_all(&local_target).unwrap();
+
+        let mut s = clean_state();
+
+        // 1. Local speedtest (--json) with 2 files of 128K each.
+        let (code, out, err) = run_on(
+            &mut s,
+            &["speedtest", &local_target.display().to_string(), "--size", "128K", "--files", "2", "--json"],
+        );
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("speedtest json");
+        assert_eq!(v["verified"], true, "{v}");
+        assert_eq!(v["upload"]["bytes"], 256 * 1024);
+        assert_eq!(v["download"]["bytes"], 256 * 1024);
+        assert!(v["upload"]["seconds"].as_f64().is_some());
+        assert!(v["download"]["seconds"].as_f64().is_some());
+        assert_eq!(std::fs::read_dir(&local_target).unwrap().count(), 0, "no leftover speedtest folder");
+
+        // 2. Dropbox fake speedtest (--json) reports numeric connections and cleans up permanently.
+        let fake = DropboxFake::start();
+        let email = "cli-speed-db@cli.teste";
+        openexplorer_dropbox::account::adopt(email, Arc::new(fake.account()));
+        s.servers.list = vec![Server::dropbox(email)];
+        let db_target = format!("dropbox-{email}:SpeedArea");
+        let (code, _, err) = run_on(&mut s, &["mkdir", &db_target]);
+        assert_eq!(code, EXIT_OK, "{err}");
+
+        let (code, out, err) = run_on(&mut s, &["speedtest", &db_target, "--size", "64K", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("dropbox speedtest json");
+        assert_eq!(v["verified"], true, "{v}");
+        assert_eq!(v["upload"]["bytes"], 64 * 1024);
+        assert_eq!(v["download"]["bytes"], 64 * 1024);
+        assert!(v["upload"]["connections"].as_u64().is_some_and(|n| n > 0), "{v}");
+        let (code, out, err) = run_on(&mut s, &["lsf", &db_target]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.trim().is_empty(), "expected empty SpeedArea after speedtest, got:\n{out}");
+
+        // 3. Foreign item or subfolder inside speedtest folder blocks cleanup and leaves folder intact.
+        let folder_name = "oe-speedtest-20260101-000000-deadbeef";
+        let test_dir = local_target.join(folder_name);
+        std::fs::create_dir_all(&test_dir).unwrap();
+        std::fs::write(test_dir.join("oe-speedtest-0001.bin"), b"ours").unwrap();
+        std::fs::write(test_dir.join("user-note.txt"), b"foreign").unwrap();
+
+        let parent_loc = address::reach_local(&local_target).unwrap().loc;
+        let test_loc = address::reach_local(&test_dir).unwrap().loc;
+        let mut expected = HashSet::new();
+        expected.insert("oe-speedtest-0001.bin".to_string());
+        expected.insert("oe-speedtest-0002.bin".to_string());
+        let res = cleanup_speedtest_remote(&mut s, &parent_loc, &test_loc, folder_name, &expected);
+        assert!(res.is_err(), "cleanup must refuse when a foreign item is present");
+        let msg = res.unwrap_err();
+        assert!(msg.contains(folder_name), "error must name folder path: {msg}");
+        assert!(test_dir.join("user-note.txt").is_file(), "foreign file must stay untouched");
+        assert!(test_dir.join("oe-speedtest-0001.bin").is_file(), "folder must stay intact when cleanup refuses");
+
+        // Subfolder matching a generated name must also be refused.
+        std::fs::remove_file(test_dir.join("user-note.txt")).unwrap();
+        std::fs::create_dir_all(test_dir.join("oe-speedtest-0002.bin")).unwrap();
+        let res = cleanup_speedtest_remote(&mut s, &parent_loc, &test_loc, folder_name, &expected);
+        assert!(res.is_err(), "cleanup must refuse when a subfolder is present");
+        std::fs::remove_dir(test_dir.join("oe-speedtest-0002.bin")).unwrap();
+
+        // 4. Subset of generated files (e.g. partial upload: only 1 of 2 files) still cleans up cleanly.
+        let res = cleanup_speedtest_remote(&mut s, &parent_loc, &test_loc, folder_name, &expected);
+        assert!(res.is_ok(), "subset of generated files must clean up: {res:?}");
+        assert!(!test_dir.exists(), "speedtest folder with subset of our files must be removed");
+    }
+
+    #[test]
+    fn copyto_and_moveto_rename_and_refuse_clashes() {
+        let tmp = TempDir::new("copyto-moveto");
+        let src_dir = tmp.path().join("src");
+        let dst_dir = tmp.path().join("dst");
+        std::fs::create_dir_all(src_dir.join("folder")).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        std::fs::write(src_dir.join("a.txt"), b"hello-a").unwrap();
+        std::fs::write(src_dir.join("folder/inner.txt"), b"inside-folder").unwrap();
+
+        let mut s = clean_state();
+
+        // 1. copyto file rename.
+        let (code, _, err) = run_on(
+            &mut s,
+            &["copyto", &src_dir.join("a.txt").display().to_string(), &dst_dir.join("b.txt").display().to_string()],
+        );
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(std::fs::read(dst_dir.join("b.txt")).unwrap(), b"hello-a");
+        assert!(!dst_dir.join("a.txt").exists());
+        assert!(src_dir.join("a.txt").is_file());
+
+        // 2. copyto folder rename.
+        let (code, _, err) = run_on(
+            &mut s,
+            &["copyto", &src_dir.join("folder").display().to_string(), &dst_dir.join("renamed_dir").display().to_string()],
+        );
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(std::fs::read(dst_dir.join("renamed_dir/inner.txt")).unwrap(), b"inside-folder");
+        assert!(!dst_dir.join("folder").exists());
+
+        // 3. copyto refuses when destination already exists.
+        let (code, _, err) = run_on(
+            &mut s,
+            &["copyto", &src_dir.join("a.txt").display().to_string(), &dst_dir.join("b.txt").display().to_string()],
+        );
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains("b.txt"), "{err}");
+
+        // 4. copyto refuses when source's own name already exists in dest parent.
+        std::fs::write(dst_dir.join("a.txt"), b"unrelated").unwrap();
+        let (code, _, err) = run_on(
+            &mut s,
+            &["copyto", &src_dir.join("a.txt").display().to_string(), &dst_dir.join("c.txt").display().to_string()],
+        );
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains("a.txt"), "{err}");
+        assert!(!dst_dir.join("c.txt").exists());
+        assert_eq!(std::fs::read(dst_dir.join("a.txt")).unwrap(), b"unrelated");
+
+        // 5. moveto across folders moves and renames.
+        std::fs::write(src_dir.join("m.txt"), b"move-data").unwrap();
+        let (code, _, err) = run_on(
+            &mut s,
+            &["moveto", &src_dir.join("m.txt").display().to_string(), &dst_dir.join("moved_new.txt").display().to_string()],
+        );
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(!src_dir.join("m.txt").exists());
+        assert_eq!(std::fs::read(dst_dir.join("moved_new.txt")).unwrap(), b"move-data");
+
+        // 6. moveto in-place rename (same folder), including case-only rename.
+        let (code, _, err) = run_on(
+            &mut s,
+            &["moveto", &dst_dir.join("moved_new.txt").display().to_string(), &dst_dir.join("in_place.txt").display().to_string()],
+        );
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(!dst_dir.join("moved_new.txt").exists());
+        assert_eq!(std::fs::read(dst_dir.join("in_place.txt")).unwrap(), b"move-data");
+
+        let (code, _, err) = run_on(
+            &mut s,
+            &["moveto", &dst_dir.join("in_place.txt").display().to_string(), &dst_dir.join("IN_PLACE.txt").display().to_string()],
+        );
+        assert_eq!(code, EXIT_OK, "{err}");
+        let exact_names: Vec<String> = std::fs::read_dir(&dst_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(exact_names.iter().any(|n| n == "IN_PLACE.txt"), "case-only rename did not change case: {exact_names:?}");
+        assert_eq!(std::fs::read(dst_dir.join("IN_PLACE.txt")).unwrap(), b"move-data");
+
+        // 6b. copyto with 0 items transferred (same name already exists without -u) exits 1, never silent 0.
+        let (code, _, err) = run_on(
+            &mut s,
+            &["copyto", &src_dir.join("a.txt").display().to_string(), &dst_dir.join("a.txt").display().to_string()],
+        );
+        assert_eq!(code, EXIT_ERR, "0-copied copyto must exit 1: {err}");
+
+        // 7. copyto and moveto on Dropbox fake.
+        let fake = DropboxFake::start();
+        let email = "cli-copyto-db@cli.teste";
+        openexplorer_dropbox::account::adopt(email, Arc::new(fake.account()));
+        s.servers.list = vec![Server::dropbox(email)];
+        let (code, _, err) = run_on(&mut s, &["mkdir", &format!("dropbox-{email}:Dest")]);
+        assert_eq!(code, EXIT_OK, "{err}");
+
+        let (code, _, err) = run_on(
+            &mut s,
+            &["copyto", &src_dir.join("a.txt").display().to_string(), &format!("dropbox-{email}:Dest/remote_b.txt")],
+        );
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(fake.has("/Dest/remote_b.txt"));
+        assert!(!fake.has("/Dest/a.txt"));
+
+        let (code, _, err) = run_on(
+            &mut s,
+            &["moveto", &format!("dropbox-{email}:Dest/remote_b.txt"), &format!("dropbox-{email}:Dest/remote_c.txt")],
+        );
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(fake.has("/Dest/remote_c.txt"));
+        assert!(!fake.has("/Dest/remote_b.txt"));
+    }
+
+    #[test]
+    fn permanent_flag_still_uses_trash_where_trash_exists() {
+        let mut s = clean_state();
+
+        // 1. Local disk with Recycle Bin enabled: --permanent must still use the Recycle Bin.
+        s.settings.skip_recycle_bin = false;
+        let tmp = TempDir::new("perm-with-trash");
+        let unique_name = format!("oe-cli-perm-trash-{}.txt", std::process::id());
+        let local_file = tmp.path().join(&unique_name);
+        std::fs::write(&local_file, b"bin").unwrap();
+
+        let (code, out, err) = run_on(&mut s, &["deletefile", &local_file.display().to_string(), "--dry-run", "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let expected_local_dry = tr!(
+            "cli.dry_run_delete_recycle_bin",
+            path = display_item(&address::reach_local(tmp.path()).unwrap().loc, &entry_from_local_file(&local_file).unwrap())
+        );
+        assert!(out.contains(&expected_local_dry), "expected Recycle Bin dry-run wording, got:\n{out}");
+        assert!(local_file.is_file());
+
+        let undo_before = s.undo.lens().0;
+        let (code, _, err) = run_on(&mut s, &["deletefile", &local_file.display().to_string(), "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(!local_file.exists(), "file should be removed from folder");
+        let expected_bin_status = tr!("actions.moved_to_the_recycle_bin", items = tn!("common.items", 1));
+        assert_eq!(s.status, expected_bin_status, "expected Recycle Bin status, not permanent purge");
+        assert_eq!(s.undo.lens().0, undo_before + 1, "Recycle Bin delete must record an undo step");
+
+        // 2. Dropbox fake (keeps trash): --permanent must still take the trash/delete_v2 route.
+        let fake = DropboxFake::start();
+        let email = "cli-perm-trash-db@cli.teste";
+        openexplorer_dropbox::account::adopt(email, Arc::new(fake.account()));
+        s.servers.list = vec![Server::dropbox(email)];
+        let seed = tmp.path().join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::write(seed.join("note.txt"), b"hello").unwrap();
+        let db_area = format!("dropbox-{email}:Area");
+        let (code, _, err) = run_on(&mut s, &["copy", &seed.display().to_string(), &db_area]);
+        assert_eq!(code, EXIT_OK, "{err}");
+
+        let db_file = format!("{db_area}/note.txt");
+        let (code, out, err) = run_on(&mut s, &["deletefile", &db_file, "--dry-run", "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.contains(&tr!("cli.dry_run_delete_trash", path = db_file)), "expected trash dry-run wording, got:\n{out}");
+        assert!(fake.has("/Area/note.txt"));
+
+        let undo_before = s.undo.lens().0;
+        let (code, _, err) = run_on(&mut s, &["deletefile", &db_file, "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(!fake.has("/Area/note.txt"));
+        assert_eq!(s.undo.lens().0, undo_before + 1, "Dropbox delete with --permanent must still use dropbox::delete (undoable trash route)");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copyto_and_moveto_unicode_case_clash_refused() {
+        let tmp = TempDir::new("unicode-clash");
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+
+        let now = std::time::SystemTime::now();
+        std::fs::write(src.join("ção.txt"), b"from-src").unwrap();
+        std::fs::write(dst.join("ÇÃO.txt"), b"unrelated-stay").unwrap();
+        set_mtime(&src.join("ção.txt"), now - Duration::from_secs(10));
+        set_mtime(&dst.join("ÇÃO.txt"), now - Duration::from_secs(3600));
+
+        let mut s = clean_state();
+
+        let expected_clash = tr!("cli.copyto_source_name_clash", name = "ção.txt");
+        // 1. Local NTFS: copyto, copyto -u, and moveto -u must all refuse and keep ÇÃO.txt intact.
+        for args in [
+            vec!["copyto", "src", "dst"],
+            vec!["copyto", "src", "dst", "-u"],
+            vec!["moveto", "src", "dst", "-u"],
+        ] {
+            let src_s = src.join("ção.txt").display().to_string();
+            let dst_s = dst.join("novo.txt").display().to_string();
+            let mut cmd: Vec<&str> = vec![args[0], &src_s, &dst_s];
+            if args.len() > 3 {
+                cmd.push(args[3]);
+            }
+            let (code, _, err) = run_on(&mut s, &cmd);
+            assert_eq!(code, EXIT_ERR, "{cmd:?} must refuse Unicode clash: {err}");
+            assert!(err.contains(&expected_clash), "{cmd:?} expected clash refusal, got: {err}");
+            assert!(!dst.join("novo.txt").exists(), "{cmd:?} must not create target");
+            assert_eq!(std::fs::read(dst.join("ÇÃO.txt")).unwrap(), b"unrelated-stay", "{cmd:?} corrupted unrelated file");
+            assert!(src.join("ção.txt").is_file(), "{cmd:?} must leave source intact");
+        }
+
+        // 2. Remote server (DropboxFake, no local fs shortcut): names_match must catch ção.txt vs ÇÃO.txt.
+        let fake = DropboxFake::start();
+        let email = "cli-unicode-db@cli.teste";
+        openexplorer_dropbox::account::adopt(email, Arc::new(fake.account()));
+        s.servers.list = vec![Server::dropbox(email)];
+        let (code, _, err) = run_on(&mut s, &["copy", &dst.display().to_string(), &format!("dropbox-{email}:Dest")]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(fake.has("/Dest/ÇÃO.txt"));
+
+        let (code, _, err) = run_on(
+            &mut s,
+            &["copyto", &src.join("ção.txt").display().to_string(), &format!("dropbox-{email}:Dest/novo.txt"), "-u"],
+        );
+        assert_eq!(code, EXIT_ERR, "remote copyto -u must refuse Unicode source-name clash: {err}");
+        assert!(err.contains(&expected_clash), "expected source-name clash refusal, got: {err}");
+        assert!(fake.has("/Dest/ÇÃO.txt"));
+        assert!(!fake.has("/Dest/novo.txt"));
+    }
+
+    #[test]
+    fn max_depth_notice_printed_once_for_lsf_and_check_and_absent_with_max_depth_flag() {
+        let tmp = TempDir::new("max-depth");
+        let tree = tmp.path().join("t");
+        let other = tmp.path().join("o");
+        std::fs::create_dir_all(&other).unwrap();
+        let mut cur = tree.clone();
+        for _ in 0..66 {
+            cur = cur.join("a");
+        }
+        std::fs::create_dir_all(&cur).unwrap();
+        std::fs::write(cur.join("leaf.txt"), b"deep").unwrap();
+
+        let mut s = clean_state();
+        let notice = tr!("cli.notice_max_depth", max = sync::MAX_DEPTH);
+
+        // 1. lsf -R prints MAX_DEPTH notice exactly once on stderr.
+        let (code, _, err) = run_on(&mut s, &["lsf", &tree.display().to_string(), "-R"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(err.matches(&notice).count(), 1, "expected notice once in lsf -R stderr:\n{err}");
+
+        // 2. check prints MAX_DEPTH notice exactly once on stderr.
+        let (code, _, err) = run_on(&mut s, &["check", &tree.display().to_string(), &other.display().to_string()]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(err.matches(&notice).count(), 1, "expected notice once in check stderr:\n{err}");
+
+        // 3. lsf -R --max-depth 3 must NOT emit the MAX_DEPTH notice.
+        let (code, _, err) = run_on(&mut s, &["lsf", &tree.display().to_string(), "-R", "--max-depth", "3"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(!err.contains(&notice), "user --max-depth 3 must not emit MAX_DEPTH notice:\n{err}");
     }
 }

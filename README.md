@@ -228,6 +228,7 @@ openexplorer-cli copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" -
 openexplorer-cli move "C:\Photos\2025" "gdrive-ana@example.com:Photos/2025" --dry-run
 openexplorer-cli copy "C:\Videos" "NAS:Videos" --transfers 4 --json
 openexplorer-cli check "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos"
+openexplorer-cli speedtest "gdrive-ana@example.com:" --size 256M --files 4 --transfers 4
 ```
 
 That is on Windows; on Linux and macOS, type `openexplorer` instead of `openexplorer-cli`.
@@ -238,10 +239,12 @@ The commands, explained one by one by `openexplorer-cli <command> --help`:
 - Listing: `lsf <path> [--dirs-only|--files-only] [-R] [--max-depth N]`,
   `lsjson <path> [-R] [--max-depth N]`, `lsd <path> [-R] [--max-depth N]`,
   `ls <path> [--max-depth N]`, `lsl <path> [--max-depth N]`, `size <path> [--json]`.
-- Comparing: `check <source> <dest> [--one-way]`.
-- Changing: `mkdir <path>`, `copy <source> <dest> [--transfers N] [-v] [-P] [--json]`,
-  `move <source> <dest> [--transfers N] [-v] [-P] [--dry-run] [--json]`,
-  `deletefile <file> [--dry-run]`, `purge <folder> [--dry-run]`.
+- Comparing and measuring: `check <source> <dest> [--one-way]`,
+  `speedtest <folder> [--size 100M] [--files N] [--transfers N] [--json]`.
+- Changing: `mkdir <path>`, `copy` and `copyto <source> <dest> [--transfers N] [-u] [-v] [-P]
+  [--json]`, `move` and `moveto <source> <dest> [--transfers N] [-u] [-v] [-P] [--dry-run]
+  [--json]`, `deletefile <file> [--dry-run] [--permanent]`,
+  `purge <folder> [--dry-run] [--permanent]`.
 - `help`.
 
 A path is a local path or `<remote>:<folders>`, with the folders as the address bar shows them.
@@ -256,7 +259,8 @@ A path is a local path or `<remote>:<folders>`, with the folders as the address 
 `lsf` and `lsjson` list one folder; `-R` goes into its subfolders, and `--max-depth N` stops N
 levels down (1 is the folder alone). `lsd` lists folders with their dates, `ls` every file below
 with its size, `lsl` the same with dates, and `size` counts the files and bytes below a path.
-`about` shows a cloud account's space: total, used, free and, when the service reports it, in
+Listings and `check` read at most 64 folder levels down; when they reach that, they print a
+notice and don't read deeper. `about` shows a cloud account's space: total, used, free and, when the service reports it, in
 the trash. It works for Google Drive, MEGA, Dropbox and OneDrive; elsewhere it answers that it
 isn't supported. `check` compares two folders by whether each file is on both sides and by its
 size, not its date, prints each difference, and ends with exit code 1 when anything differs;
@@ -264,30 +268,53 @@ size, not its date, prints each difference, and ends with exit code 1 when anyth
 
 `copy` copies a file, or what a folder holds, into the destination folder, and creates that
 folder when it's missing. Files already at the destination are skipped, like rclone's
-`--ignore-existing`: nothing is replaced or deleted. At the end it prints the bytes moved and
-their average speed, how many items were copied, skipped or failed, the time taken and how many
-transfers ran at once. `--transfers` sets how many files go at once on uploads and downloads,
+`--ignore-existing`. With `-u` (`--update`), a file replaces the one at the destination when it
+is at least a second newer, as the app's Replace does. Google Drive keeps what was replaced: as
+an earlier version when uploading, in its trash when copying within the account; elsewhere,
+the PC included, the replaced file is overwritten and doesn't go to a trash. Without `-u`,
+`copy` never deletes or overwrites anything. At the end it prints the bytes moved and their
+average speed, how many items were copied, replaced, skipped or failed (counting what sits at
+the top of the source, a folder once), the time taken and how many transfers ran at once. `--transfers` sets how many files go at once on uploads and downloads,
 from 1 to 10 (without it, the number set in the app); `-v` adds a line for each item. `-P`
 (`--progress`) shows a live line while it copies: the bytes done out of the total, the
 percentage, the current speed, the time left when it's known and the time so far. In a terminal
 the line is redrawn in place; when the output is captured, a new line comes each second.
 
 `move` works like `copy`, and each item leaves the source only after it has arrived. Items
-skipped because they already exist at the destination stay at the source. What leaves the PC
-goes to the Recycle Bin, what leaves Google Drive goes to its trash, and from other places it
-goes as the app's Cut does: off FTP, SFTP and WebDAV servers and Telegram, which keep no
-trash, each item is deleted for good once it has arrived, as in rclone. `deletefile` sends one
-file, and `purge` one folder with everything in it, to the Recycle Bin or the service's trash.
-Both refuse where deleting would be permanent: FTP, SFTP and WebDAV servers, Telegram, network
-shares, MEGA's Rubbish Bin, and the PC when "Don't move local files to the Recycle Bin" is on in
-the app. They also refuse the root of a disk or account, a folder given to `deletefile` and a
-file given to `purge`. With `--dry-run`, `move`, `deletefile` and `purge` only show what they
-would do and change nothing.
+skipped because they already exist at the destination, or with `-u` not newer than the one
+there, stay at the source. What leaves the PC goes to the Recycle Bin, what leaves Google Drive
+goes to its trash, and from other places it goes as the app's Cut does: off FTP, SFTP and WebDAV
+servers and Telegram, which keep no trash, each item is deleted for good once it has arrived, as
+in rclone.
 
-With `--json`, `copy` and `move` print their totals as one JSON object on standard output
-instead of the closing summary, handy for measuring speed in a script: `bytes`, `seconds`,
-`bytes_per_second`, `copied` or `moved`, `skipped`, `errors`, `transfers` and `connections`, and
-for `move` also `partly_moved` and `kept`. `about` and `size` take `--json` too.
+`copyto` and `moveto` copy or move one file or folder under a new name: the last part of the
+destination is the name it gets. They refuse when that name is already taken, or when the
+destination folder already holds something with the source's name, so `copyto` can't make a
+copy under a new name in the source's own folder. `moveto` within the same folder is a rename;
+a rename that only changes upper and lower case depends on the server accepting it.
+
+`deletefile` sends one file, and `purge` one folder with everything in it, to the Recycle Bin or
+the service's trash. Where deleting would be permanent (FTP, SFTP and WebDAV servers, Telegram,
+network shares, MEGA's Rubbish Bin, and the PC when "Don't move local files to the Recycle Bin"
+is on in the app) they refuse unless given `--permanent`, which deletes for good there and can't
+be undone. Where there is a trash, things go to it, with `--permanent` too. They always refuse the
+root of a disk or account, a folder given to `deletefile` and a file given to `purge`. With
+`--dry-run`, `move`, `moveto`, `deletefile` and `purge` only show what they would do, a
+permanent delete included, and change nothing.
+
+`speedtest <folder>` measures upload and download separately. It makes files of random data on
+the PC (one of 100 MiB unless `--size` and `--files` say otherwise; K, M and G count in 1024s),
+uploads them into a new `oe-speedtest-…` folder inside the given folder, downloads them back and
+checks that they came back identical (size and SHA-256); the exit code is 1 when they didn't.
+Then it deletes that folder for good, after checking that it holds only its own files; if it
+holds anything else, it leaves the folder and says where. Stopping it with Ctrl+C also leaves the
+folder behind, and its temporary `oe-speedtest-…` folder on the PC.
+
+With `--json`, `copy`, `copyto`, `move` and `moveto` print their totals as one JSON object on
+standard output instead of the closing summary, handy for measuring speed in a script: `bytes`,
+`seconds`, `bytes_per_second`, `copied` or `moved`, `replaced`, `skipped`, `errors`,
+`transfers` and `connections`, and for moves also `partly_moved` and `kept`. `speedtest`,
+`about` and `size` take `--json` too.
 
 Messages are in the system's language. The exit code is 0 when everything worked, 1 on an error
 (a refusal included) and 2 when the command was typed wrong. There is no sync.
