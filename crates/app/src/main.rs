@@ -5379,6 +5379,7 @@ fn main() {
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
+    .wheel_curve(WHEEL)
     .font_smoothing(initial.text_render.smoothing())
     .turn_scope(enter_turn, leave_turn)
     // Linux has no system pop-up menu: the fields' menu is drawn in the window, as in the main
@@ -5404,6 +5405,7 @@ fn main() {
 
     let mut main_app = rune::App::new(main_spec)
         .titlebar(rune::Titlebar::new(34.0))
+        .wheel_curve(WHEEL)
         .font_smoothing(initial.text_render.smoothing())
         .args(rune_args(cli.args.into_iter()))
         .turn_scope(enter_main_turn, leave_main_turn)
@@ -5545,6 +5547,7 @@ fn main() {
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
+    .wheel_curve(WHEEL)
     .font_smoothing(initial.text_render.smoothing())
     .turn_scope(enter_turn, leave_turn)
     .on_close(|s, _| {
@@ -5608,6 +5611,7 @@ fn main() {
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
+    .wheel_curve(WHEEL)
     .font_smoothing(initial.text_render.smoothing())
     .turn_scope(enter_turn, leave_turn)
     .on_window(rule_editor_window_created)
@@ -5631,6 +5635,7 @@ fn main() {
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
+    .wheel_curve(WHEEL)
     .font_smoothing(initial.text_render.smoothing())
     .turn_scope(enter_picker_turn, leave_picker_turn)
     .on_window(picker_window_created)
@@ -5717,6 +5722,12 @@ fn accounts_hub_scene(s: &mut State) {
     s.panes[1].go(Location::drive("caua@gmail.com", Space::MyDrive));
     s.main_tab = MainTab::Accounts;
 }
+
+/// How a mouse-wheel notch glides in every window: off at once and slowing to a stop (a
+/// critically damped 0.24 s spring, 10% of a notch in about 21 ms and half in 65), not Rune's
+/// default ease-in-out, whose slow start blurs rows that look alike. Rune's own notch path, so the
+/// hover leaves a row that moves away and a held press doesn't click after the scroll.
+const WHEEL: rune::WheelCurve = rune::WheelCurve::FastStart;
 
 /// Rune's flags: what the command line says, with scroll bars always shown on Windows unless
 /// it says otherwise. Rune reads the "Show scroll bars" preference only on macOS and elsewhere
