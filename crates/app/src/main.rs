@@ -7400,12 +7400,14 @@ mod tests {
         }
         let all = rt.elements();
         let in_bars = |key: &str| all.iter().find(|e| !e.exiting && e.path.contains("bars-viewport-0") && e.key.as_deref() == Some(key)).map(|e| e.rect);
-        let (thumb, head, viewport) = (in_bars("thumb").expect("the thumb"), in_bars("v-head").expect("the header's gutter"), in_bars("viewport-0").expect("the viewport"));
+        let thumb = all.iter().find(|e| !e.exiting && e.path.contains("bars-viewport-0") && e.path.contains("/scroll-bar/") && e.key.as_deref() == Some("thumb")).expect("the vertical thumb").rect;
+        let (head, viewport) = (in_bars("v-head").expect("the header's gutter"), in_bars("viewport-0").expect("the viewport"));
         let visible = viewport[3] - head[3];
         // The kit's page over evenly spaced rows: 90% of what's in view, in whole rows plus a quarter.
         let page = |seen: f32| ((seen * 0.9 / pitch - 0.25).round() + 0.25) * pitch;
         assert!(head[3] > 0.0 && page(visible) != page(viewport[3]), "the header must change the page: {head:?} {viewport:?}");
         let (x, y) = (thumb[0] + thumb[2] / 2.0, thumb[1] + thumb[3] + 40.0);
+        let before = scroll.get().y;
         rt.pointer_move(x, y);
         rt.frame(1.0 / 240.0);
         rt.pointer_down(x, y);
@@ -7414,7 +7416,7 @@ mod tests {
         for _ in 0..60 {
             rt.frame(1.0 / 60.0);
         }
-        let moved = scroll.get().y;
+        let moved = scroll.get().y - before;
         assert!((moved - page(visible)).abs() < 0.5, "paged {moved}, the rows in view make {} (with the header {})", page(visible), page(viewport[3]));
     }
 
