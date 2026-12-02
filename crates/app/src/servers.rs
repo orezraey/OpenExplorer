@@ -102,6 +102,26 @@ pub fn path_of(loc: &Location, e: &Entry) -> Option<String> {
     Some(server.path(&segs_of(loc, e)))
 }
 
+/// The [`Msg::Placed`] for `item`, listed in `loc`, which the server just renamed to `name`:
+/// its row shows the new name at once, rather than when the whole job is over and the folder
+/// is read again (see `crate::placed`). A row's id is its name, or in a search's results its
+/// path from where the search began, so the old row leaves and the new one arrives.
+pub(crate) fn renamed_on_server(loc: &Location, item: &Entry, name: &str) -> Msg {
+    let id = match item.id.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/{name}"),
+        None => name.to_string(),
+    };
+    let entry = Entry { id, name: name.to_string(), ..item.clone() };
+    Msg::Placed(Box::new(crate::actions::Placed { left: Some((loc.clone(), item.id.clone())), arrived: Some((loc.clone(), entry)) }))
+}
+
+/// What a rename job in server location `loc` sends once every item is renamed: a folder,
+/// whose panes took each new name as the server answered, isn't read again at the end
+/// ([`Msg::Settled`]). A search's results are searched again, as a new name may not match.
+pub(crate) fn rename_settled(loc: &Location) -> Option<Msg> {
+    target(loc).is_some().then(|| Msg::Settled(vec![loc.clone()]))
+}
+
 /// The server and the folder a server location shows, to put things in: not a search's results.
 pub fn target(loc: &Location) -> Option<(&Server, String)> {
     match loc {
@@ -1104,9 +1124,14 @@ pub fn name(s: &mut State, loc: &Location, item: Option<Entry>, name: String) {
             let Some(from) = path_of(loc, &item) else { return };
             let to = child(from.rsplit_once('/').map_or("", |(d, _)| d), &name);
             let (what, at) = (tr!("common.rename_name_to_new_name", name = item.name, new_name = name), Server::clone(server));
+            let (tell, here) = (crate::actions::teller(s), loc.clone());
             undo::server_job(s, server, reload, move |_| what, move |c, rec| {
                 c.rename(&from, &to)?;
                 rec.add([undo::Step::ServerMove { server: at, from: to, to: from }]);
+                tell(renamed_on_server(&here, &item, &name));
+                if let Some(msg) = rename_settled(&here) {
+                    tell(msg);
+                }
                 Ok(tr!("common.renamed_to_name", name))
             });
         }
