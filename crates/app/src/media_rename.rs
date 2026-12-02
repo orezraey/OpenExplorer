@@ -53,7 +53,11 @@ impl MediaKeys {
         openexplorer_gdrive::config_dir().join("media-apis.json")
     }
 
+    /// The keys kept; in tests, none, and the credential store and old file left alone.
     pub fn load() -> Self {
+        if cfg!(test) {
+            return Self::default();
+        }
         Self::move_old_file();
         let read = |(name, var): (&str, &str)| {
             let stored = key_entry(name).and_then(|e| e.get_password().map_err(|e| e.to_string())).unwrap_or_default();
@@ -73,6 +77,10 @@ impl MediaKeys {
     }
 
     pub fn save(&self) -> Result<(), String> {
+        // Tests type keys as the dialog does; the keys of whoever runs them stay.
+        if cfg!(test) {
+            return Ok(());
+        }
         for ((name, var), typed) in KEY_SLOTS.into_iter().zip([&self.tmdb, &self.tvdb]) {
             let entry = key_entry(name)?;
             match key_to_store(typed, &env_key(var)) {
@@ -464,18 +472,19 @@ pub fn parse_filename(name: &str, is_dir: bool) -> ParsedFile {
     let mut title_cut = title_src.len();
     for cap in RE_YEAR.captures_iter(title_src) {
         let m = cap.get(0).unwrap();
-        if m.start() > 0 {
-            if let Some(y) = cap.get(1).and_then(|c| c.as_str().parse::<u32>().ok()) {
-                year = Some(y);
-                title_cut = m.start();
-            }
+        if m.start() > 0
+            && let Some(y) = cap.get(1).and_then(|c| c.as_str().parse::<u32>().ok())
+        {
+            year = Some(y);
+            title_cut = m.start();
         }
     }
-    if year.is_none() && cut_at.is_some() {
-        // Also check after episode token just in case (rare).
-        if let Some(cap) = RE_YEAR.captures(&stem[cut_at.unwrap()..]) {
-            year = cap.get(1).and_then(|c| c.as_str().parse::<u32>().ok());
-        }
+    // Also check after episode token just in case (rare).
+    if year.is_none()
+        && let Some(at) = cut_at
+        && let Some(cap) = RE_YEAR.captures(&stem[at..])
+    {
+        year = cap.get(1).and_then(|c| c.as_str().parse::<u32>().ok());
     }
 
     let raw_title = &title_src[..title_cut];
@@ -1190,7 +1199,7 @@ pub fn render_template(template: &str, cand: &Candidate, ep: Option<&EpisodeInfo
 fn sanitize_filename(name: &str, loc: &Location) -> String {
     // Replace colons nicely ("Avatar: Seven Havens" -> "Avatar - Seven Havens") before sanitizing.
     let nice = name.replace(": ", " - ").replace(':', " - ");
-    let cleaned = if matches!(loc, Location::Local(_) | Location::Found(_)) {
+    if matches!(loc, Location::Local(_) | Location::Found(_)) {
         let mut s: String = nice
             .chars()
             .filter(|c| !matches!(c, '<' | '>' | '"' | '/' | '\\' | '|' | '?' | '*') && !c.is_control())
@@ -1204,8 +1213,7 @@ fn sanitize_filename(name: &str, loc: &Location) -> String {
         }
     } else {
         nice.replace('/', " - ").split_whitespace().collect::<Vec<_>>().join(" ")
-    };
-    cleaned
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

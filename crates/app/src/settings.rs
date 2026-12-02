@@ -397,7 +397,11 @@ impl Theme {
 }
 
 impl Settings {
+    /// The settings saved; in tests, the defaults, whatever whoever runs them chose.
     pub fn load() -> Settings {
+        if cfg!(test) {
+            return Settings::default();
+        }
         let s: Settings = std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         Settings { uploads: at_once(s.uploads.into()), downloads: at_once(s.downloads.into()), ..s }
     }

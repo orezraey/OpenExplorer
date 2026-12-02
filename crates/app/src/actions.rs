@@ -799,14 +799,18 @@ pub(crate) fn moves_in_place(s: &State, from: &Location, to: &Location) -> bool 
 
 /// A drag of pane `from`'s selection let go over pane `to` in the same place: moves it there,
 /// as Recortar here and Colar there would, without touching what was picked up. Where
-/// Recortar can't take the items (Drive's views), they're copied.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Recortar can't take the items (Drive's views), they're copied. Drops go through
+/// [`move_into`] now; only a test still drags pane to pane this way.
+#[cfg(test)]
 pub fn move_across(s: &mut State, from: usize, to: usize) {
     let dest = s.panes[to].loc.clone();
     move_into(s, from, dest);
 }
 
-/// [`move_across`] into the folder `dest`: the one a pane shows, or one of a pane's tree.
+/// A drag of pane `from`'s selection let go in the same place, moved into the folder `dest`:
+/// the one a pane shows, or one of a pane's tree. As Recortar here and Colar there would,
+/// without touching what was picked up; where Recortar can't take the items (Drive's views),
+/// they're copied.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn move_into(s: &mut State, from: usize, dest: Location) {
     let loc = s.panes[from].loc.clone();

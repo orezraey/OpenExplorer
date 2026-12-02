@@ -412,7 +412,7 @@ mod tests {
         on(&mut tip, "a", Event::EnterIcon);
         assert_eq!(tick(&mut tip, 10.0), (false, Some(OPEN_DELAY)));
         assert!(!tip.as_ref().unwrap().shown);
-        assert_eq!(tick(&mut tip, 10.0 + OPEN_DELAY / 2.0).0, false);
+        assert!(!tick(&mut tip, 10.0 + OPEN_DELAY / 2.0).0);
         assert!(tick(&mut tip, 10.0 + OPEN_DELAY).0);
         assert!(tip.as_ref().unwrap().shown);
     }

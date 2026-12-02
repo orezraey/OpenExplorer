@@ -563,20 +563,20 @@ fn compute_file_tag(tag: &str, path: &Path, entry: &Entry, stale: &dyn Fn() -> b
     if tag.starts_with("IPTC_") {
         return iptc_tag(tag, path);
     }
-    if tag.starts_with("MP3_") || tag == "Audio_Duration" || tag == "Audio_DurationMins" || tag == "Audio_DurationSecs" {
-        if let Some(v) = mp3_or_audio_tag(tag, path) {
-            return Some(v);
-        }
+    if (tag.starts_with("MP3_") || tag == "Audio_Duration" || tag == "Audio_DurationMins" || tag == "Audio_DurationSecs")
+        && let Some(v) = mp3_or_audio_tag(tag, path)
+    {
+        return Some(v);
     }
-    if tag.starts_with("FLAC_") || tag.starts_with("Audio_") {
-        if let Some(v) = flac_tag(tag, path) {
-            return Some(v);
-        }
+    if (tag.starts_with("FLAC_") || tag.starts_with("Audio_"))
+        && let Some(v) = flac_tag(tag, path)
+    {
+        return Some(v);
     }
-    if tag.starts_with("WMA_") || tag.starts_with("Audio_") {
-        if let Some(v) = wma_tag(tag, path) {
-            return Some(v);
-        }
+    if (tag.starts_with("WMA_") || tag.starts_with("Audio_"))
+        && let Some(v) = wma_tag(tag, path)
+    {
+        return Some(v);
     }
     if tag.starts_with("AVI_") {
         return avi_tag(tag, path);
@@ -887,10 +887,10 @@ fn exif_tiff_tag(tag: &str, path: &Path) -> Option<String> {
         for i in 0..(ecount as usize).min(128) {
             let ent = eoff + 2 + i * 12;
             let Some(id) = u16_at(ent) else { break };
-            if id == 0x9003 || id == 0x9004 {
-                if let Some(d) = read_ascii(ent) {
-                    return Some(d);
-                }
+            if (id == 0x9003 || id == 0x9004)
+                && let Some(d) = read_ascii(ent)
+            {
+                return Some(d);
             }
         }
     }
@@ -1071,8 +1071,10 @@ fn decode_id3_text(raw: &[u8]) -> String {
             };
             let start = if payload.starts_with(&[0xFF, 0xFE]) || payload.starts_with(&[0xFE, 0xFF]) { 2 } else { 0 };
             let u16s: Vec<u16> = payload[start..]
-                .chunks_exact(2)
-                .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&c| if le { u16::from_le_bytes(c) } else { u16::from_be_bytes(c) })
                 .take_while(|&u| u != 0)
                 .collect();
             String::from_utf16_lossy(&u16s).trim().to_string()
@@ -1110,7 +1112,7 @@ fn flac_tag(tag: &str, path: &Path) -> Option<String> {
         let hdr = data[p];
         let is_last = (hdr & 0x80) != 0;
         let btype = hdr & 0x7F;
-        let len = (((data[p + 1] as usize) << 16) | ((data[p + 2] as usize) << 8) | (data[p + 3] as usize)) as usize;
+        let len = ((data[p + 1] as usize) << 16) | ((data[p + 2] as usize) << 8) | (data[p + 3] as usize);
         p += 4;
         if p + len > data.len() {
             break;
@@ -1208,7 +1210,7 @@ fn wma_tag(tag: &str, path: &Path) -> Option<String> {
 }
 
 fn utf16le(b: &[u8]) -> String {
-    let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&x| x != 0).collect();
+    let u: Vec<u16> = b.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).take_while(|&x| x != 0).collect();
     String::from_utf16_lossy(&u).trim().to_string()
 }
 
@@ -1325,7 +1327,7 @@ fn font_tag(tag: &str, path: &Path) -> Option<String> {
         let soff = str_storage + u16::from_be_bytes([data[rec + 10], data[rec + 11]]) as usize;
         let Some(slice) = data.get(soff..soff + len) else { continue };
         let val = if pid == 3 || pid == 0 {
-            let u: Vec<u16> = slice.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            let u: Vec<u16> = slice.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c)).collect();
             String::from_utf16_lossy(&u)
         } else {
             String::from_utf8_lossy(slice).into_owned()
@@ -1436,10 +1438,8 @@ fn torrent_tag(tag: &str, path: &Path) -> Option<String> {
                     })
                     .sum();
                 (files.len(), sum)
-            } else if let Some(len) = dict_int(d, b"length") {
-                (1, len.max(0) as u64)
             } else {
-                return None;
+                (1, dict_int(d, b"length")?.max(0) as u64)
             };
             match tag {
                 "Torrent_CountFiles" => Some(count.to_string()),
@@ -1467,7 +1467,7 @@ enum BVal {
 /// `Torrent_` tag) overflowed the stack.
 const BENCODE_DEPTH: usize = 64;
 
-fn bencode_parse<'a>(data: &'a [u8], pos: usize, depth: usize) -> Option<(BVal, usize, Option<&'a [u8]>)> {
+fn bencode_parse(data: &[u8], pos: usize, depth: usize) -> Option<(BVal, usize, Option<&[u8]>)> {
     if depth > BENCODE_DEPTH {
         return None;
     }
@@ -1541,7 +1541,7 @@ fn version_info_tag(tag: &str, path: &Path) -> Option<String> {
     let pos = data.windows(needle.len()).position(|w| w == needle.as_slice())?;
     // Align to 4 bytes after key + null terminator.
     let mut val_start = pos + needle.len();
-    while val_start % 4 != 0 && val_start < data.len() {
+    while !val_start.is_multiple_of(4) && val_start < data.len() {
         val_start += 1;
     }
     let slice = data.get(val_start..val_start.saturating_add(256).min(data.len()))?;

@@ -57,7 +57,18 @@ pub struct Servers {
 }
 
 impl Servers {
+    /// None at all, kept nowhere: the stand-in state's, and in tests, so the servers and cloud
+    /// accounts of whoever runs them stay out of the tree and their files untouched.
+    pub fn empty() -> Servers {
+        let dropbox = openexplorer_dropbox::store::Store::at(PathBuf::new());
+        let onedrive = crate::onedrive::Side { store: openexplorer_onedrive::Store::at(PathBuf::new()), accounts: Vec::new(), quotas: HashMap::new(), watch: HashMap::new(), login: None };
+        Servers { list: Vec::new(), pool: Arc::default(), store: Store::at(PathBuf::new()), mega: openexplorer_mega::Store::at(PathBuf::new()), mega_quotas: Default::default(), mega_watch: Default::default(), dropbox, dropbox_accounts: Vec::new(), dropbox_quotas: Default::default(), dropbox_watch: Default::default(), dropbox_login: None, b2: openexplorer_b2::Store::at(PathBuf::new()), b2_watch: Default::default(), onedrive, telegram: openexplorer_telegram::Store::at(PathBuf::new()), telegram_watch: Default::default(), attempts: 0 }
+    }
+
     pub fn load() -> Servers {
+        if cfg!(test) {
+            return Servers::empty();
+        }
         let store = Store::at(openexplorer_gdrive::config_dir().join("servers.json"));
         let mega = crate::mega::store();
         let mut list = store.servers();
@@ -3528,6 +3539,8 @@ mod real {
     fn copying_from_drive_to_a_server() {
         let mut s = crate::init();
         s.cache = crate::cache::Cache::memory_only();
+        // init() leaves the real accounts out of tests; this one is about a real account.
+        s.accounts = openexplorer_gdrive::store::accounts();
         let email = s.accounts.first().expect("uma conta conectada").email.clone();
         let drive = openexplorer_gdrive::Drive::new(openexplorer_gdrive::ClientConfig::load().unwrap(), openexplorer_gdrive::store::refresh_token(&email).unwrap());
         let mut small = None;

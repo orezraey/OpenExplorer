@@ -652,31 +652,7 @@ impl State {
             cache: cache::Cache::memory_only(),
             mock: MockDrive::empty(),
             accounts: Vec::new(),
-            servers: servers::Servers {
-                list: Vec::new(),
-                pool: Arc::default(),
-                store: openexplorer_remote::Store::at(PathBuf::new()),
-                mega: openexplorer_mega::Store::at(PathBuf::new()),
-                mega_quotas: Default::default(),
-                mega_watch: Default::default(),
-                dropbox: openexplorer_dropbox::store::Store::at(PathBuf::new()),
-                dropbox_accounts: Vec::new(),
-                dropbox_quotas: Default::default(),
-                dropbox_watch: Default::default(),
-                dropbox_login: None,
-                b2: openexplorer_b2::Store::at(PathBuf::new()),
-                b2_watch: Default::default(),
-                onedrive: onedrive::Side {
-                    store: openexplorer_onedrive::Store::at(PathBuf::new()),
-                    accounts: Vec::new(),
-                    quotas: HashMap::new(),
-                    watch: HashMap::new(),
-                    login: None,
-                },
-                telegram: openexplorer_telegram::Store::at(PathBuf::new()),
-                telegram_watch: Default::default(),
-                attempts: 0,
-            },
+            servers: servers::Servers::empty(),
             drives: HashMap::new(),
             quotas: HashMap::new(),
             watch: HashMap::new(),
@@ -1121,7 +1097,9 @@ fn init() -> State {
         pane
     });
     panes[0] = first;
-    let accounts = store::accounts();
+    // Tests see none of the Google accounts of whoever runs them (nor their servers, settings,
+    // layout or syncs: see each `load`), so the tree they lay out is the same on every machine.
+    let accounts = if cfg!(test) { Vec::new() } else { store::accounts() };
     let tree = tree::Tree::new(accounts.iter().map(|a| a.email.clone()));
     let mut state = State {
         main_tab: MainTab::Explore,
@@ -3896,8 +3874,10 @@ fn pane_at(s: &State, (x, y): (f32, f32)) -> Option<usize> {
 
 /// Where a drag of Drive or server items lands. Rune's drop routing doesn't see those drags
 /// (they carry no files on disk), so the app works it out from where the pointer is, for the
-/// pointer as the drag goes (`dragout`) and for the drop: the same answer for both.
+/// pointer as the drag goes (`dragout`) and for the drop: the same answer for both. Only
+/// Windows drags Drive items out (`dragout`), so elsewhere only tests read the map.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum Landing {
     /// Nothing happens, and nothing to say why: over the list the items came from, or moved
     /// into the folder they're in. The pointer says "can't drop", as where nothing can.
@@ -3910,6 +3890,7 @@ pub(crate) enum Landing {
 
 /// What letting go over one place does, before Ctrl is counted.
 #[derive(Clone, Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
 enum Spot {
     Stay,
     Refused(Option<String>),
@@ -3921,10 +3902,12 @@ enum Spot {
 /// the "+" picker shows no folder): its folder (the tabs and bars too), its tree's lines and
 /// its list's folders, decided once as the drag starts. Where the pointer is on the tree and
 /// the list is read with their scroll as it is then.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct DropMap {
     panes: Vec<PaneSpots>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 struct PaneSpots {
     p: usize,
     /// The pane, tabs included, in main window points.
@@ -3939,6 +3922,7 @@ struct PaneSpots {
 
 impl DropMap {
     /// Where letting go at `at` (main window points) lands, with Ctrl held if `copy`.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn at(&self, at: (f32, f32), copy: bool) -> Landing {
         let (x, y) = at;
         let Some(pane) = self.panes.iter().find(|q| {
@@ -7210,7 +7194,10 @@ mod tests {
             }
             v["children"].as_array()?.iter().find_map(|c| find(c, key))
         }
-        let mut rt = rune::Runtime::new(init(), ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        // An account, so the Contas section comes before the last one on every machine.
+        let mut s = init();
+        s.accounts = vec![StoredAccount { email: "ana@gmail.com".into(), name: "Ana Souza".into(), client_id: String::new() }];
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
         for _ in 0..3 {
             rt.frame(1.0 / 60.0);
         }
