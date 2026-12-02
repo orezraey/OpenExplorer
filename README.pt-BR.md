@@ -234,6 +234,7 @@ openexplorer-cli copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" -
 openexplorer-cli move "C:\Photos\2025" "gdrive-ana@example.com:Photos/2025" --dry-run
 openexplorer-cli copy "C:\Videos" "NAS:Videos" --transfers 4 --json
 openexplorer-cli check "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos"
+openexplorer-cli sync "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --dry-run
 openexplorer-cli speedtest "gdrive-ana@example.com:" --size 256M --files 4 --transfers 4
 ```
 
@@ -249,8 +250,8 @@ Os comandos, que `openexplorer-cli <comando> --help` explica um a um:
   `speedtest <pasta> [--size 100M] [--files N] [--transfers N] [--json]`.
 - Alterar: `mkdir <caminho>`, `copy` e `copyto <origem> <destino> [--transfers N] [-u] [-v] [-P]
   [--json]`, `move` e `moveto <origem> <destino> [--transfers N] [-u] [-v] [-P] [--dry-run]
-  [--json]`, `deletefile <arquivo> [--dry-run] [--permanent]`,
-  `purge <pasta> [--dry-run] [--permanent]`.
+  [--json]`, `sync <origem> <destino> [--dry-run] [-u] [--permanent] [--json]`,
+  `deletefile <arquivo> [--dry-run] [--permanent]`, `purge <pasta> [--dry-run] [--permanent]`.
 - `help`.
 
 Um caminho é um caminho local ou `<remoto>:<pastas>`, com as pastas como a barra de endereço
@@ -265,8 +266,9 @@ mostra. O `listremotes` mostra os nomes dos remotos:
 O `lsf` e o `lsjson` listam uma pasta; o `-R` entra nas subpastas, e o `--max-depth N` para N
 níveis abaixo (1 é só a pasta). O `lsd` lista pastas com as datas, o `ls` todos os arquivos
 abaixo com o tamanho, o `lsl` o mesmo com as datas, e o `size` conta os arquivos e os bytes
-abaixo de um caminho. As listagens e o `check` leem no máximo 64 níveis de pastas abaixo; quando
-chegam lá, mostram um aviso e não leem mais fundo. O `about` mostra o espaço de uma conta na nuvem: total, usado, livre e,
+abaixo de um caminho. As listagens, o `check` e o `sync` leem no máximo 64 níveis de pastas
+abaixo; quando chegam lá, mostram um aviso e não leem mais fundo. O `about` mostra o espaço de uma
+conta na nuvem: total, usado, livre e,
 quando o serviço informa, na lixeira. Funciona no Google Drive, MEGA, Dropbox e OneDrive; nos
 outros lugares responde que não há suporte. O `check` compara duas pastas pela presença de cada
 arquivo nos dois lados e pelo tamanho, não pela data, mostra cada diferença e termina com código
@@ -308,6 +310,40 @@ disco ou de uma conta, uma pasta dada ao `deletefile` e um arquivo dado ao `purg
 `--dry-run`, o `move`, o `moveto`, o `deletefile` e o `purge` só mostram o que fariam, inclusive
 uma exclusão permanente, e não mudam nada.
 
+O `sync` deixa a pasta de destino idêntica à pasta de origem, em um só sentido, pelo próprio
+mecanismo de Sincronizar do app no modo Espelho (com `-u`, Atualização espelho). Arquivos que
+faltam no destino são copiados, os que diferem no tamanho ou na data (por mais de 2 segundos) são
+substituídos, e o que só existe no destino é excluído; com `-u` (`--update`), um arquivo do
+destino mais novo que o da origem fica como está. A origem nunca é alterada, e nada é gravado nas
+sincronizações nem nas configurações do app. A origem tem de ser uma pasta (o `copyto` aceita um
+arquivo só); o destino é criado quando não existe. Duas pastas que se sobrepõem (a mesma pasta, ou
+uma dentro da outra) são recusadas antes de qualquer mudança. Cópias e substituições rodam
+primeiro, e as exclusões só se todas as cópias deram certo; senão nada é excluído e o código de
+saída é 1. As exclusões vão para a Lixeira ou para a lixeira do serviço onde o destino tem uma,
+com `--permanent` também. Onde excluir seria permanente (os mesmos lugares do `deletefile` e do
+`purge`), o `sync` recusa antes de mudar qualquer coisa, a não ser com `--permanent`, que ali
+exclui de vez. Itens ocultos são copiados e
+excluídos como os outros, seja qual for "Exibir arquivos ocultos" no app, como nas listagens. Links e junções não são seguidos: um caminho
+que é link em qualquer um dos lados fica como está, com o que há dentro, e um aviso diz isso.
+
+Com `--dry-run`, o `sync` lista o que copiaria, substituiria e excluiria, cada exclusão dizendo se
+vai para uma lixeira ou é permanente, e termina com os totais (com `-u`, também quantos arquivos
+mais novos manteria); não muda nada, e um destino que não existe não é criado. Ele recusa
+exclusões permanentes sem `--permanent`, como a execução de verdade. Com `--json`, os totais saem
+como um objeto JSON na saída padrão, no lugar do resumo do fim: `bytes`, `seconds`,
+`bytes_per_second`, `copied`, `replaced`, `deleted`, `kept`, `case_kept` e `errors`. O `--json` e o
+`--dry-run` não podem ir juntos. As contagens são de arquivos e pastas.
+
+Onde o destino não distingue maiúsculas e minúsculas, um item de lá cujo nome difere do da origem
+só nisso é tomado pelo mesmo item: fica com o nome que tem e é comparado com o da origem como um
+só, então é substituído, mantido (com `-u`) ou deixado como está, e nunca excluído. Cada um é
+informado, e os totais contam esses itens (`case_kept`). Um arquivo e uma pasta não podem ser
+pareados assim: a cópia do da origem falha e é informada como erro, e então nada é excluído. O
+destino não distingue maiúsculas e minúsculas no PC quando o disco não distingue, como os discos
+do Windows, e em toda nuvem e servidor, menos no Google Drive, que mantém esses nomes separados. A
+janela Sincronizar do app ainda não tem essa proteção, e nomes que diferem só na forma como as
+letras acentuadas são codificadas (normalização Unicode) não são pareados.
+
 O `speedtest <pasta>` mede o envio e o download separadamente. Ele cria arquivos de dados
 aleatórios no PC (um de 100 MiB, a não ser que `--size` e `--files` digam outra coisa; K, M e G
 contam de 1024 em 1024), envia para uma pasta nova `oe-speedtest-…` dentro da pasta dada, baixa
@@ -319,11 +355,11 @@ deixa a pasta para trás, e a pasta temporária `oe-speedtest-…` no PC.
 Com `--json`, o `copy`, o `copyto`, o `move` e o `moveto` mostram os totais como um objeto JSON
 na saída padrão, no lugar do resumo do fim, o que ajuda a medir velocidade num script: `bytes`,
 `seconds`, `bytes_per_second`, `copied` ou `moved`, `replaced`, `skipped`, `errors`, `transfers`
-e `connections`, e nas movimentações também `partly_moved` e `kept`. O `speedtest`, o `about` e o
-`size` também aceitam `--json`.
+e `connections`, e nas movimentações também `partly_moved` e `kept`. O `sync`, o `speedtest`, o
+`about` e o `size` também aceitam `--json`.
 
 As mensagens saem no idioma do sistema. O código de saída é 0 quando tudo deu certo, 1 quando
-houve erro (uma recusa também) e 2 quando o comando foi digitado errado. Não há sincronizar.
+houve erro (uma recusa também) e 2 quando o comando foi digitado errado.
 
 No Windows, o instalador põe o `openexplorer-cli.exe` ao lado do app e acrescenta a pasta do app
 ao PATH. Terminais que já estavam abertos não veem o PATH novo: abra outro. O `openexplorer-cli`

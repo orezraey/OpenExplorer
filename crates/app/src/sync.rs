@@ -24,7 +24,7 @@ use crate::servers;
 use crate::{AccountRef, Msg, State, background, catch_panic};
 
 /// Tolerance when comparing modification timestamps across filesystems / cloud providers.
-const TIME_TOLERANCE: Duration = Duration::from_secs(2);
+pub(crate) const TIME_TOLERANCE: Duration = Duration::from_secs(2);
 
 /// Maximum directory recursion depth to guard against symlink cycles.
 pub(crate) const MAX_DEPTH: usize = 64;

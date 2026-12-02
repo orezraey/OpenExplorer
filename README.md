@@ -228,6 +228,7 @@ openexplorer-cli copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" -
 openexplorer-cli move "C:\Photos\2025" "gdrive-ana@example.com:Photos/2025" --dry-run
 openexplorer-cli copy "C:\Videos" "NAS:Videos" --transfers 4 --json
 openexplorer-cli check "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos"
+openexplorer-cli sync "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --dry-run
 openexplorer-cli speedtest "gdrive-ana@example.com:" --size 256M --files 4 --transfers 4
 ```
 
@@ -243,8 +244,8 @@ The commands, explained one by one by `openexplorer-cli <command> --help`:
   `speedtest <folder> [--size 100M] [--files N] [--transfers N] [--json]`.
 - Changing: `mkdir <path>`, `copy` and `copyto <source> <dest> [--transfers N] [-u] [-v] [-P]
   [--json]`, `move` and `moveto <source> <dest> [--transfers N] [-u] [-v] [-P] [--dry-run]
-  [--json]`, `deletefile <file> [--dry-run] [--permanent]`,
-  `purge <folder> [--dry-run] [--permanent]`.
+  [--json]`, `sync <source> <dest> [--dry-run] [-u] [--permanent] [--json]`,
+  `deletefile <file> [--dry-run] [--permanent]`, `purge <folder> [--dry-run] [--permanent]`.
 - `help`.
 
 A path is a local path or `<remote>:<folders>`, with the folders as the address bar shows them.
@@ -259,9 +260,9 @@ A path is a local path or `<remote>:<folders>`, with the folders as the address 
 `lsf` and `lsjson` list one folder; `-R` goes into its subfolders, and `--max-depth N` stops N
 levels down (1 is the folder alone). `lsd` lists folders with their dates, `ls` every file below
 with its size, `lsl` the same with dates, and `size` counts the files and bytes below a path.
-Listings and `check` read at most 64 folder levels down; when they reach that, they print a
-notice and don't read deeper. `about` shows a cloud account's space: total, used, free and, when the service reports it, in
-the trash. It works for Google Drive, MEGA, Dropbox and OneDrive; elsewhere it answers that it
+Listings, `check` and `sync` read at most 64 folder levels down; when they reach that, they print
+a notice and don't read deeper. `about` shows a cloud account's space: total, used, free and, when
+the service reports it, in the trash. It works for Google Drive, MEGA, Dropbox and OneDrive; elsewhere it answers that it
 isn't supported. `check` compares two folders by whether each file is on both sides and by its
 size, not its date, prints each difference, and ends with exit code 1 when anything differs;
 `--one-way` ignores files that are only in the destination.
@@ -302,6 +303,39 @@ root of a disk or account, a folder given to `deletefile` and a file given to `p
 `--dry-run`, `move`, `moveto`, `deletefile` and `purge` only show what they would do, a
 permanent delete included, and change nothing.
 
+`sync` makes the destination folder identical to the source folder, one way, through the app's
+own Sync engine in Mirror mode (with `-u`, Mirror update). Files missing at the destination are
+copied, files whose size or date (by more than 2 seconds) differs are replaced, and what only the
+destination has is deleted; with `-u` (`--update`), a destination file newer than the source's is
+kept instead. The source is never changed, and nothing is saved to the app's syncs or settings.
+The source must be a folder (`copyto` takes a single file); the destination is created when it's
+missing. Two folders that overlap (the same folder, or one inside the other) are refused before
+anything changes. Copies and replacements run first, and the deletions only if every copy
+succeeded; otherwise nothing is deleted and the exit code is 1. Deletions go to the Recycle Bin or
+the service's trash where the destination has one, with `--permanent` too. Where deleting would be
+permanent (the same places as for `deletefile` and `purge`), `sync` refuses before changing
+anything unless given `--permanent`, which deletes for good there. Hidden items are copied and
+deleted like any other, whatever "Show hidden files" says in the app, as in the listings. Links and junctions are not followed: a path that is a link on either side is left
+alone, with what is under it, and a notice says so.
+
+With `--dry-run`, `sync` lists what it would copy, replace and delete, each deletion saying
+whether it goes to a trash or is permanent, and ends with the totals (with `-u`, also how many
+newer files it would keep); it changes nothing, and a missing destination is not created. It
+refuses permanent deletions without `--permanent` as the real run does. With `--json`, the totals
+come as one JSON object on standard output instead of the closing summary: `bytes`, `seconds`,
+`bytes_per_second`, `copied`, `replaced`, `deleted`, `kept`, `case_kept` and `errors`. `--json`
+and `--dry-run` can't go together. Counts are of files and folders.
+
+Where the destination ignores letter case, an item there whose name differs from the source's
+only in case is taken for the same item: it keeps its own name and is compared with the source's
+as one, so it is replaced, kept (with `-u`) or left as it is, and never deleted. Each one is
+reported, and the totals count them (`case_kept`). A file against a folder can't be paired that
+way: copying the source's fails and is reported as an error, and then nothing is deleted. The
+destination ignores case on the PC when its disk does, as Windows disks do, and on every cloud and
+server except Google Drive, which keeps such names apart. The app's Sync window doesn't have this
+guard yet, and names that differ only in how their accented letters are encoded (Unicode
+normalization) are not paired.
+
 `speedtest <folder>` measures upload and download separately. It makes files of random data on
 the PC (one of 100 MiB unless `--size` and `--files` say otherwise; K, M and G count in 1024s),
 uploads them into a new `oe-speedtest-…` folder inside the given folder, downloads them back and
@@ -313,11 +347,11 @@ folder behind, and its temporary `oe-speedtest-…` folder on the PC.
 With `--json`, `copy`, `copyto`, `move` and `moveto` print their totals as one JSON object on
 standard output instead of the closing summary, handy for measuring speed in a script: `bytes`,
 `seconds`, `bytes_per_second`, `copied` or `moved`, `replaced`, `skipped`, `errors`,
-`transfers` and `connections`, and for moves also `partly_moved` and `kept`. `speedtest`,
-`about` and `size` take `--json` too.
+`transfers` and `connections`, and for moves also `partly_moved` and `kept`. `sync`,
+`speedtest`, `about` and `size` take `--json` too.
 
 Messages are in the system's language. The exit code is 0 when everything worked, 1 on an error
-(a refusal included) and 2 when the command was typed wrong. There is no sync.
+(a refusal included) and 2 when the command was typed wrong.
 
 On Windows, the installer puts `openexplorer-cli.exe` next to the app and adds the app's folder
 to the PATH. Terminals that were already open don't see the new PATH: open a new one.

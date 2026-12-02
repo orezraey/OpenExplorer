@@ -1,8 +1,8 @@
 //! Command-line mode modeled on rclone: `version`, `listremotes`, `lsf`, `lsjson`, `lsd`, `ls`,
 //! `lsl`, `size`, `about`, `check`, `speedtest`, `mkdir`, `copy`, `copyto`, `move`, `moveto`,
-//! `deletefile`, `purge` and `help`, operating on the accounts and servers already connected in
-//! Open Explorer without opening a window. `settings.json` and `history.json` are never written;
-//! the cloud crates keep their usual caches.
+//! `sync`, `deletefile`, `purge` and `help`, operating on the accounts and servers already
+//! connected in Open Explorer without opening a window. `settings.json`, `history.json` and
+//! `syncs.json` are never written; the cloud crates keep their usual caches.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Read, Write};
@@ -25,7 +25,7 @@ use crate::conflict::Choice;
 use crate::model::{Entry, Location, NAME_SLASH, Space, format_size_exact, typed};
 use crate::ops::{Progress, Stage};
 use crate::settings::MAX_AT_ONCE;
-use crate::sync::{self, FolderPair, RowStatus, SyncFilter, SyncLocation, SyncOptions, SyncPhase};
+use crate::sync::{self, FolderPair, RowStatus, SyncAction, SyncFilter, SyncLocation, SyncMode, SyncOptions, SyncPhase};
 use crate::{State, servers};
 
 const EXIT_OK: i32 = 0;
@@ -55,6 +55,7 @@ pub fn handles(args: &[String]) -> bool {
                 | "copyto"
                 | "move"
                 | "moveto"
+                | "sync"
                 | "deletefile"
                 | "purge"
                 | "help"
@@ -136,6 +137,7 @@ enum HelpTopic {
     CopyTo,
     Move,
     MoveTo,
+    Sync,
     DeleteFile,
     Purge,
 }
@@ -166,6 +168,7 @@ enum Command {
     CopyTo { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool, update: bool, json: bool },
     Move { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool, update: bool, dry_run: bool, json: bool },
     MoveTo { source: String, dest: String, transfers: Option<u8>, verbose: bool, progress: bool, update: bool, dry_run: bool, json: bool },
+    Sync { source: String, dest: String, dry_run: bool, update: bool, permanent: bool, json: bool },
     DeleteFile { path: String, dry_run: bool, permanent: bool },
     Purge { path: String, dry_run: bool, permanent: bool },
 }
@@ -241,6 +244,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 Some("copyto") => HelpTopic::CopyTo,
                 Some("move") => HelpTopic::Move,
                 Some("moveto") => HelpTopic::MoveTo,
+                Some("sync") => HelpTopic::Sync,
                 Some("deletefile") => HelpTopic::DeleteFile,
                 Some("purge") => HelpTopic::Purge,
                 Some("help") => HelpTopic::Main,
@@ -379,6 +383,12 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 dry_run: t.dry_run,
                 json: t.json,
             })
+        }
+        "sync" => {
+            if rest.iter().any(|a| help_flag(a)) {
+                return Ok(Command::Help(HelpTopic::Sync));
+            }
+            parse_sync_args(rest)
         }
         "deletefile" => {
             if rest.iter().any(|a| help_flag(a)) {
@@ -644,6 +654,29 @@ fn parse_transfer_args(command: &str, allow_dry_run: bool, rest: &[String]) -> R
     }
 }
 
+fn parse_sync_args(rest: &[String]) -> Result<Command, String> {
+    let mut positional: Vec<String> = Vec::new();
+    let (mut dry_run, mut update, mut permanent, mut json) = (false, false, false, false);
+    for arg in rest {
+        match arg.as_str() {
+            "--dry-run" => dry_run = true,
+            "-u" | "--update" => update = true,
+            "--permanent" => permanent = true,
+            "--json" => json = true,
+            s if s.starts_with('-') => return Err(tr!("cli.unknown_flag", flag = s)),
+            _ => positional.push(arg.clone()),
+        }
+    }
+    if json && dry_run {
+        return Err(t!("cli.json_and_dry_run").into());
+    }
+    match positional.len() {
+        0 | 1 => Err(err_missing_arg("sync")),
+        2 => Ok(Command::Sync { source: positional.remove(0), dest: positional.remove(0), dry_run, update, permanent, json }),
+        _ => Err(err_too_many_args("sync")),
+    }
+}
+
 fn parse_delete_args(command: &str, rest: &[String]) -> Result<(String, bool, bool), String> {
     let mut path: Option<String> = None;
     let mut dry_run = false;
@@ -722,6 +755,7 @@ fn help_text_with(topic: HelpTopic, name: &str) -> String {
         HelpTopic::CopyTo => tr!("cli.help_copyto", name, max = MAX_AT_ONCE),
         HelpTopic::Move => tr!("cli.help_move", name, max = MAX_AT_ONCE),
         HelpTopic::MoveTo => tr!("cli.help_moveto", name, max = MAX_AT_ONCE),
+        HelpTopic::Sync => tr!("cli.help_sync", name),
         HelpTopic::DeleteFile => tr!("cli.help_deletefile", name),
         HelpTopic::Purge => tr!("cli.help_purge", name),
     }
@@ -1002,6 +1036,17 @@ fn execute(s: &mut State, cmd: Command, out: &mut dyn Write, err: &mut dyn Write
             match cmd_transfer_to(s, &source, &dest, opts, out, err) {
                 Ok(0) => EXIT_OK,
                 Ok(_) => EXIT_ERR,
+                Err(e) => {
+                    let _ = writeln!(err, "{e}");
+                    EXIT_ERR
+                }
+            }
+        }
+        Command::Sync { source, dest, dry_run, update, permanent, json } => {
+            let opts = SyncOpts { dry_run, update, permanent, json };
+            match cmd_sync(s, &source, &dest, opts, out, err) {
+                Ok(true) => EXIT_OK,
+                Ok(false) => EXIT_ERR,
                 Err(e) => {
                     let _ = writeln!(err, "{e}");
                     EXIT_ERR
@@ -2018,7 +2063,7 @@ fn cmd_about(s: &mut State, raw: &str, json: bool, out: &mut dyn Write) -> Resul
 
 fn resolve_sync_folder(s: &mut State, raw: &str) -> Result<SyncLocation, String> {
     match resolve_listing_target(s, raw)? {
-        ListingTarget::File { .. } => Err(tr!("cli.expected_folder_not_file", path = raw)),
+        ListingTarget::File { .. } => Err(tr!("cli.check_path_is_file", path = raw)),
         ListingTarget::Dir(loc) => SyncLocation::from_location(&loc).ok_or_else(|| tr!("cli.unsupported_location", path = raw)),
     }
 }
@@ -2105,6 +2150,489 @@ fn cmd_check(s: &mut State, source: &str, dest: &str, one_way: bool, err: &mut d
         )
     );
     Ok(diffs)
+}
+
+#[derive(Clone, Copy)]
+struct SyncOpts {
+    dry_run: bool,
+    update: bool,
+    permanent: bool,
+    json: bool,
+}
+
+/// What a `sync` did, for the totals and `--json`. Counts are of files and folders.
+#[derive(Default)]
+struct SyncTotals {
+    bytes: u64,
+    elapsed: Duration,
+    copied: usize,
+    replaced: usize,
+    deleted: usize,
+    /// Destination files newer than the source, left as they are (`--update`).
+    kept: usize,
+    /// Destination items whose name differs from the source's only in letter case, not deleted
+    /// (see [`case_only_twins`]).
+    case_kept: usize,
+    errors: usize,
+}
+
+/// `sync --json`: field names, never translated text, so it reads the same in every language.
+#[derive(Serialize)]
+struct SyncStatsJson {
+    bytes: u64,
+    seconds: f64,
+    bytes_per_second: u64,
+    copied: usize,
+    replaced: usize,
+    deleted: usize,
+    kept: usize,
+    case_kept: usize,
+    errors: usize,
+}
+
+fn emit_sync_totals(out: &mut dyn Write, err: &mut dyn Write, json: bool, update: bool, st: &SyncTotals) {
+    let secs = st.elapsed.as_secs_f64();
+    let bps = if st.bytes > 0 && secs > 0.0 { (st.bytes as f64 / secs) as u64 } else { 0 };
+    if json {
+        let payload = SyncStatsJson {
+            bytes: st.bytes,
+            seconds: secs,
+            bytes_per_second: bps,
+            copied: st.copied,
+            replaced: st.replaced,
+            deleted: st.deleted,
+            kept: st.kept,
+            case_kept: st.case_kept,
+            errors: st.errors,
+        };
+        if let Ok(encoded) = serde_json::to_string(&payload) {
+            let _ = writeln!(out, "{encoded}");
+        }
+        return;
+    }
+    let speed = if bps > 0 { format!("{}/s", format_size_exact(bps)) } else { "0 B/s".to_string() };
+    let _ = writeln!(err, "{}", tr!("cli.stats_transferred", size = format_size_exact(st.bytes), speed));
+    let line = if update {
+        tr!("cli.stats_sync_counts_update", copied = st.copied, replaced = st.replaced, deleted = st.deleted, kept = st.kept, errors = st.errors)
+    } else {
+        tr!("cli.stats_sync_counts", copied = st.copied, replaced = st.replaced, deleted = st.deleted, errors = st.errors)
+    };
+    let _ = writeln!(err, "{line}");
+    if st.case_kept > 0 {
+        let _ = writeln!(err, "{}", tn!("cli.stats_sync_case_kept", st.case_kept));
+    }
+    let _ = writeln!(err, "{}", tr!("cli.stats_elapsed", elapsed = format_elapsed(st.elapsed)));
+}
+
+/// The last line of a `sync --dry-run`: what would be copied, replaced and deleted, and with
+/// `--update` what stays for being newer at the destination.
+fn sync_dry_run_summary(copied: usize, replaced: usize, deleted: usize, kept: usize, bytes: u64, update: bool) -> String {
+    let size = format_size_exact(bytes);
+    if update {
+        tr!("cli.dry_run_sync_summary_update", copied, replaced, deleted, kept, size)
+    } else {
+        tr!("cli.dry_run_sync_summary", copied, replaced, deleted, size)
+    }
+}
+
+/// What `sync` changes in the engine's plan for paths that differ only in letter case. The
+/// engine pairs paths by their exact text, so on a destination that ignores case `Docs/a.txt`
+/// (only the source's) and `docs/a.txt` (only the destination's) are a copy and a deletion of
+/// the same item there, and a link spelled otherwise than on the other side is not seen as one.
+#[derive(Default)]
+struct CaseTwins {
+    /// The destination's items kept for a source path spelled otherwise (their twin), as
+    /// `(destination row, source row)`: each is said, and counted as `case_kept`.
+    kept: Vec<(usize, usize)>,
+    /// The rows switched off, never run: the kept items' deletions, twin copies with nothing to
+    /// do, and whatever is at or under a link on the other side.
+    off: Vec<usize>,
+    /// The copies that replace their twin: replacements, not copies.
+    replaces: HashSet<usize>,
+    /// Twin files `--update` keeps for being newer at the destination.
+    newer_kept: usize,
+}
+
+/// What the engine decides for a file both sides have, from its dates and sizes, as
+/// `sync::decide_by_time` does (the same [`sync::TIME_TOLERANCE`]).
+fn twin_file_action(l: &sync::SideMeta, r: &sync::SideMeta, rules: &sync::SyncRules) -> SyncAction {
+    match (l.modified, r.modified) {
+        (Some(lm), Some(rm)) if lm > rm + sync::TIME_TOLERANCE => rules.left_newer.to_sync_action(),
+        (Some(lm), Some(rm)) if rm > lm + sync::TIME_TOLERANCE => rules.right_newer.to_sync_action(),
+        _ if l.size != r.size => rules.left_newer.to_sync_action(),
+        _ => SyncAction::None,
+    }
+}
+
+/// Pairs what the engine took for two items where the destination ignores letter case, as it
+/// pairs one name spelled alike on both sides:
+/// - a destination item and a source path only the source has: one item. Its deletion is
+///   switched off. Two folders have nothing to do; two files are decided by date and size
+///   under the run's rules (a replacement, nothing, or kept by `--update`). A file against a
+///   folder keeps its copy, which fails onto the other kind, so nothing is deleted after it.
+/// - a link on one side: nothing at or under the other side's path is copied or deleted, as
+///   under a link spelled alike (said by the link's notice).
+///
+/// On the computer the disk decides, as [`dest_has_name`] lets it: the source's spelling finds
+/// the destination's item only where case is ignored. On a server names compare as
+/// [`names_match`] does. Google Drive keeps names apart by case, and nothing changes there.
+fn case_twins(dest: &Location, rows: &[sync::CompareRow], rules: &sync::SyncRules) -> CaseTwins {
+    let mut twins = CaseTwins::default();
+    let local_root = match dest {
+        Location::Local(root) => Some(root),
+        Location::Server { .. } => None,
+        _ => return twins,
+    };
+    let same_item = |src_spelling: &str| local_root.is_none_or(|root| std::fs::symlink_metadata(local_child(root, src_spelling)).is_ok());
+    // A link is a filtered row with no filtered row above it (under it is what the other side
+    // holds there).
+    let filtered: HashSet<&str> = rows.iter().filter(|r| r.status == RowStatus::Filtered).map(|r| r.rel_path.as_str()).collect();
+    let is_link = |r: &sync::CompareRow| {
+        r.status == RowStatus::Filtered && !r.rel_path.match_indices('/').any(|(at, _)| filtered.contains(&r.rel_path[..at]))
+    };
+    let mut src_links: HashMap<String, &str> = HashMap::new();
+    let mut dest_links: HashSet<String> = HashSet::new();
+    let mut src_only: HashMap<String, usize> = HashMap::new();
+    for r in rows {
+        let folded = r.rel_path.to_lowercase();
+        match (&r.left, &r.right) {
+            (Some(_), None) if is_link(r) => {
+                src_links.insert(folded, r.rel_path.as_str());
+            }
+            (None, Some(_)) if is_link(r) => {
+                dest_links.insert(folded);
+            }
+            (Some(_), None) if r.status != RowStatus::Filtered => {
+                src_only.insert(folded, r.id);
+            }
+            _ => {}
+        }
+    }
+    let planned = |r: &sync::CompareRow| r.enabled && r.action != SyncAction::None;
+    for r in rows.iter().filter(|r| planned(r)) {
+        let segs: Vec<&str> = r.rel_path.split('/').collect();
+        let folded: Vec<String> = segs.iter().map(|seg| seg.to_lowercase()).collect();
+        match r.action {
+            // Into a destination link spelled otherwise: it would write where the link points.
+            SyncAction::CopyRight => {
+                if (1..=segs.len()).any(|k| dest_links.contains(&folded[..k].join("/")) && same_item(&segs[..k].join("/"))) {
+                    twins.off.push(r.id);
+                }
+            }
+            SyncAction::DeleteRight => {
+                // At or under what is a link at the source: the source read nothing there.
+                if (1..=segs.len()).any(|k| src_links.get(&folded[..k].join("/")).is_some_and(|link| same_item(link))) {
+                    twins.off.push(r.id);
+                    continue;
+                }
+                let Some(&twin_id) = src_only.get(&folded.join("/")) else { continue };
+                let twin = &rows[twin_id];
+                if !same_item(&twin.rel_path) {
+                    continue;
+                }
+                twins.kept.push((r.id, twin_id));
+                twins.off.push(r.id);
+                if twin.is_dir != r.is_dir || !planned(twin) || twin.action != SyncAction::CopyRight {
+                    continue;
+                }
+                let (Some(l), Some(dm)) = (&twin.left, &r.right) else { continue };
+                if twin.is_dir {
+                    twins.off.push(twin_id);
+                } else if twin_file_action(l, dm, rules) == SyncAction::CopyRight {
+                    twins.replaces.insert(twin_id);
+                } else {
+                    twins.off.push(twin_id);
+                    if let (Some(lm), Some(rm)) = (l.modified, dm.modified)
+                        && rm > lm + sync::TIME_TOLERANCE
+                    {
+                        twins.newer_kept += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Switched off once each: a second switch would put it back on.
+    twins.off.sort_unstable();
+    twins.off.dedup();
+    let off = &twins.off;
+    twins.replaces.retain(|id| off.binary_search(id).is_err());
+    twins
+}
+
+/// `sync --dry-run` to a destination that isn't there yet: the source alone is read, with the
+/// engine's own reading (links not followed, hidden items as shown, [`sync::MAX_DEPTH`]), and
+/// everything in it would be copied. Nothing is created anywhere.
+fn sync_dry_run_to_absent_dest(s: &mut State, src: &SyncLocation, update: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<bool, String> {
+    let mut drives = HashMap::new();
+    if let SyncLocation::Drive { email, .. } = src {
+        drives.insert(email.clone(), drive_for(s, email)?);
+    }
+    let cancel = AtomicBool::new(false);
+    let seen = AtomicUsize::new(0);
+    let (scanned, hit_max_depth) =
+        sync::scan_location_limited(src, &SyncFilter::default(), s.settings.show_hidden, None, &s.servers.pool, &s.servers.list, &drives, &cancel, &seen)?;
+    if hit_max_depth {
+        let _ = writeln!(err, "{}", tr!("cli.notice_max_depth", max = sync::MAX_DEPTH));
+    }
+    let (mut copied, mut bytes) = (0usize, 0u64);
+    for (rel, item) in &scanned {
+        if item.link {
+            let _ = writeln!(err, "{}", tr!("cli.notice_skipped_link", path = rel));
+            continue;
+        }
+        copied += 1;
+        let path = if item.is_dir {
+            format!("{rel}/")
+        } else {
+            bytes += item.meta.size.unwrap_or(0);
+            rel.clone()
+        };
+        let _ = writeln!(out, "{}", tr!("cli.dry_run_sync_copy", path));
+    }
+    if copied == 0 {
+        let _ = writeln!(out, "{}", t!("cli.sync_nothing_to_do"));
+    } else {
+        let _ = writeln!(out, "{}", sync_dry_run_summary(copied, 0, 0, 0, bytes, update));
+    }
+    Ok(true)
+}
+
+/// Polls the app as its window would until the Sync engine's comparison or run is over.
+fn wait_sync_idle(s: &mut State) {
+    let mut tx = rune::Tx::default();
+    let started = Instant::now();
+    while s.sync.phase != SyncPhase::Idle {
+        crate::poll(s, started.elapsed().as_secs_f64(), &mut tx);
+        if s.sync.phase != SyncPhase::Idle {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Whether deleting `rel_path` under the destination `dest` is for good, by the rule the app's
+/// Delete and the Sync engine follow there (see [`actions::deletes_for_good`]). On a server it
+/// is asked of the item's own folder: MEGA deletes for good in its Rubbish Bin only.
+fn sync_deletes_for_good(s: &State, dest: &Location, rel_path: &str) -> bool {
+    match dest {
+        Location::Server { server, path, .. } => {
+            let mut segs = path.clone();
+            if let Some((parent, _)) = rel_path.rsplit_once('/') {
+                segs.extend(parent.split('/').map(str::to_string));
+            }
+            actions::deletes_for_good(s, &servers::folder(server, segs))
+        }
+        _ => actions::deletes_for_good(s, dest),
+    }
+}
+
+/// Makes `dest` identical to `source`, one way, through the app's Sync engine: one pair, mode
+/// Mirror (MirrorUpdate with `--update`, which keeps destination files newer than the source).
+/// The source is never changed. Copies and replacements run first, with the deletions switched
+/// off; the deletions run only when every copy arrived. Returns whether all that was planned
+/// succeeded.
+fn cmd_sync(s: &mut State, source: &str, dest: &str, opts: SyncOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<bool, String> {
+    let src_loc = match resolve_listing_target(s, source)? {
+        ListingTarget::Dir(loc) => loc,
+        ListingTarget::File { .. } => return Err(tr!("cli.sync_source_is_file", path = source)),
+    };
+    let left = SyncLocation::from_location(&src_loc).ok_or_else(|| tr!("cli.unsupported_location", path = source))?;
+
+    // Overlaps are refused before anything is created or compared: dest the same as src or
+    // inside it, as copy and move refuse, and src inside dest, which a mirror would empty.
+    validate_dest(s, &src_loc, true, dest)?;
+    let existing = existing_folder_loc(s, dest)?;
+    if let Some(dest_loc) = &existing {
+        check_dest_relation(dest_loc, true, &src_loc).map_err(|_| t!("cli.source_inside_dest").to_string())?;
+    }
+    let dest_loc = match existing {
+        Some(loc) => loc,
+        None if opts.dry_run => return sync_dry_run_to_absent_dest(s, &left, opts.update, out, err),
+        None => {
+            let loc = ensure_folder(s, dest)?;
+            check_dest_relation(&src_loc, true, &loc)?;
+            loc
+        }
+    };
+    let right = SyncLocation::from_location(&dest_loc).ok_or_else(|| tr!("cli.unsupported_location", path = dest))?;
+
+    // Compare: the engine reads both trees and plans, changing nothing (and refuses overlapping
+    // sides once more). Nothing here goes to saved syncs or settings.
+    s.status_alert.clear();
+    s.status.clear();
+    s.sync.side_edits.clear();
+    s.sync.active_saved_id = None;
+    s.sync.pairs = vec![FolderPair { id: 1, left: Some(left), right: Some(right) }];
+    let mode = if opts.update { SyncMode::MirrorUpdate } else { SyncMode::Mirror };
+    s.sync.options = SyncOptions { mode, ..SyncOptions::default() };
+    sync::start_compare(s);
+    wait_sync_idle(s);
+    if !s.status_alert.is_empty() {
+        return Err(s.status_alert.clone());
+    }
+    if s.sync.hit_max_depth {
+        let _ = writeln!(err, "{}", tr!("cli.notice_max_depth", max = sync::MAX_DEPTH));
+    }
+
+    // A link on either side is a filtered row, with what the other side has under it: left
+    // alone, never followed. Said once, for the link itself.
+    let filtered: HashSet<&str> = s.sync.rows.iter().filter(|r| r.status == RowStatus::Filtered).map(|r| r.rel_path.as_str()).collect();
+    for row in s.sync.rows.iter().filter(|r| r.status == RowStatus::Filtered) {
+        let under_another = row.rel_path.match_indices('/').any(|(at, _)| filtered.contains(&row.rel_path[..at]));
+        if !under_another {
+            let _ = writeln!(err, "{}", tr!("cli.notice_skipped_link", path = row.rel_path));
+        }
+    }
+
+    let shown = |r: &sync::CompareRow| if r.is_dir { format!("{}/", r.rel_path) } else { r.rel_path.clone() };
+
+    // Where the destination ignores letter case, a name spelled otherwise than at the source
+    // is the same item: deleting it would lose what was just copied onto it, replacing it
+    // could overwrite what `--update` keeps, and a link spelled otherwise would be written
+    // through. Those rows are switched off and never run; see [`case_twins`].
+    let twins = case_twins(&dest_loc, &s.sync.rows, &s.sync.options.effective_rules());
+    for &(id, twin_id) in &twins.kept {
+        let (row, twin) = (&s.sync.rows[id], &s.sync.rows[twin_id]);
+        let (path, source) = (shown(row), shown(twin));
+        // A file and a folder are not compared: the source's copy fails onto the other kind
+        // and is said as an error, and then nothing is deleted.
+        let notice = if row.is_dir == twin.is_dir {
+            tr!("cli.notice_case_kept", path, source)
+        } else {
+            tr!("cli.notice_case_kept_other_kind", path, source)
+        };
+        let _ = writeln!(err, "{notice}");
+    }
+    for &id in &twins.off {
+        s.sync.toggle(id);
+    }
+
+    let planned = |r: &&sync::CompareRow| r.enabled && r.action != SyncAction::None;
+    let copy_ids: Vec<usize> = s.sync.rows.iter().filter(planned).filter(|r| r.action == SyncAction::CopyRight).map(|r| r.id).collect();
+    let delete_ids: Vec<usize> = s.sync.rows.iter().filter(planned).filter(|r| r.action == SyncAction::DeleteRight).map(|r| r.id).collect();
+    let replaces = |id: usize, row: &sync::CompareRow| row.right.is_some() || twins.replaces.contains(&id);
+
+    let kept_newer = s
+        .sync
+        .rows
+        .iter()
+        .filter(|r| opts.update && !r.is_dir && r.action == SyncAction::None && r.status == RowStatus::Idle)
+        .filter(|r| match (r.left.as_ref().and_then(|m| m.modified), r.right.as_ref().and_then(|m| m.modified)) {
+            (Some(lm), Some(rm)) => rm > lm + sync::TIME_TOLERANCE,
+            _ => false,
+        })
+        .count();
+    let kept = kept_newer + twins.newer_kept;
+    let case_kept = twins.kept.len();
+    let for_good: Vec<bool> = delete_ids.iter().map(|&id| sync_deletes_for_good(s, &dest_loc, &s.sync.rows[id].rel_path)).collect();
+    let permanent_count = for_good.iter().filter(|&&p| p).count();
+    if permanent_count > 0 && !opts.permanent {
+        return Err(tn!("cli.sync_permanent_refused", permanent_count));
+    }
+
+    if opts.dry_run {
+        if copy_ids.is_empty() && delete_ids.is_empty() && kept == 0 {
+            let _ = writeln!(out, "{}", t!("cli.sync_nothing_to_do"));
+            return Ok(true);
+        }
+        let (mut copied, mut replaced, mut bytes) = (0usize, 0usize, 0u64);
+        for &id in &copy_ids {
+            let row = &s.sync.rows[id];
+            bytes += row.copied_bytes();
+            if replaces(id, row) {
+                replaced += 1;
+                let _ = writeln!(out, "{}", tr!("cli.dry_run_sync_replace", path = shown(row)));
+            } else {
+                copied += 1;
+                let _ = writeln!(out, "{}", tr!("cli.dry_run_sync_copy", path = shown(row)));
+            }
+        }
+        let local = matches!(dest_loc, Location::Local(_));
+        for (&id, &gone_for_good) in delete_ids.iter().zip(&for_good) {
+            let path = shown(&s.sync.rows[id]);
+            let line = if gone_for_good {
+                tr!("cli.dry_run_delete_permanent", path)
+            } else if local {
+                tr!("cli.dry_run_delete_recycle_bin", path)
+            } else {
+                tr!("cli.dry_run_delete_trash", path)
+            };
+            let _ = writeln!(out, "{line}");
+        }
+        let _ = writeln!(out, "{}", sync_dry_run_summary(copied, replaced, delete_ids.len(), kept, bytes, opts.update));
+        if case_kept > 0 {
+            let _ = writeln!(out, "{}", tn!("cli.stats_sync_case_kept", case_kept));
+        }
+        return Ok(true);
+    }
+
+    if copy_ids.is_empty() && delete_ids.is_empty() {
+        // Only what `--update` keeps differs: said with the counts, not as nothing to do.
+        if kept == 0 {
+            let _ = writeln!(err, "{}", t!("cli.sync_nothing_to_do"));
+        }
+        if opts.json || kept > 0 {
+            emit_sync_totals(out, err, opts.json, opts.update, &SyncTotals { kept, case_kept, ..SyncTotals::default() });
+        }
+        return Ok(true);
+    }
+
+    let started = Instant::now();
+    // Copies and replacements first, the deletions switched off until every copy is in.
+    s.status_alert.clear();
+    if !copy_ids.is_empty() {
+        for &id in &delete_ids {
+            s.sync.toggle(id);
+        }
+        sync::start_sync(s);
+        wait_sync_idle(s);
+    }
+    let copies_ok = copy_ids.iter().all(|&id| s.sync.rows[id].status == RowStatus::Done);
+    if !delete_ids.is_empty() {
+        if copies_ok {
+            if !copy_ids.is_empty() {
+                for &id in &delete_ids {
+                    s.sync.toggle(id);
+                }
+            }
+            sync::start_sync(s);
+            wait_sync_idle(s);
+        } else {
+            let _ = writeln!(err, "{}", tn!("cli.sync_deletes_skipped", delete_ids.len()));
+        }
+    }
+    let elapsed = started.elapsed();
+
+    let mut totals = SyncTotals { elapsed, kept, case_kept, ..SyncTotals::default() };
+    // The deletions left switched off because a copy failed are said above, not errors.
+    let ran = if copies_ok { delete_ids.as_slice() } else { &[] };
+    for &id in copy_ids.iter().chain(ran) {
+        let row = &s.sync.rows[id];
+        match (&row.status, row.action) {
+            (RowStatus::Done, SyncAction::CopyRight) => {
+                totals.bytes += row.copied_bytes();
+                if replaces(id, row) {
+                    totals.replaced += 1;
+                } else {
+                    totals.copied += 1;
+                }
+            }
+            (RowStatus::Done, _) => totals.deleted += 1,
+            (RowStatus::Failed(e), _) => {
+                totals.errors += 1;
+                let _ = writeln!(err, "{}", tr!("cli.item_error", name = shown(row), error = e));
+            }
+            // A folder to delete that still held something the run didn't delete stays.
+            (RowStatus::Skipped, SyncAction::DeleteRight) => {
+                totals.errors += 1;
+                let _ = writeln!(err, "{}", tr!("cli.sync_folder_kept", path = shown(row)));
+            }
+            // Planned and never run: not done, so not a success.
+            _ => totals.errors += 1,
+        }
+    }
+    emit_sync_totals(out, err, opts.json, opts.update, &totals);
+    Ok(totals.errors == 0)
 }
 
 fn cmd_mkdir(s: &mut State, path: &str) -> Result<(), String> {
@@ -5762,5 +6290,787 @@ mod tests {
         let (code, _, err) = run_on(&mut s, &["lsf", &tree.display().to_string(), "-R", "--max-depth", "3"]);
         assert_eq!(code, EXIT_OK, "{err}");
         assert!(!err.contains(&notice), "user --max-depth 3 must not emit MAX_DEPTH notice:\n{err}");
+    }
+
+    /// Every file and folder under `root` by its path from there with `/`, a file with its size.
+    fn tree_of(root: &Path) -> std::collections::BTreeMap<String, Option<u64>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut stack = vec![(root.to_path_buf(), String::new())];
+        while let Some((dir, rel)) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let e = e.unwrap();
+                let name = e.file_name().to_string_lossy().into_owned();
+                let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+                let meta = std::fs::symlink_metadata(e.path()).unwrap();
+                if meta.is_dir() {
+                    out.insert(path.clone(), None);
+                    stack.push((e.path(), path));
+                } else {
+                    out.insert(path, Some(meta.len()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Size and date of the app's saved syncs file, if there is one: read only, to prove a run
+    /// leaves it as it was.
+    fn saved_syncs_stamp() -> Option<(u64, SystemTime)> {
+        let meta = std::fs::metadata(openexplorer_gdrive::config_dir().join("syncs.json")).ok()?;
+        Some((meta.len(), meta.modified().ok()?))
+    }
+
+    #[test]
+    fn sync_arguments_and_help() {
+        assert!(handles(&s_vec(&["sync", "a", "b"])));
+        assert_eq!(
+            parse_args(&s_vec(&["sync", "a", "b"])),
+            Ok(Command::Sync { source: "a".into(), dest: "b".into(), dry_run: false, update: false, permanent: false, json: false })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["sync", "--dry-run", "a", "-u", "b", "--permanent"])),
+            Ok(Command::Sync { source: "a".into(), dest: "b".into(), dry_run: true, update: true, permanent: true, json: false })
+        );
+        assert_eq!(
+            parse_args(&s_vec(&["sync", "a", "b", "--update", "--json"])),
+            Ok(Command::Sync { source: "a".into(), dest: "b".into(), dry_run: false, update: true, permanent: false, json: true })
+        );
+        assert_eq!(parse_args(&s_vec(&["sync", "--help"])), Ok(Command::Help(HelpTopic::Sync)));
+        assert_eq!(parse_args(&s_vec(&["help", "sync"])), Ok(Command::Help(HelpTopic::Sync)));
+        assert!(parse_args(&s_vec(&["sync", "a", "b", "--json", "--dry-run"])).is_err());
+        assert!(parse_args(&s_vec(&["sync", "only-one"])).is_err());
+        assert!(parse_args(&s_vec(&["sync", "a", "b", "c"])).is_err());
+        assert!(parse_args(&s_vec(&["sync", "a", "b", "--transfers", "2"])).is_err());
+
+        let help = help_text_with(HelpTopic::Sync, "openexplorer-cli");
+        assert!(help.contains("openexplorer-cli sync "), "{help}");
+        let main = help_text_with(HelpTopic::Main, "openexplorer-cli");
+        assert!(main.contains("  sync <"), "{main}");
+        assert!(err_missing_arg_with("sync", "openexplorer-cli").contains("openexplorer-cli sync --help"));
+    }
+
+    /// Deletions at the destination are made permanent (Recycle Bin skipped, as in Options) so
+    /// the test never fills the maintainer's Recycle Bin: that also makes `--permanent` needed.
+    #[test]
+    fn sync_mirrors_local_and_permanent_deletes_need_the_flag() {
+        let tmp = TempDir::new("sync-mirror");
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        std::fs::create_dir_all(src.join("sub/deep")).unwrap();
+        std::fs::create_dir_all(src.join("empty")).unwrap();
+        std::fs::write(src.join("a.txt"), b"alpha").unwrap();
+        std::fs::write(src.join("sub/b.txt"), b"beta-beta").unwrap();
+        std::fs::write(src.join("sub/deep/c.bin"), vec![7u8; 300]).unwrap();
+        std::fs::create_dir_all(dst.join("sub")).unwrap();
+        std::fs::create_dir_all(dst.join("oldsub")).unwrap();
+        std::fs::write(dst.join("a.txt"), b"old").unwrap();
+        set_mtime(&dst.join("a.txt"), SystemTime::now() - Duration::from_secs(3600));
+        std::fs::write(dst.join("extra.txt"), b"extra").unwrap();
+        std::fs::write(dst.join("oldsub/x.txt"), b"x").unwrap();
+        std::fs::write(dst.join("sub/stale.txt"), b"stale").unwrap();
+        let src_tree = tree_of(&src);
+
+        let mut s = clean_state();
+        s.settings.skip_recycle_bin = true;
+        let saved_before = s.sync.saved.len();
+        let stamp_before = saved_syncs_stamp();
+        let (src_s, dst_s) = (src.display().to_string(), dst.display().to_string());
+
+        // Without --permanent: refused before anything changes, saying how many would go.
+        let dst_before = tree_of(&dst);
+        let (code, _, err) = run_on(&mut s, &["sync", &src_s, &dst_s]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&tn!("cli.sync_permanent_refused", 4)), "{err}");
+        assert_eq!(tree_of(&dst), dst_before, "a refused sync must change nothing");
+        assert_eq!(std::fs::read(dst.join("a.txt")).unwrap(), b"old");
+
+        // With --permanent: dest becomes identical to src, src untouched.
+        let (code, _, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(tree_of(&dst), src_tree, "dest must list as src does");
+        assert_eq!(tree_of(&src), src_tree, "src must never change");
+        assert_eq!(std::fs::read(dst.join("a.txt")).unwrap(), b"alpha");
+        let counts = tr!("cli.stats_sync_counts", copied = 4, replaced = 1, deleted = 4, errors = 0);
+        assert!(err.lines().any(|l| l == counts), "expected {counts:?} in:\n{err}");
+
+        // Already identical: nothing to do, exit 0.
+        let (code, _, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(err.contains(t!("cli.sync_nothing_to_do")), "{err}");
+
+        // Nothing went to saved syncs, in memory or on disk.
+        assert_eq!(s.sync.saved.len(), saved_before);
+        assert!(s.sync.active_saved_id.is_none());
+        assert_eq!(saved_syncs_stamp(), stamp_before, "syncs.json must not be written");
+    }
+
+    #[test]
+    fn sync_update_keeps_newer_destination_files() {
+        let tmp = TempDir::new("sync-update");
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let now = SystemTime::now();
+        let (old, new) = (now - Duration::from_secs(7200), now - Duration::from_secs(60));
+        std::fs::write(src.join("keep.txt"), b"src-old").unwrap();
+        std::fs::write(dst.join("keep.txt"), b"dst-newer").unwrap();
+        set_mtime(&src.join("keep.txt"), old);
+        set_mtime(&dst.join("keep.txt"), new);
+        std::fs::write(src.join("take.txt"), b"src-newer").unwrap();
+        std::fs::write(dst.join("take.txt"), b"dst-old").unwrap();
+        set_mtime(&src.join("take.txt"), new);
+        set_mtime(&dst.join("take.txt"), old);
+
+        let mut s = clean_state();
+        let (src_s, dst_s) = (src.display().to_string(), dst.display().to_string());
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "-u", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("sync --json");
+        assert_eq!((v["replaced"].as_u64(), v["kept"].as_u64(), v["copied"].as_u64()), (Some(1), Some(1), Some(0)), "{v}");
+        assert_eq!(std::fs::read(dst.join("keep.txt")).unwrap(), b"dst-newer", "--update keeps a newer dest file");
+        assert_eq!(std::fs::read(dst.join("take.txt")).unwrap(), b"src-newer");
+
+        // Only the newer dest file differs now: the counts say it is kept, not "nothing to do".
+        let (code, _, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "-u"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(!err.contains(t!("cli.sync_nothing_to_do")), "{err}");
+        let counts = tr!("cli.stats_sync_counts_update", copied = 0, replaced = 0, deleted = 0, kept = 1, errors = 0);
+        assert!(err.lines().any(|l| l == counts), "expected {counts:?} in:\n{err}");
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "-u", "--dry-run"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let summary = tr!("cli.dry_run_sync_summary_update", copied = 0, replaced = 0, deleted = 0, kept = 1, size = format_size_exact(0));
+        assert!(out.lines().any(|l| l == summary), "expected {summary:?} in:\n{out}");
+
+        // Without --update a mirror replaces the newer dest file too.
+        let (code, _, err) = run_on(&mut s, &["sync", &src_s, &dst_s]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(std::fs::read(dst.join("keep.txt")).unwrap(), b"src-old");
+    }
+
+    #[test]
+    fn sync_deletes_nothing_when_a_copy_fails() {
+        let tmp = TempDir::new("sync-failed-copy");
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(src.join("ok.txt"), b"fine").unwrap();
+        let locked = src.join("locked.txt");
+        std::fs::write(&locked, b"cannot read me").unwrap();
+        std::fs::write(dst.join("extra.txt"), b"must stay").unwrap();
+
+        // Held open with no sharing, so copying it fails.
+        #[cfg(windows)]
+        let _lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().read(true).share_mode(0).open(&locked).unwrap()
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&locked).is_ok() {
+                return; // root reads it anyway: no way to make the copy fail here.
+            }
+        }
+
+        let mut s = clean_state();
+        s.settings.skip_recycle_bin = true;
+        let (code, _, err) = run_on(&mut s, &["sync", &src.display().to_string(), &dst.display().to_string(), "--permanent"]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(dst.join("extra.txt").is_file(), "a failed copy must leave every deletion undone:\n{err}");
+        assert!(err.contains(&tn!("cli.sync_deletes_skipped", 1)), "{err}");
+        assert!(err.contains("locked.txt"), "{err}");
+        assert_eq!(std::fs::read(dst.join("ok.txt")).unwrap(), b"fine", "the copies that can go still go");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+
+    #[test]
+    fn sync_dry_run_changes_nothing() {
+        let tmp = TempDir::new("sync-dry-run");
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        let missing = tmp.path().join("not-created");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("a.txt"), b"alpha").unwrap();
+        std::fs::write(src.join("sub/b.txt"), b"beta").unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("a.txt"), b"different").unwrap();
+        std::fs::write(dst.join("extra.txt"), b"extra").unwrap();
+        let (src_s, dst_s) = (src.display().to_string(), dst.display().to_string());
+
+        let mut s = clean_state();
+        s.settings.skip_recycle_bin = true;
+        let before = tree_of(&dst);
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--dry-run", "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(tree_of(&dst), before, "--dry-run must change nothing");
+        let lines: Vec<&str> = out.lines().collect();
+        for want in [
+            tr!("cli.dry_run_sync_replace", path = "a.txt"),
+            tr!("cli.dry_run_sync_copy", path = "sub/"),
+            tr!("cli.dry_run_sync_copy", path = "sub/b.txt"),
+            tr!("cli.dry_run_delete_permanent", path = "extra.txt"),
+            // Without --update the summary says nothing of what --update would keep.
+            tr!("cli.dry_run_sync_summary", copied = 2, replaced = 1, deleted = 1, size = format_size_exact(9)),
+        ] {
+            assert!(lines.contains(&want.as_str()), "expected {want:?} in:\n{out}");
+        }
+
+        // Without --permanent the dry run refuses as the real run would.
+        let (code, _, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--dry-run"]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&tn!("cli.sync_permanent_refused", 1)), "{err}");
+
+        // Where there is a Recycle Bin, a dry run says the deletions go there.
+        s.settings.skip_recycle_bin = false;
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--dry-run"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.contains(&tr!("cli.dry_run_delete_recycle_bin", path = "extra.txt")), "{out}");
+        assert_eq!(tree_of(&dst), before);
+
+        // A destination not there yet is not created; everything would be copied.
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &missing.display().to_string(), "--dry-run"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(!missing.exists(), "--dry-run must not create the destination");
+        assert!(out.contains(&tr!("cli.dry_run_sync_copy", path = "a.txt")), "{out}");
+
+        // --json with --dry-run is a usage error, as for copy.
+        let (code, _, _) = run_on(&mut s, &["sync", &src_s, &dst_s, "--dry-run", "--json"]);
+        assert_eq!(code, EXIT_USAGE);
+    }
+
+    /// Each refusal is checked by its own message: the engine's comparison refuses overlapping
+    /// sides as well, but only after an absent destination would have been created.
+    #[test]
+    fn sync_refuses_overlaps_before_changing_anything() {
+        let tmp = TempDir::new("sync-overlap");
+        let a = tmp.path().join("a");
+        let sub = a.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(a.join("file.txt"), b"hello").unwrap();
+        std::fs::write(sub.join("s.txt"), b"inner").unwrap();
+        let (a_s, sub_s) = (a.display().to_string(), sub.display().to_string());
+        let fresh = a.join("newsub").display().to_string();
+
+        let mut s = clean_state();
+        s.settings.skip_recycle_bin = true;
+        let before = tree_of(&a);
+        let same: String = t!("cli.same_source_and_dest").into();
+        let inside: String = t!("cli.dest_inside_source").into();
+        let around: String = t!("cli.source_inside_dest").into();
+        for (args, want) in [
+            (vec!["sync", &a_s, &a_s, "--permanent"], &same),
+            (vec!["sync", &a_s, &sub_s, "--permanent"], &inside),
+            (vec!["sync", &a_s, &fresh, "--permanent"], &inside),
+            (vec!["sync", &sub_s, &a_s, "--permanent"], &around),
+            (vec!["sync", &sub_s, &a_s, "--permanent", "--dry-run"], &around),
+        ] {
+            let (code, _, err) = run_on(&mut s, &args);
+            assert_eq!(code, EXIT_ERR, "{args:?}: {err}");
+            assert!(err.contains(want.as_str()), "{args:?}: expected {want:?} in {err}");
+            assert_eq!(tree_of(&a), before, "{args:?} must change nothing");
+        }
+    }
+
+    #[test]
+    fn sync_does_not_follow_links() {
+        let tmp = TempDir::new("sync-links");
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(src.join("real.txt"), b"real").unwrap();
+        std::fs::write(outside.join("secret.txt"), b"not to be copied").unwrap();
+        if !try_dir_link(&src.join("linkdir"), &outside) {
+            return; // The OS refused the link: nothing to check.
+        }
+        // dest has a real folder where src has the link: left alone, not deleted.
+        std::fs::create_dir_all(dst.join("linkdir")).unwrap();
+        std::fs::write(dst.join("linkdir/keep.txt"), b"keep").unwrap();
+
+        let mut s = clean_state();
+        s.settings.skip_recycle_bin = true;
+        let (code, _, err) = run_on(&mut s, &["sync", &src.display().to_string(), &dst.display().to_string(), "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(std::fs::read(dst.join("real.txt")).unwrap(), b"real");
+        assert!(!dst.join("linkdir/secret.txt").exists(), "the link must not be followed");
+        assert!(dst.join("linkdir/keep.txt").is_file(), "what dest has at a link's path stays");
+        let notice = tr!("cli.notice_skipped_link", path = "linkdir");
+        assert_eq!(err.matches(&notice).count(), 1, "expected the link notice once in:\n{err}");
+        assert!(outside.join("secret.txt").is_file());
+    }
+
+    /// The JSON has fixed English field names: tests run in Portuguese, so a translated name
+    /// would show here.
+    #[test]
+    fn sync_json_and_cloud_places_on_fakes() {
+        assert_eq!(openexplorer_i18n::locale().id(), "pt-BR", "tests run in Portuguese");
+        let fake = DropboxFake::start();
+        let email = "cli-sync@cli.teste";
+        openexplorer_dropbox::account::adopt(email, Arc::new(fake.account()));
+        let tg_fake = Arc::new(TelegramFake::new());
+        let tg_id = 7301;
+        openexplorer_telegram::open::adopt(tg_id, Arc::new(openexplorer_telegram::Account::open(tg_id, "CliTGSync", Box::new(tg_fake.clone()), None)));
+        let mut s = clean_state();
+        s.servers.list = vec![Server::dropbox(email), Server::telegram(tg_id, "CliTGSync")];
+
+        let tmp = TempDir::new("sync-cloud");
+        let seed = tmp.path().join("seed");
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(seed.join("a.txt"), b"old").unwrap();
+        std::fs::write(seed.join("extra.txt"), b"extra").unwrap();
+        std::fs::write(src.join("a.txt"), b"alpha-new").unwrap();
+        std::fs::write(src.join("b.txt"), b"beta").unwrap();
+        let src_s = src.display().to_string();
+
+        // Dropbox keeps what is deleted: no --permanent needed, the deletion goes to its trash.
+        let area = format!("dropbox-{email}:Mirror");
+        let (code, _, err) = run_on(&mut s, &["copy", &seed.display().to_string(), &area]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &area, "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).expect("stdout must be one JSON object");
+        let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut want = vec!["bytes", "seconds", "bytes_per_second", "copied", "replaced", "deleted", "kept", "case_kept", "errors"];
+        want.sort_unstable();
+        let mut got = keys.clone();
+        got.sort_unstable();
+        assert_eq!(got, want, "{v}");
+        assert_eq!((v["copied"].as_u64(), v["replaced"].as_u64(), v["deleted"].as_u64(), v["errors"].as_u64()), (Some(1), Some(1), Some(1), Some(0)), "{v}");
+        assert_eq!(v["bytes"], 13);
+        assert!(!fake.has("/Mirror/extra.txt") && fake.has("/Mirror/b.txt"));
+
+        // Telegram keeps no trash: refused without --permanent, then done with it.
+        let tg_area = "telegram-CliTGSync:Area";
+        let (code, _, err) = run_on(&mut s, &["mkdir", tg_area]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let (code, _, err) = run_on(&mut s, &["copy", &seed.display().to_string(), tg_area]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let (code, _, err) = run_on(&mut s, &["sync", &src_s, tg_area]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&tn!("cli.sync_permanent_refused", 1)), "{err}");
+        let (_, listed, _) = run_on(&mut s, &["lsf", tg_area]);
+        assert!(listed.lines().any(|l| l == "extra.txt"), "{listed}");
+        let (code, _, err) = run_on(&mut s, &["sync", &src_s, tg_area, "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let (_, listed, _) = run_on(&mut s, &["lsf", tg_area]);
+        let mut names: Vec<&str> = listed.lines().collect();
+        names.sort_unstable();
+        assert_eq!(names, vec!["a.txt", "b.txt"], "{listed}");
+    }
+
+    /// `sync` to a local `rclone serve webdav`: WebDAV keeps no trash, so deletions need
+    /// `--permanent`, and then dest lists as src does.
+    /// Run with: `mbx test -p openexplorer -- --ignored cli::tests::sync_webdav_rclone_roundtrip`
+    #[test]
+    #[ignore]
+    fn sync_webdav_rclone_roundtrip() {
+        let tmp = TempDir::new("sync-rclone-webdav");
+        let served = tmp.path().join("served");
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(served.join("Mirror/oldsub")).unwrap();
+        std::fs::write(served.join("Mirror/extra.txt"), b"extra").unwrap();
+        std::fs::write(served.join("Mirror/oldsub/x.txt"), b"x").unwrap();
+        std::fs::write(served.join("Mirror/a.txt"), b"old").unwrap();
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("a.txt"), b"alpha-new").unwrap();
+        std::fs::write(src.join("sub/b.txt"), b"beta").unwrap();
+
+        let port: u16 = 28592;
+        let child = std::process::Command::new("rclone")
+            .args(["serve", "webdav", &served.display().to_string(), "--addr", &format!("127.0.0.1:{port}")])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("rclone on PATH");
+        struct Kill(std::process::Child);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut guard = Kill(child);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            if let Ok(Some(status)) = guard.0.try_wait() {
+                panic!("rclone serve webdav exited early with {status}");
+            }
+            assert!(Instant::now() < deadline, "rclone serve webdav did not listen on 127.0.0.1:{port} within 10s");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        let server = Server {
+            id: "cli-sync-webdav-test".into(),
+            name: "SyncDAV".into(),
+            protocol: Protocol::Dav,
+            brand: None,
+            host: "127.0.0.1".into(),
+            port,
+            user: String::new(),
+            root: "/".into(),
+            key: None,
+            host_key: None,
+            cert: None,
+            connections: 4,
+            implicit: false,
+        };
+        let mut s = clean_state();
+        s.servers.list = vec![server];
+        let src_s = src.display().to_string();
+
+        let before = tree_of(&served);
+        let (code, _, err) = run_on(&mut s, &["sync", &src_s, "SyncDAV:Mirror"]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&tn!("cli.sync_permanent_refused", 3)), "{err}");
+        assert_eq!(tree_of(&served), before, "a refused sync must change nothing");
+
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, "SyncDAV:Mirror", "--permanent", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
+        assert_eq!((v["copied"].as_u64(), v["replaced"].as_u64(), v["deleted"].as_u64(), v["errors"].as_u64()), (Some(2), Some(1), Some(3), Some(0)), "{v}");
+        assert_eq!(tree_of(&served.join("Mirror")), tree_of(&src));
+        assert_eq!(std::fs::read(served.join("Mirror/a.txt")).unwrap(), b"alpha-new");
+    }
+
+    /// QA's case: the engine pairs by exact text, so `Docs/…` (source) and `docs/…`
+    /// (destination) are a copy and a deletion of the same item where case is ignored.
+    fn write_case_shape(src: &Path, dst_seed: &Path) {
+        std::fs::create_dir_all(src.join("Docs")).unwrap();
+        std::fs::write(src.join("Docs/oe-qa-sync-in.txt"), b"source in").unwrap();
+        std::fs::write(src.join("oe-qa-sync-Case.txt"), b"source case").unwrap();
+        std::fs::create_dir_all(dst_seed.join("docs")).unwrap();
+        std::fs::write(dst_seed.join("docs/oe-qa-sync-in.txt"), b"old in").unwrap();
+        std::fs::write(dst_seed.join("oe-qa-sync-case.txt"), b"old case").unwrap();
+    }
+
+    #[test]
+    fn sync_keeps_destination_names_differing_only_in_case_local() {
+        let tmp = TempDir::new("sync-case-local");
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        write_case_shape(&src, &dst);
+        let case_insensitive = dst.join("DOCS").exists();
+
+        // The source an hour older: its files still replace the twins, by size.
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        set_mtime(&src.join("Docs/oe-qa-sync-in.txt"), hour_ago);
+        set_mtime(&src.join("oe-qa-sync-Case.txt"), hour_ago);
+
+        let mut s = clean_state();
+        s.settings.skip_recycle_bin = true;
+        let (src_s, dst_s) = (src.display().to_string(), dst.display().to_string());
+        if !case_insensitive {
+            // Where case matters the two names are two items: an ordinary mirror.
+            let (code, _, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent"]);
+            assert_eq!(code, EXIT_OK, "{err}");
+            assert_eq!(tree_of(&dst), tree_of(&src));
+            return;
+        }
+
+        // A dry run: two replacements, no copy of the folder there, no deletion of them.
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent", "--dry-run"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        for path in ["Docs/oe-qa-sync-in.txt", "oe-qa-sync-Case.txt"] {
+            let line = tr!("cli.dry_run_sync_replace", path);
+            assert!(out.lines().any(|l| l == line), "expected {line:?} in:\n{out}");
+        }
+        assert!(!out.lines().any(|l| l == tr!("cli.dry_run_sync_copy", path = "Docs/")), "{out}");
+        for path in ["docs/", "docs/oe-qa-sync-in.txt", "oe-qa-sync-case.txt"] {
+            let delete = tr!("cli.dry_run_delete_permanent", path);
+            assert!(!out.lines().any(|l| l == delete), "{delete:?} must not be planned:\n{out}");
+        }
+        assert!(out.lines().any(|l| l == tr!("cli.dry_run_sync_summary", copied = 0, replaced = 2, deleted = 0, size = format_size_exact(20))), "{out}");
+        assert!(err.contains(&tr!("cli.notice_case_kept", path = "oe-qa-sync-case.txt", source = "oe-qa-sync-Case.txt")), "{err}");
+
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
+        assert_eq!(std::fs::read(dst.join("docs/oe-qa-sync-in.txt")).unwrap(), b"source in", "{err}");
+        assert_eq!(std::fs::read(dst.join("oe-qa-sync-case.txt")).unwrap(), b"source case", "{err}");
+        let counts = |v: &serde_json::Value| ["copied", "replaced", "deleted", "case_kept", "errors"].map(|k| v[k].as_u64().unwrap());
+        assert_eq!(counts(&v), [0, 2, 0, 3, 0], "{v}");
+        for (path, source) in [("docs/", "Docs/"), ("docs/oe-qa-sync-in.txt", "Docs/oe-qa-sync-in.txt"), ("oe-qa-sync-case.txt", "oe-qa-sync-Case.txt")] {
+            let notice = tr!("cli.notice_case_kept", path, source);
+            assert!(err.contains(&notice), "expected {notice:?} in:\n{err}");
+        }
+
+        // Once alike, as one name spelled alike: nothing to do.
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
+        assert_eq!(counts(&v), [0, 0, 0, 3, 0], "{v}\n{err}");
+    }
+
+    /// QA's case: a file at the destination newer than its twin at the source, spelled
+    /// otherwise. `-u` keeps it, as it keeps a newer file spelled alike; a mirror replaces it.
+    #[test]
+    fn sync_update_keeps_a_newer_case_twin() {
+        let tmp = TempDir::new("sync-case-update");
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let now = std::time::SystemTime::now();
+        std::fs::write(src.join("oe-qa-sync-Case.txt"), b"src old").unwrap();
+        set_mtime(&src.join("oe-qa-sync-Case.txt"), now - Duration::from_secs(2 * 3600));
+        std::fs::write(dst.join("oe-qa-sync-case.txt"), b"dst NEWER edit").unwrap();
+        set_mtime(&dst.join("oe-qa-sync-case.txt"), now - Duration::from_secs(60));
+        if !dst.join("OE-QA-SYNC-CASE.TXT").exists() {
+            return; // Case matters here: two items, nothing to guard.
+        }
+        let mut s = clean_state();
+        s.settings.skip_recycle_bin = true;
+        let (src_s, dst_s) = (src.display().to_string(), dst.display().to_string());
+        let counts = |v: &serde_json::Value| ["copied", "replaced", "deleted", "kept", "case_kept", "errors"].map(|k| v[k].as_u64().unwrap());
+
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "-u", "--permanent", "--dry-run"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let summary = tr!("cli.dry_run_sync_summary_update", copied = 0, replaced = 0, deleted = 0, kept = 1, size = format_size_exact(0));
+        assert!(out.lines().any(|l| l == summary), "expected {summary:?} in:\n{out}");
+
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "-u", "--permanent", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
+        assert_eq!(std::fs::read(dst.join("oe-qa-sync-case.txt")).unwrap(), b"dst NEWER edit", "-u must keep the newer file: {v}\n{err}");
+        assert_eq!(counts(&v), [0, 0, 0, 1, 1, 0], "{v}");
+
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
+        assert_eq!(std::fs::read(dst.join("oe-qa-sync-case.txt")).unwrap(), b"src old", "a mirror replaces it: {v}\n{err}");
+        assert_eq!(counts(&v), [0, 1, 0, 0, 1, 0], "{v}");
+    }
+
+    /// A file at one side and a folder at the other, spelled otherwise: not one item, so not
+    /// compared. Each side's name is said with its own kind; the destination's stays as it was,
+    /// and the failed copy is an error.
+    #[test]
+    fn sync_keeps_a_case_twin_of_the_other_kind_and_says_so() {
+        let tmp = TempDir::new("sync-case-kind");
+        std::fs::write(tmp.path().join("probe"), b"").unwrap();
+        if !tmp.path().join("PROBE").exists() {
+            return; // Case matters here: two items, nothing to guard.
+        }
+        let mut s = clean_state();
+        s.settings.skip_recycle_bin = true;
+        // (source file, destination folder) and (source folder, destination file).
+        for (case, src_is_dir) in [("file-onto-folder", false), ("folder-onto-file", true)] {
+            let (src, dst) = (tmp.path().join(format!("src-{case}")), tmp.path().join(format!("dst-{case}")));
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::create_dir_all(&dst).unwrap();
+            let (src_name, dst_name) = ("oe-qa-sync-X", "oe-qa-sync-x");
+            if src_is_dir {
+                std::fs::create_dir_all(src.join(src_name)).unwrap();
+                std::fs::write(src.join(src_name).join("in.txt"), b"source in").unwrap();
+                std::fs::write(dst.join(dst_name), b"dest file").unwrap();
+            } else {
+                std::fs::write(src.join(src_name), b"source file").unwrap();
+                std::fs::create_dir_all(dst.join(dst_name)).unwrap();
+                std::fs::write(dst.join(dst_name).join("inner.txt"), b"dest inner").unwrap();
+            }
+            let before = tree_of(&dst);
+            let (src_s, dst_s) = (src.display().to_string(), dst.display().to_string());
+            let (code, _, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent"]);
+            assert_eq!(code, EXIT_ERR, "{case}: the failed copy is an error:\n{err}");
+            assert_eq!(tree_of(&dst), before, "{case}: the destination's item stays as it was:\n{err}");
+            let (path, source) = if src_is_dir { (dst_name.to_string(), format!("{src_name}/")) } else { (format!("{dst_name}/"), src_name.to_string()) };
+            let notice = tr!("cli.notice_case_kept_other_kind", path, source);
+            assert!(err.contains(&notice), "{case}: expected {notice:?} in:\n{err}");
+            assert!(!err.contains(&tr!("cli.notice_case_kept", path, source)), "{case}: not compared as one item:\n{err}");
+        }
+    }
+
+    /// QA's case: a link at the source (`Lnk`) and a real folder at the destination spelled
+    /// otherwise (`lnk/…`). As under a link spelled alike, nothing there is deleted.
+    #[test]
+    fn sync_leaves_alone_a_destination_folder_whose_case_twin_is_a_source_link() {
+        let tmp = TempDir::new("sync-case-src-link");
+        let (src, dst, outside) = (tmp.path().join("src"), tmp.path().join("dst"), tmp.path().join("outside"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(dst.join("lnk")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("o.txt"), b"outside").unwrap();
+        std::fs::write(dst.join("lnk/oe-qa-sync-keep.txt"), b"keep me").unwrap();
+        if !dst.join("LNK").exists() {
+            return; // Case matters here: two items, nothing to guard.
+        }
+        if !try_dir_link(&src.join("Lnk"), &outside) {
+            eprintln!("skipped: no link could be made here");
+            return;
+        }
+        let mut s = clean_state();
+        s.settings.skip_recycle_bin = true;
+        let (src_s, dst_s) = (src.display().to_string(), dst.display().to_string());
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent", "--dry-run"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        for path in ["lnk/", "lnk/oe-qa-sync-keep.txt"] {
+            let delete = tr!("cli.dry_run_delete_permanent", path);
+            assert!(!out.lines().any(|l| l == delete), "{delete:?} must not be planned:\n{out}");
+        }
+        assert!(err.contains(&tr!("cli.notice_skipped_link", path = "Lnk")), "{err}");
+        assert!(!err.contains(&tr!("cli.notice_case_kept", path = "lnk/", source = "Lnk/")), "no content is copied over it:\n{err}");
+
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(std::fs::read(dst.join("lnk/oe-qa-sync-keep.txt")).unwrap(), b"keep me", "{out}\n{err}");
+        assert_eq!(std::fs::read(outside.join("o.txt")).unwrap(), b"outside");
+    }
+
+    /// QA's case: a link at the destination (`lnk` → a folder outside it) and a real folder at
+    /// the source spelled otherwise (`Lnk/…`). Nothing is written through the link, as nothing
+    /// is under a link spelled alike; both end the same, with exit 0 and the link's notice.
+    #[test]
+    fn sync_never_writes_through_a_destination_link_spelled_otherwise() {
+        let tmp = TempDir::new("sync-case-dest-link");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        if !tmp.path().join("OUTSIDE").exists() {
+            return; // Case matters here: two items, nothing to guard.
+        }
+        let mut s = clean_state();
+        s.settings.skip_recycle_bin = true;
+        for (case, src_name) in [("otherwise", "Lnk"), ("alike", "lnk")] {
+            std::fs::write(outside.join("oe-qa-sync-f.txt"), b"PRECIOUS outside").unwrap();
+            let (src, dst) = (tmp.path().join(format!("src-{case}")), tmp.path().join(format!("dst-{case}")));
+            std::fs::create_dir_all(src.join(src_name)).unwrap();
+            std::fs::write(src.join(src_name).join("oe-qa-sync-f.txt"), b"source f").unwrap();
+            std::fs::create_dir_all(&dst).unwrap();
+            if !try_dir_link(&dst.join("lnk"), &outside) {
+                eprintln!("skipped: no link could be made here");
+                return;
+            }
+            let (src_s, dst_s) = (src.display().to_string(), dst.display().to_string());
+            let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent", "--json"]);
+            assert_eq!(code, EXIT_OK, "{case}: {err}");
+            assert_eq!(std::fs::read(outside.join("oe-qa-sync-f.txt")).unwrap(), b"PRECIOUS outside", "{case}: written through the link:\n{out}\n{err}");
+            let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
+            assert_eq!(["copied", "replaced", "deleted", "errors"].map(|k| v[k].as_u64().unwrap()), [0, 0, 0, 0], "{case}: {v}");
+            assert!(err.contains(&tr!("cli.notice_skipped_link", path = "lnk")), "{case}: {err}");
+            assert!(std::fs::symlink_metadata(dst.join("lnk")).is_ok_and(|m| !m.is_dir() || m.file_type().is_symlink()), "{case}: the link stays");
+        }
+    }
+
+    #[test]
+    fn sync_keeps_destination_names_differing_only_in_case_on_dropbox_fake() {
+        let fake = DropboxFake::start();
+        let email = "cli-sync-case@cli.teste";
+        openexplorer_dropbox::account::adopt(email, Arc::new(fake.account()));
+        let mut s = clean_state();
+        s.servers.list = vec![Server::dropbox(email)];
+
+        let tmp = TempDir::new("sync-case-dropbox");
+        let src = tmp.path().join("src");
+        let seed = tmp.path().join("seed");
+        write_case_shape(&src, &seed);
+        let area = format!("dropbox-{email}:Area");
+        let (code, _, err) = run_on(&mut s, &["copy", &seed.display().to_string(), &area]);
+        assert_eq!(code, EXIT_OK, "{err}");
+
+        let (code, out, err) = run_on(&mut s, &["sync", &src.display().to_string(), &area, "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
+        assert!(fake.has("/Area/docs/oe-qa-sync-in.txt") && fake.has("/Area/oe-qa-sync-case.txt"), "dest must not end empty: {v}\n{err}");
+        assert_eq!(fake.content("/Area/docs/oe-qa-sync-in.txt"), b"source in");
+        assert_eq!(fake.content("/Area/oe-qa-sync-case.txt"), b"source case");
+        assert_eq!(["copied", "replaced", "deleted", "case_kept", "errors"].map(|k| v[k].as_u64().unwrap()), [0, 2, 0, 3, 0], "{v}");
+        assert!(err.contains(&tr!("cli.notice_case_kept", path = "docs/", source = "Docs/")), "{err}");
+    }
+
+    #[test]
+    fn sync_and_check_say_a_file_is_not_a_folder() {
+        let tmp = TempDir::new("sync-file-arg");
+        let file = tmp.path().join("one.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let (file_s, dir_s) = (file.display().to_string(), tmp.path().join("d").display().to_string());
+        let mut s = clean_state();
+        let (code, _, err) = run_on(&mut s, &["sync", &file_s, &dir_s]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&tr!("cli.sync_source_is_file", path = file_s)), "{err}");
+        assert!(!tmp.path().join("d").exists());
+        let (code, _, err) = run_on(&mut s, &["check", &file_s, &tmp.path().display().to_string()]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&tr!("cli.check_path_is_file", path = file_s)), "{err}");
+    }
+
+    const CHILD_SRC: &str = "OE_CLI_SYNC_CHILD_SRC";
+    const CHILD_DEST: &str = "OE_CLI_SYNC_CHILD_DEST";
+
+    /// A `--dry-run` to an absent destination whose source holds the system temp folder (a
+    /// home folder, a drive root): nothing may be made in the source, and nothing may stand
+    /// for the destination there. The temp folder is the process's, so the run happens in a
+    /// child process of this test binary with TMP and TEMP inside the source; the other tests,
+    /// running at the same time, keep theirs.
+    #[test]
+    fn sync_dry_run_to_absent_dest_with_temp_inside_src() {
+        let tmp = TempDir::new("sync-temp-inside");
+        let src = tmp.path().join("src");
+        let inner_temp = src.join("tmp");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::create_dir_all(&inner_temp).unwrap();
+        std::fs::write(src.join("a.txt"), b"alpha").unwrap();
+        std::fs::write(src.join("sub/b.txt"), b"beta").unwrap();
+        let dest = tmp.path().join("absent");
+
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "cli::tests::sync_dry_run_child_with_temp_inside_src", "--nocapture", "--test-threads=1"])
+            .env("TMP", &inner_temp)
+            .env("TEMP", &inner_temp)
+            .env("TMPDIR", &inner_temp)
+            .env(CHILD_SRC, &src)
+            .env(CHILD_DEST, &dest)
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        assert!(child.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "the child must have run the check:\n{said}");
+        assert!(!dest.exists());
+    }
+
+    /// Run only by [`sync_dry_run_to_absent_dest_with_temp_inside_src`], in a child process;
+    /// does nothing without its variables.
+    #[test]
+    #[ignore]
+    fn sync_dry_run_child_with_temp_inside_src() {
+        let (Some(src), Some(dest)) = (std::env::var_os(CHILD_SRC), std::env::var_os(CHILD_DEST)) else { return };
+        let (src, dest) = (PathBuf::from(src), PathBuf::from(dest));
+        assert!(std::env::temp_dir().starts_with(&src), "temp {} must be inside {}", std::env::temp_dir().display(), src.display());
+        let mut s = clean_state();
+        let before = tree_of(&src);
+        let (code, out, err) = run_on(&mut s, &["sync", &src.display().to_string(), &dest.display().to_string(), "--dry-run"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        for path in ["a.txt", "sub/", "sub/b.txt"] {
+            let line = tr!("cli.dry_run_sync_copy", path);
+            assert!(out.lines().any(|l| l == line), "expected {line:?} in:\n{out}");
+        }
+        assert_eq!(tree_of(&src), before, "the source must not change");
+        assert!(!dest.exists(), "--dry-run must not create the destination");
+    }
+
+    #[test]
+    fn sync_reports_max_depth_like_check() {
+        let tmp = TempDir::new("sync-max-depth");
+        let tree = tmp.path().join("t");
+        let other = tmp.path().join("o");
+        std::fs::create_dir_all(&other).unwrap();
+        let mut cur = tree.clone();
+        for _ in 0..66 {
+            cur = cur.join("a");
+        }
+        std::fs::create_dir_all(&cur).unwrap();
+        let mut s = clean_state();
+        let notice = tr!("cli.notice_max_depth", max = sync::MAX_DEPTH);
+        let (code, _, err) = run_on(&mut s, &["sync", &tree.display().to_string(), &other.display().to_string(), "--dry-run"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(err.matches(&notice).count(), 1, "expected notice once in sync stderr:\n{err}");
     }
 }
