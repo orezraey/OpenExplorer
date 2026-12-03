@@ -91,10 +91,14 @@ ask for and ask again. Nothing below runs before the yes.
   notes under it:
   `cargo test -p openexplorer every_language_has_the_newest_changelog_entry` (through mbx in a
   worktree, see `AGENTS.md`).
+- Regenerate the third-party licences the app shows (Options › General › About):
+  `python tools/third_party_notices.py`. If `crates/app/THIRD-PARTY-NOTICES.txt` changed,
+  it goes in the release commit too.
 
 ## 6. Commit
 
-Stage only the `CHANGELOG*.md` files, `Cargo.toml` and `Cargo.lock`, and commit
+Stage only the `CHANGELOG*.md` files, `Cargo.toml`, `Cargo.lock` and, when it changed,
+`crates/app/THIRD-PARTY-NOTICES.txt`, and commit
 with a message written to a file (`git commit -F`), in English, with no attribution lines:
 
 ```text

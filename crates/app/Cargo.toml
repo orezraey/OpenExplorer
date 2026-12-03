@@ -6,8 +6,10 @@ edition.workspace = true
 [dependencies]
 # `avif`: the image preview opens AVIF photos (rav1d, in Rust, on every platform).
 rune = { workspace = true, features = ["avif"] }
-# `markdown`: the release notes in the update window.
+# `markdown`: the release notes in the update window, and Markdown files in the preview.
 rune-kit = { workspace = true, features = ["markdown"] }
+# The preview reads text files in UTF-16 and Windows-1252 too.
+encoding_rs = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 openexplorer-dropbox = { path = "../dropbox" }
 openexplorer-b2 = { path = "../b2" }
@@ -43,6 +45,14 @@ resvg = { version = "0.45", default-features = false, features = ["raster-images
 image = { version = "0.25", default-features = false, features = ["tiff"] }
 # JPEG XL for the image preview, a decoder added to that same `image` (`Previews::start`).
 jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
+# PDFs in the preview (`preview_pdf.rs`), drawn in Rust on every platform, with the standard
+# fonts and character maps built in for PDFs that don't embed them.
+hayro = "0.9"
+# The system's fonts for Chinese, Japanese and Korean text a PDF doesn't embed fonts for: the
+# fontique Rune's text uses, with its features, so Cargo.lock gains no package.
+fontique = { version = "0.12", default-features = false, features = ["std", "system", "fontconfig-dlopen"] }
+# Whether such a font has the characters (its cmap): the version hayro's skrifa reads fonts with.
+read-fonts = { version = "0.46.0", default-features = false, features = ["std"] }
 # The TMDB and TVDB keys, kept like the accounts' credentials.
 keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
 

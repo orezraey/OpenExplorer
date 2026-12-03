@@ -30,6 +30,7 @@ mod icons;
 mod keyboard;
 mod lasso;
 mod layout;
+mod licenses;
 mod media_rename;
 mod mega;
 mod model;
@@ -43,6 +44,8 @@ mod sharing;
 mod places;
 mod power;
 mod preview;
+mod preview_pdf;
+mod preview_text;
 mod relay;
 mod rule_editor;
 mod rules_meta;
@@ -174,6 +177,12 @@ enum Msg {
     DriveSearchWarnings { pane: usize, request: u64, warnings: Vec<(String, String)> },
     /// The bytes of image number `seq` for the preview (see [`preview::arrived`]), or why not.
     Preview { seq: u64, result: Result<Vec<u8>, String> },
+    /// Text file number `seq` for the preview, read and ready (see [`preview::arrived_doc`]),
+    /// or why not.
+    PreviewDoc { seq: u64, result: Result<preview_text::Doc, String> },
+    /// What PDF number `seq`'s thread brought for the preview: its pages, or one drawn (see
+    /// [`preview::arrived_pdf`]).
+    PreviewPdf { seq: u64, got: preview_pdf::Got },
 }
 
 /// Which part of a listing a [`Msg::Listed`] is.
@@ -466,6 +475,8 @@ struct State {
     preview_zoom: rune_kit::ImageZoom,
     /// What every preview shares: the decoder and which image was asked for last.
     previews: preview::Previews,
+    /// Opções' Licenças de terceiros, open over it (see [`licenses`]).
+    licenses: Option<licenses::Licenses>,
 }
 
 /// Receipt or error passed via `--update-receipt` / `--update-error` on relaunch after an update.
@@ -763,6 +774,7 @@ impl State {
             preview: None,
             preview_zoom: Default::default(),
             previews: Default::default(),
+            licenses: None,
         }
     }
 
@@ -1277,6 +1289,7 @@ fn init() -> State {
         preview: None,
         preview_zoom: Default::default(),
         previews: Default::default(),
+        licenses: None,
     };
     if let Some(notice) = STARTUP_UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         match notice {
@@ -2085,6 +2098,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
             }
             Msg::Preview { seq, result } => preview::arrived(s, seq, result),
+            Msg::PreviewDoc { seq, result } => preview::arrived_doc(s, seq, result),
+            Msg::PreviewPdf { seq, got } => preview::arrived_pdf(s, seq, got),
             Msg::Found { pane, request, result, info } => {
                 if s.live[pane].load(Ordering::Relaxed) != request {
                     continue;
@@ -3494,7 +3509,7 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             return true;
         }
-        // Space on an image shows it over the window, unless it's part of a name being typed.
+        // Space on an image or a text file shows it over the window, unless it's part of a name being typed.
         Key::Text(t) if t == " " && plain && !ev.mods.shift && owns && !s.typeahead.typing(p, s.now) && preview::open(s, p) => {
             tx.focus(rune_kit::image_zoom::KEY, false);
             return true;
@@ -4652,6 +4667,121 @@ fn preview_scene(s: &mut State) {
     preview::open(s, 0);
 }
 
+/// Opções › Geral: at its end, where Sobre is, or at its top with Licenças de terceiros open
+/// over it (`licenses`); in the dark theme when `dark`.
+fn about_scene(s: &mut State, licenses: bool, dark: bool) {
+    let mut view = settings::OptionsView::open(settings::OptionsTab::General, &s.settings);
+    view.at_end = !licenses;
+    s.dialog = Some(actions::Dialog::Options(Box::new(view)));
+    if licenses {
+        licenses::show(s);
+    }
+    if dark {
+        s.settings.theme = settings::Theme::Dark;
+    }
+}
+
+/// A folder of sample files in %TEMP% (a README, a Rust file, a spreadsheet as CSV, notes, a
+/// picture, a 12-page manual and a PDF that needs a password), the left pane on it, and `name`
+/// in the preview.
+fn text_preview_scene(s: &mut State, name: &str) {
+    let dir = std::env::temp_dir().join("openexplorer-text-preview-scene");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(dir.join("Plantas"));
+    let readme = "# Orçamento de obra
+
+Ferramenta de linha de comando que lê as planilhas de custos de uma obra e gera o orçamento em PDF, com os totais por etapa e por fornecedor. Funciona sem internet e não altera as planilhas originais.
+
+## Instalação
+
+Baixe o código e instale com o Cargo. Veja [as notas de versão](https://exemplo.com/orcamento-obra/notas) antes de atualizar.
+
+```sh
+# Precisa do Rust 1.80 ou mais novo
+git clone https://exemplo.com/orcamento-obra.git
+cd orcamento-obra
+cargo install --path .
+```
+
+## Uso
+
+- `orcamento gerar custos.csv` cria o orçamento em PDF na pasta atual.
+- `orcamento conferir` lista os itens sem preço ou sem fornecedor.
+- Use `--moeda EUR` para outra moeda; o padrão é o real.
+
+## Comandos
+
+| Comando | O que faz | Tempo médio |
+|---|---|---|
+| gerar | Cria o PDF do orçamento | 0,8 s |
+| conferir | Lista itens incompletos | 0,1 s |
+| exportar | Salva em CSV ou JSON | 0,3 s |
+
+## Licença
+
+Livre para uso pessoal e comercial. Veja o arquivo LICENSE.
+";
+    let code = "//! Budget lines read from a cost spreadsheet, summed by stage and by supplier.
+
+use std::collections::BTreeMap;
+
+use crate::money::Money;
+
+/// One line of the cost spreadsheet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub stage: String,
+    pub supplier: Option<String>,
+    pub quantity: f64,
+    pub unit_price: Money,
+}
+
+impl Line {
+    /// What this line costs: its quantity times its unit price.
+    pub fn total(&self) -> Money {
+        self.unit_price * self.quantity
+    }
+}
+
+/// Lines with no supplier or no price: the report lists them first.
+pub fn incomplete(lines: &[Line]) -> impl Iterator<Item = &Line> {
+    lines.iter().filter(|l| l.supplier.is_none() || l.unit_price == Money::ZERO || l.quantity <= 0.0 || l.stage.trim().is_empty())
+}
+
+/// The totals of every stage, in the order the spreadsheet names them.
+pub fn by_stage(lines: &[Line]) -> BTreeMap<&str, Money> {
+    let mut totals = BTreeMap::new();
+    for line in lines {
+        *totals.entry(line.stage.as_str()).or_insert(Money::ZERO) += line.total();
+    }
+    totals
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_without_a_supplier_is_incomplete() {
+        let line = Line { stage: \"Fundação\".into(), supplier: None, quantity: 2.0, unit_price: Money::reais(150) };
+        assert_eq!(incomplete(&[line]).count(), 1);
+    }
+}
+";
+    let _ = std::fs::write(dir.join("README.md"), readme);
+    let _ = std::fs::write(dir.join("budget.rs"), code);
+    let _ = std::fs::write(dir.join("custos.csv"), "etapa;fornecedor;quantidade;preço\nFundação;Concreta;12;150,00\n");
+    let notes = "Reunião de obra, 28/11\n\nPresentes: cliente, arquiteta e mestre de obras.\n\n1. Fundação: o fornecedor de concreto subiu o preço em 8%. Pedir mais dois orçamentos antes de fechar e conferir se o prazo de entrega muda com a troca.\n2. Esquadrias: medidas conferidas na planta revisada.\n\tFalta a da janela do banheiro.\n3. Próxima reunião na sexta, às 9h.\n";
+    let _ = std::fs::write(dir.join("notas da reunião.txt"), notes);
+    let _ = std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icon.png"), dir.join("logo.png"));
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let _ = std::fs::copy(data.join("manual.pdf"), dir.join("Manual do usuário.pdf"));
+    let _ = std::fs::copy(data.join("3-pages-password.pdf"), dir.join("Contrato assinado.pdf"));
+    switch(s, 0, Location::Local(dir));
+    click(s, 0, name, Mods::default());
+    preview::open(s, 0);
+}
+
 /// A few Drive items for the scenes of Drive's views.
 fn view_sample() -> Vec<Entry> {
     let ago = |days: u64| Some(SystemTime::now() - std::time::Duration::from_secs(days * 86_400));
@@ -4872,6 +5002,12 @@ fn main() {
             }),
             ("options-transfers", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers, &s.settings))))),
             ("options-experimental", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Experimental, &s.settings))))),
+            // Opções › Geral at its end, where Sobre holds Licenças de terceiros.
+            ("options-about", |s| about_scene(s, false, false)),
+            ("options-about-dark", |s| about_scene(s, false, true)),
+            // Licenças de terceiros open over Opções.
+            ("licenses", |s| about_scene(s, true, false)),
+            ("licenses-dark", |s| about_scene(s, true, true)),
             // Sincronizar › Opções, its list of modes drawn as Opções' list of sections.
             ("sync-options", |s| {
                 s.main_tab = MainTab::Sync;
@@ -5258,7 +5394,8 @@ fn main() {
                 s.dialog = Some(actions::Dialog::RemoveAccount { target: actions::AccountTarget::GoogleDrive("voce@gmail.com".into()), provider: "Google Drive".into(), who: "voce@gmail.com".into() });
             }),
             // The image preview (Space on an image) on a folder of images in %TEMP%: a landscape
-            // and the app's icon, a picture this build can't decode, and a text file.
+            // and the app's icon, a picture this build can't decode, and a text file (which the
+            // arrows reach too, so the counter says 4).
             ("image-preview", preview_scene),
             // An image this build can't decode: no preview, and a way to open it.
             ("image-preview-fallback", |s| {
@@ -5266,6 +5403,43 @@ fn main() {
                 let list = vec![e("IMG_2041.HEIC", 3_250_000), e("IMG_2042.jpg", 2_900_000), e("notas.txt", 3_100)];
                 mock_scene(s, list, "IMG_2041.HEIC");
             }),
+            // A README in the preview, formatted, at reading width (`setup` reads it).
+            ("text-preview-markdown", |s| text_preview_scene(s, "README.md")),
+            // The same at full width, as the header's button turns it.
+            ("text-preview-markdown-wide", |s| {
+                text_preview_scene(s, "README.md");
+                preview::toggle_width(s);
+            }),
+            // The README in the dark theme.
+            ("text-preview-markdown-dark", |s| {
+                text_preview_scene(s, "README.md");
+                s.settings.theme = settings::Theme::Dark;
+            }),
+            // Meeting notes in the preview: numbered lines wrapped at reading width.
+            ("text-preview-plain", |s| text_preview_scene(s, "notas da reunião.txt")),
+            // A Rust file in the preview: coloured, numbered, full width.
+            ("text-preview-code", |s| text_preview_scene(s, "budget.rs")),
+            // A 12-page manual in the preview: its pages at 91%, under each other (`setup`
+            // reads it and draws the pages in view).
+            ("pdf-preview", |s| text_preview_scene(s, "Manual do usuário.pdf")),
+            // The same, its pages as wide as the room between the arrows (the header's button).
+            ("pdf-preview-wide", |s| {
+                text_preview_scene(s, "Manual do usuário.pdf");
+                preview::toggle_width(s);
+            }),
+            // The manual at 200%, wider than the window, scrolled sideways to its right end:
+            // the pages' bars on strips of their own, 4 points off the pages.
+            ("pdf-preview-zoomed", |s| {
+                text_preview_scene(s, "Manual do usuário.pdf");
+                preview::pdf_scene_zoom(s, 200);
+            }),
+            // The manual in the dark theme: the pages stay white.
+            ("pdf-preview-dark", |s| {
+                text_preview_scene(s, "Manual do usuário.pdf");
+                s.settings.theme = settings::Theme::Dark;
+            }),
+            // A PDF that needs a password: no preview, and why.
+            ("pdf-preview-password", |s| text_preview_scene(s, "Contrato assinado.pdf")),
             // A picture on its way: the simulated drive reads none, so it stays loading.
             ("image-preview-loading", |s| {
                 let list = ["fachada_render_final.png", "planta_baixa.png", "notas.txt"].map(preview_entry).to_vec();
@@ -7878,6 +8052,7 @@ mod tests {
         assert_eq!(ui::found_tabs(""), settings::OptionsTab::ALL.to_vec());
         assert_eq!(ui::found_tabs("  ZEBRA "), vec![Animations]);
         assert_eq!(ui::found_tabs("mega"), vec![Cache]);
+        assert_eq!(ui::found_tabs(&t!("ui.third_party_licenses").to_uppercase()), vec![General], "Sobre's Licenças de terceiros");
         assert_eq!(ui::found_tabs("Ctrl+C"), vec![Animations]);
         assert!(ui::found_tabs("xyzzy").is_empty());
         assert_eq!(ui::fold("Ação Rápida Ç"), "acao rapida c");
