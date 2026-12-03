@@ -557,7 +557,7 @@ impl Step {
                 if !there(from) {
                     return Err(tr!("undo.name_is_no_longer_in_folder", name = name_of(from), folder = dir_of(from)));
                 }
-                if there(to) && !same_path(from, to) {
+                if there(to) && !ops::same_file(from, to) {
                     return Err(tr!("undo.name_already_exists_in_folder", name = name_of(to), folder = dir_of(to)));
                 }
                 if !to.parent().is_some_and(Path::is_dir) {

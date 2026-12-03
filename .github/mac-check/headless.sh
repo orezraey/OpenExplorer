@@ -49,9 +49,12 @@ start_server() {
     rclone_pid=$!
     sleep 3
 }
+rclone_pid=
 stop_server() {
+    [ -n "$rclone_pid" ] || return 0
     kill "$rclone_pid" 2>/dev/null
     wait "$rclone_pid" 2>/dev/null
+    rclone_pid=
 }
 show() {
     say "the server holds:"
