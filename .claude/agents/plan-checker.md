@@ -26,12 +26,17 @@ Read `AGENTS.md` at the root of the worktree your brief names (or `C:\projetos\O
    folder of the same name; with a place that has a trash and one that deletes for good; and
    when a copy fails halfway (nothing deleted after a failed copy)? Each one missing goes in
    RISKS FOR QA.
-5. **Simple first**: does each extra part prevent something that must never happen (lost or
+5. **When something a user does to files, folders or accounts is added or changed** (copy, move,
+   rename, delete, share, encrypt, sync, a new service…): does the plan say whether the command
+   line gets it, in the same pull request, in a named follow-up, or never because it only makes
+   sense on screen (with the reason)? No answer is CHANGE. How to decide:
+   `.claude/skills/command-line/SKILL.md`.
+6. **Simple first**: does each extra part prevent something that must never happen (lost or
    damaged files, the wrong account or server, a leaked token, a frozen UI, wrong data shown as
    right, a slower normal path)? If not, it is complication.
-6. **One task or two?** Parts that deliver value alone and don't depend on each other are two
+7. **One task or two?** Parts that deliver value alone and don't depend on each other are two
    pull requests.
-7. **DONE WHEN**: would each check give another result without the change? Does a performance
+8. **DONE WHEN**: would each check give another result without the change? Does a performance
    change measure before and after?
 
 ## What to return (15 lines at most)

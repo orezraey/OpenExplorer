@@ -25,6 +25,102 @@ pub enum ClipMode {
     Cut,
 }
 
+/// Declares [`Act`] and, for the tests, `Act::ALL` from one list of variants, so none is left
+/// out of it.
+macro_rules! acts {
+    ($(#[$em:meta])* pub enum Act { $($(#[$m:meta])* $v:ident,)* }) => {
+        $(#[$em])*
+        pub enum Act {
+            $($(#[$m])* $v,)*
+        }
+
+        impl Act {
+            /// Every action, in the order declared.
+            #[cfg(test)]
+            pub const ALL: [Act; [$(Act::$v),*].len()] = [$(Act::$v),*];
+        }
+    };
+}
+
+acts! {
+    /// One thing a person can do from a right-click menu: the file list's ([`crate::ui::context`])
+    /// or the folder tree's ([`crate::ui::tree_context`]). Both menus build their items from an
+    /// `Act`; a raw `MenuItem` written there still compiles, but skips the command-line check.
+    ///
+    /// **Adding a menu action:** add a variant here (`Act::ALL` follows on its own) and its
+    /// [`Act::label`], then answer in `cli::tests::parity` whether the command line does it as
+    /// well, naming its commands, or why it stays in the window. The tests don't build until
+    /// that answer is written.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Act {
+        Open,
+        /// Mostrar na pasta, from a search's results.
+        ShowInFolder,
+        Cut,
+        Copy,
+        Paste,
+        Delete,
+        /// Renomear, for one item.
+        Rename,
+        /// Renomear em massa…, for more than one.
+        BatchRename,
+        AddStar,
+        RemoveStar,
+        /// Copiar link: Drive's sharing link, or the public link of a MEGA, Dropbox or OneDrive
+        /// item; each place keeps its own function behind the one item.
+        CopyLink,
+        Share,
+        RemoveLink,
+        /// A B2 item's every version, for good.
+        DeleteEveryVersion,
+        /// A B2 bucket's large uploads that stopped midway.
+        UnfinishedUploads,
+        NewFolder,
+        /// What was deleted from a Dropbox folder.
+        DeletedItems,
+        Properties,
+        /// From a trash.
+        Restore,
+        /// From a trash.
+        DeletePermanently,
+        EmptyTrash,
+        /// A tree folder's Expandir, or Recolher when it is open.
+        Expand,
+        Collapse,
+    }
+}
+
+impl Act {
+    /// What its menu item says.
+    pub fn label(self) -> &'static str {
+        match self {
+            Act::Open => t!("common.open"),
+            Act::ShowInFolder => t!("ui.show_in_folder"),
+            Act::Cut => t!("ui.cut"),
+            Act::Copy => t!("common.copy"),
+            Act::Paste => t!("ui.paste"),
+            Act::Delete => t!("common.delete"),
+            Act::Rename => t!("common.rename"),
+            Act::BatchRename => t!("ui.batch_rename"),
+            Act::AddStar => t!("common.add_star"),
+            Act::RemoveStar => t!("common.remove_star"),
+            Act::CopyLink => t!("common.copy_link"),
+            Act::Share => t!("ui.share"),
+            Act::RemoveLink => t!("ui.remove_link"),
+            Act::DeleteEveryVersion => t!("ui.delete_every_version"),
+            Act::UnfinishedUploads => t!("ui.unfinished_uploads"),
+            Act::NewFolder => t!("common.new_folder"),
+            Act::DeletedItems => t!("ui.deleted_items"),
+            Act::Properties => t!("common.properties"),
+            Act::Restore => t!("common.restore"),
+            Act::DeletePermanently => t!("ui.delete_permanently"),
+            Act::EmptyTrash => t!("common.empty_trash"),
+            Act::Expand => t!("ui.expand"),
+            Act::Collapse => t!("ui.collapse"),
+        }
+    }
+}
+
 /// What Copiar or Recortar picked up, to Colar elsewhere.
 pub struct Clip {
     pub mode: ClipMode,

@@ -98,6 +98,15 @@ is allowed. Details and how reviews apply it: [.claude/shared/keep-it-simple.md]
 - Scroll bars are always visible (`--scroll-bars always` in `main.rs`); don't switch to the
   Windows setting.
 
+## Command line
+
+`crates/app/src/cli.rs` gives the app's actions rclone's commands, through the app's own code.
+Any change that adds or changes something a user does to files, folders or accounts (copy,
+move, rename, delete, share, encrypt, sync, a new service…) says in its plan whether the command
+line gets it: in the same pull request, in a follow-up (named), or never, because it only makes
+sense on screen (with the reason). How to add or change a command:
+[.claude/skills/command-line/SKILL.md](.claude/skills/command-line/SKILL.md).
+
 ## Tests
 
 - `cargo test -p <crate>` for what you touched; `cargo clippy` with no new warnings.
@@ -205,6 +214,8 @@ next to the maintainer's own use of the app.
 ## Skills, commands and agents
 
 - `.claude/skills/cloud-provider` — adding a cloud service or protocol, or making one faster.
+- `.claude/skills/command-line` — adding or changing a command of the command line, and deciding
+  whether a new action gets one.
 - `.claude/skills/open-explorer-design` — any visible change: the design language, previews
   before code, before/after snapshots.
 - `.claude/skills/rebase` — rebasing a branch, or merging main into one, by reading both sides'
