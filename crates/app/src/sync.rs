@@ -5655,7 +5655,7 @@ mod tests {
             for (path, body, at) in [("left/Docs/a.txt", "left", left_at), ("left/Case.txt", "left", left_at), ("right/docs/a.txt", "right", right_at), ("right/case.txt", "right", right_at)] {
                 let path = local_join_rel(&root, path);
                 std::fs::write(&path, body).unwrap();
-                keep_date(&path, Some(at));
+                crate::ops::keep_date(&path, Some(at));
             }
 
             let (left_loc, right_loc) = (SyncLocation::Local(left.clone()), SyncLocation::Local(right.clone()));
