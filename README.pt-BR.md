@@ -331,7 +331,7 @@ vai para uma lixeira ou é permanente, e termina com os totais (com `-u`, també
 mais novos manteria); não muda nada, e um destino que não existe não é criado. Ele recusa
 exclusões permanentes sem `--permanent`, como a execução de verdade. Com `--json`, os totais saem
 como um objeto JSON na saída padrão, no lugar do resumo do fim: `bytes`, `seconds`,
-`bytes_per_second`, `copied`, `replaced`, `deleted`, `kept` e `errors`. O `--json` e o
+`bytes_per_second`, `copied`, `replaced`, `deleted`, `kept`, `case_kept` e `errors`. O `--json` e o
 `--dry-run` não podem ir juntos. As contagens são de arquivos e pastas.
 
 Onde um lado não distingue maiúsculas e minúsculas, um item cujo nome difere do do outro lado só
@@ -339,9 +339,12 @@ nisso é tomado pelo mesmo item: os dois são comparados como um só, então ele
 mantido (com `-u`) ou deixado como está, e nunca excluído. Um arquivo e uma pasta não podem ser
 pareados assim: a cópia do da origem falha e é informada como erro, e então nada é excluído. Os
 discos do Windows e do macOS, o OneDrive, o Dropbox e o Telegram não distinguem maiúsculas e
-minúsculas; o Google Drive, o MEGA, o B2 e os servidores FTP, SFTP e WebDAV mantêm esses nomes
-separados. A janela Sincronizar do app pareia do mesmo jeito. Nomes que diferem só na forma como
-as letras acentuadas são codificadas (normalização Unicode) não são pareados.
+minúsculas, e o Google Drive mantém esses nomes separados. Nos servidores FTP, SFTP e WebDAV, no
+MEGA e no B2 a linha de comando não tem como saber (um servidor FTP, SFTP ou WebDAV no Windows não
+distingue), então ali o `sync` mantém um item escrito de outro jeito com o nome que tem e nunca o
+exclui: cada um é informado, e os totais contam esses itens (`case_kept`). A janela Sincronizar do
+app pareia os nomes nos discos e nuvens do mesmo jeito, mas não nos servidores. Nomes que diferem
+só na forma como as letras acentuadas são codificadas (normalização Unicode) não são pareados.
 
 O `speedtest <pasta>` mede o envio e o download separadamente. Ele cria arquivos de dados
 aleatórios no PC (um de 100 MiB, a não ser que `--size` e `--files` digam outra coisa; K, M e G

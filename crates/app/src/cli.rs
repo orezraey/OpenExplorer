@@ -2277,6 +2277,9 @@ struct SyncTotals {
     deleted: usize,
     /// Destination files newer than the source, left as they are (`--update`).
     kept: usize,
+    /// Destination items whose name differs from the source's only in letter case, not deleted
+    /// (see [`case_only_twins`]).
+    case_kept: usize,
     errors: usize,
 }
 
@@ -2290,6 +2293,7 @@ struct SyncStatsJson {
     replaced: usize,
     deleted: usize,
     kept: usize,
+    case_kept: usize,
     errors: usize,
 }
 
@@ -2305,6 +2309,7 @@ fn emit_sync_totals(out: &mut dyn Write, err: &mut dyn Write, json: bool, update
             replaced: st.replaced,
             deleted: st.deleted,
             kept: st.kept,
+            case_kept: st.case_kept,
             errors: st.errors,
         };
         if let Ok(encoded) = serde_json::to_string(&payload) {
@@ -2320,6 +2325,9 @@ fn emit_sync_totals(out: &mut dyn Write, err: &mut dyn Write, json: bool, update
         tr!("cli.stats_sync_counts", copied = st.copied, replaced = st.replaced, deleted = st.deleted, errors = st.errors)
     };
     let _ = writeln!(err, "{line}");
+    if st.case_kept > 0 {
+        let _ = writeln!(err, "{}", tn!("cli.stats_sync_case_kept", st.case_kept));
+    }
     let _ = writeln!(err, "{}", tr!("cli.stats_elapsed", elapsed = format_elapsed(st.elapsed)));
 }
 
@@ -2332,6 +2340,133 @@ fn sync_dry_run_summary(copied: usize, replaced: usize, deleted: usize, kept: us
     } else {
         tr!("cli.dry_run_sync_summary", copied, replaced, deleted, size)
     }
+}
+
+/// What `sync` changes in the engine's plan for paths that differ only in letter case. The
+/// engine pairs such names where it knows a side ignores case (Windows and macOS disks,
+/// OneDrive, Dropbox, Telegram), and then this finds nothing. It takes every other server for
+/// one that tells case apart, but an FTP, SFTP or WebDAV server on Windows doesn't: there
+/// `Docs/a.txt` (only the source's) and `docs/a.txt` (only the destination's) would be a copy
+/// and a deletion of the same item, and a link spelled otherwise would not be seen as one.
+#[derive(Default)]
+struct CaseTwins {
+    /// The destination's items kept for a source path spelled otherwise (their twin), as
+    /// `(destination row, source row)`: each is said, and counted as `case_kept`.
+    kept: Vec<(usize, usize)>,
+    /// The rows switched off, never run: the kept items' deletions, twin copies with nothing to
+    /// do, and whatever is at or under a link on the other side.
+    off: Vec<usize>,
+    /// The copies that replace their twin: replacements, not copies.
+    replaces: HashSet<usize>,
+    /// Twin files `--update` keeps for being newer at the destination.
+    newer_kept: usize,
+}
+
+/// What the engine decides for a file both sides have, from its dates and sizes, as
+/// `sync::decide_by_time` does (the same [`sync::TIME_TOLERANCE`]).
+fn twin_file_action(l: &sync::SideMeta, r: &sync::SideMeta, rules: &sync::SyncRules) -> SyncAction {
+    match (l.modified, r.modified) {
+        (Some(lm), Some(rm)) if lm > rm + sync::TIME_TOLERANCE => rules.left_newer.to_sync_action(),
+        (Some(lm), Some(rm)) if rm > lm + sync::TIME_TOLERANCE => rules.right_newer.to_sync_action(),
+        _ if l.size != r.size => rules.left_newer.to_sync_action(),
+        _ => SyncAction::None,
+    }
+}
+
+/// Pairs what the engine took for two items where the destination ignores letter case, as it
+/// pairs one name spelled alike on both sides:
+/// - a destination item and a source path only the source has: one item. Its deletion is
+///   switched off. Two folders have nothing to do; two files are decided by date and size
+///   under the run's rules (a replacement, nothing, or kept by `--update`). A file against a
+///   folder keeps its copy, which fails onto the other kind, so nothing is deleted after it.
+/// - a link on one side: nothing at or under the other side's path is copied or deleted, as
+///   under a link spelled alike (said by the link's notice).
+///
+/// On the computer the disk decides, as [`dest_has_name`] lets it: the source's spelling finds
+/// the destination's item only where case is ignored. On a server names compare as
+/// [`names_match`] does. Google Drive keeps names apart by case, and nothing changes there.
+fn case_twins(dest: &Location, rows: &[sync::CompareRow], rules: &sync::SyncRules) -> CaseTwins {
+    let mut twins = CaseTwins::default();
+    let local_root = match dest {
+        Location::Local(root) => Some(root),
+        Location::Server { .. } => None,
+        _ => return twins,
+    };
+    let same_item = |src_spelling: &str| local_root.is_none_or(|root| std::fs::symlink_metadata(local_child(root, src_spelling)).is_ok());
+    // A link is a filtered row with no filtered row above it (under it is what the other side
+    // holds there).
+    let filtered: HashSet<&str> = rows.iter().filter(|r| r.status == RowStatus::Filtered).map(|r| r.rel_path.as_str()).collect();
+    let is_link = |r: &sync::CompareRow| {
+        r.status == RowStatus::Filtered && !r.rel_path.match_indices('/').any(|(at, _)| filtered.contains(&r.rel_path[..at]))
+    };
+    let mut src_links: HashMap<String, &str> = HashMap::new();
+    let mut dest_links: HashSet<String> = HashSet::new();
+    let mut src_only: HashMap<String, usize> = HashMap::new();
+    for r in rows {
+        let folded = r.rel_path.to_lowercase();
+        match (&r.left, &r.right) {
+            (Some(_), None) if is_link(r) => {
+                src_links.insert(folded, r.rel_path.as_str());
+            }
+            (None, Some(_)) if is_link(r) => {
+                dest_links.insert(folded);
+            }
+            (Some(_), None) if r.status != RowStatus::Filtered => {
+                src_only.insert(folded, r.id);
+            }
+            _ => {}
+        }
+    }
+    let planned = |r: &sync::CompareRow| r.enabled && r.action != SyncAction::None;
+    for r in rows.iter().filter(|r| planned(r)) {
+        let segs: Vec<&str> = r.rel_path.split('/').collect();
+        let folded: Vec<String> = segs.iter().map(|seg| seg.to_lowercase()).collect();
+        match r.action {
+            // Into a destination link spelled otherwise: it would write where the link points.
+            SyncAction::CopyRight => {
+                if (1..=segs.len()).any(|k| dest_links.contains(&folded[..k].join("/")) && same_item(&segs[..k].join("/"))) {
+                    twins.off.push(r.id);
+                }
+            }
+            SyncAction::DeleteRight => {
+                // At or under what is a link at the source: the source read nothing there.
+                if (1..=segs.len()).any(|k| src_links.get(&folded[..k].join("/")).is_some_and(|link| same_item(link))) {
+                    twins.off.push(r.id);
+                    continue;
+                }
+                let Some(&twin_id) = src_only.get(&folded.join("/")) else { continue };
+                let twin = &rows[twin_id];
+                if !same_item(&twin.rel_path) {
+                    continue;
+                }
+                twins.kept.push((r.id, twin_id));
+                twins.off.push(r.id);
+                if twin.is_dir != r.is_dir || !planned(twin) || twin.action != SyncAction::CopyRight {
+                    continue;
+                }
+                let (Some(l), Some(dm)) = (&twin.left, &r.right) else { continue };
+                if twin.is_dir {
+                    twins.off.push(twin_id);
+                } else if twin_file_action(l, dm, rules) == SyncAction::CopyRight {
+                    twins.replaces.insert(twin_id);
+                } else {
+                    twins.off.push(twin_id);
+                    if let (Some(lm), Some(rm)) = (l.modified, dm.modified)
+                        && rm > lm + sync::TIME_TOLERANCE
+                    {
+                        twins.newer_kept += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Switched off once each: a second switch would put it back on.
+    twins.off.sort_unstable();
+    twins.off.dedup();
+    let off = &twins.off;
+    twins.replaces.retain(|id| off.binary_search(id).is_err());
+    twins
 }
 
 /// `sync --dry-run` to a destination that isn't there yet: the source alone is read, with the
@@ -2469,11 +2604,33 @@ fn cmd_sync(s: &mut State, source: &str, dest: &str, opts: SyncOpts, out: &mut d
 
     let shown = |r: &sync::CompareRow| if r.is_dir { format!("{}/", r.rel_path) } else { r.rel_path.clone() };
 
+    // Where the destination ignores letter case, a name spelled otherwise than at the source
+    // is the same item: deleting it would lose what was just copied onto it, replacing it
+    // could overwrite what `--update` keeps, and a link spelled otherwise would be written
+    // through. Those rows are switched off and never run; see [`case_twins`].
+    let twins = case_twins(&dest_loc, &s.sync.rows, &s.sync.options.effective_rules());
+    for &(id, twin_id) in &twins.kept {
+        let (row, twin) = (&s.sync.rows[id], &s.sync.rows[twin_id]);
+        let (path, source) = (shown(row), shown(twin));
+        // A file and a folder are not compared: the source's copy fails onto the other kind
+        // and is said as an error, and then nothing is deleted.
+        let notice = if row.is_dir == twin.is_dir {
+            tr!("cli.notice_case_kept", path, source)
+        } else {
+            tr!("cli.notice_case_kept_other_kind", path, source)
+        };
+        let _ = writeln!(err, "{notice}");
+    }
+    for &id in &twins.off {
+        s.sync.toggle(id);
+    }
+
     let planned = |r: &&sync::CompareRow| r.enabled && r.action != SyncAction::None;
     let copy_ids: Vec<usize> = s.sync.rows.iter().filter(planned).filter(|r| r.action == SyncAction::CopyRight).map(|r| r.id).collect();
     let delete_ids: Vec<usize> = s.sync.rows.iter().filter(planned).filter(|r| r.action == SyncAction::DeleteRight).map(|r| r.id).collect();
+    let replaces = |id: usize, row: &sync::CompareRow| row.right.is_some() || twins.replaces.contains(&id);
 
-    let kept = s
+    let kept_newer = s
         .sync
         .rows
         .iter()
@@ -2483,6 +2640,8 @@ fn cmd_sync(s: &mut State, source: &str, dest: &str, opts: SyncOpts, out: &mut d
             _ => false,
         })
         .count();
+    let kept = kept_newer + twins.newer_kept;
+    let case_kept = twins.kept.len();
     let for_good: Vec<bool> = delete_ids.iter().map(|&id| sync_deletes_for_good(s, &dest_loc, &s.sync.rows[id].rel_path)).collect();
     let permanent_count = for_good.iter().filter(|&&p| p).count();
     if permanent_count > 0 && !opts.permanent {
@@ -2498,7 +2657,7 @@ fn cmd_sync(s: &mut State, source: &str, dest: &str, opts: SyncOpts, out: &mut d
         for &id in &copy_ids {
             let row = &s.sync.rows[id];
             bytes += row.copied_bytes();
-            if row.right.is_some() {
+            if replaces(id, row) {
                 replaced += 1;
                 let _ = writeln!(out, "{}", tr!("cli.dry_run_sync_replace", path = shown(row)));
             } else {
@@ -2519,6 +2678,9 @@ fn cmd_sync(s: &mut State, source: &str, dest: &str, opts: SyncOpts, out: &mut d
             let _ = writeln!(out, "{line}");
         }
         let _ = writeln!(out, "{}", sync_dry_run_summary(copied, replaced, delete_ids.len(), kept, bytes, opts.update));
+        if case_kept > 0 {
+            let _ = writeln!(out, "{}", tn!("cli.stats_sync_case_kept", case_kept));
+        }
         return Ok(true);
     }
 
@@ -2528,7 +2690,7 @@ fn cmd_sync(s: &mut State, source: &str, dest: &str, opts: SyncOpts, out: &mut d
             let _ = writeln!(err, "{}", t!("cli.sync_nothing_to_do"));
         }
         if opts.json || kept > 0 {
-            emit_sync_totals(out, err, opts.json, opts.update, &SyncTotals { kept, ..SyncTotals::default() });
+            emit_sync_totals(out, err, opts.json, opts.update, &SyncTotals { kept, case_kept, ..SyncTotals::default() });
         }
         return Ok(true);
     }
@@ -2561,7 +2723,7 @@ fn cmd_sync(s: &mut State, source: &str, dest: &str, opts: SyncOpts, out: &mut d
     }
     let elapsed = started.elapsed();
 
-    let mut totals = SyncTotals { elapsed, kept, ..SyncTotals::default() };
+    let mut totals = SyncTotals { elapsed, kept, case_kept, ..SyncTotals::default() };
     // The deletions left switched off because a copy failed are said above, not errors.
     let ran = if copies_ok { delete_ids.as_slice() } else { &[] };
     for &id in copy_ids.iter().chain(ran) {
@@ -2569,7 +2731,7 @@ fn cmd_sync(s: &mut State, source: &str, dest: &str, opts: SyncOpts, out: &mut d
         match (&row.status, row.action) {
             (RowStatus::Done, SyncAction::CopyRight) => {
                 totals.bytes += row.copied_bytes();
-                if row.right.is_some() {
+                if replaces(id, row) {
                     totals.replaced += 1;
                 } else {
                     totals.copied += 1;
@@ -6683,7 +6845,7 @@ mod tests {
         assert_eq!(code, EXIT_OK, "{err}");
         let v: serde_json::Value = serde_json::from_str(out.trim()).expect("stdout must be one JSON object");
         let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-        let mut want = vec!["bytes", "seconds", "bytes_per_second", "copied", "replaced", "deleted", "kept", "errors"];
+        let mut want = vec!["bytes", "seconds", "bytes_per_second", "copied", "replaced", "deleted", "kept", "case_kept", "errors"];
         want.sort_unstable();
         let mut got = keys.clone();
         got.sort_unstable();
@@ -6711,6 +6873,51 @@ mod tests {
         assert_eq!(names, vec!["a.txt", "b.txt"], "{listed}");
     }
 
+    /// Stops the `rclone` it holds when dropped.
+    struct Kill(std::process::Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// `rclone serve webdav` of `served` on `port`, listening, and the server "SyncDAV" that
+    /// reaches it. The server stops when the returned [`Kill`] drops.
+    fn serve_webdav(served: &Path, port: u16) -> (Kill, Server) {
+        let child = std::process::Command::new("rclone")
+            .args(["serve", "webdav", &served.display().to_string(), "--addr", &format!("127.0.0.1:{port}")])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("rclone on PATH");
+        let mut guard = Kill(child);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            if let Ok(Some(status)) = guard.0.try_wait() {
+                panic!("rclone serve webdav exited early with {status}");
+            }
+            assert!(Instant::now() < deadline, "rclone serve webdav did not listen on 127.0.0.1:{port} within 10s");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let server = Server {
+            id: "cli-sync-webdav-test".into(),
+            name: "SyncDAV".into(),
+            protocol: Protocol::Dav,
+            brand: None,
+            host: "127.0.0.1".into(),
+            port,
+            user: String::new(),
+            root: "/".into(),
+            key: None,
+            host_key: None,
+            cert: None,
+            connections: 4,
+            implicit: false,
+        };
+        (guard, server)
+    }
+
     /// `sync` to a local `rclone serve webdav`: WebDAV keeps no trash, so deletions need
     /// `--permanent`, and then dest lists as src does.
     /// Run with: `mbx test -p openexplorer -- --ignored cli::tests::sync_webdav_rclone_roundtrip`
@@ -6728,45 +6935,7 @@ mod tests {
         std::fs::write(src.join("a.txt"), b"alpha-new").unwrap();
         std::fs::write(src.join("sub/b.txt"), b"beta").unwrap();
 
-        let port: u16 = 28592;
-        let child = std::process::Command::new("rclone")
-            .args(["serve", "webdav", &served.display().to_string(), "--addr", &format!("127.0.0.1:{port}")])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("rclone on PATH");
-        struct Kill(std::process::Child);
-        impl Drop for Kill {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let mut guard = Kill(child);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-            if let Ok(Some(status)) = guard.0.try_wait() {
-                panic!("rclone serve webdav exited early with {status}");
-            }
-            assert!(Instant::now() < deadline, "rclone serve webdav did not listen on 127.0.0.1:{port} within 10s");
-            std::thread::sleep(Duration::from_millis(100));
-        }
-
-        let server = Server {
-            id: "cli-sync-webdav-test".into(),
-            name: "SyncDAV".into(),
-            protocol: Protocol::Dav,
-            brand: None,
-            host: "127.0.0.1".into(),
-            port,
-            user: String::new(),
-            root: "/".into(),
-            key: None,
-            host_key: None,
-            cert: None,
-            connections: 4,
-            implicit: false,
-        };
+        let (_rclone, server) = serve_webdav(&served, 28592);
         let mut s = clean_state();
         s.servers.list = vec![server];
         let src_s = src.display().to_string();
@@ -6783,6 +6952,34 @@ mod tests {
         assert_eq!((v["copied"].as_u64(), v["replaced"].as_u64(), v["deleted"].as_u64(), v["errors"].as_u64()), (Some(2), Some(1), Some(3), Some(0)), "{v}");
         assert_eq!(tree_of(&served.join("Mirror")), tree_of(&src));
         assert_eq!(std::fs::read(served.join("Mirror/a.txt")).unwrap(), b"alpha-new");
+    }
+
+    /// A WebDAV server on a disk that ignores case (`rclone serve webdav` of a Windows or macOS
+    /// folder): the engine takes a server for one that tells case apart, so the command line's
+    /// own guard keeps `docs/…` and `oe-qa-sync-case.txt` as the source's twins, replaced and
+    /// said, never copied onto and then deleted.
+    /// Run with: `mbx test -p openexplorer -- --ignored cli::tests::sync_keeps_case_twins_on_a_webdav_server_that_ignores_case`
+    #[test]
+    #[ignore]
+    fn sync_keeps_case_twins_on_a_webdav_server_that_ignores_case() {
+        let tmp = TempDir::new("sync-case-webdav");
+        let (src, served) = (tmp.path().join("src"), tmp.path().join("served"));
+        write_case_shape(&src, &served.join("Mirror"));
+        if !served.join("Mirror/DOCS").exists() {
+            return; // Case matters on this disk: two items, nothing to guard.
+        }
+        let (_rclone, server) = serve_webdav(&served, 28593);
+        let mut s = clean_state();
+        s.servers.list = vec![server];
+        let src_s = src.display().to_string();
+
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, "SyncDAV:Mirror", "--permanent", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
+        assert_eq!(std::fs::read(served.join("Mirror/docs/oe-qa-sync-in.txt")).unwrap(), b"source in", "{v}\n{err}");
+        assert_eq!(std::fs::read(served.join("Mirror/oe-qa-sync-case.txt")).unwrap(), b"source case", "{v}\n{err}");
+        assert_eq!(["copied", "replaced", "deleted", "case_kept", "errors"].map(|k| v[k].as_u64().unwrap()), [0, 2, 0, 3, 0], "{v}");
+        assert!(err.contains(&tr!("cli.notice_case_kept", path = "docs/", source = "Docs/")), "{err}");
     }
 
     /// QA's case: `Docs/…` (source) and `docs/…` (destination) are one item where case is
