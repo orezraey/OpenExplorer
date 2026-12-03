@@ -4,7 +4,9 @@
 #
 # - Run it by hand: Actions > Mac check > Run workflow. Its results are the run's "mac-check"
 #   artifact, kept for 7 days: headless-*.png (the app's own renderer, no window), window-*.png
-#   (the real window on the Mac's screen), tests.txt and steps.txt.
+#   (the real window on the Mac's screen), tests.txt and steps.txt. steps.txt says whether a
+#   rename, an upload and a download (to and from a WebDAV server on the Mac, rclone) really
+#   changed the files on disk.
 # - A push that changes this file or .github/mac-check/ runs it too, so a branch can try it
 #   before it reaches main (the Run workflow button only exists for files on main).
 #

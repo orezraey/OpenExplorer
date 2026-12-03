@@ -1,0 +1,13 @@
+[
+  {"t": 0.5, "type": "tap", "key": "pane-1"},
+  {"t": 0.8, "type": "type", "text": "enviar"},
+  {"t": 1.1, "type": "key", "name": "c", "cmd": true},
+  {"t": 1.4, "type": "tap", "key": "pane-0"},
+  {"t": 1.7, "type": "key", "name": "v", "cmd": true},
+  {"t": 4.0, "type": "mark", "name": "uploaded"},
+  {"t": 4.3, "type": "type", "text": "baixar"},
+  {"t": 4.6, "type": "key", "name": "c", "cmd": true},
+  {"t": 4.9, "type": "tap", "key": "pane-1"},
+  {"t": 5.2, "type": "key", "name": "v", "cmd": true},
+  {"t": 8.0, "type": "mark", "name": "end"}
+]

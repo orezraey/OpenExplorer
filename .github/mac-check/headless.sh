@@ -34,6 +34,35 @@ if [ -e "$folder/lista.txt" ] && [ ! -e "$folder/notas.txt" ]; then
 else
     say "RENAME NOT DONE on disk (expected lista.txt instead of notas.txt)"
 fi
-snap 06-batch-rename --window batch-rename --scene rename-simple
-snap 07-options --scene options
-snap 08-add-account --window add-account --scene add-account
+
+# An upload and a download with a WebDAV server on this Mac (rclone, the `transfer` scene's
+# 127.0.0.1:28095): enviar.txt goes up by Cmd+C and Cmd+V, then baixar.txt comes down.
+server="${TMPDIR:-/tmp}"
+server="${server%/}/openexplorer-transfer-server"
+local_dir="${TMPDIR:-/tmp}"
+local_dir="${local_dir%/}/openexplorer-transfer-scene"
+fresh_server() {
+    rm -rf "$server" && mkdir -p "$server" && echo "Um arquivo pequeno para baixar do servidor." >"$server/baixar.txt"
+}
+if command -v rclone >/dev/null || brew install rclone >>"$OUT/headless-app.log" 2>&1; then
+    fresh_server
+    rclone serve webdav "$server" --addr 127.0.0.1:28095 >>"$OUT/rclone.log" 2>&1 &
+    rclone_pid=$!
+    sleep 3
+    snap 06-uploaded --scene transfer --script "$here/transfer.json" --at mark:uploaded
+    fresh_server
+    snap 07-downloaded --scene transfer --script "$here/transfer.json" --at mark:end
+    say "after the transfers, the server holds:"
+    ls -la "$server" 2>&1 | tee -a "$log"
+    say "and the local folder holds:"
+    ls -la "$local_dir" 2>&1 | tee -a "$log"
+    if [ -e "$server/enviar.txt" ]; then say "UPLOAD OK: enviar.txt reached the server"; else say "UPLOAD NOT DONE: enviar.txt is not on the server"; fi
+    if [ -e "$local_dir/baixar.txt" ]; then say "DOWNLOAD OK: baixar.txt reached the local folder"; else say "DOWNLOAD NOT DONE: baixar.txt is not in the local folder"; fi
+    kill "$rclone_pid" 2>/dev/null
+else
+    say "FAILED to install rclone: no upload or download tried"
+fi
+
+snap 08-batch-rename --window batch-rename --scene rename-simple
+snap 09-options --scene options
+snap 10-add-account --window add-account --scene add-account
