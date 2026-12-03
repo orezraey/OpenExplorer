@@ -2133,7 +2133,10 @@ fn cmd_about(s: &mut State, raw: &str, json: bool, out: &mut dyn Write) -> Resul
                     trashed: Some(q.deleted),
                 }
             }
-            _ => return Err(t!("cli.about_not_supported").into()),
+            // Named one by one, so a new protocol doesn't build until someone decides here.
+            Protocol::B2 | Protocol::Telegram | Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs => {
+                return Err(t!("cli.about_not_supported").into());
+            }
         },
     };
 
@@ -4266,6 +4269,7 @@ mod tests {
     use openexplorer_telegram::fake::Fake as TelegramFake;
 
     use super::*;
+    use crate::actions::Act;
 
     fn s_vec(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()
@@ -4310,6 +4314,70 @@ mod tests {
         s.accounts.clear();
         s.servers.list.clear();
         s
+    }
+
+    /// Whether the command line does what a right-click menu action does.
+    enum Parity {
+        /// The commands that do it.
+        Cli(&'static [&'static str]),
+        /// Why only the window does it, in a few words.
+        GuiOnly(&'static str),
+    }
+
+    /// Every right-click menu action ([`Act`]) against the command line as it is. A new `Act`
+    /// doesn't build until it is answered here: name the commands that do the same (the test
+    /// below checks each is a real command), or say why the window keeps it to itself. No `_`
+    /// arm, on purpose.
+    fn parity(a: Act) -> Parity {
+        use Parity::{Cli, GuiOnly};
+        match a {
+            Act::Open => GuiOnly("opens the file in its app, or the folder in the pane"),
+            Act::ShowInFolder => GuiOnly("leaves a search's results for the item's folder; the command line doesn't search"),
+            Act::Cut => Cli(&["move", "moveto"]),
+            Act::Copy => Cli(&["copy", "copyto"]),
+            Act::Paste => Cli(&["copy", "copyto", "move", "moveto"]),
+            // A file with deletefile, a folder with purge: to the Recycle Bin or the cloud's
+            // trash where there is one, for good with --permanent where there isn't.
+            Act::Delete => Cli(&["deletefile", "purge"]),
+            // moveto to a new name in the same folder renames in place.
+            Act::Rename => Cli(&["moveto"]),
+            Act::BatchRename => GuiOnly("rules and a preview in a dialog"),
+            Act::AddStar | Act::RemoveStar => GuiOnly("Drive's stars have no command"),
+            Act::CopyLink => GuiOnly("puts a sharing or public link on the clipboard; no command makes links"),
+            Act::Share => GuiOnly("Drive's sharing dialog"),
+            Act::RemoveLink => GuiOnly("no command makes or removes links"),
+            Act::DeleteEveryVersion => GuiOnly("B2's older versions have no command"),
+            Act::UnfinishedUploads => GuiOnly("a dialog of a B2 bucket's unfinished uploads"),
+            Act::NewFolder => Cli(&["mkdir"]),
+            Act::DeletedItems => GuiOnly("a dialog of what a Dropbox folder lost, to bring back"),
+            Act::Properties => GuiOnly("a dialog of details; size and lsjson print some of them"),
+            Act::Restore | Act::EmptyTrash => GuiOnly("the command line has no trash commands"),
+            // Shown in a trash, it takes items out of it for good. deletefile and purge do that
+            // with --permanent in MEGA's Rubbish Bin only, where every delete is for good;
+            // Drive's trash can't be reached by a path (address.rs), and elsewhere they still
+            // send to a trash wherever there is one.
+            Act::DeletePermanently => Cli(&["deletefile", "purge"]),
+            Act::Expand | Act::Collapse => GuiOnly("opens or closes a folder in the tree on screen"),
+        }
+    }
+
+    /// Each command [`parity`] names is one the command line runs and has help for; each
+    /// action left to the window says why.
+    #[test]
+    fn menu_actions_name_real_commands() {
+        for a in Act::ALL {
+            match parity(a) {
+                Parity::Cli(names) => {
+                    assert!(!names.is_empty(), "{a:?} names no command");
+                    for &name in names {
+                        assert!(handles(&s_vec(&[name])), "{a:?}: `{name}` isn't a command");
+                        let help = parse_args(&s_vec(&["help", name]));
+                        assert!(matches!(help, Ok(Command::Help(topic)) if topic != HelpTopic::Main), "{a:?}: `help {name}` gives {help:?}");
+                    }
+                }
+                Parity::GuiOnly(why) => assert!(!why.trim().is_empty(), "{a:?} says no reason"),
+            }
+        }
     }
 
     #[test]
