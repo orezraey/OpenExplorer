@@ -323,16 +323,19 @@ whether it goes to a trash or is permanent, and ends with the totals (with `-u`,
 newer files it would keep); it changes nothing, and a missing destination is not created. It
 refuses permanent deletions without `--permanent` as the real run does. With `--json`, the totals
 come as one JSON object on standard output instead of the closing summary: `bytes`, `seconds`,
-`bytes_per_second`, `copied`, `replaced`, `deleted`, `kept` and `errors`. `--json` and
-`--dry-run` can't go together. Counts are of files and folders.
+`bytes_per_second`, `copied`, `replaced`, `deleted`, `kept`, `case_kept` and `errors`. `--json`
+and `--dry-run` can't go together. Counts are of files and folders.
 
 Where a side ignores letter case, an item whose name differs from the other side's only in case
 is taken for the same item: the two are compared as one, so it is replaced, kept (with `-u`) or
 left as it is, and never deleted. A file against a folder can't be paired that way: copying the
 source's fails and is reported as an error, and then nothing is deleted. Windows and macOS disks,
-OneDrive, Dropbox and Telegram ignore case; Google Drive, MEGA, B2 and FTP, SFTP and WebDAV
-servers keep such names apart. The app's Sync window pairs them the same way. Names that differ
-only in how their accented letters are encoded (Unicode normalization) are not paired.
+OneDrive, Dropbox and Telegram ignore case, and Google Drive keeps such names apart. On FTP, SFTP
+and WebDAV servers, MEGA and B2 the command line can't tell (an FTP, SFTP or WebDAV server on
+Windows ignores case), so there `sync` keeps an item spelled otherwise under its own name and never
+deletes it: each one is reported, and the totals count them (`case_kept`). The app's Sync window
+pairs names on disks and clouds the same way, but not on servers. Names that differ only in how
+their accented letters are encoded (Unicode normalization) are not paired.
 
 `speedtest <folder>` measures upload and download separately. It makes files of random data on
 the PC (one of 100 MiB unless `--size` and `--files` say otherwise; K, M and G count in 1024s),
