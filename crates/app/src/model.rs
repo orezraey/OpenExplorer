@@ -1003,6 +1003,8 @@ pub enum DriveKind {
     Removable,
     Network,
     Optical,
+    /// Only Windows' answer about a drive makes it: elsewhere every disk is `Fixed`.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Other,
 }
 

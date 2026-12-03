@@ -17,6 +17,8 @@ pub const LIMIT: usize = 100_000;
 pub enum Service {
     Running,
     Starting,
+    /// Only Windows and Linux have a service to find stopped; macOS has none.
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     Stopped,
     Missing,
 }

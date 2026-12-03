@@ -128,9 +128,9 @@ Windows, Linux (Wayland and X11) and macOS all ship. Windows-only code sits behi
 
 - **Linux, real build and tests**: the WSL distro `archlinux`. Copy the tree with `git archive
   HEAD` into the distro's home, build there with `CARGO_TARGET_DIR` in the home too, and run
-  scripts with `wsl -d archlinux --exec bash /mnt/c/...` from PowerShell. About 15 app tests
-  assume Windows and fail there on main too: compare a branch's failures with main's before
-  blaming it. There is no desktop session, so GUI paths stay untested.
+  scripts with `wsl -d archlinux --exec bash /mnt/c/...` from PowerShell. The tests pass there
+  on main; if one fails, run it on main too before blaming a branch. There is no desktop
+  session, so GUI paths stay untested.
 - **macOS, type-check only**: `cargo check --target aarch64-apple-darwin` with `zig cc` as the
   C compiler for ring (`CC_aarch64_apple_darwin` set to a wrapper) and `--target-dir` outside
   the worktree. Nothing links or runs.
@@ -155,11 +155,14 @@ Windows, Linux (Wayland and X11) and macOS all ship. Windows-only code sits behi
 - **Drop a check whose result reverting the change couldn't alter**: a build of a crate the
   change doesn't touch, a test that never reaches the edited code. A bug fix's test must fail
   without the fix; check that once.
+- **Main is green**: `mbx test --workspace` and `mbx clippy --workspace --all-targets -- -D
+  warnings` pass on main, on Windows and in WSL, and tests don't read the machine's saved
+  accounts, servers or settings. A failure is the branch's until main shows the same one; only
+  the Drive timing tests are known to be flaky.
 - **Tell a broken test from a real bug** before touching code. The test's own setup is wrong →
   fix the test. It fails the same way on main under the same conditions → it is older than the
-  change (the timing-sensitive Drive tests, the Windows-only tests on Linux). Only the change
-  makes it fail → fix the code. Never edit a test just to make it pass, and never call a
-  failure flaky without rerunning it.
+  change (the timing-sensitive Drive tests). Only the change makes it fail → fix the code.
+  Never edit a test just to make it pass, and never call a failure flaky without rerunning it.
 - **Say exactly what is unverified.** Linux is "built and tested in WSL, never run on a
   desktop"; macOS is "type-checked only" — never "works on Linux/macOS" from that. The same
   for what only shows on screen (steps for the maintainer) and real accounts not touched.

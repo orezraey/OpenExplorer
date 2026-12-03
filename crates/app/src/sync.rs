@@ -796,7 +796,11 @@ fn syncs_file() -> PathBuf {
     openexplorer_gdrive::config_dir().join("syncs.json")
 }
 
+/// The syncs saved; in tests, none, and none written: those of whoever runs them stay.
 pub fn load_saved_syncs() -> Vec<SavedSync> {
+    if cfg!(test) {
+        return Vec::new();
+    }
     std::fs::read(syncs_file())
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -804,6 +808,9 @@ pub fn load_saved_syncs() -> Vec<SavedSync> {
 }
 
 pub fn save_syncs_to_disk(list: &[SavedSync]) {
+    if cfg!(test) {
+        return;
+    }
     let Ok(bytes) = serde_json::to_vec_pretty(list) else { return };
     let _ = std::fs::create_dir_all(openexplorer_gdrive::config_dir());
     let _ = std::fs::write(syncs_file(), bytes);
