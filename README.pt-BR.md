@@ -232,17 +232,30 @@ openexplorer-cli lsjson "gdrive-ana@example.com:Photos/2026"
 openexplorer-cli mkdir "NAS:Backup/2026"
 openexplorer-cli copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --transfers 4 -P
 openexplorer-cli move "C:\Photos\2025" "gdrive-ana@example.com:Photos/2025" --dry-run
+openexplorer-cli copy "C:\Videos" "NAS:Videos" --transfers 4 --json
+openexplorer-cli check "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos"
+openexplorer-cli sync "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --dry-run
+openexplorer-cli speedtest "gdrive-ana@example.com:" --size 256M --files 4 --transfers 4
 ```
 
 Isso é no Windows; no Linux e no macOS, digite `openexplorer` no lugar de `openexplorer-cli`.
 
-Os comandos são `version`, `listremotes [--long]`, `lsf <caminho> [--dirs-only|--files-only]`,
-`lsjson <caminho>`, `mkdir <caminho>`, `copy <origem> <destino> [--transfers N] [-v] [-P]`,
-`move <origem> <destino> [--transfers N] [-v] [-P] [--dry-run]`, `deletefile <arquivo>
-[--dry-run]`, `purge <pasta> [--dry-run]` e `help`; `openexplorer-cli <comando> --help` explica
-cada um. Um caminho é um caminho local ou
-`<remoto>:<pastas>`, com as pastas como a barra de endereço mostra. O `listremotes` mostra os
-nomes dos remotos:
+Os comandos, que `openexplorer-cli <comando> --help` explica um a um:
+
+- Contas: `version`, `listremotes [--long]`, `about <remoto:> [--json]`.
+- Listar: `lsf <caminho> [--dirs-only|--files-only] [-R] [--max-depth N]`,
+  `lsjson <caminho> [-R] [--max-depth N]`, `lsd <caminho> [-R] [--max-depth N]`,
+  `ls <caminho> [--max-depth N]`, `lsl <caminho> [--max-depth N]`, `size <caminho> [--json]`.
+- Comparar e medir: `check <origem> <destino> [--one-way]`,
+  `speedtest <pasta> [--size 100M] [--files N] [--transfers N] [--json]`.
+- Alterar: `mkdir <caminho>`, `copy` e `copyto <origem> <destino> [--transfers N] [-u] [-v] [-P]
+  [--json]`, `move` e `moveto <origem> <destino> [--transfers N] [-u] [-v] [-P] [--dry-run]
+  [--json]`, `sync <origem> <destino> [--dry-run] [-u] [--permanent] [--json]`,
+  `deletefile <arquivo> [--dry-run] [--permanent]`, `purge <pasta> [--dry-run] [--permanent]`.
+- `help`.
+
+Um caminho é um caminho local ou `<remoto>:<pastas>`, com as pastas como a barra de endereço
+mostra. O `listremotes` mostra os nomes dos remotos:
 
 - Google Drive, OneDrive, Dropbox e MEGA: `gdrive-`, `onedrive-`, `dropbox-` ou `mega-` e o
   e-mail da conta.
@@ -250,11 +263,26 @@ nomes dos remotos:
 - Servidores FTP, SFTP e WebDAV: o nome deles no Open Explorer. Quando dois têm o mesmo nome,
   renomeie um.
 
+O `lsf` e o `lsjson` listam uma pasta; o `-R` entra nas subpastas, e o `--max-depth N` para N
+níveis abaixo (1 é só a pasta). O `lsd` lista pastas com as datas, o `ls` todos os arquivos
+abaixo com o tamanho, o `lsl` o mesmo com as datas, e o `size` conta os arquivos e os bytes
+abaixo de um caminho. As listagens, o `check` e o `sync` leem no máximo 64 níveis de pastas
+abaixo; quando chegam lá, mostram um aviso e não leem mais fundo. O `about` mostra o espaço de uma
+conta na nuvem: total, usado, livre e,
+quando o serviço informa, na lixeira. Funciona no Google Drive, MEGA, Dropbox e OneDrive; nos
+outros lugares responde que não há suporte. O `check` compara duas pastas pela presença de cada
+arquivo nos dois lados e pelo tamanho, não pela data, mostra cada diferença e termina com código
+de saída 1 quando algo difere; o `--one-way` ignora arquivos que só existem no destino.
+
 O `copy` copia um arquivo, ou o que uma pasta contém, para a pasta de destino, e cria essa pasta
 quando ela não existe. Arquivos que já estão no destino são pulados, como no `--ignore-existing`
-do rclone: nada é substituído nem excluído. No fim ele mostra os bytes movidos e a velocidade
-média, quantos itens foram copiados, pulados ou deram erro, o tempo gasto e quantas
-transferências correram ao mesmo tempo. O `--transfers` define quantos arquivos vão ao mesmo
+do rclone. Com `-u` (`--update`), um arquivo substitui o do destino quando é pelo menos um
+segundo mais novo, como o Substituir do app faz. O Google Drive guarda o que foi substituído:
+como versão anterior quando é um envio, na lixeira dele quando a cópia é dentro da conta; nos
+outros lugares, o PC incluído, o arquivo substituído é sobrescrito e não vai para lixeira. Sem
+`-u`, o `copy` nunca exclui nem sobrescreve nada. No fim ele mostra os bytes movidos e a velocidade média, quantos itens
+foram copiados, substituídos, pulados ou deram erro (contando o que está no topo da origem, uma
+pasta uma vez só), o tempo gasto e quantas transferências correram ao mesmo tempo. O `--transfers` define quantos arquivos vão ao mesmo
 tempo em envios e downloads, de 1 a 10 (sem ele, o número escolhido no app); o `-v` mostra uma
 linha para cada item. O `-P` (`--progress`) mostra uma linha ao vivo enquanto copia: os bytes
 feitos do total, a porcentagem, a velocidade do momento, o tempo restante quando ele é conhecido
@@ -262,19 +290,76 @@ e o tempo até ali. Num terminal a linha é redesenhada no lugar; quando a saíd
 uma linha nova a cada segundo.
 
 O `move` funciona como o `copy`, e cada item só sai da origem depois de chegar. Itens pulados
-porque já existem no destino ficam na origem. O que sai do PC vai para a Lixeira, o que sai do
-Google Drive vai para a lixeira dele, e de outros lugares sai como o Recortar do app faz: de
-servidores FTP, SFTP e WebDAV e do Telegram, que não têm lixeira, cada item é excluído de vez
-assim que chega, como no rclone. O
-`deletefile` manda um arquivo, e o `purge` uma pasta com tudo o que ela tem, para a Lixeira ou a
-lixeira do serviço. Os dois recusam onde excluir seria permanente: servidores FTP, SFTP e
-WebDAV, Telegram, pastas de rede, a Lixeira do MEGA, e o PC quando "Não mover arquivos locais
-para a Lixeira" está ligado no app. Também recusam a raiz de um disco ou de uma conta, uma pasta
-dada ao `deletefile` e um arquivo dado ao `purge`. Com `--dry-run`, o `move`, o `deletefile` e o
-`purge` só mostram o que fariam e não mudam nada.
+porque já existem no destino, ou, com `-u`, que não são mais novos que o de lá, ficam na origem.
+O que sai do PC vai para a Lixeira, o que sai do Google Drive vai para a lixeira dele, e de
+outros lugares sai como o Recortar do app faz: de servidores FTP, SFTP e WebDAV e do Telegram,
+que não têm lixeira, cada item é excluído de vez assim que chega, como no rclone.
+
+O `copyto` e o `moveto` copiam ou movem um arquivo ou pasta com outro nome: a última parte do
+destino é o nome que ele recebe. Eles recusam quando esse nome já está em uso, ou quando a pasta
+de destino já tem algo com o nome da origem; por isso o `copyto` não faz uma cópia com outro
+nome na própria pasta da origem. O `moveto` dentro da mesma pasta é um renomear; um renomear
+que só troca maiúsculas e minúsculas depende de o servidor aceitar.
+
+O `deletefile` manda um arquivo, e o `purge` uma pasta com tudo o que ela tem, para a Lixeira ou
+a lixeira do serviço. Onde excluir seria permanente (servidores FTP, SFTP e WebDAV, Telegram,
+pastas de rede, a Lixeira do MEGA, e o PC quando "Não mover arquivos locais para a Lixeira" está
+ligado no app) eles recusam, a não ser com `--permanent`, que ali exclui de vez e não tem volta.
+Onde há lixeira, tudo vai para ela, com `--permanent` também. Eles sempre recusam a raiz de um
+disco ou de uma conta, uma pasta dada ao `deletefile` e um arquivo dado ao `purge`. Com
+`--dry-run`, o `move`, o `moveto`, o `deletefile` e o `purge` só mostram o que fariam, inclusive
+uma exclusão permanente, e não mudam nada.
+
+O `sync` deixa a pasta de destino idêntica à pasta de origem, em um só sentido, pelo próprio
+mecanismo de Sincronizar do app no modo Espelho (com `-u`, Atualização espelho). Arquivos que
+faltam no destino são copiados, os que diferem no tamanho ou na data (por mais de 2 segundos) são
+substituídos, e o que só existe no destino é excluído; com `-u` (`--update`), um arquivo do
+destino mais novo que o da origem fica como está. A origem nunca é alterada, e nada é gravado nas
+sincronizações nem nas configurações do app. A origem tem de ser uma pasta (o `copyto` aceita um
+arquivo só); o destino é criado quando não existe. Duas pastas que se sobrepõem (a mesma pasta, ou
+uma dentro da outra) são recusadas antes de qualquer mudança. Cópias e substituições rodam
+primeiro, e as exclusões só se todas as cópias deram certo; senão nada é excluído e o código de
+saída é 1. As exclusões vão para a Lixeira ou para a lixeira do serviço onde o destino tem uma,
+com `--permanent` também. Onde excluir seria permanente (os mesmos lugares do `deletefile` e do
+`purge`), o `sync` recusa antes de mudar qualquer coisa, a não ser com `--permanent`, que ali
+exclui de vez. Itens ocultos são copiados e
+excluídos como os outros, seja qual for "Exibir arquivos ocultos" no app, como nas listagens. Links e junções não são seguidos: um caminho
+que é link em qualquer um dos lados fica como está, com o que há dentro, e um aviso diz isso.
+
+Com `--dry-run`, o `sync` lista o que copiaria, substituiria e excluiria, cada exclusão dizendo se
+vai para uma lixeira ou é permanente, e termina com os totais (com `-u`, também quantos arquivos
+mais novos manteria); não muda nada, e um destino que não existe não é criado. Ele recusa
+exclusões permanentes sem `--permanent`, como a execução de verdade. Com `--json`, os totais saem
+como um objeto JSON na saída padrão, no lugar do resumo do fim: `bytes`, `seconds`,
+`bytes_per_second`, `copied`, `replaced`, `deleted`, `kept`, `case_kept` e `errors`. O `--json` e o
+`--dry-run` não podem ir juntos. As contagens são de arquivos e pastas.
+
+Onde o destino não distingue maiúsculas e minúsculas, um item de lá cujo nome difere do da origem
+só nisso é tomado pelo mesmo item: fica com o nome que tem e é comparado com o da origem como um
+só, então é substituído, mantido (com `-u`) ou deixado como está, e nunca excluído. Cada um é
+informado, e os totais contam esses itens (`case_kept`). Um arquivo e uma pasta não podem ser
+pareados assim: a cópia do da origem falha e é informada como erro, e então nada é excluído. O
+destino não distingue maiúsculas e minúsculas no PC quando o disco não distingue, como os discos
+do Windows, e em toda nuvem e servidor, menos no Google Drive, que mantém esses nomes separados. A
+janela Sincronizar do app ainda não tem essa proteção, e nomes que diferem só na forma como as
+letras acentuadas são codificadas (normalização Unicode) não são pareados.
+
+O `speedtest <pasta>` mede o envio e o download separadamente. Ele cria arquivos de dados
+aleatórios no PC (um de 100 MiB, a não ser que `--size` e `--files` digam outra coisa; K, M e G
+contam de 1024 em 1024), envia para uma pasta nova `oe-speedtest-…` dentro da pasta dada, baixa
+de volta e confere que voltaram idênticos (tamanho e SHA-256); o código de saída é 1 quando não
+voltaram. Em seguida ele exclui essa pasta de vez, após conferir que ela só tem os arquivos
+dele; se tiver mais alguma coisa, deixa a pasta e diz onde ela está. Parar com Ctrl+C também
+deixa a pasta para trás, e a pasta temporária `oe-speedtest-…` no PC.
+
+Com `--json`, o `copy`, o `copyto`, o `move` e o `moveto` mostram os totais como um objeto JSON
+na saída padrão, no lugar do resumo do fim, o que ajuda a medir velocidade num script: `bytes`,
+`seconds`, `bytes_per_second`, `copied` ou `moved`, `replaced`, `skipped`, `errors`, `transfers`
+e `connections`, e nas movimentações também `partly_moved` e `kept`. O `sync`, o `speedtest`, o
+`about` e o `size` também aceitam `--json`.
 
 As mensagens saem no idioma do sistema. O código de saída é 0 quando tudo deu certo, 1 quando
-houve erro (uma recusa também) e 2 quando o comando foi digitado errado. Não há sincronizar.
+houve erro (uma recusa também) e 2 quando o comando foi digitado errado.
 
 No Windows, o instalador põe o `openexplorer-cli.exe` ao lado do app e acrescenta a pasta do app
 ao PATH. Terminais que já estavam abertos não veem o PATH novo: abra outro. O `openexplorer-cli`

@@ -1920,6 +1920,24 @@ pub fn pick_up_item(s: &mut State, parent: Location, item: Entry, mode: ClipMode
     };
 }
 
+/// Whether deleting in `loc` is permanent (no Recycle Bin or cloud trash): local disk with
+/// `skip_recycle_bin`, a network/WSL share, a server without a trash (FTP/SFTP/WebDAV, Telegram),
+/// or MEGA's Rubbish Bin / incoming shares. Shared between the GUI and the CLI.
+pub fn deletes_for_good(s: &State, loc: &Location) -> bool {
+    if loc.is_local() && s.settings.skip_recycle_bin {
+        return true;
+    }
+    if let Location::Local(dir) = loc
+        && crate::network::is_remote(dir)
+    {
+        return true;
+    }
+    if matches!(loc, Location::Server { .. }) && !accounts::keeps_deleted(loc) {
+        return true;
+    }
+    crate::mega::deletes_for_good(loc)
+}
+
 /// Asks to delete a folder right-clicked in the navigation tree.
 pub fn ask_delete_item(s: &mut State, p: usize, parent: Location, item: Entry) {
     if !items_editable(&parent) {
@@ -1929,9 +1947,8 @@ pub fn ask_delete_item(s: &mut State, p: usize, parent: Location, item: Entry) {
         s.status = share_stays().into();
         return;
     }
-    let kept = accounts::keeps_deleted(&parent);
     let remote = parent.local_path(&item).is_some_and(|path| crate::network::is_remote(&path));
-    if (parent.is_local() && s.settings.skip_recycle_bin) || (matches!(parent, Location::Server { .. }) && !kept) || remote {
+    if deletes_for_good(s, &parent) || remote {
         s.dialog = Some(Dialog::Purge { loc: parent, items: vec![item] });
         return;
     }
@@ -1975,11 +1992,7 @@ pub fn ask_delete(s: &mut State, p: usize) {
     // The network and WSL have no Lixeira: Del deletes for good there, after asking (as
     // Explorer does). By the items' own paths, so a search's results there count too.
     let loc = &s.panes[p].loc;
-    // A cloud account keeps what's deleted (MEGA's Rubbish Bin, deleting inside it being for
-    // good; Dropbox's deleted files; B2's hidden versions; OneDrive's recycle bin); a server
-    // doesn't.
-    let kept = accounts::keeps_deleted(loc);
-    if (loc.is_local() && s.settings.skip_recycle_bin) || (matches!(loc, Location::Server { .. }) && !kept) || items.iter().filter_map(|e| loc.local_path(e)).any(|path| crate::network::is_remote(&path)) {
+    if deletes_for_good(s, loc) || items.iter().filter_map(|e| loc.local_path(e)).any(|path| crate::network::is_remote(&path)) {
         s.dialog = Some(Dialog::Purge { loc: s.panes[p].loc.clone(), items });
         return;
     }
