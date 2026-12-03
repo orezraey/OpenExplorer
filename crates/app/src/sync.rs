@@ -2752,6 +2752,44 @@ fn same_content_rows(
     out
 }
 
+/// The file `to` replaces on the computer, under the name it has there: where letter case isn't
+/// told apart the source's spelling may differ, and a replacement written beside it and renamed
+/// over it would take that spelling, where writing into it kept the file's own. A link is left
+/// as named: its target's name is another file's.
+fn keep_name(to: PathBuf) -> PathBuf {
+    if !std::fs::symlink_metadata(&to).is_ok_and(|m| m.is_file()) {
+        return to;
+    }
+    match std::fs::canonicalize(&to).ok().and_then(|real| real.file_name().map(|n| n.to_owned())) {
+        Some(name) => to.with_file_name(name),
+        None => to,
+    }
+}
+
+/// Writes a file of the computer through `fill`, dated `modified`. Into a part file that takes
+/// the name once whole, as a copy on the disk does, with the replaced file's permissions (an
+/// executable stays one). A link is written through: the rename would put a file in its place.
+fn write_local(to: &Path, modified: Option<SystemTime>, fill: impl FnOnce(&mut std::fs::File) -> Result<(), String>) -> Result<(), String> {
+    let link = std::fs::symlink_metadata(to).is_ok_and(|m| m.file_type().is_symlink());
+    let part = if link { to.to_path_buf() } else { crate::ops::part_path(to) };
+    let got = (|| {
+        let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        if !link && let Ok(old) = std::fs::metadata(to) {
+            let _ = f.set_permissions(old.permissions());
+        }
+        fill(&mut f)?;
+        if let Some(modified) = modified {
+            let _ = f.set_modified(modified);
+        }
+        drop(f);
+        if link { Ok(()) } else { std::fs::rename(&part, to).map_err(|e| e.to_string()) }
+    })();
+    if got.is_err() && !link {
+        let _ = std::fs::remove_file(&part);
+    }
+    got
+}
+
 fn local_join_rel(root: &Path, rel_path: &str) -> PathBuf {
     let mut p = root.to_path_buf();
     for seg in rel_path.split('/') {
@@ -3381,11 +3419,41 @@ fn copy_item(
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        std::fs::copy(&from, &to).map_err(|e| tr!("sync.failed_to_copy_rel_path", rel_path, error = e))?;
-        // Windows copies a file with its date; elsewhere the copy is dated now, and would read
-        // as newer than what it was copied from.
-        #[cfg(not(windows))]
-        keep_date(&to, std::fs::metadata(&from).and_then(|m| m.modified()).ok());
+        let failed = |e| tr!("sync.failed_to_copy_rel_path", rel_path, error = e);
+        // A big file through a part file: a run cut short leaves the old file whole, never a
+        // short one the next comparison could take for done. A small one is over in a moment,
+        // and written into, as the rename would cost as much as its copy. A link is written
+        // through, as before, whatever the size: the rename would put a file in its place.
+        let link = std::fs::symlink_metadata(&to).is_ok_and(|m| m.file_type().is_symlink());
+        if !link && std::fs::metadata(&from).is_ok_and(|m| m.len() >= crate::ops::PART_FROM) {
+            // Cancelar stops it between chunks, as it does the app's own copies.
+            let prog = crate::ops::Progress::new(None);
+            if cancel.load(Ordering::Relaxed) {
+                prog.cancel();
+            }
+            let done = AtomicBool::new(false);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        if cancel.load(Ordering::Relaxed) {
+                            prog.cancel();
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                });
+                let copied = crate::ops::copy_file_to(&from, &keep_name(to), true, &prog);
+                done.store(true, Ordering::Relaxed);
+                copied
+            })
+            .map_err(failed)?;
+        } else {
+            std::fs::copy(&from, &to).map_err(failed)?;
+            // Windows copies a file with its date; elsewhere the copy is dated now, and would
+            // read as newer than what it was copied from.
+            #[cfg(not(windows))]
+            crate::ops::keep_date(&to, std::fs::metadata(&from).and_then(|m| m.modified()).ok());
+        }
         return Ok(());
     }
 
@@ -3409,7 +3477,7 @@ fn copy_item(
 
     // Fast path: Server -> Local
     if let (SyncLocation::Server { server_id, path, .. }, SyncLocation::Local(dst_base)) = (src_root, dst_root) {
-        let to = local_join_rel(dst_base, rel_path);
+        let to = keep_name(local_join_rel(dst_base, rel_path));
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -3419,13 +3487,9 @@ fn copy_item(
             .ok_or_else(|| t!("sync.server_not_found").to_string())?;
         let src_remote = remote_join_rel(server, path, rel_path);
         return servers::with(pool, server, |conn| {
-            let mut f = std::fs::File::create(&to).map_err(|e| e.to_string())?;
-            conn.download(&src_remote, &mut f, &mut |_| !cancel.load(Ordering::Relaxed))?;
             // The date the server lists, which is what the next comparison sets it against.
-            if let Some(modified) = src_meta.and_then(|m| m.modified) {
-                let _ = f.set_modified(modified);
-            }
-            Ok(())
+            let modified = src_meta.and_then(|m| m.modified);
+            write_local(&to, modified, |f| conn.download(&src_remote, f, &mut |_| !cancel.load(Ordering::Relaxed)))
         });
     }
 
@@ -3642,16 +3706,6 @@ struct Known {
     undated: AtomicUsize,
     /// Folders to delete that stayed, for something was still in them (see [`delete_item`]).
     kept: AtomicUsize,
-}
-
-/// Gives the file at `path` the modification time `at`, when there is one.
-#[cfg_attr(windows, allow(dead_code))]
-fn keep_date(path: &Path, at: Option<SystemTime>) {
-    if let Some(at) = at
-        && let Ok(file) = std::fs::File::options().write(true).open(path)
-    {
-        let _ = file.set_modified(at);
-    }
 }
 
 /// The account and folder a Drive side starts at, to tell one side's folders from another's,
@@ -4298,9 +4352,9 @@ mod tests {
         let path = std::env::temp_dir().join(format!("oe-sync-date-{}", std::process::id()));
         std::fs::write(&path, b"x").unwrap();
         let old = UNIX_EPOCH + Duration::from_secs(1_577_934_245);
-        keep_date(&path, None);
+        crate::ops::keep_date(&path, None);
         assert!(std::fs::metadata(&path).unwrap().modified().unwrap() > old + Duration::from_secs(86_400));
-        keep_date(&path, Some(old));
+        crate::ops::keep_date(&path, Some(old));
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
         let _ = std::fs::remove_file(&path);
 
@@ -4309,6 +4363,61 @@ mod tests {
             known.sent(dated);
         }
         assert_eq!(known.undated.load(Ordering::Relaxed), 2);
+    }
+
+    /// A file that comes down from a server replaces the old one whole, keeping its permissions
+    /// (an executable stays one) and writing through a link, which stays a link; a download that
+    /// fails leaves the old file as it was and no part file.
+    #[test]
+    fn a_file_from_a_server_keeps_the_old_ones_permissions_and_links() {
+        let dir = std::env::temp_dir().join(format!("oe-sync-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = UNIX_EPOCH + Duration::from_secs(1_577_934_245);
+        let fill = |body: &'static [u8]| move |f: &mut std::fs::File| std::io::Write::write_all(f, body).map_err(|e| e.to_string());
+        std::fs::write(dir.join("run.sh"), "old").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        write_local(&dir.join("run.sh"), Some(old), fill(b"new")).unwrap();
+        assert_eq!(std::fs::read(dir.join("run.sh")).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(dir.join("run.sh")).unwrap().modified().unwrap(), old);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join("run.sh")).unwrap().permissions().mode() & 0o777, 0o755);
+            std::fs::write(dir.join("target.txt"), "old").unwrap();
+            std::os::unix::fs::symlink(dir.join("target.txt"), dir.join("link.txt")).unwrap();
+            write_local(&dir.join("link.txt"), None, fill(b"through")).unwrap();
+            assert!(std::fs::symlink_metadata(dir.join("link.txt")).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read(dir.join("target.txt")).unwrap(), b"through");
+        }
+        assert!(write_local(&dir.join("run.sh"), None, |_| Err("lost".into())).is_err());
+        assert_eq!(std::fs::read(dir.join("run.sh")).unwrap(), b"new");
+        assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".openexplorer-part")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cancelar stops a big file's copy between two folders of the computer, as it does the
+    /// app's own copies: the old file stays whole and no part file is left.
+    #[test]
+    fn cancel_stops_a_big_local_sync_copy() {
+        let dir = std::env::temp_dir().join(format!("oe-sync-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (left, right) = (dir.join("left"), dir.join("right"));
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        std::fs::write(left.join("big.bin"), vec![7u8; 2 * crate::ops::PART_FROM as usize]).unwrap();
+        std::fs::write(right.join("big.bin"), "old").unwrap();
+        let cancel = AtomicBool::new(true);
+        let (l, r) = (SyncLocation::Local(left), SyncLocation::Local(right.clone()));
+        let got = copy_item(&l, &r, "big.bin", false, None, None, false, &Pool::default(), &[], &HashMap::new(), &cancel, &Known::default());
+        assert!(got.is_err(), "{got:?}");
+        assert_eq!(std::fs::read(right.join("big.bin")).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&right).unwrap().count(), 1, "no part file left");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `rclone serve` on a temporary folder, stopped and removed when dropped.
