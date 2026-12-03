@@ -48,6 +48,11 @@ jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
 # PDFs in the preview (`preview_pdf.rs`), drawn in Rust on every platform, with the standard
 # fonts and character maps built in for PDFs that don't embed them.
 hayro = "0.9"
+# The system's fonts for Chinese, Japanese and Korean text a PDF doesn't embed fonts for: the
+# fontique Rune's text uses, with its features, so Cargo.lock gains no package.
+fontique = { version = "0.12", default-features = false, features = ["std", "system", "fontconfig-dlopen"] }
+# Whether such a font has the characters (its cmap): the version hayro's skrifa reads fonts with.
+read-fonts = { version = "0.46.0", default-features = false, features = ["std"] }
 # The TMDB and TVDB keys, kept like the accounts' credentials.
 keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
 

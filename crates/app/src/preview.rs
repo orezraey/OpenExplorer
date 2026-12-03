@@ -855,6 +855,8 @@ pub fn layer(s: &State, k: &Kit, window: [f32; 2], scale: f32, layer: &mut Vec<E
     } else if let Shown::Pdf(doc) = &lb.shown
         && doc.opened()
     {
+        // The zoom's percent in this window, not the one the pages were last laid out in.
+        preview_pdf::shown_in(window, scale);
         let level = format!("{}%", doc.percent(lb.pdf_zoom).round());
         let page = (doc.pages() >= 2).then(|| preview_pdf::page_chip(k, doc));
         let mut root = waiting_root(Some(preview_pdf::scroll_key(lb.seq)))

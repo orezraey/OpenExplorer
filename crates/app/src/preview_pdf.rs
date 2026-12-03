@@ -14,16 +14,21 @@
 //! it to the room between the arrows instead, until − or + picks a size.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use fontique::{Collection, CollectionOptions, FontInfo, FontStyle, Script};
 use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::font::{FontData, FontQuery};
+use hayro::hayro_interpret::hayro_cmap::CidFamily;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::peniko::ImageAlphaType;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use openexplorer_i18n::{t, tr};
+use read_fonts::{FontRef, TableProvider};
 use rune::{Color, El, GrowthSpec, ImageCache, LiveText, Pixels, ScrollPos, col, el, row, text};
 use rune_kit::{Kit, Spinner};
 
@@ -163,7 +168,7 @@ fn serve(bytes: Vec<u8>, seq: u64, asks: Receiver<Ask>, emit: &dyn Fn(Msg)) {
         return;
     }
     let pages = pdf.pages();
-    let settings = InterpreterSettings::default();
+    let settings = settings();
     let mut cache = RenderCache::new();
     let mut next: Option<Ask> = None;
     loop {
@@ -202,6 +207,112 @@ fn serve(bytes: Vec<u8>, seq: u64, asks: Receiver<Ask>, emit: &dyn Fn(Msg)) {
             send(Got::Page { page: i, scale: ask.scale, w, h, rgba });
         }
     }
+}
+
+/// How pages are drawn: hayro's own settings, with fonts for Chinese, Japanese and Korean text
+/// in fonts the PDF doesn't embed ([`resolve_font`]).
+fn settings() -> InterpreterSettings {
+    InterpreterSettings { font_resolver: Arc::new(|query| Some(resolve_font(query, system_fonts))), ..InterpreterSettings::default() }
+}
+
+/// A font's data and the face's index in it, as hayro takes them.
+type Face = (FontData, u32);
+
+/// The system's fonts, and the font each script found among them (none when it has none).
+struct SystemFonts {
+    collection: Collection,
+    /// By locale, bold, italic.
+    found: HashMap<(&'static str, bool, bool), Option<Face>>,
+}
+
+impl SystemFonts {
+    fn new(system: bool) -> Self {
+        SystemFonts { collection: Collection::new(CollectionOptions { shared: false, system_fonts: system }), found: HashMap::new() }
+    }
+}
+
+/// The system's fonts, gathered the first time a PDF asks for a Chinese, Japanese or Korean font
+/// it doesn't embed, on the thread drawing it.
+fn system_fonts() -> &'static Mutex<SystemFonts> {
+    static FONTS: OnceLock<Mutex<SystemFonts>> = OnceLock::new();
+    FONTS.get_or_init(|| Mutex::new(SystemFonts::new(true)))
+}
+
+/// The font for one a PDF uses but doesn't embed. One of the 14 standard fonts is hayro's own,
+/// built in. A CID font of Chinese, Japanese or Korean characters is a font of the system's that
+/// has them (from `fonts`, asked only then); anything else, or when the system has none, the
+/// standard font closest to it, as hayro does: it has no such characters, and they stay blank.
+///
+/// Known limits:
+/// - hayro asks for a standard font in place of a CID font whose name says sans, serif, mono,
+///   Arial, Times, Courier, Helvetica or dingbats, and a CID font of the Adobe-Identity
+///   collection names no script: that text stays blank.
+/// - With a system font, a character code that maps to no Unicode character, or a character the
+///   font lacks, draws whatever glyph its CID number names in that font (hayro's last resort),
+///   where it drew nothing before.
+fn resolve_font<'a>(query: &FontQuery, fonts: impl FnOnce() -> &'a Mutex<SystemFonts>) -> (FontData, u32) {
+    match query {
+        FontQuery::Standard(font) => font.get_font_data(),
+        FontQuery::Fallback(query) => query
+            .character_collection
+            .as_ref()
+            // A thread that panicked holding the fonts left them whole (an answer is kept only
+            // once found), so they're taken back rather than given up for the session.
+            .and_then(|c| system_font(&mut fonts().lock().unwrap_or_else(PoisonError::into_inner), &c.family, query.is_bold || query.font_weight >= 600, query.is_italic))
+            .unwrap_or_else(|| query.pick_standard_font().get_font_data()),
+    }
+}
+
+/// For a CID collection of Chinese, Japanese or Korean characters: the script and language to ask
+/// the system's fallback for, and characters a font must have to be taken for it.
+fn script_of(collection: &CidFamily) -> Option<([u8; 4], &'static str, &'static [char])> {
+    match collection {
+        CidFamily::AdobeJapan1 => Some((*b"Hani", "ja", &['一', 'あ', 'ア'])),
+        CidFamily::AdobeGB1 => Some((*b"Hani", "zh-Hans", &['一', '国'])),
+        CidFamily::AdobeCNS1 => Some((*b"Hani", "zh-Hant", &['一', '國'])),
+        CidFamily::AdobeKorea1 => Some((*b"Hang", "ko", &['가', '한'])),
+        CidFamily::AdobeIdentity | CidFamily::Custom { .. } => None,
+    }
+}
+
+/// The system's font for the characters of `collection`, bold or italic when asked if there's
+/// such a face: its file, shared rather than copied, and its index in it. Only a font that has
+/// the script's characters ([`covers`]): a system's fallback can be a font without them, and
+/// hayro would draw unrelated glyphs. Looked for once a script and style.
+fn system_font(fonts: &mut SystemFonts, collection: &CidFamily, bold: bool, italic: bool) -> Option<(FontData, u32)> {
+    let (script, locale, samples) = script_of(collection)?;
+    if let Some(found) = fonts.found.get(&(locale, bold, italic)) {
+        return found.clone();
+    }
+    let all = &mut fonts.collection;
+    let families: Vec<_> = all.fallback_families((Script::from_bytes(script), locale)).collect();
+    let weight = if bold { 700.0 } else { 400.0 };
+    let found = families.into_iter().find_map(|id| {
+        let offered = all.family(id)?;
+        // The family without " UI" first, when the system has one.
+        let plain = document_family(offered.name()).and_then(|name| all.family_by_name(name));
+        plain.into_iter().chain([offered]).find_map(|family| {
+            let off = |f: &&FontInfo| (f.style() == FontStyle::Normal) == italic;
+            let face = family.fonts().iter().min_by(|a, b| (off(a), (a.weight().value() - weight).abs()).partial_cmp(&(off(b), (b.weight().value() - weight).abs())).unwrap_or(std::cmp::Ordering::Equal))?;
+            let blob = face.load(None)?;
+            covers(blob.as_ref(), face.index(), samples).then(|| (Arc::new(blob) as FontData, face.index()))
+        })
+    });
+    fonts.found.insert((locale, bold, italic), found.clone());
+    found
+}
+
+/// Whether font `index` in `data` has a glyph for each of `chars`.
+fn covers(data: &[u8], index: u32, chars: &[char]) -> bool {
+    let cmap = FontRef::from_index(data, index).ok().and_then(|font| font.cmap().ok());
+    cmap.is_some_and(|cmap| chars.iter().all(|&c| cmap.map_codepoint(c).is_some_and(|glyph| glyph.to_u32() != 0)))
+}
+
+/// The family to look for in place of the system's fallback `family` when it's a UI one ("Yu
+/// Gothic UI" → "Yu Gothic"): a UI family draws kana and punctuation narrower than the full
+/// width a PDF gives each of them, which leaves gaps between them.
+fn document_family(family: &str) -> Option<&str> {
+    family.strip_suffix(" UI")
 }
 
 /// The PDF in `bytes`, or why it can't be read.
@@ -469,10 +580,16 @@ fn most_in_view(tops: &[f32], heights: &[f32], y: f32, h: f32) -> usize {
     best.0
 }
 
+/// The window the preview shows in: `window` points, drawn at `scale` pixels a point. Said before
+/// anything reads the zoom (its percent on the zoom bar, the pages' scale).
+pub fn shown_in(window: [f32; 2], scale: f32) {
+    VIEW.with(|v| v.set((window, scale)));
+}
+
 /// PDF `doc`'s pages at `zoom` in a window of `window` points drawn at `scale` pixels a point:
 /// the pages one under the other, centred, with their scroll bar on a strip beside them.
 pub fn pages(k: &Kit, doc: &Doc, zoom: Zoom, window: [f32; 2], scale: f32, waker: Option<rune::Waker>) -> El {
-    VIEW.with(|v| v.set((window, scale)));
+    shown_in(window, scale);
     let z = doc.factor(zoom, window[0]);
     let (seq, n) = (doc.seq, doc.sizes.len());
     let widest = doc.widest * PT * z;
@@ -571,7 +688,7 @@ mod tests {
     fn drawn(bytes: &[u8], page: usize, scale: f32) -> (u32, u32, Arc<[u8]>) {
         let pdf = load(bytes.to_vec()).expect("opens");
         let pages = pdf.pages();
-        draw(&pages[page], &RenderCache::new(), &InterpreterSettings::default(), scale)
+        draw(&pages[page], &RenderCache::new(), &settings(), scale)
     }
 
     /// The test file opens with its three pages at their sizes: A4, US Letter, and A4 turned a
@@ -659,6 +776,131 @@ mod tests {
         assert_eq!(doc.factor(Zoom::Percent(125), 1280.0), 1.25);
         // A narrow window: as wide as there's room for.
         assert!(doc.factor(Zoom::Open, 600.0) < doc.factor(Zoom::Open, 1280.0));
+    }
+
+    /// How many pixels of `rgba` (`w` wide) are dark in the box `[x0, y0, x1, y1]`.
+    fn dark_in(rgba: &[u8], w: u32, [x0, y0, x1, y1]: [u32; 4]) -> usize {
+        (y0..y1).flat_map(|y| (x0..x1).map(move |x| ((y * w + x) * 4) as usize)).filter(|&at| rgba[at] < 128 && rgba[at + 1] < 128 && rgba[at + 2] < 128).count()
+    }
+
+    /// A PDF whose Japanese text (kanji, hiragana, katakana) and one whose Chinese text are in
+    /// CID fonts it doesn't embed draws that text in a font of the system's that has those very
+    /// characters: dark ink where the two lines are, not a blank page. Skipped where the system
+    /// has no font for them (its page then stays blank, see the test after this one).
+    #[test]
+    fn cjk_text_in_fonts_not_embedded_draws() {
+        let files = [("cjk-japanese.pdf", &include_bytes!("../tests/data/cjk-japanese.pdf")[..], "日本語ひらがなカタカナ", CidFamily::AdobeJapan1), ("cjk-chinese.pdf", &include_bytes!("../tests/data/cjk-chinese.pdf")[..], "中文简体字体", CidFamily::AdobeGB1)];
+        for (name, bytes, words, collection) in files {
+            let Some((data, index)) = system_font(&mut system_fonts().lock().unwrap(), &collection, false, false) else {
+                eprintln!("{name}: skipped, the system has no font for {collection:?}");
+                continue;
+            };
+            let chars: Vec<char> = words.chars().collect();
+            assert!(covers((*data).as_ref(), index, &chars), "{name}: the font picked lacks some of {words}");
+            let (w, h, rgba) = drawn(bytes, 0, 1.0);
+            assert_eq!((w, h), (595, 842));
+            // Two lines of 48-point characters from 36 points in, their baselines 142 and 214
+            // points down the page.
+            let n = chars.len() as u32;
+            let line = |base: u32| dark_in(&rgba, w, [36, base - 46, 36 + 48 * n, base + 8]);
+            let (first, second) = (line(142), line(214));
+            // Blank, there are none; drawn, about 380 a character.
+            assert!(first > 150 * n as usize && second > 150 * n as usize, "{name}: {first} and {second} dark pixels");
+        }
+    }
+
+    /// A font is taken for a script only with its characters: one with a cmap of Latin letters
+    /// alone, and a font with no cmap at all (hayro's standard Helvetica, a bare CFF), aren't.
+    #[test]
+    fn a_font_without_the_characters_isnt_taken() {
+        // An OpenType font holding only a cmap table that maps "A" to glyph 1.
+        let be16 = |v: u16| v.to_be_bytes();
+        let mut sub = Vec::new();
+        for v in [4u16, 32, 0, 4, 4, 1, 0, 0x41, 0xFFFF, 0, 0x41, 0xFFFF, 0xFFC0, 1, 0, 0] {
+            sub.extend(be16(v));
+        }
+        let mut cmap = Vec::new();
+        for v in [0u16, 1, 3, 1] {
+            cmap.extend(be16(v));
+        }
+        cmap.extend(12u32.to_be_bytes());
+        cmap.extend(sub);
+        let mut font = Vec::new();
+        font.extend(0x0001_0000u32.to_be_bytes());
+        for v in [1u16, 16, 0, 0] {
+            font.extend(be16(v));
+        }
+        font.extend(b"cmap");
+        font.extend(0u32.to_be_bytes());
+        font.extend(28u32.to_be_bytes());
+        font.extend((cmap.len() as u32).to_be_bytes());
+        font.extend(cmap);
+        assert!(covers(&font, 0, &['A']), "the test font maps A");
+        assert!(!covers(&font, 0, &['A', '一']));
+        assert!(!covers(&font, 0, &['あ']));
+        let (helvetica, index) = hayro::hayro_interpret::font::StandardFont::Helvetica.get_font_data();
+        assert!(!covers((*helvetica).as_ref(), index, &['一']));
+    }
+
+    /// A CJK font hayro asks for is the standard font it would have picked when the system's
+    /// fonts have none for the script; after a thread panicked holding them they're still
+    /// asked. A font of other characters is that standard font without asking for the system's
+    /// fonts.
+    #[test]
+    fn without_a_system_font_a_cjk_font_is_the_standard_one() {
+        use hayro::hayro_interpret::font::FallbackFontQuery;
+        use hayro::hayro_interpret::hayro_cmap::CharacterCollection;
+        let query = FallbackFontQuery { character_collection: Some(CharacterCollection { family: CidFamily::AdobeJapan1, supplement: 2 }), ..Default::default() };
+        let standard = query.pick_standard_font().get_font_data();
+        let is_standard = |(data, index): (FontData, u32)| index == standard.1 && (*data).as_ref().as_ptr() == (*standard.0).as_ref().as_ptr();
+        let poisoned = Mutex::new(SystemFonts::new(false));
+        let _ = std::thread::scope(|s| {
+            s.spawn(|| {
+                let _held = poisoned.lock();
+                panic!("a thread dies holding the fonts");
+            })
+            .join()
+        });
+        assert!(poisoned.is_poisoned());
+        assert!(is_standard(resolve_font(&FontQuery::Fallback(query.clone()), || &poisoned)), "none for the script");
+        let found = poisoned.lock().unwrap_or_else(PoisonError::into_inner).found.get(&("ja", false, false)).cloned();
+        assert!(found.is_some_and(|f| f.is_none()), "the fonts asked after a panic");
+        let none = Mutex::new(SystemFonts::new(false));
+        assert!(is_standard(resolve_font(&FontQuery::Fallback(query.clone()), || &none)), "none for the script");
+        assert!(none.lock().unwrap().found.get(&("ja", false, false)).is_some_and(Option::is_none), "the answer kept");
+        let identity = FallbackFontQuery { character_collection: Some(CharacterCollection { family: CidFamily::AdobeIdentity, supplement: 0 }), ..query };
+        assert!(is_standard(resolve_font(&FontQuery::Fallback(identity), || &none)), "Adobe-Identity names no script");
+        let latin = FallbackFontQuery::default();
+        let standard = latin.pick_standard_font().get_font_data();
+        let (data, _) = resolve_font(&FontQuery::Fallback(latin), || -> &Mutex<SystemFonts> { unreachable!("asked for the system's fonts") });
+        assert_eq!((*data).as_ref().as_ptr(), (*standard.0).as_ref().as_ptr());
+        // A UI family the system offers is looked for without its " UI".
+        assert_eq!(document_family("Yu Gothic UI"), Some("Yu Gothic"));
+        assert_eq!(document_family("Microsoft YaHei UI"), Some("Microsoft YaHei"));
+        assert_eq!(document_family("Malgun Gothic"), None);
+        assert_eq!(document_family("UI"), None);
+    }
+
+    /// For a look at how a PDF draws: its first pages (at most 4), each saved as a PNG at 150%,
+    /// with the time each took, drawn once and again. The PDF in `OPENEXPLORER_PDF`, the PNGs named from
+    /// `OPENEXPLORER_PNG` (`<it>-<page>.png`):
+    /// `cargo test --release -p openexplorer -- --ignored --exact preview_pdf::tests::pdf_pages_to_png --nocapture`
+    #[test]
+    #[ignore]
+    fn pdf_pages_to_png() {
+        let (Ok(pdf), Ok(png)) = (std::env::var("OPENEXPLORER_PDF"), std::env::var("OPENEXPLORER_PNG")) else { panic!("OPENEXPLORER_PDF and OPENEXPLORER_PNG name no files") };
+        let started = std::time::Instant::now();
+        let pdf = load(std::fs::read(pdf).unwrap()).expect("opens");
+        let (pages, cache, settings) = (pdf.pages(), RenderCache::new(), settings());
+        for (i, page) in pages.iter().take(4).enumerate() {
+            let at = std::time::Instant::now();
+            let (w, h, rgba) = draw(page, &cache, &settings, 1.5 * PT);
+            let first = at.elapsed();
+            let at = std::time::Instant::now();
+            draw(page, &cache, &settings, 1.5 * PT);
+            eprintln!("page {}: {w}×{h} in {:.0} ms, again {:.0} ms ({:.0} ms since the file was read)", i + 1, first.as_secs_f64() * 1e3, at.elapsed().as_secs_f64() * 1e3, started.elapsed().as_secs_f64() * 1e3);
+            image::RgbaImage::from_raw(w, h, rgba.to_vec()).unwrap().save(format!("{png}-{}.png", i + 1)).unwrap();
+        }
     }
 
     fn open_doc() -> Doc {

@@ -32,6 +32,9 @@ The preview's test files (`src/preview.rs`, `src/preview_pdf.rs`).
   paragraphs, a figure of grey boxes) for the PDF scenes in `src/main.rs`. `mixed-sizes.pdf`, made
   the same way, has 40 pages: the first A4 landscape (842 × 595, by its MediaBox), the rest A4
   upright, each with its number in large type under a grey bar, so its pages are of two
-  heights. Each file's second
+  heights. `cjk-japanese.pdf` and `cjk-chinese.pdf`, made the same way, each draw one line twice,
+  48 pt from 36 pt in, in a CID font they name but don't embed, so the reader has to find one:
+  `KozMinPr6N-Regular` (Adobe-Japan1, encoding `UniJIS-UCS2-H`) with 日本語ひらがなカタカナ, and
+  `STSong-Light` (Adobe-GB1, encoding `UniGB-UCS2-H`) with 中文简体字体. Each file's second
   line is a comment holding a NUL byte, so Git keeps it binary and never changes its line ends
   (that would move the offsets in its xref table).
