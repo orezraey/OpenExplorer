@@ -1771,12 +1771,13 @@ fn ensure_drive_folder(s: &mut State, email: &str, rel_path: &str, raw: &str) ->
 fn ensure_server_folder(s: &mut State, server: &Server, rel_path: &str, raw: &str) -> Result<Location, String> {
     let (loc, server, segs) = server_place(s, server, rel_path, raw)?;
     let server = &server;
+    // An encrypted folder is read before anything is written in it, as a pane reads it: a
+    // password missing here, or one that no longer opens it, is said now, never as an
+    // interrupted transfer or files written with a password its others don't share.
+    if crate::ui::is_encrypted(server) {
+        servers::with(&s.servers.pool, server, |c| c.list(&server.path(&[])).map(drop))?;
+    }
     if segs.is_empty() {
-        // An encrypted folder is opened now, for a missing password to be said as such and
-        // not as an interrupted transfer.
-        if crate::ui::is_encrypted(server) {
-            servers::with(&s.servers.pool, server, |c| c.stat(&server.path(&segs)).map(drop))?;
-        }
         return Ok(loc);
     }
     let full = server.path(&segs);
@@ -7409,6 +7410,15 @@ mod tests {
         assert_eq!(code, EXIT_ERR, "{err}");
         assert!(err.contains(&*t!("remote.crypt_password_needed")), "{err}");
         assert!(!fake.has("/Docs/Locked/secret.txt"));
+        // One whose kept password no longer opens it (rewritten with another): nothing written.
+        openexplorer_remote::store::hold(&private.id, "other");
+        s.servers.pool.forget(&private.id);
+        let (code, _, err) = run_on(&mut s, &["copy", &src.display().to_string(), &format!("{inside}/Sub")]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&*t!("remote.crypt_wrong_password")), "{err}");
+        assert_eq!(servers::with(&s.servers.pool, &account, |c| c.list("/Docs/Private")).unwrap().len(), 1);
+        openexplorer_remote::store::hold(&private.id, "s3nha");
+        s.servers.pool.forget(&private.id);
         // Spelled with other capitals, which Dropbox takes for the same folder: refused.
         let (code, _, err) = run_on(&mut s, &["copy", &src.display().to_string(), &format!("dropbox-{email}:docs/private")]);
         assert_eq!(code, EXIT_ERR, "{err}");
