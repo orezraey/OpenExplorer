@@ -110,21 +110,22 @@ fn trough(k: &Kit) -> Color {
     k.alpha(k.c.text_base, if k.dark { 0.05 } else { 0.035 })
 }
 
-/// The kit's Windows bar in the app's colours, its strip a gutter past the viewport's end edge.
-/// Its track is clear: the gutter under it has the app's own fill ([`trough`]).
-fn style(k: &Kit, top: f32, pitch: f32) -> ScrollBarStyle {
+/// The kit's Windows bar in the app's colours, its strip `gap` points past the viewport's end
+/// edge, a gutter thick. Its track is clear: the gutter under it has the app's own fill
+/// ([`trough`]).
+fn style(k: &Kit, top: f32, pitch: f32, gap: f32) -> ScrollBarStyle {
     ScrollBarStyle::windows(k)
         .thumb(k.alpha(k.c.text_base, 0.3))
         .thumb_hover(k.alpha(k.c.text_base, 0.5))
         .track(Color::TRANSPARENT)
-        .track_offset(top, -GUTTER)
+        .track_offset(top, -GUTTER - gap)
         .row_pitch(pitch)
 }
 
 /// A vertical scroll viewport keyed `key` with its bar in a gutter on the right. Size what this
 /// returns as the viewport would be sized; the viewport fills it.
 pub(crate) fn v_bar(k: &Kit, key: &str, viewport: El) -> El {
-    build(k, key, viewport, 0.0, 0.0, None)
+    build(k, key, viewport, 0.0, 0.0, None, None)
 }
 
 /// How much taller the viewport keyed `key` will be after the view now running than it was laid
@@ -148,10 +149,17 @@ pub(crate) fn height_change(key: &str) -> f32 {
 /// wider than the viewport. `waker` runs the view again when that changes. `pitch` is how far
 /// apart its rows are (0 when they aren't evenly spaced), for the kit's thumb steering.
 pub(crate) fn xy_bars(k: &Kit, key: &str, viewport: El, top: f32, pitch: f32, waker: Option<Waker>) -> El {
-    build(k, key, viewport, top, pitch, Some(waker))
+    build(k, key, viewport, top, pitch, Some(waker), None)
 }
 
-fn build(k: &Kit, key: &str, viewport: El, top: f32, pitch: f32, sideways: Option<Option<Waker>>) -> El {
+/// [`xy_bars`] with no fill in its gutters, for bars on strips of their own (a PDF's pages on
+/// the preview's scrim), each bar `gap` points off the viewport's edge.
+pub(crate) fn xy_bars_clear(k: &Kit, key: &str, viewport: El, gap: f32, waker: Option<Waker>) -> El {
+    build(k, key, viewport, 0.0, 0.0, Some(waker), Some(gap))
+}
+
+/// The bars of [`v_bar`] or [`xy_bars`] (`sideways`); `clear` is the gap of [`xy_bars_clear`].
+fn build(k: &Kit, key: &str, viewport: El, top: f32, pitch: f32, sideways: Option<Option<Waker>>, clear: Option<f32>) -> El {
     let gutters = kept(key);
     let xy = sideways.is_some();
     gutters.top.set(top);
@@ -164,13 +172,14 @@ fn build(k: &Kit, key: &str, viewport: El, top: f32, pitch: f32, sideways: Optio
     gutters.follow(gutters.pos.get());
 
     let watch = gutters.clone();
-    let bottom = if shows_x { GUTTER } else { 0.0 };
+    let gap = clear.unwrap_or(0.0);
+    let bottom = if shows_x { GUTTER + gap } else { 0.0 };
     let viewport = viewport.chain_scroll_offset(move |at| watch.follow(at)).w_full().h_full();
     // The gutters are the padding of the kit's scroll area, outside what scrolls: padding on the
     // viewport itself would be scrolled content, which runs under the bars.
-    let area = if xy { viewport.scroll_bars_xy_styled(style(k, top, pitch), style(k, 0.0, 0.0)) } else { viewport.scroll_bar_styled(style(k, top, pitch)) };
-    let area = area.w_full().h_full().min_w(0.0).min_h(0.0).pr(GUTTER).pb(bottom);
-    let trough = trough(k);
+    let area = if xy { viewport.scroll_bars_xy_styled(style(k, top, pitch, gap), style(k, 0.0, 0.0, gap)) } else { viewport.scroll_bar_styled(style(k, top, pitch, gap)) };
+    let area = area.w_full().h_full().min_w(0.0).min_h(0.0).pr(GUTTER + gap).pb(bottom);
+    let trough = if clear.is_some() { Color::TRANSPARENT } else { trough(k) };
     let mut wrap = col()
         .key(format!("bars-{key}"))
         .min_w(0.0)

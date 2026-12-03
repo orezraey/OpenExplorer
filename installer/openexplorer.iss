@@ -1,11 +1,14 @@
 ; Inno Setup script for the Windows installer. The release workflow builds it:
-;   iscc /DAppVersion=0.1.0 /DSourceExe=path\to\openexplorer.exe /DOutputName=... installer\openexplorer.iss
+;   iscc /DAppVersion=0.1.0 /DSourceExe=path\to\openexplorer.exe /DLauncherExe=path\to\openexplorer-cli.exe /DOutputName=... installer\openexplorer.iss
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\target\release\openexplorer.exe"
+#endif
+#ifndef LauncherExe
+  #define LauncherExe "..\target\release\openexplorer-cli.exe"
 #endif
 #ifndef OutputName
   #define OutputName "OpenExplorer-setup"
@@ -45,6 +48,8 @@ WizardImageFile=wizard-image-*.png
 CloseApplications=yes
 RestartApplications=no
 ShowLanguageDialog=auto
+; Tell Explorer and new terminals that the machine PATH changed.
+ChangesEnvironment=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -55,6 +60,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#LauncherExe}"; DestDir: "{app}"; Flags: ignoreversion
+
+[Registry]
+; Put the app folder on the machine PATH so terminals find openexplorer-cli. Never delete this value on uninstall.
+Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: NeedsAddPath(ExpandConstant('{app}'))
 
 [Icons]
 Name: "{autoprograms}\Open Explorer"; Filename: "{app}\openexplorer.exe"
@@ -77,4 +87,85 @@ Filename: "{app}\openexplorer.exe"; Parameters: "index uninstall"; Flags: runhid
 function SearchServiceInstalled: Boolean;
 begin
   Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\OpenExplorerIndex');
+end;
+
+function NormalizePathEntry(Value: string): string;
+begin
+  Result := Lowercase(Trim(Value));
+  while (Length(Result) > 1) and (Result[Length(Result)] = '\') do
+    Delete(Result, Length(Result), 1);
+end;
+
+// Skip adding {app} when it is already on the machine PATH (case-insensitive, with or without trailing \).
+function NeedsAddPath(Param: string): boolean;
+var
+  OrigPath, Target, Part: string;
+  P: Integer;
+begin
+  if not RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', 'Path', OrigPath) then
+  begin
+    Result := True;
+    exit;
+  end;
+  Target := NormalizePathEntry(Param);
+  Result := True;
+  while OrigPath <> '' do
+  begin
+    P := Pos(';', OrigPath);
+    if P > 0 then
+    begin
+      Part := Copy(OrigPath, 1, P - 1);
+      Delete(OrigPath, 1, P);
+    end
+    else
+    begin
+      Part := OrigPath;
+      OrigPath := '';
+    end;
+    if NormalizePathEntry(Part) = Target then
+    begin
+      Result := False;
+      exit;
+    end;
+  end;
+end;
+
+// Remove only our {app} entry from the machine PATH on uninstall, leaving every other entry intact.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  OrigPath, NewPath, Target, Part: string;
+  P: Integer;
+  Changed: Boolean;
+begin
+  if CurUninstallStep <> usPostUninstall then
+    exit;
+  if not RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', 'Path', OrigPath) then
+    exit;
+  Target := NormalizePathEntry(ExpandConstant('{app}'));
+  NewPath := '';
+  Changed := False;
+  while OrigPath <> '' do
+  begin
+    P := Pos(';', OrigPath);
+    if P > 0 then
+    begin
+      Part := Copy(OrigPath, 1, P - 1);
+      Delete(OrigPath, 1, P);
+    end
+    else
+    begin
+      Part := OrigPath;
+      OrigPath := '';
+    end;
+    if NormalizePathEntry(Part) = Target then
+      Changed := True
+    else if Part <> '' then
+    begin
+      if NewPath <> '' then
+        NewPath := NewPath + ';';
+      NewPath := NewPath + Part;
+    end;
+  end;
+  if Changed then
+    RegWriteExpandStringValue(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', 'Path', NewPath);
 end;

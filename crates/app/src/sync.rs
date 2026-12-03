@@ -24,10 +24,10 @@ use crate::servers;
 use crate::{AccountRef, Msg, State, background, catch_panic};
 
 /// Tolerance when comparing modification timestamps across filesystems / cloud providers.
-const TIME_TOLERANCE: Duration = Duration::from_secs(2);
+pub(crate) const TIME_TOLERANCE: Duration = Duration::from_secs(2);
 
 /// Maximum directory recursion depth to guard against symlink cycles.
-const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_DEPTH: usize = 64;
 
 // ---------------------------------------------------------------------------------------------
 // Sync modes, rules, and filters
@@ -810,7 +810,11 @@ fn syncs_file() -> PathBuf {
     openexplorer_gdrive::config_dir().join("syncs.json")
 }
 
+/// The syncs saved; in tests, none, and none written: those of whoever runs them stay.
 pub fn load_saved_syncs() -> Vec<SavedSync> {
+    if cfg!(test) {
+        return Vec::new();
+    }
     std::fs::read(syncs_file())
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -818,6 +822,9 @@ pub fn load_saved_syncs() -> Vec<SavedSync> {
 }
 
 pub fn save_syncs_to_disk(list: &[SavedSync]) {
+    if cfg!(test) {
+        return;
+    }
     let Ok(bytes) = serde_json::to_vec_pretty(list) else { return };
     let _ = std::fs::create_dir_all(openexplorer_gdrive::config_dir());
     let _ = std::fs::write(syncs_file(), bytes);
@@ -1208,6 +1215,8 @@ pub struct SyncState {
     pub saved: Vec<SavedSync>,
     pub rows: Vec<CompareRow>,
     pub filtered_out_count: usize,
+    /// Set when the last comparison hit [`MAX_DEPTH`] and skipped deeper subfolders.
+    pub(crate) hit_max_depth: bool,
     pub phase: SyncPhase,
     pub progress_text: String,
     pub done_count: usize,
@@ -1533,6 +1542,7 @@ impl SyncState {
             saved,
             rows: Vec::new(),
             filtered_out_count: 0,
+            hit_max_depth: false,
             phase: SyncPhase::Idle,
             progress_text: String::new(),
             done_count: 0,
@@ -1581,7 +1591,7 @@ pub enum Answer {
     },
     CompareFinished {
         job: u64,
-        result: Result<(Vec<CompareRow>, usize), String>,
+        result: Result<(Vec<CompareRow>, usize, bool), String>,
     },
     RowStatus {
         job: u64,
@@ -1626,11 +1636,12 @@ pub fn arrived(s: &mut State, ans: Answer) -> bool {
             s.sync.phase = SyncPhase::Idle;
             s.sync.cancel = None;
             match result {
-                Ok((rows, filtered_out)) => {
+                Ok((rows, filtered_out, hit_max_depth)) => {
                     let planned = rows.iter().filter(|r| r.enabled && r.action != SyncAction::None).count();
                     let total = rows.len();
                     s.sync.set_rows(rows);
                     s.sync.filtered_out_count = filtered_out;
+                    s.sync.hit_max_depth = hit_max_depth;
                     s.sync.progress_text = tr!("sync.comparison_complete", items = tn!("common.items", total), actions = tn!("sync.action_count", planned));
                     s.status = s.sync.progress_text.clone();
                 }
@@ -2076,17 +2087,17 @@ pub fn browse_confirm(s: &mut State) {
 // ---------------------------------------------------------------------------------------------
 // Comparison engine
 
-struct ScannedItem {
-    is_dir: bool,
+pub(crate) struct ScannedItem {
+    pub(crate) is_dir: bool,
     /// A link to a folder: a symbolic link or a junction on the computer, a symbolic link on a
     /// server, a shortcut on Google Drive. It is a row, and what it points to is not read: that
     /// is somewhere else, and a deletion that went through the link would take it from there.
-    link: bool,
-    meta: SideMeta,
+    pub(crate) link: bool,
+    pub(crate) meta: SideMeta,
 }
 
 /// What one side of a pair holds, by path from its root.
-type Scanned = BTreeMap<String, ScannedItem>;
+pub(crate) type Scanned = BTreeMap<String, ScannedItem>;
 
 /// What a comparison answers for a pair whose sides overlap (see [`SyncLocation::overlaps`]).
 fn overlap_refused(left: &SyncLocation, right: &SyncLocation) -> String {
@@ -2126,6 +2137,7 @@ pub fn start_compare(s: &mut State) {
     s.sync.phase = SyncPhase::Comparing;
     s.sync.clear_rows();
     s.sync.filtered_out_count = 0;
+    s.sync.hit_max_depth = false;
     s.sync.progress_text = t!("sync.reading_folders").into();
     s.sync.open_menu = None;
 
@@ -2153,6 +2165,7 @@ pub fn start_compare(s: &mut State) {
             let now = SystemTime::now();
             let mut all_rows = Vec::new();
             let mut total_filtered_out = 0usize;
+            let hit_max_depth = AtomicBool::new(false);
 
             // Before any pair is read: asked here, off the window's thread, for it asks the disk.
             if let Some((_, left_loc, right_loc)) = valid_pairs.iter().find(|(_, left_loc, right_loc)| left_loc.overlaps_in(right_loc, &servers_list)) {
@@ -2167,7 +2180,7 @@ pub fn start_compare(s: &mut State) {
                 say(t!("sync.reading_folders").into());
                 let reading = |seen: usize| say(tn!("sync.reading_folders_count", seen));
                 let (left_map, right_map) =
-                    scan_both(left_loc, right_loc, &options.filter, show_hidden, &pool, &servers_list, &drives, &cancel, &reading)?;
+                    scan_both_inner(left_loc, right_loc, &options.filter, show_hidden, &pool, &servers_list, &drives, &cancel, &hit_max_depth, &reading)?;
                 if cancel.load(Ordering::Relaxed) {
                     return Err(t!("sync.comparison_cancelled").into());
                 }
@@ -2187,30 +2200,53 @@ pub fn start_compare(s: &mut State) {
             for (idx, row) in all_rows.iter_mut().enumerate() {
                 row.id = idx;
             }
-            Ok((all_rows, total_filtered_out))
+            Ok((all_rows, total_filtered_out, hit_max_depth.load(Ordering::Relaxed)))
         });
         emit(Msg::Sync(Answer::CompareFinished { job, result }));
     });
 }
 
+/// Scans `root` with an optional `max_depth` (`1` = direct children only, `None` =
+/// [`MAX_DEPTH`]) so callers that only need shallow trees don't walk deeper folders. Returns the
+/// scanned map and whether [`MAX_DEPTH`] was hit (deeper subfolders were skipped).
 #[allow(clippy::too_many_arguments)]
-fn scan_location(
+pub(crate) fn scan_location_limited(
     root: &SyncLocation,
     filter: &SyncFilter,
     show_hidden: bool,
+    max_depth: Option<usize>,
     pool: &Pool,
     servers_list: &[Server],
     drives: &HashMap<String, Arc<Drive>>,
     cancel: &AtomicBool,
     seen: &AtomicUsize,
+) -> Result<(Scanned, bool), String> {
+    let hit = AtomicBool::new(false);
+    let scanned = scan_location_inner(root, filter, show_hidden, max_depth, pool, servers_list, drives, cancel, seen, &hit)?;
+    Ok((scanned, hit.load(Ordering::Relaxed)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_location_inner(
+    root: &SyncLocation,
+    filter: &SyncFilter,
+    show_hidden: bool,
+    max_depth: Option<usize>,
+    pool: &Pool,
+    servers_list: &[Server],
+    drives: &HashMap<String, Arc<Drive>>,
+    cancel: &AtomicBool,
+    seen: &AtomicUsize,
+    hit_max_depth: &AtomicBool,
 ) -> Result<Scanned, String> {
+    let depth_limit = max_depth.map_or(MAX_DEPTH, |d| d.saturating_sub(1).min(MAX_DEPTH));
     let mut out = BTreeMap::new();
     match root {
         SyncLocation::Local(dir) => {
             if !dir.is_dir() {
                 return Err(tr!("sync.folder_not_found_dir", dir = dir.display()));
             }
-            return scan_local(dir, filter, show_hidden, cancel, seen);
+            return scan_local(dir, filter, show_hidden, depth_limit, cancel, seen, hit_max_depth);
         }
         SyncLocation::Drive { email, shared_drive_id, path, .. } => {
             let drive = drives
@@ -2221,7 +2257,7 @@ fn scan_location(
                 .map(|(id, _)| id.as_str())
                 .or(shared_drive_id.as_deref())
                 .unwrap_or("root");
-            return scan_drive(drive, folder_id, shared_drive_id.as_deref(), filter, cancel, seen);
+            return scan_drive(drive, folder_id, shared_drive_id.as_deref(), filter, depth_limit, cancel, seen, hit_max_depth);
         }
         SyncLocation::Server { server_id, path, .. } => {
             let server = servers_list
@@ -2230,7 +2266,7 @@ fn scan_location(
                 .ok_or_else(|| t!("sync.server_not_found").to_string())?;
             let base = server.path(path);
             servers::with(pool, server, |conn| {
-                scan_server_dir(conn, &base, "", 0, filter, show_hidden, cancel, seen, &mut out)
+                scan_server_dir_limited(conn, &base, "", 0, depth_limit, filter, show_hidden, cancel, seen, hit_max_depth, &mut out)
             })?;
         }
     }
@@ -2241,7 +2277,7 @@ fn scan_location(
 /// same server: that one is asked for one folder at a time. `tell` hears how many items were
 /// seen so far, a few times a second.
 #[allow(clippy::too_many_arguments)]
-fn scan_both(
+fn scan_both_inner(
     left: &SyncLocation,
     right: &SyncLocation,
     filter: &SyncFilter,
@@ -2250,10 +2286,11 @@ fn scan_both(
     servers_list: &[Server],
     drives: &HashMap<String, Arc<Drive>>,
     cancel: &AtomicBool,
+    hit_max_depth: &AtomicBool,
     tell: &dyn Fn(usize),
 ) -> Result<(Scanned, Scanned), String> {
     let seen = AtomicUsize::new(0);
-    let scan = |loc: &SyncLocation| scan_location(loc, filter, show_hidden, pool, servers_list, drives, cancel, &seen);
+    let scan = |loc: &SyncLocation| scan_location_inner(loc, filter, show_hidden, None, pool, servers_list, drives, cancel, &seen, hit_max_depth);
     let reading = || tell(seen.load(Ordering::Relaxed));
     let failed = || Err::<Scanned, String>(t!("sync.internal_error_reading_the_folder").into());
     let one_server = matches!((left, right), (SyncLocation::Server { server_id: a, .. }, SyncLocation::Server { server_id: b, .. }) if a == b);
@@ -2269,6 +2306,38 @@ fn scan_both(
         }
     });
     Ok((l?, r?))
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn scan_both(
+    left: &SyncLocation,
+    right: &SyncLocation,
+    filter: &SyncFilter,
+    show_hidden: bool,
+    pool: &Pool,
+    servers_list: &[Server],
+    drives: &HashMap<String, Arc<Drive>>,
+    cancel: &AtomicBool,
+    tell: &dyn Fn(usize),
+) -> Result<(Scanned, Scanned), String> {
+    let hit = AtomicBool::new(false);
+    scan_both_inner(left, right, filter, show_hidden, pool, servers_list, drives, cancel, &hit, tell)
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn scan_location(
+    root: &SyncLocation,
+    filter: &SyncFilter,
+    show_hidden: bool,
+    pool: &Pool,
+    servers_list: &[Server],
+    drives: &HashMap<String, Arc<Drive>>,
+    cancel: &AtomicBool,
+    seen: &AtomicUsize,
+) -> Result<Scanned, String> {
+    scan_location_limited(root, filter, show_hidden, None, pool, servers_list, drives, cancel, seen).map(|(s, _)| s)
 }
 
 /// Waits until `done` says so, calling `tell` a few times a second meanwhile.
@@ -2312,10 +2381,23 @@ struct Walking<A> {
 /// the disk, a share on the network, Google), so several at once take a fraction of the time
 /// one by one does. The first error ends the reading and is the answer: a side that wasn't all
 /// read can't say what is missing from it.
+#[cfg(test)]
 fn walk<A: Send>(
     root: A,
     readers: usize,
     cancel: &AtomicBool,
+    read: impl Fn(&Folder<A>, &mut Vec<(String, ScannedItem)>, &mut Vec<Folder<A>>) -> Result<(), String> + Sync,
+) -> Result<Scanned, String> {
+    let hit = AtomicBool::new(false);
+    walk_limited(root, readers, MAX_DEPTH, cancel, &hit, read)
+}
+
+fn walk_limited<A: Send>(
+    root: A,
+    readers: usize,
+    depth_limit: usize,
+    cancel: &AtomicBool,
+    hit_max_depth: &AtomicBool,
     read: impl Fn(&Folder<A>, &mut Vec<(String, ScannedItem)>, &mut Vec<Folder<A>>) -> Result<(), String> + Sync,
 ) -> Result<Scanned, String> {
     let state = Mutex::new(Walking { queue: vec![Folder { at: root, rel: String::new(), depth: 0 }], reading: 0, error: None });
@@ -2342,7 +2424,15 @@ fn walk<A: Send>(
             let mut w = state.lock().unwrap();
             w.reading -= 1;
             match done {
-                Ok(()) if w.error.is_none() && !cancel.load(Ordering::Relaxed) => w.queue.extend(inside.into_iter().filter(|f| f.depth <= MAX_DEPTH)),
+                Ok(()) if w.error.is_none() && !cancel.load(Ordering::Relaxed) => {
+                    for f in inside {
+                        if f.depth <= depth_limit {
+                            w.queue.push(f);
+                        } else if f.depth > MAX_DEPTH {
+                            hit_max_depth.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
                 Ok(()) => w.queue.clear(),
                 Err(e) => {
                     w.error.get_or_insert(e);
@@ -2380,8 +2470,16 @@ fn local_readers() -> usize {
 /// How many Drive folders are listed at a time, as when items are dragged out of the app.
 const DRIVE_READERS: usize = 6;
 
-fn scan_local(root: &Path, filter: &SyncFilter, show_hidden: bool, cancel: &AtomicBool, seen: &AtomicUsize) -> Result<Scanned, String> {
-    walk(root.to_path_buf(), local_readers(), cancel, |folder, items, inside| {
+fn scan_local(
+    root: &Path,
+    filter: &SyncFilter,
+    show_hidden: bool,
+    depth_limit: usize,
+    cancel: &AtomicBool,
+    seen: &AtomicUsize,
+    hit_max_depth: &AtomicBool,
+) -> Result<Scanned, String> {
+    walk_limited(root.to_path_buf(), local_readers(), depth_limit, cancel, hit_max_depth, |folder, items, inside| {
         let mut entries = Vec::new();
         crate::model::read_local_each(&folder.at, show_hidden, |e, link| entries.push((e, link))).map_err(|e| e.to_string())?;
         seen.fetch_add(entries.len(), Ordering::Relaxed);
@@ -2416,8 +2514,18 @@ fn drive_link(is_dir: bool, target: Option<&str>) -> bool {
     is_dir && target.is_some()
 }
 
-fn scan_drive(drive: &Drive, root_id: &str, shared_drive: Option<&str>, filter: &SyncFilter, cancel: &AtomicBool, seen: &AtomicUsize) -> Result<Scanned, String> {
-    walk(root_id.to_string(), DRIVE_READERS, cancel, |folder, items, inside| {
+#[allow(clippy::too_many_arguments)]
+fn scan_drive(
+    drive: &Drive,
+    root_id: &str,
+    shared_drive: Option<&str>,
+    filter: &SyncFilter,
+    depth_limit: usize,
+    cancel: &AtomicBool,
+    seen: &AtomicUsize,
+    hit_max_depth: &AtomicBool,
+) -> Result<Scanned, String> {
+    walk_limited(root_id.to_string(), DRIVE_READERS, depth_limit, cancel, hit_max_depth, |folder, items, inside| {
         let mut files = Vec::new();
         drive.list(&folder.at, shared_drive, |page, _| {
             seen.fetch_add(page.len(), Ordering::Relaxed);
@@ -2451,6 +2559,7 @@ fn scan_drive(drive: &Drive, root_id: &str, shared_drive: Option<&str>, filter: 
     })
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn scan_server_dir(
     conn: &mut dyn openexplorer_remote::Conn,
@@ -2463,13 +2572,31 @@ fn scan_server_dir(
     seen: &AtomicUsize,
     out: &mut BTreeMap<String, ScannedItem>,
 ) -> Result<(), String> {
-    if depth > MAX_DEPTH || cancel.load(Ordering::Relaxed) {
+    let hit = AtomicBool::new(false);
+    scan_server_dir_limited(conn, remote_dir, prefix, depth, MAX_DEPTH, filter, show_hidden, cancel, seen, &hit, out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_server_dir_limited(
+    conn: &mut dyn openexplorer_remote::Conn,
+    remote_dir: &str,
+    prefix: &str,
+    depth: usize,
+    depth_limit: usize,
+    filter: &SyncFilter,
+    show_hidden: bool,
+    cancel: &AtomicBool,
+    seen: &AtomicUsize,
+    hit_max_depth: &AtomicBool,
+    out: &mut BTreeMap<String, ScannedItem>,
+) -> Result<(), String> {
+    if depth > depth_limit || cancel.load(Ordering::Relaxed) {
         return Ok(());
     }
     let items = conn.list(remote_dir)?;
     seen.fetch_add(items.len(), Ordering::Relaxed);
     // A server that lists many folders in one request reads the ones in here ahead.
-    if !filter.root_only && items.iter().any(|it| it.is_dir) {
+    if !filter.root_only && depth < depth_limit && items.iter().any(|it| it.is_dir) {
         conn.read_ahead(remote_dir);
     }
     for item in items {
@@ -2505,7 +2632,11 @@ fn scan_server_dir(
                     },
                 );
             }
-            scan_server_dir(conn, &child_remote, &rel, depth + 1, filter, show_hidden, cancel, seen, out)?;
+            if depth < depth_limit {
+                scan_server_dir_limited(conn, &child_remote, &rel, depth + 1, depth_limit, filter, show_hidden, cancel, seen, hit_max_depth, out)?;
+            } else if depth >= MAX_DEPTH {
+                hit_max_depth.store(true, Ordering::Relaxed);
+            }
         } else {
             out.insert(
                 rel,
@@ -2634,6 +2765,44 @@ fn same_content_rows(
         }
     });
     out
+}
+
+/// The file `to` replaces on the computer, under the name it has there: where letter case isn't
+/// told apart the source's spelling may differ, and a replacement written beside it and renamed
+/// over it would take that spelling, where writing into it kept the file's own. A link is left
+/// as named: its target's name is another file's.
+fn keep_name(to: PathBuf) -> PathBuf {
+    if !std::fs::symlink_metadata(&to).is_ok_and(|m| m.is_file()) {
+        return to;
+    }
+    match std::fs::canonicalize(&to).ok().and_then(|real| real.file_name().map(|n| n.to_owned())) {
+        Some(name) => to.with_file_name(name),
+        None => to,
+    }
+}
+
+/// Writes a file of the computer through `fill`, dated `modified`. Into a part file that takes
+/// the name once whole, as a copy on the disk does, with the replaced file's permissions (an
+/// executable stays one). A link is written through: the rename would put a file in its place.
+fn write_local(to: &Path, modified: Option<SystemTime>, fill: impl FnOnce(&mut std::fs::File) -> Result<(), String>) -> Result<(), String> {
+    let link = std::fs::symlink_metadata(to).is_ok_and(|m| m.file_type().is_symlink());
+    let part = if link { to.to_path_buf() } else { crate::ops::part_path(to) };
+    let got = (|| {
+        let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        if !link && let Ok(old) = std::fs::metadata(to) {
+            let _ = f.set_permissions(old.permissions());
+        }
+        fill(&mut f)?;
+        if let Some(modified) = modified {
+            let _ = f.set_modified(modified);
+        }
+        drop(f);
+        if link { Ok(()) } else { std::fs::rename(&part, to).map_err(|e| e.to_string()) }
+    })();
+    if got.is_err() && !link {
+        let _ = std::fs::remove_file(&part);
+    }
+    got
 }
 
 fn local_join_rel(root: &Path, rel_path: &str) -> PathBuf {
@@ -3265,11 +3434,41 @@ fn copy_item(
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        std::fs::copy(&from, &to).map_err(|e| tr!("sync.failed_to_copy_rel_path", rel_path, error = e))?;
-        // Windows copies a file with its date; elsewhere the copy is dated now, and would read
-        // as newer than what it was copied from.
-        #[cfg(not(windows))]
-        keep_date(&to, std::fs::metadata(&from).and_then(|m| m.modified()).ok());
+        let failed = |e| tr!("sync.failed_to_copy_rel_path", rel_path, error = e);
+        // A big file through a part file: a run cut short leaves the old file whole, never a
+        // short one the next comparison could take for done. A small one is over in a moment,
+        // and written into, as the rename would cost as much as its copy. A link is written
+        // through, as before, whatever the size: the rename would put a file in its place.
+        let link = std::fs::symlink_metadata(&to).is_ok_and(|m| m.file_type().is_symlink());
+        if !link && std::fs::metadata(&from).is_ok_and(|m| m.len() >= crate::ops::PART_FROM) {
+            // Cancelar stops it between chunks, as it does the app's own copies.
+            let prog = crate::ops::Progress::new(None);
+            if cancel.load(Ordering::Relaxed) {
+                prog.cancel();
+            }
+            let done = AtomicBool::new(false);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        if cancel.load(Ordering::Relaxed) {
+                            prog.cancel();
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                });
+                let copied = crate::ops::copy_file_to(&from, &keep_name(to), true, &prog);
+                done.store(true, Ordering::Relaxed);
+                copied
+            })
+            .map_err(failed)?;
+        } else {
+            std::fs::copy(&from, &to).map_err(failed)?;
+            // Windows copies a file with its date; elsewhere the copy is dated now, and would
+            // read as newer than what it was copied from.
+            #[cfg(not(windows))]
+            crate::ops::keep_date(&to, std::fs::metadata(&from).and_then(|m| m.modified()).ok());
+        }
         return Ok(());
     }
 
@@ -3293,7 +3492,7 @@ fn copy_item(
 
     // Fast path: Server -> Local
     if let (SyncLocation::Server { server_id, path, .. }, SyncLocation::Local(dst_base)) = (src_root, dst_root) {
-        let to = local_join_rel(dst_base, rel_path);
+        let to = keep_name(local_join_rel(dst_base, rel_path));
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -3303,13 +3502,9 @@ fn copy_item(
             .ok_or_else(|| t!("sync.server_not_found").to_string())?;
         let src_remote = remote_join_rel(server, path, rel_path);
         return servers::with(pool, server, |conn| {
-            let mut f = std::fs::File::create(&to).map_err(|e| e.to_string())?;
-            conn.download(&src_remote, &mut f, &mut |_| !cancel.load(Ordering::Relaxed))?;
             // The date the server lists, which is what the next comparison sets it against.
-            if let Some(modified) = src_meta.and_then(|m| m.modified) {
-                let _ = f.set_modified(modified);
-            }
-            Ok(())
+            let modified = src_meta.and_then(|m| m.modified);
+            write_local(&to, modified, |f| conn.download(&src_remote, f, &mut |_| !cancel.load(Ordering::Relaxed)))
         });
     }
 
@@ -3526,16 +3721,6 @@ struct Known {
     undated: AtomicUsize,
     /// Folders to delete that stayed, for something was still in them (see [`delete_item`]).
     kept: AtomicUsize,
-}
-
-/// Gives the file at `path` the modification time `at`, when there is one.
-#[cfg_attr(windows, allow(dead_code))]
-fn keep_date(path: &Path, at: Option<SystemTime>) {
-    if let Some(at) = at
-        && let Ok(file) = std::fs::File::options().write(true).open(path)
-    {
-        let _ = file.set_modified(at);
-    }
 }
 
 /// The account and folder a Drive side starts at, to tell one side's folders from another's,
@@ -4182,9 +4367,9 @@ mod tests {
         let path = std::env::temp_dir().join(format!("oe-sync-date-{}", std::process::id()));
         std::fs::write(&path, b"x").unwrap();
         let old = UNIX_EPOCH + Duration::from_secs(1_577_934_245);
-        keep_date(&path, None);
+        crate::ops::keep_date(&path, None);
         assert!(std::fs::metadata(&path).unwrap().modified().unwrap() > old + Duration::from_secs(86_400));
-        keep_date(&path, Some(old));
+        crate::ops::keep_date(&path, Some(old));
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
         let _ = std::fs::remove_file(&path);
 
@@ -4193,6 +4378,61 @@ mod tests {
             known.sent(dated);
         }
         assert_eq!(known.undated.load(Ordering::Relaxed), 2);
+    }
+
+    /// A file that comes down from a server replaces the old one whole, keeping its permissions
+    /// (an executable stays one) and writing through a link, which stays a link; a download that
+    /// fails leaves the old file as it was and no part file.
+    #[test]
+    fn a_file_from_a_server_keeps_the_old_ones_permissions_and_links() {
+        let dir = std::env::temp_dir().join(format!("oe-sync-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = UNIX_EPOCH + Duration::from_secs(1_577_934_245);
+        let fill = |body: &'static [u8]| move |f: &mut std::fs::File| std::io::Write::write_all(f, body).map_err(|e| e.to_string());
+        std::fs::write(dir.join("run.sh"), "old").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        write_local(&dir.join("run.sh"), Some(old), fill(b"new")).unwrap();
+        assert_eq!(std::fs::read(dir.join("run.sh")).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(dir.join("run.sh")).unwrap().modified().unwrap(), old);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join("run.sh")).unwrap().permissions().mode() & 0o777, 0o755);
+            std::fs::write(dir.join("target.txt"), "old").unwrap();
+            std::os::unix::fs::symlink(dir.join("target.txt"), dir.join("link.txt")).unwrap();
+            write_local(&dir.join("link.txt"), None, fill(b"through")).unwrap();
+            assert!(std::fs::symlink_metadata(dir.join("link.txt")).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read(dir.join("target.txt")).unwrap(), b"through");
+        }
+        assert!(write_local(&dir.join("run.sh"), None, |_| Err("lost".into())).is_err());
+        assert_eq!(std::fs::read(dir.join("run.sh")).unwrap(), b"new");
+        assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".openexplorer-part")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cancelar stops a big file's copy between two folders of the computer, as it does the
+    /// app's own copies: the old file stays whole and no part file is left.
+    #[test]
+    fn cancel_stops_a_big_local_sync_copy() {
+        let dir = std::env::temp_dir().join(format!("oe-sync-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (left, right) = (dir.join("left"), dir.join("right"));
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        std::fs::write(left.join("big.bin"), vec![7u8; 2 * crate::ops::PART_FROM as usize]).unwrap();
+        std::fs::write(right.join("big.bin"), "old").unwrap();
+        let cancel = AtomicBool::new(true);
+        let (l, r) = (SyncLocation::Local(left), SyncLocation::Local(right.clone()));
+        let got = copy_item(&l, &r, "big.bin", false, None, None, false, &Pool::default(), &[], &HashMap::new(), &cancel, &Known::default());
+        assert!(got.is_err(), "{got:?}");
+        assert_eq!(std::fs::read(right.join("big.bin")).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&right).unwrap().count(), 1, "no part file left");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `rclone serve` on a temporary folder, stopped and removed when dropped.

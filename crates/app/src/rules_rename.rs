@@ -942,7 +942,11 @@ pub struct RulePreset {
     pub rules: Vec<Rule>,
 }
 
+/// The presets saved; in tests, none, and none written: those of whoever runs them stay.
 pub fn load_presets() -> Vec<RulePreset> {
+    if cfg!(test) {
+        return Vec::new();
+    }
     let path = openexplorer_gdrive::config_dir().join("rename-presets.json");
     std::fs::read_to_string(path)
         .ok()
@@ -951,6 +955,9 @@ pub fn load_presets() -> Vec<RulePreset> {
 }
 
 pub fn save_presets(presets: &[RulePreset]) {
+    if cfg!(test) {
+        return;
+    }
     let Ok(bytes) = serde_json::to_vec_pretty(presets) else { return };
     let _ = std::fs::create_dir_all(openexplorer_gdrive::config_dir());
     let _ = std::fs::write(openexplorer_gdrive::config_dir().join("rename-presets.json"), bytes);
@@ -1679,7 +1686,7 @@ fn apply_rule_batch(
             if pool.is_empty() {
                 pool.extend('0'..='9');
             }
-            let len = (*length).max(1).min(64);
+            let len = (*length).clamp(1, 64);
             let mut rng = SmallRng::seed_from_u64(*seed);
             let mut used: HashSet<String> = HashSet::new();
 
@@ -2941,7 +2948,7 @@ fn parse_translit_alphabet(text: &str, dir: TranslitDir) -> Vec<(String, String)
             }
         }
     }
-    out.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    out.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
     out
 }
 

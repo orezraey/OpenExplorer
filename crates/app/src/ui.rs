@@ -175,6 +175,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // panes and through their folder trees. Unfilled, it takes the material's own tint; where
     // the system draws none, Rune paints a near-opaque neutral one.
     let body = if s.acrylic { body.system_material(rune::SystemMaterial::Sidebar) } else { body };
+    // The image preview (Space on an image) over all the rest. The window's size is read only
+    // while it shows: reading it rebuilds the view on every resize.
+    if s.preview.is_some() {
+        let (w, h) = cx.window_size();
+        crate::preview::layer(s, &k, [w, h], cx.env().scale, &mut layer);
+    }
+    // Opções' Licenças de terceiros, over Opções.
+    if s.licenses.is_some() {
+        let (w, h) = cx.window_size();
+        crate::licenses::layer(s, &k, [w, h], &mut layer);
+    }
     window_root(body, layer, page)
 }
 
@@ -987,9 +998,14 @@ pub(crate) fn tone_dot(k: &Kit, t: Tone) -> El {
 /// in the light, a faint line around it and a soft shadow under it.
 pub(crate) fn popup_surface(k: &Kit, el: El) -> El {
     el.radius(10.0)
-        .fill(if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base })
+        .fill(popup_fill(k))
         .border(1.0, k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 }))
         .box_shadow(rune::Shadow { y: 8.0, blur: 24.0, color: k.dark_a(if k.dark { 0.40 } else { 0.14 }), ..Default::default() })
+}
+
+/// [`popup_surface`]'s fill: a step lighter than the page in the dark, white in the light.
+pub(crate) fn popup_fill(k: &Kit) -> Color {
+    if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base }
 }
 
 /// The interface's language as a list, which holds any number of them: Automatic, then each
@@ -1279,11 +1295,14 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 ))
                 .child(divider())
                 .child(control_row("row-update-check", &version_title, &update_desc, update_btn));
+            let licenses_btn = Button::new(t!("ui.view_licenses")).variant(ButtonVariant::Neutral).on_press_tx(crate::licenses::open).build(k).cursor(Cursor::Pointer).key(crate::licenses::BUTTON);
+            let about_card = card_box("card-about").child(control_row("row-licenses", t!("ui.third_party_licenses"), t!("ui.the_open_source_libraries_open"), licenses_btn));
 
             opt_page(k, "page-general", t!("common.general"))
                 .child(opt_group(k, Some(t!("ui.appearance")), appearance, None))
                 .child(opt_group(k, Some(t!("ui.files")), files_card, None))
                 .child(opt_group(k, Some(t!("ui.updates")), updates_card, None))
+                .child(opt_group(k, Some(t!("ui.about")), about_card, None))
         }
         OptionsTab::Animations => {
             let master_badge = Some(if st.animations {
@@ -1666,7 +1685,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
     let main_scroll: El = if opt.tab == OptionsTab::Logs {
         col().key("opt-main-body").w_full().grow(1.0).min_h(0.0).px(28.0).pt(30.0).pb(16.0).child(page)
     } else {
-        let page = col().key("opt-main-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(28.0).pt(30.0).pb(28.0).child(page));
+        let page = col().key("opt-main-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: opt.at_end }).child(col().w_full().px(28.0).pt(30.0).pb(28.0).child(page));
         crate::scrollbars::v_bar(k, "opt-main-scroll", page).w_full().grow(1.0)
     };
 
@@ -1759,6 +1778,8 @@ fn tab_terms(tab: crate::settings::OptionsTab) -> Vec<&'static str> {
             t!("ui.updates"),
             t!("ui.update_automatically"),
             t!("ui.check_for_updates"),
+            t!("ui.about"),
+            t!("ui.third_party_licenses"),
         ],
         OptionsTab::Animations => vec![
             t!("ui.enable_animations"),
@@ -2171,7 +2192,7 @@ fn menu_kit(k: &Kit) -> Kit {
     let mut m = k.clone();
     m.radius.md = 12.0;
     m.metrics.popup_row = Some(rune_kit::PopupRowMetrics { height: 28.0, radius: 7.0 });
-    m.c.layer_01 = if k.dark { rune::oklch(0.215, 0.0, 0.0) } else { k.c.bg_base };
+    m.c.layer_01 = popup_fill(k);
     // The border is this at half strength: as faint as the pop-ups' line.
     m.c.std_border = if k.dark { rune::oklch(0.42, 0.0, 0.0) } else { rune::oklch(0.84, 0.0, 0.0) };
     m.c.border_muted = k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.08 });

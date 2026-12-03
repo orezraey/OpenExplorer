@@ -86,7 +86,7 @@ impl Entry {
             _ => {}
         }
         match self.ext().as_deref() {
-            Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "heif" | "svg" | "tif" | "tiff" | "raw" | "ico" | "avif") => Kind::Image,
+            Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "heif" | "svg" | "tif" | "tiff" | "raw" | "ico" | "avif" | "jxl" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "raf" | "orf" | "rw2") => Kind::Image,
             Some("mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "m4v" | "flv" | "mpg" | "mpeg" | "m2ts") => Kind::Video,
             Some("mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "opus" | "wma") => Kind::Audio,
             Some("pdf") => Kind::Pdf,
@@ -801,6 +801,11 @@ pub fn format_time(t: SystemTime) -> String {
     chrono::DateTime::<chrono::Local>::from(t).format("%d/%m/%Y %H:%M").to_string()
 }
 
+/// [`format_time`]'s day alone: "01/12/2026".
+pub fn format_date(t: SystemTime) -> String {
+    chrono::DateTime::<chrono::Local>::from(t).format("%d/%m/%Y").to_string()
+}
+
 /// A size with two decimal places ("807,33 MB"), or `"512 B"` below 1 KB.
 pub fn format_size_exact(b: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
@@ -1007,6 +1012,8 @@ pub enum DriveKind {
     Removable,
     Network,
     Optical,
+    /// Only Windows' answer about a drive makes it: elsewhere every disk is `Fixed`.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Other,
 }
 

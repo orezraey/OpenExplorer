@@ -57,7 +57,18 @@ pub struct Servers {
 }
 
 impl Servers {
+    /// None at all, kept nowhere: the stand-in state's, and in tests, so the servers and cloud
+    /// accounts of whoever runs them stay out of the tree and their files untouched.
+    pub fn empty() -> Servers {
+        let dropbox = openexplorer_dropbox::store::Store::at(PathBuf::new());
+        let onedrive = crate::onedrive::Side { store: openexplorer_onedrive::Store::at(PathBuf::new()), accounts: Vec::new(), quotas: HashMap::new(), watch: HashMap::new(), login: None };
+        Servers { list: Vec::new(), pool: Arc::default(), store: Store::at(PathBuf::new()), mega: openexplorer_mega::Store::at(PathBuf::new()), mega_quotas: Default::default(), mega_watch: Default::default(), dropbox, dropbox_accounts: Vec::new(), dropbox_quotas: Default::default(), dropbox_watch: Default::default(), dropbox_login: None, b2: openexplorer_b2::Store::at(PathBuf::new()), b2_watch: Default::default(), onedrive, telegram: openexplorer_telegram::Store::at(PathBuf::new()), telegram_watch: Default::default(), attempts: 0 }
+    }
+
     pub fn load() -> Servers {
+        if cfg!(test) {
+            return Servers::empty();
+        }
         let store = Store::at(openexplorer_gdrive::config_dir().join("servers.json"));
         let mega = crate::mega::store();
         let mut list = store.servers();
@@ -125,6 +136,26 @@ pub fn segs_of(loc: &Location, e: &Entry) -> Vec<String> {
 pub fn path_of(loc: &Location, e: &Entry) -> Option<String> {
     let Location::Server { server, .. } = loc else { return None };
     Some(server.path(&segs_of(loc, e)))
+}
+
+/// The [`Msg::Placed`] for `item`, listed in `loc`, which the server just renamed to `name`:
+/// its row shows the new name at once, rather than when the whole job is over and the folder
+/// is read again (see `crate::placed`). A row's id is its name, or in a search's results its
+/// path from where the search began, so the old row leaves and the new one arrives.
+pub(crate) fn renamed_on_server(loc: &Location, item: &Entry, name: &str) -> Msg {
+    let id = match item.id.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/{name}"),
+        None => name.to_string(),
+    };
+    let entry = Entry { id, name: name.to_string(), ..item.clone() };
+    Msg::Placed(Box::new(crate::actions::Placed { left: Some((loc.clone(), item.id.clone())), arrived: Some((loc.clone(), entry)) }))
+}
+
+/// What a rename job in server location `loc` sends once every item is renamed: a folder,
+/// whose panes took each new name as the server answered, isn't read again at the end
+/// ([`Msg::Settled`]). A search's results are searched again, as a new name may not match.
+pub(crate) fn rename_settled(loc: &Location) -> Option<Msg> {
+    target(loc).is_some().then(|| Msg::Settled(vec![loc.clone()]))
 }
 
 /// The server and the folder a server location shows, to put things in: not a search's results.
@@ -1134,9 +1165,14 @@ pub fn name(s: &mut State, loc: &Location, item: Option<Entry>, name: String) {
             let to = child(from.rsplit_once('/').map_or("", |(d, _)| d), &name);
             // The encrypted folders kept in it follow it by what's recorded (`undo::arrived`).
             let (what, at) = (tr!("common.rename_name_to_new_name", name = item.name, new_name = name), Server::clone(server));
+            let (tell, here) = (crate::actions::teller(s), loc.clone());
             undo::server_job(s, server, reload, move |_| what, move |c, rec| {
                 c.rename(&from, &to)?;
                 rec.add([undo::Step::ServerMove { server: at, from: to, to: from }]);
+                tell(renamed_on_server(&here, &item, &name));
+                if let Some(msg) = rename_settled(&here) {
+                    tell(msg);
+                }
                 Ok(tr!("common.renamed_to_name", name))
             });
         }
@@ -3759,6 +3795,8 @@ mod real {
     fn copying_from_drive_to_a_server() {
         let mut s = crate::init();
         s.cache = crate::cache::Cache::memory_only();
+        // init() leaves the real accounts out of tests; this one is about a real account.
+        s.accounts = openexplorer_gdrive::store::accounts();
         let email = s.accounts.first().expect("uma conta conectada").email.clone();
         let drive = openexplorer_gdrive::Drive::new(openexplorer_gdrive::ClientConfig::load().unwrap(), openexplorer_gdrive::store::refresh_token(&email).unwrap());
         let mut small = None;

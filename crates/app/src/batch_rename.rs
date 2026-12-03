@@ -512,66 +512,41 @@ pub fn submit(s: &mut State) {
             );
         }
         Location::Drive { email, .. } => {
-            let who = email.clone();
+            let (who, tell, here) = (email.clone(), actions::teller(s), loc.clone());
             let reload = actions::account_panes_and(s, email, &loc);
             undo::drive_job(
                 s,
                 email,
                 reload,
                 move |n| tr!("batch_rename.batch_rename_items", items = undo::items(n)),
-                move |d, rec| {
-                    let mut done = 0usize;
-                    for (item, shown_name) in pairs {
-                        let raw = typed(&shown_name);
-                        let file = d.rename(&item.id, &raw).map_err(|e| batch_err(done, &shown(&item.name), &e))?;
-                        rec.add([Step::DriveRename { email: who.clone(), id: item.id, from: file.name, to: item.name }]);
-                        done += 1;
-                    }
-                    Ok(batch_done_msg(done))
-                },
+                move |d, rec| rename_on_drive(pairs, &here, &who, rec, &tell, |id, name| d.rename(id, name)),
             );
         }
         Location::Server { server, .. } => {
             let at = openexplorer_remote::Server::clone(server);
-            let moves: Vec<(String, String, String)> = pairs
+            let moves: Vec<ServerRename> = pairs
                 .into_iter()
                 .filter_map(|(item, name)| {
                     let from = servers::path_of(&loc, &item)?;
                     let dir = from.rsplit_once('/').map_or("", |(d, _)| d);
                     let to = servers::child(dir, &name);
-                    Some((item.name, from, to))
+                    Some(ServerRename { item, name, from, to })
                 })
                 .collect();
             if moves.is_empty() {
                 return;
             }
+            let (tell, here) = (actions::teller(s), loc.clone());
             undo::server_job(
                 s,
                 server,
                 vec![loc.clone()],
                 move |n| tr!("batch_rename.batch_rename_items", items = undo::items(n)),
                 move |c, rec| {
-                    let req: Vec<(String, String)> = moves.iter().map(|(_, from, to)| (from.clone(), to.clone())).collect();
-                    let results = c.rename_many(&req);
-                    let mut done = 0usize;
-                    let mut first_err: Option<(String, String)> = None;
-                    for ((label, from, to), res) in moves.into_iter().zip(results) {
-                        match res {
-                            Ok(()) => {
-                                rec.add([Step::ServerMove { server: at.clone(), from: to, to: from }]);
-                                done += 1;
-                            }
-                            Err(e) => {
-                                if first_err.is_none() {
-                                    first_err = Some((label, e));
-                                }
-                            }
-                        }
-                    }
-                    if let Some((label, e)) = first_err {
-                        return Err(batch_err(done, &label, &e));
-                    }
-                    Ok(batch_done_msg(done))
+                    // Only Dropbox renames many in one request; the others go one by one
+                    // whatever their batches (Telegram's are for sending files).
+                    let most = if at.protocol == openexplorer_remote::Protocol::Dropbox { c.batches().0 } else { 1 };
+                    rename_on_server(moves, &here, &at, rec, &tell, most, |req| c.rename_many(req))
                 },
             );
         }
@@ -586,23 +561,14 @@ pub fn submit(s: &mut State) {
                 }
             }
             for (email, group) in by_account {
-                let who = email.clone();
+                let (who, tell, here) = (email.clone(), actions::teller(s), loc.clone());
                 let reload = actions::account_panes_and(s, &email, &loc);
                 undo::drive_job(
                     s,
                     &email,
                     reload,
                     move |n| tr!("batch_rename.batch_rename_items", items = undo::items(n)),
-                    move |d, rec| {
-                        let mut done = 0usize;
-                        for (item, shown_name) in group {
-                            let raw = typed(&shown_name);
-                            let file = d.rename(&item.id, &raw).map_err(|e| batch_err(done, &shown(&item.name), &e))?;
-                            rec.add([Step::DriveRename { email: who.clone(), id: item.id, from: file.name, to: item.name }]);
-                            done += 1;
-                        }
-                        Ok(batch_done_msg(done))
-                    },
+                    move |d, rec| rename_on_drive(group, &here, &who, rec, &tell, |id, name| d.rename(id, name)),
                 );
             }
         }
@@ -648,6 +614,82 @@ fn run_local_batch(jobs: Vec<(PathBuf, String)>, rec: &undo::Rec) -> Result<Stri
     // One step takes them all back, as separate moves would each find their name still taken.
     rec.add_items([Step::MoveMany { moves: moves.into_iter().map(|(from, to)| (to, from)).collect() }], n);
     Ok(batch_done_msg(n))
+}
+
+/// Renames each Drive item of `pairs`, listed in `loc` of account `who`, to its new name as
+/// shown, one after another through `rename` (Google's answer). Each new name shows in the
+/// panes as soon as Google answers it, not when the whole batch is over; a folder whose every
+/// item went isn't read again at the end (see `actions::rename_settled`), one where an item
+/// failed is.
+fn rename_on_drive(
+    pairs: Vec<(Entry, String)>,
+    loc: &Location,
+    who: &str,
+    rec: &undo::Rec,
+    tell: &impl Fn(crate::Msg),
+    mut rename: impl FnMut(&str, &str) -> Result<openexplorer_gdrive::DriveFile, String>,
+) -> Result<String, String> {
+    let mut done = 0usize;
+    for (item, shown_name) in pairs {
+        let file = rename(&item.id, &typed(&shown_name)).map_err(|e| batch_err(done, &shown(&item.name), &e))?;
+        rec.add([Step::DriveRename { email: who.to_string(), id: item.id.clone(), from: file.name.clone(), to: item.name.clone() }]);
+        tell(actions::renamed_on_drive(loc, &item, file));
+        done += 1;
+    }
+    if let Some(msg) = actions::rename_settled(loc) {
+        tell(msg);
+    }
+    Ok(batch_done_msg(done))
+}
+
+/// One item of a batch rename on a server: the row, its new name, and its path before and after.
+struct ServerRename {
+    item: Entry,
+    name: String,
+    from: String,
+    to: String,
+}
+
+/// Renames each of `moves`, listed in server location `loc`, through `rename_many` (the
+/// server's own), `most` at a time: as many as the server takes in one request (Dropbox's
+/// batches), else one by one. Each new name shows in the panes as soon as the server answers
+/// it, not when the whole batch is over. An item that fails leaves the others to go on; the
+/// folder is read again at the end only then (see `servers::rename_settled`).
+fn rename_on_server(
+    moves: Vec<ServerRename>,
+    loc: &Location,
+    at: &openexplorer_remote::Server,
+    rec: &undo::Rec,
+    tell: &impl Fn(crate::Msg),
+    most: usize,
+    mut rename_many: impl FnMut(&[(String, String)]) -> Vec<Result<(), String>>,
+) -> Result<String, String> {
+    let mut done = 0usize;
+    let mut first_err: Option<(String, String)> = None;
+    for group in moves.chunks(most.max(1)) {
+        let req: Vec<(String, String)> = group.iter().map(|m| (m.from.clone(), m.to.clone())).collect();
+        for (m, res) in group.iter().zip(rename_many(&req)) {
+            match res {
+                Ok(()) => {
+                    rec.add([Step::ServerMove { server: at.clone(), from: m.to.clone(), to: m.from.clone() }]);
+                    tell(servers::renamed_on_server(loc, &m.item, &m.name));
+                    done += 1;
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some((m.item.name.clone(), e));
+                    }
+                }
+            }
+        }
+    }
+    if let Some((label, e)) = first_err {
+        return Err(batch_err(done, &label, &e));
+    }
+    if let Some(msg) = servers::rename_settled(loc) {
+        tell(msg);
+    }
+    Ok(batch_done_msg(done))
 }
 
 fn batch_done_msg(done: usize) -> String {
@@ -2505,5 +2547,138 @@ mod tests {
         let p = br.preview();
         assert_eq!(p.rows[0].next, "b");
         assert!(p.rows[0].error.is_some());
+    }
+
+    /// A Drive batch rename shows each new name as soon as Google answers it, before the next
+    /// item is asked: the row takes its sorted place, still selected. Once every item went, the
+    /// folder isn't read again; a batch that failed partway reads it again at the end. Search
+    /// results keep where each item was found, and are searched again at the end.
+    #[test]
+    fn a_drive_batch_rename_shows_each_name_as_google_answers() {
+        use crate::model::{DriveOrigin, Space};
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        let loc = Location::Drive { email: "t@t".into(), space: Space::MyDrive, path: vec![("a".into(), "a".into())] };
+        s.panes[0].go(loc.clone());
+        s.panes[0].set_entries(Ok(vec![file("a.txt"), file("b.txt"), file("c.txt")]));
+        s.panes[0].selected = ["a.txt".to_string()].into();
+        let names = |s: &State| s.panes[0].entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        let answer = |id: &str, name: &str| openexplorer_gdrive::DriveFile {
+            id: id.into(),
+            name: name.into(),
+            is_dir: false,
+            size: Some(1024),
+            modified: None,
+            mime: "text/plain".into(),
+            target: None,
+            starred: false,
+            md5: None,
+            drive_id: None,
+            owned_by_me: None,
+        };
+        let done = |s: &mut State| {
+            s.outbox.send(crate::Msg::Done { reload: vec![loc.clone()], result: Ok(String::new()) }).unwrap();
+            crate::poll(s, 0.0, &mut Tx::default());
+        };
+
+        let (tell, rec) = (actions::teller(&s), undo::Rec::default());
+        let pairs = vec![(file("a.txt"), "z.txt".to_string()), (file("b.txt"), "y.txt".to_string())];
+        let mut asked = 0;
+        let result = rename_on_drive(pairs, &loc, "t@t", &rec, &tell, |id, name| {
+            if asked == 1 {
+                crate::poll(&mut s, 0.0, &mut Tx::default());
+                assert_eq!(names(&s), ["b.txt", "c.txt", "z.txt"], "the first shows before the second is asked");
+            }
+            asked += 1;
+            Ok(answer(id, name))
+        });
+        assert!(result.is_ok());
+        crate::poll(&mut s, 0.0, &mut Tx::default());
+        assert_eq!(names(&s), ["c.txt", "y.txt", "z.txt"]);
+        assert_eq!(s.panes[0].selected, ["a.txt".to_string()].into(), "still selected under its new name");
+        done(&mut s);
+        assert!(!s.panes[0].loading, "every item went: not read again");
+
+        // The second item fails: the first shows at once all the same, and the end reads the
+        // folder again.
+        let pairs = vec![(file("c.txt"), "x.txt".to_string()), (file("y.txt"), "w.txt".to_string())];
+        let result = rename_on_drive(pairs, &loc, "t@t", &rec, &tell, |id, name| if id == "c.txt" { Ok(answer(id, name)) } else { Err("no".into()) });
+        assert!(result.is_err());
+        crate::poll(&mut s, 0.0, &mut Tx::default());
+        assert_eq!(names(&s), ["x.txt", "y.txt", "z.txt"]);
+        done(&mut s);
+        assert!(s.panes[0].loading, "read again");
+
+        // In search results the item keeps where it was found, and the search runs again.
+        let found = Location::DriveSearch(Box::new(crate::model::DriveSearch { text: "nota".into() }));
+        let origin = DriveOrigin { email: "t@t".into(), shared_drive: None, owned_by_me: true, label: "My Drive".into() };
+        let item = Entry { drive_origin: Some(Box::new(origin)), ..file("n.txt") };
+        let crate::Msg::Placed(placed) = actions::renamed_on_drive(&found, &item, answer("n.txt", "m.txt")) else { panic!("not placed") };
+        let (_, arrived) = placed.arrived.expect("arrived");
+        assert_eq!((arrived.name.as_str(), arrived.drive_origin.map(|o| o.email)), ("m.txt", Some("t@t".to_string())));
+        assert!(actions::rename_settled(&found).is_none());
+    }
+
+    /// A batch rename on a server (OneDrive, MEGA, FTP…) shows each new name as soon as the
+    /// server answers it: one by one where it takes them one at a time, a request's worth
+    /// together where it batches them (Dropbox). The row, whose id is its name, stays selected
+    /// and focused under the new one. Once every item went, the folder isn't read again; a
+    /// batch where one failed renames the others and reads the folder again at the end. Search
+    /// results take the new name under their path, and are searched again.
+    #[test]
+    fn a_server_batch_rename_shows_each_name_as_the_server_answers() {
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        let server = openexplorer_remote::Server::mega("t@t");
+        let loc = servers::folder(&server, vec!["Fotos".into()]);
+        s.panes[0].go(loc.clone());
+        s.panes[0].set_entries(Ok(vec![file("a.txt"), file("b.txt"), file("c.txt")]));
+        s.panes[0].selected = ["a.txt".to_string()].into();
+        s.panes[0].cursor = Some("a.txt".into());
+        let names = |s: &State| s.panes[0].entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        let moves = |pairs: &[(&str, &str)]| -> Vec<ServerRename> {
+            pairs.iter().map(|(old, new)| ServerRename { item: file(old), name: new.to_string(), from: format!("/Fotos/{old}"), to: format!("/Fotos/{new}") }).collect()
+        };
+        let done = |s: &mut State| {
+            s.outbox.send(crate::Msg::Done { reload: vec![loc.clone()], result: Ok(String::new()) }).unwrap();
+            crate::poll(s, 0.0, &mut Tx::default());
+        };
+
+        let (tell, rec) = (actions::teller(&s), undo::Rec::default());
+        let mut asked = 0;
+        let result = rename_on_server(moves(&[("a.txt", "z.txt"), ("b.txt", "y.txt")]), &loc, &server, &rec, &tell, 1, |req| {
+            assert_eq!(req.len(), 1, "one at a time");
+            if asked == 1 {
+                crate::poll(&mut s, 0.0, &mut Tx::default());
+                assert_eq!(names(&s), ["b.txt", "c.txt", "z.txt"], "the first shows before the second is asked");
+            }
+            asked += 1;
+            req.iter().map(|_| Ok(())).collect()
+        });
+        assert!(result.is_ok());
+        crate::poll(&mut s, 0.0, &mut Tx::default());
+        assert_eq!(names(&s), ["c.txt", "y.txt", "z.txt"]);
+        assert_eq!((&s.panes[0].selected, s.panes[0].cursor.as_deref()), (&["z.txt".to_string()].into(), Some("z.txt")));
+        done(&mut s);
+        assert!(!s.panes[0].loading, "every item went: not read again");
+
+        // Two in one request, as Dropbox takes them; the second fails, the first shows.
+        let result = rename_on_server(moves(&[("c.txt", "x.txt"), ("y.txt", "z.txt")]), &loc, &server, &rec, &tell, 2, |req| {
+            assert_eq!(req.len(), 2, "together");
+            vec![Ok(()), Err("exists".into())]
+        });
+        assert!(result.is_err());
+        crate::poll(&mut s, 0.0, &mut Tx::default());
+        assert_eq!(names(&s), ["x.txt", "y.txt", "z.txt"]);
+        done(&mut s);
+        assert!(s.panes[0].loading, "read again");
+
+        // In a search's results the id is the path from where the search began.
+        let found = Location::Server { server: Box::new(server), path: Vec::new(), find: Some("n".into()) };
+        let item = Entry { id: "Fotos/n.txt".into(), ..file("n.txt") };
+        let crate::Msg::Placed(placed) = servers::renamed_on_server(&found, &item, "m.txt") else { panic!("not placed") };
+        let (left, arrived) = (placed.left.expect("left").1, placed.arrived.expect("arrived").1);
+        assert_eq!((left.as_str(), arrived.id.as_str(), arrived.name.as_str()), ("Fotos/n.txt", "Fotos/m.txt", "m.txt"));
+        assert!(servers::rename_settled(&found).is_none());
     }
 }
