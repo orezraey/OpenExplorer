@@ -11,7 +11,7 @@
 Gerenciador de arquivos de até quatro painéis, com Google Drive, OneDrive, Dropbox, MEGA,
 Backblaze B2, Telegram, SFTP, FTP e WebDAV integrados. Escrito em Rust.
 
-[Recursos](#recursos) • [Instalação](#instalação) • [Velocidade](#velocidade-contra-o-air-explorer) • [Adicionar contas](#adicionar-contas) • [Compilar](#compilar)
+[Recursos](#recursos) • [Instalação](#instalação) • [Velocidade](#velocidade-contra-o-air-explorer) • [Adicionar contas](#adicionar-contas) • [Linha de comando](#linha-de-comando) • [Compilar](#compilar)
 
 [English](README.md)
 
@@ -218,6 +218,51 @@ arquivos enviados em cada um.
 
 > [!CAUTION]
 > Excluir no Telegram é permanente. Não há lixeira para restaurar.
+
+## Linha de comando
+
+O Open Explorer também funciona pela linha de comando, com os nomes de comando do rclone, para
+scripts, agentes de IA ou para medir a velocidade de um download ou envio. Ele usa as contas e os
+servidores já adicionados no app, não abre janela e não grava nada nas configurações nem no
+histórico do app. Exemplos, com uma conta inventada:
+
+```
+openexplorer listremotes --long
+openexplorer lsjson "gdrive-ana@example.com:Photos/2026"
+openexplorer mkdir "NAS:Backup/2026"
+openexplorer copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --transfers 4 -v
+```
+
+Os comandos são `version`, `listremotes [--long]`, `lsf <caminho> [--dirs-only|--files-only]`,
+`lsjson <caminho>`, `mkdir <caminho>`, `copy <origem> <destino> [--transfers N] [-v]` e `help`;
+`openexplorer <comando> --help` explica cada um. Um caminho é um caminho local ou
+`<remoto>:<pastas>`, com as pastas como a barra de endereço mostra. O `listremotes` mostra os
+nomes dos remotos:
+
+- Google Drive, OneDrive, Dropbox e MEGA: `gdrive-`, `onedrive-`, `dropbox-` ou `mega-` e o
+  e-mail da conta.
+- Backblaze B2 e Telegram: `b2-` ou `telegram-` e o nome da conta na árvore de pastas.
+- Servidores FTP, SFTP e WebDAV: o nome deles no Open Explorer. Quando dois têm o mesmo nome,
+  renomeie um.
+
+O `copy` copia um arquivo, ou o que uma pasta contém, para a pasta de destino, e cria essa pasta
+quando ela não existe. Arquivos que já estão no destino são pulados, como no `--ignore-existing`
+do rclone: nada é substituído nem excluído. No fim ele mostra os bytes movidos e a velocidade
+média, quantos itens foram copiados, pulados ou deram erro, o tempo gasto e quantas
+transferências correram ao mesmo tempo. O `--transfers` define quantos arquivos vão ao mesmo
+tempo em envios e downloads, de 1 a 10 (sem ele, o número escolhido no app); o `-v` mostra uma
+linha para cada item. As mensagens saem no idioma do sistema. O código de saída é 0 quando tudo
+deu certo, 1 quando houve erro e 2 quando o comando foi digitado errado. Não há excluir, mover
+nem sincronizar.
+
+No Windows, o Open Explorer é um programa de janela, então o console não espera por ele:
+digitado à mão, o prompt pode voltar antes da saída. Scripts e agentes de IA que capturam a saída
+recebem tudo. À mão no PowerShell, acrescente `| Out-String`. O instalador põe o programa em
+`%ProgramFiles%\OpenExplorer`:
+
+```powershell
+& "$env:ProgramFiles\OpenExplorer\openexplorer.exe" listremotes --long | Out-String
+```
 
 ## Compilar
 
