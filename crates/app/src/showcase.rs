@@ -20,7 +20,7 @@ use crate::{State, conflict, model};
 
 /// The language the screenshots are taken in: `OE_SHOT_LANG=en` for English, any other id the
 /// app has (`pt-BR`), else Portuguese.
-fn language(s: &mut State) {
+pub(crate) fn language(s: &mut State) {
     let asked = std::env::var("OE_SHOT_LANG").unwrap_or_default();
     let id = openexplorer_i18n::locales().iter().map(|l| l.id()).find(|id| id.eq_ignore_ascii_case(&asked)).unwrap_or(openexplorer_i18n::PORTUGUESE);
     s.settings.language = Language::Locale(id);
@@ -87,6 +87,7 @@ fn accounts(s: &mut State) {
         cert: None,
         connections: 4,
         implicit: false,
+        base_id: String::new(), base_path: Vec::new(), base: None,
     };
     let pcloud = server("pcloud", "pCloud (voce@exemplo.com)", openexplorer_remote::Protocol::Dav, Some(openexplorer_remote::Brand::PCloud), "webdav.pcloud.com", 443, "voce@exemplo.com");
     let nas = server("nas", t!("showcase.home_nas"), openexplorer_remote::Protocol::Sftp, None, "192.168.0.20", 22, "voce");

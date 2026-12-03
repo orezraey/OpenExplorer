@@ -14,7 +14,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use openexplorer_gdrive::{Drive, DriveFile};
 use openexplorer_i18n::{t, tr};
-use openexplorer_remote::{Conn, Item, store};
+use openexplorer_remote::{Conn, Item, Protocol, Server, store};
 
 use crate::actions::{Turn, drive_folder};
 use crate::conflict::{Decision, FileInfo, Resolver};
@@ -250,6 +250,13 @@ fn copy_tree(
     Ok(())
 }
 
+/// Whether folder `path` of server `a`, copied into folder `dir` of server `b`, would go into
+/// itself: `dir` in it, on the same server, or `b` an encrypted folder kept in it.
+fn into_itself(a: &Server, b: &Server, path: &str, dir: &str) -> bool {
+    let inside = |at: &str| at == path || at.starts_with(&format!("{path}/"));
+    (a.id == b.id && inside(dir)) || (b.protocol == Protocol::Crypt && b.base_id == a.id && inside(&a.path(&b.base_path)))
+}
+
 /// Copies (or with `cut` moves) `items` of the server location `from` into the server folder
 /// `to` shows: on another server, or a copy within the same one. A row each in the queue.
 pub fn between_servers(s: &mut State, from: &Location, items: Vec<Entry>, to: &Location, cut: bool, reload: Vec<Location>) {
@@ -292,7 +299,7 @@ pub fn between_servers(s: &mut State, from: &Location, items: Vec<Entry>, to: &L
             // Where the copy lands, its name resolved against `dir`; or why it can't be.
             let mut place = |i: usize, p: &Progress| -> Result<Place, String> {
                 let (e, path) = (&items[i], &paths[i]);
-                if e.is_dir && same && (dir == *path || dir.starts_with(&format!("{path}/"))) {
+                if e.is_dir && into_itself(&a, &b, path, &dir) {
                     return Err(tr!("common.cant_copy_the_folder_name", name = e.name));
                 }
                 let Some(res) = &resolver else {
@@ -1136,5 +1143,23 @@ mod tests {
         let p = Progress::new(None);
         relay(&mut Resends(vec![10, 20, 5, 30]), "/a", "/b", 30, &p).unwrap();
         assert_eq!(p.bytes.load(Ordering::Relaxed), 60);
+    }
+
+    /// A folder copied into itself is refused: into a folder in it on its server, or into an
+    /// encrypted folder kept in it (or that is it); into one kept elsewhere, it goes.
+    #[test]
+    fn a_folder_isnt_copied_into_an_encrypted_folder_it_holds() {
+        let nas = Server { id: "nas".into(), protocol: Protocol::Sftp, root: "/srv".into(), ..Server::mega("ana") };
+        let cofre = crate::encrypted::folder_on(&nas, vec!["Docs".into(), "Cofre".into()], "Cofre".into());
+        let other = Server { id: "other".into(), ..nas.clone() };
+        assert!(into_itself(&nas, &nas, "/srv/Docs", "/srv/Docs/Sub"));
+        assert!(!into_itself(&nas, &nas, "/srv/Docs", "/srv/Docsx"));
+        for held in ["/srv/Docs", "/srv/Docs/Cofre"] {
+            assert!(into_itself(&nas, &cofre, held, "/"), "{held}");
+            assert!(into_itself(&nas, &cofre, held, "/Sub"), "{held}");
+        }
+        assert!(!into_itself(&nas, &cofre, "/srv/Doc", "/"));
+        assert!(!into_itself(&nas, &cofre, "/srv/Docs/Cofre/Sub", "/"));
+        assert!(!into_itself(&other, &cofre, "/srv/Docs", "/"));
     }
 }

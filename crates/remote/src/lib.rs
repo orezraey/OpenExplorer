@@ -4,6 +4,7 @@
 //! Everything here blocks; the app runs it on background threads.
 
 mod b2;
+mod crypt;
 mod dav;
 mod dropbox;
 mod ftp;
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 use openexplorer_i18n::tr;
 use serde::{Deserialize, Serialize};
 
+pub use crypt::try_password;
 pub use store::Store;
 pub use tls::{Rejected, fingerprint};
 
@@ -57,6 +59,9 @@ pub enum Protocol {
     OneDrive,
     /// A Telegram account's storage channel (see `telegram.rs`), kept apart as MEGA is.
     Telegram,
+    /// An encrypted folder on another server or account, in rclone's crypt format (see
+    /// `crypt.rs`); kept apart in `crypt.json` as MEGA is.
+    Crypt,
 }
 
 impl Protocol {
@@ -74,6 +79,7 @@ impl Protocol {
             Protocol::B2 => "Backblaze B2",
             Protocol::OneDrive => "OneDrive",
             Protocol::Telegram => "Telegram",
+            Protocol::Crypt => "Crypt",
         }
     }
 
@@ -99,6 +105,7 @@ impl Protocol {
             Protocol::B2 => "b2",
             Protocol::OneDrive => "onedrive",
             Protocol::Telegram => "telegram",
+            Protocol::Crypt => "crypt",
         }
     }
 
@@ -119,6 +126,8 @@ impl Protocol {
             Protocol::Sftp => 22,
             Protocol::Dav => 80,
             Protocol::Davs | Protocol::Mega | Protocol::Dropbox | Protocol::B2 | Protocol::OneDrive | Protocol::Telegram => 443,
+            // Reached through another server's connection: no port of its own.
+            Protocol::Crypt => 0,
         }
     }
 
@@ -239,6 +248,15 @@ pub struct Server {
     /// or a server found not to greet in the clear when it was added.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub implicit: bool,
+    /// An encrypted folder ([`Protocol::Crypt`]): the id of the server or account it's kept on,
+    /// and the folders from that one's root down to it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base_path: Vec<String>,
+    /// That server or account, as the app found it; `None` once it's gone.
+    #[serde(skip)]
+    pub base: Option<Box<Server>>,
 }
 
 /// The connections a server gets unless told otherwise.
@@ -268,6 +286,7 @@ impl Server {
             cert: None,
             connections: 6,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         }
     }
 
@@ -302,6 +321,7 @@ impl Server {
             cert: None,
             connections: 6,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         }
     }
 
@@ -348,6 +368,9 @@ impl Server {
         if self.is_telegram() {
             return format!("telegram://{}", self.user);
         }
+        if self.protocol == Protocol::Crypt {
+            return format!("crypt://{}", self.name);
+        }
         let user = if self.user.is_empty() { String::new() } else { format!("{}@", encode_user(&self.user)) };
         let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
         let port = if self.port == self.protocol.default_port() { String::new() } else { format!(":{}", self.port) };
@@ -356,6 +379,10 @@ impl Server {
 
     /// How many connections it gets, within bounds.
     pub fn limit(&self) -> usize {
+        // An encrypted folder's connections are logins to the account it sits on.
+        if let Some(base) = &self.base {
+            return base.limit();
+        }
         self.connections.clamp(1, MOST_CONNECTIONS) as usize
     }
 
@@ -583,6 +610,7 @@ fn open(server: &Server, secret: &str, trust: &tls::Trust) -> Result<Box<dyn Con
         Protocol::B2 => Ok(Box::new(b2::B2::connect(server)?)),
         Protocol::OneDrive => Ok(Box::new(onedrive::OneDrive::connect(server)?)),
         Protocol::Telegram => Ok(Box::new(telegram::Telegram::connect(server)?)),
+        Protocol::Crypt => Ok(Box::new(crypt::connect(server, secret)?)),
     }
 }
 
@@ -682,6 +710,9 @@ struct Slots {
     /// Bumped by [`Pool::forget`]: a connection made before (with the server's old address or
     /// password) isn't kept when its job ends.
     era: HashMap<String, u64>,
+    /// An encrypted folder's id to the id of the account it sits on: forgetting the account
+    /// forgets the folder's connections too, since each holds a login to the account.
+    bases: HashMap<String, String>,
     /// Bumped by [`Pool::woke`]: no connection from before the system slept is kept.
     wakes: u64,
 }
@@ -762,6 +793,11 @@ impl Pool {
 
     fn take_all(&self, wants: &[(&Server, &dyn Fn() -> Option<String>)]) -> Result<Vec<Lease<'_>>> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for (sv, _) in wants {
+            if let Some(base) = &sv.base {
+                st.bases.insert(sv.id.clone(), base.id.clone());
+            }
+        }
         // Idle ones gone stale are closed, never asked.
         let (stale, keep): (Vec<Idle>, Vec<Idle>) = std::mem::take(&mut st.idle).into_iter().partition(|i| i.since.elapsed() > STALE);
         st.idle = keep;
@@ -809,8 +845,12 @@ impl Pool {
     /// password changed, or it was removed.
     pub fn forget(&self, id: &str) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        *st.era.entry(id.to_string()).or_default() += 1;
-        let (gone, keep): (Vec<Idle>, Vec<Idle>) = std::mem::take(&mut st.idle).into_iter().partition(|i| i.id == id);
+        let mut ids: Vec<String> = st.bases.iter().filter(|(_, base)| *base == id).map(|(folder, _)| folder.clone()).collect();
+        ids.push(id.to_string());
+        for id in &ids {
+            *st.era.entry(id.clone()).or_default() += 1;
+        }
+        let (gone, keep): (Vec<Idle>, Vec<Idle>) = std::mem::take(&mut st.idle).into_iter().partition(|i| ids.contains(&i.id));
         st.idle = keep;
         drop(st);
         close_later(gone.into_iter().map(|i| i.conn).collect());
@@ -879,7 +919,7 @@ mod tests {
     use super::*;
 
     fn server(protocol: Protocol, port: u16) -> Server {
-        Server { id: "x".into(), name: "x".into(), protocol, brand: None, host: "nas".into(), port, user: "ana@casa".into(), root: "/".into(), key: None, host_key: None, cert: None, connections: 4, implicit: false }
+        Server { id: "x".into(), name: "x".into(), protocol, brand: None, host: "nas".into(), port, user: "ana@casa".into(), root: "/".into(), key: None, host_key: None, cert: None, connections: 4, implicit: false, base_id: String::new(), base_path: Vec::new(), base: None }
     }
 
     #[test]
@@ -914,6 +954,30 @@ mod tests {
         assert_eq!(server(Protocol::Sftp, 22).address(), "sftp://ana%40casa@nas");
         assert_eq!(server(Protocol::Ftp, 2121).address(), "ftp://ana%40casa@nas:2121");
         assert_eq!(server(Protocol::Davs, 443).address(), "https://ana%40casa@nas");
+    }
+
+    #[test]
+    fn forgetting_an_account_forgets_its_encrypted_folders() {
+        let pool = Pool::default();
+        {
+            let mut st = pool.state.lock().unwrap();
+            st.bases.insert("cofre".into(), "conta".into());
+            for id in ["conta", "cofre", "outra"] {
+                st.idle.push(Idle { id: id.into(), conn: Box::new(Fake(Vec::new())), since: Instant::now() });
+            }
+        }
+        pool.forget("conta");
+        let st = pool.state.lock().unwrap();
+        let left: Vec<&str> = st.idle.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(left, ["outra"]);
+        assert_eq!(st.era.get("cofre"), Some(&1));
+        // An encrypted folder gets as many connections as its account allows, counted apart
+        // from the account's own.
+        let mut base = server(Protocol::Sftp, 22);
+        base.connections = 2;
+        let mut folder = server(Protocol::Crypt, 0);
+        folder.base = Some(Box::new(base));
+        assert_eq!(folder.limit(), 2);
     }
 
     /// A server in memory: each path, whether it's a folder, whether it's a link (to `/alvo`).

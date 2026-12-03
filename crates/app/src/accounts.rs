@@ -12,6 +12,7 @@ use openexplorer_i18n::tr;
 use openexplorer_remote::{Protocol, Server};
 use rune::Tx;
 
+use crate::encrypted::Gone;
 use crate::model::{Entry, Location};
 use crate::{State, b2, dropbox, mega, onedrive, telegram};
 
@@ -41,7 +42,7 @@ impl Account {
             Protocol::B2 => Some(Account::B2),
             Protocol::OneDrive => Some(Account::OneDrive),
             Protocol::Telegram => Some(Account::Telegram),
-            Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs => None,
+            Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs | Protocol::Crypt => None,
         }
     }
 
@@ -160,7 +161,8 @@ pub fn keeps_deleted(loc: &Location) -> bool {
 }
 
 /// Excluir (asked already) in account location `loc`; the items back where `loc` isn't an
-/// account.
+/// account. Each keeps what it deletes (see [`keeps_deleted`]): the encrypted folders in it stay
+/// kept, for Desfazer to bring them back whole.
 pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>) -> Result<(), Vec<Entry>> {
     match Account::at(loc) {
         Some(Account::Mega) => mega::trash(s, loc, items),
@@ -174,11 +176,12 @@ pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>) -> Result<(), Ve
 
 /// Excluir permanentemente (asked already) where the account deletes for good its own way; the
 /// items back where the servers' deleting does it (Dropbox, OneDrive outside its recycle bin, a
-/// server).
-pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>) -> Result<(), Vec<Entry>> {
+/// server). `gone` is told of each folder deleted (see `encrypted::Gone`): none is kept in
+/// OneDrive's recycle bin.
+pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>, gone: Gone) -> Result<(), Vec<Entry>> {
     match Account::at(loc) {
-        Some(Account::Mega) => mega::purge(s, loc, items),
-        Some(Account::B2) => b2::purge(s, loc, items),
+        Some(Account::Mega) => mega::purge(s, loc, items, gone),
+        Some(Account::B2) => b2::purge(s, loc, items, gone),
         Some(Account::OneDrive) if onedrive::in_bin(loc) => onedrive::purge(s, loc, items),
         Some(Account::OneDrive | Account::Dropbox | Account::Telegram) | None => return Err(items),
     }

@@ -21,6 +21,7 @@ mod cli;
 mod conflict;
 mod downloads;
 mod dropbox;
+mod encrypted;
 #[cfg(windows)]
 mod dragout;
 #[cfg(windows)]
@@ -158,6 +159,8 @@ enum Msg {
     OneDrive(onedrive::Answer),
     /// Something background work on a Telegram account brought back.
     Telegram(telegram::Answer),
+    /// Something background work on an encrypted folder brought back.
+    Encrypted(encrypted::Answer),
     /// What the caches take, measured or cleared for Opções › Cache.
     Caches(caches::Answer),
     /// Background progress or result from folder synchronization.
@@ -1984,6 +1987,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 changed = true;
             }
             Msg::ServerChecked { attempt, result, secret } => servers::checked(s, attempt, result, secret),
+            Msg::Encrypted(answer) => encrypted::arrived(s, answer),
             Msg::Listed { pane, request, part, result, at } => {
                 if s.live[pane].load(Ordering::Relaxed) != request {
                     continue;
@@ -1993,6 +1997,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     Part::Page { first, more } => (first, more),
                 };
                 let ok = result.is_ok();
+                let locked = match &result {
+                    Err(e) if first => Some(e.clone()),
+                    _ => None,
+                };
                 let p = &mut s.panes[pane];
                 // The selection (the folder just left, say) may be on a page still to come, and
                 // so may the cursor's item.
@@ -2012,6 +2020,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     p.prune_selection();
                 }
                 drop_stale_rename(s, pane);
+                // An encrypted folder whose password isn't here asks for it.
+                if let Some(e) = locked {
+                    encrypted::listing_failed(s, pane, &e);
+                }
                 // A complete fresh listing replaces the cached one.
                 if ok
                     && !more
@@ -3261,6 +3273,11 @@ fn drop_stale_rename(s: &mut State, p: usize) {
 
 /// Goes to `loc` as a step the reader can take back with Voltar.
 fn navigate(s: &mut State, p: usize, loc: Location) {
+    // The folder holding an encrypted folder opens it, once its password is known.
+    let loc = encrypted::opened(s, loc);
+    if encrypted::asks(s, p, &loc) {
+        return;
+    }
     let pane = &mut s.panes[p];
     if pane.loc == loc {
         s.active = p;
@@ -3381,6 +3398,15 @@ fn go_up(s: &mut State, p: usize) {
         pane.selected = [id.clone()].into();
         pane.cursor = Some(id.clone());
         pane.anchor = Some(id);
+        return;
+    }
+    // From the top of an encrypted folder up to the folder it's kept in, landing on it.
+    if let Some((parent, name)) = encrypted::up(&loc) {
+        navigate(s, p, parent);
+        let pane = &mut s.panes[p];
+        pane.selected = [name.clone()].into();
+        pane.cursor = Some(name.clone());
+        pane.anchor = Some(name);
         return;
     }
     // The folder we come out of, to land on it.
@@ -4160,7 +4186,7 @@ pub(crate) fn drop_map(s: &State, from: usize, ids: &[String]) -> DropMap {
                     .collect();
                 (s.edges[q].tree.clone(), lines)
             });
-            let items = pane.entries.iter().map(|e| (e.is_dir && !(q == from && ids.contains(e.id.as_str()))).then(|| spot(&folder_in(&pane.loc, e)))).collect();
+            let items = pane.entries.iter().map(|e| (e.is_dir && !(q == from && ids.contains(e.id.as_str()))).then(|| spot(&encrypted::opened(s, folder_in(&pane.loc, e))))).collect();
             let list = (s.edges[q].list.clone(), s.views[q].flow.get(), s.layout.columns[q].iter().sum(), items);
             PaneSpots { p: q, rect: s.pane_rects[q], folder, tree, list }
         })
@@ -4694,6 +4720,7 @@ fn server_scene(s: &mut State, find: Option<&str>) {
         cert: None,
         connections: 4,
         implicit: false,
+        base_id: String::new(), base_path: Vec::new(), base: None,
     };
     s.servers.list = vec![server.clone()];
     let loc = Location::Server { server: Box::new(server), path: Vec::new(), find: find.map(str::to_string) };
@@ -4703,6 +4730,70 @@ fn server_scene(s: &mut State, find: Option<&str>) {
         s.typed[0] = (text.to_string(), 0.0);
     }
     switch(s, 0, loc);
+}
+
+/// The encrypted folders' scenes: a made-up pCloud account (nothing read, nothing saved) in one
+/// pane at its top folder, the tree open on its folders, in the language `OE_SHOT_LANG` names.
+/// `holds`: its folder "Private" is an encrypted folder (returned), not a plain one.
+fn crypt_scene(s: &mut State, holds: bool) -> openexplorer_remote::Server {
+    showcase::language(s);
+    let account = openexplorer_remote::Server {
+        id: "scene-pcloud".into(),
+        name: "pCloud (you@example.com)".into(),
+        protocol: openexplorer_remote::Protocol::Davs,
+        brand: Some(openexplorer_remote::Brand::PCloud),
+        host: "webdav.pcloud.com".into(),
+        port: 443,
+        user: "you@example.com".into(),
+        root: "/".into(),
+        key: None,
+        host_key: None,
+        cert: None,
+        connections: 4,
+        implicit: false,
+        base_id: String::new(), base_path: Vec::new(), base: None,
+    };
+    let private = openexplorer_remote::Server { id: "scene-private".into(), ..encrypted::folder_on(&account, vec!["Private".into()], "Private".into()) };
+    s.accounts.clear();
+    s.servers.list = vec![account.clone()];
+    if holds {
+        s.servers.list.push(private.clone());
+    }
+    s.settings.pane_layout = settings::PaneLayout::One;
+    let ago = |days: u64| Some(SystemTime::now() - std::time::Duration::from_secs(days * 86_400));
+    let e = |name: &str, size: Option<u64>, days| Entry { id: name.into(), name: name.into(), is_dir: size.is_none(), size, modified: ago(days), target: None, mime: None, md5: None, starred: false, drive_origin: None };
+    let top = servers::folder(&account, Vec::new());
+    s.panes[0].go(top.clone());
+    let mut listed = vec![e("Photos", None, 20), e("Private", None, 1), e("Work", None, 4), e("Contract.pdf", Some(1_204_330), 60), e("Notes.docx", Some(18_120), 13)];
+    if !holds {
+        listed.remove(1);
+    }
+    s.panes[0].set_entries(Ok(listed));
+    s.panes[0].free = None;
+    s.active = 0;
+    s.layout.tree[0] = 220.0;
+    tree::stage_server(s, 0, &top, if holds { &["Photos", "Private", "Work"] } else { &["Photos", "Work"] });
+    private
+}
+
+/// New encrypted folder over [`crypt_scene`]'s account, "Private" typed, the passwords `typed`.
+fn crypt_create_scene(s: &mut State, typed: [&str; 2]) {
+    crypt_scene(s, false);
+    let loc = s.panes[0].loc.clone();
+    encrypted::ask_create(s, 0, loc);
+    if let Some(actions::Dialog::NewEncrypted(c)) = &mut s.dialog {
+        c.name = rune::TextEdit::new("Private");
+        c.password = rune::TextEdit::new(typed[0]).secure();
+        c.repeat = rune::TextEdit::new(typed[1]).secure();
+    }
+}
+
+/// Going into [`crypt_scene`]'s encrypted folder without its password: Open "Private" asks.
+fn crypt_unlock_scene(s: &mut State) {
+    let private = crypt_scene(s, true);
+    if let Some(base) = private.base.as_deref() {
+        navigate(s, 0, servers::folder(base, private.base_path.clone()));
+    }
 }
 
 /// A file of the preview's scenes, its id its name.
@@ -5080,6 +5171,70 @@ fn main() {
             ("server", |s| server_scene(s, None)),
             // The same server searched for "praia".
             ("server-search", |s| server_scene(s, Some("praia"))),
+            // Encrypted folders, on a made-up account: its folder holding one, selected.
+            ("crypt-list", |s| {
+                crypt_scene(s, true);
+                s.panes[0].selected = ["Private".to_string()].into();
+            }),
+            // The menu over the folder's empty space, with Nova pasta criptografada.
+            ("crypt-menu", |s| {
+                crypt_scene(s, false);
+                s.menu = Some((0, rune::PointerPress { x: 640.0, y: 260.0 }));
+            }),
+            // The menu on a plain folder: Abrir como pasta criptografada.
+            ("crypt-open-as", |s| {
+                crypt_scene(s, false);
+                s.panes[0].selected = ["Work".to_string()].into();
+                s.menu = Some((0, rune::PointerPress { x: 400.0, y: 240.0 }));
+            }),
+            // Nova pasta criptografada, typed in; then with the passwords told apart.
+            ("crypt-create", |s| crypt_create_scene(s, ["correct horse", "correct horse"])),
+            ("crypt-mismatch", |s| {
+                crypt_create_scene(s, ["correct horse", "correct hors"]);
+                encrypted::submit_create(s);
+            }),
+            // Inside the encrypted folder: its padlock in the path, the tab and the tree.
+            ("crypt-inside", |s| {
+                let private = crypt_scene(s, true);
+                let top = servers::folder(&private, Vec::new());
+                let ago = |days: u64| Some(SystemTime::now() - std::time::Duration::from_secs(days * 86_400));
+                let e = |name: &str, size: Option<u64>| Entry { id: name.into(), name: name.into(), is_dir: size.is_none(), size, modified: ago(1), target: None, mime: None, md5: None, starred: false, drive_origin: None };
+                s.panes[0].go(top.clone());
+                s.panes[0].set_entries(Ok(vec![e("Taxes", None), e("Passport.pdf", Some(2_516_582)), e("ID card.jpg", Some(901_120))]));
+                tree::stage_server(s, 0, &top, &["Taxes"]);
+            }),
+            // Going in without its password: Open "Private"; then a wrong one typed.
+            ("crypt-unlock", crypt_unlock_scene),
+            ("crypt-wrong", |s| {
+                crypt_unlock_scene(s);
+                if let Some(actions::Dialog::Unlock(u)) = &mut s.dialog {
+                    u.password = rune::TextEdit::new("hunter22").secure();
+                    u.checking = Some(7);
+                }
+                encrypted::arrived(s, encrypted::Answer::Checked { attempt: 7, result: Err(t!("remote.crypt_wrong_password").into()) });
+            }),
+            // An empty one: nothing to check the password against, so it's asked again.
+            ("crypt-empty", |s| {
+                crypt_unlock_scene(s);
+                if let Some(actions::Dialog::Unlock(u)) = &mut s.dialog {
+                    u.password = rune::TextEdit::new("hunter22").secure();
+                    u.checking = Some(7);
+                }
+                encrypted::arrived(s, encrypted::Answer::Checked { attempt: 7, result: Ok(true) });
+            }),
+            // Today's Nova pasta there.
+            ("crypt-new-folder", |s| {
+                crypt_scene(s, false);
+                s.name_edit = rune::TextEdit::new("Private");
+                s.dialog = Some(actions::Dialog::NewFolder { pane: 0, loc: s.panes[0].loc.clone(), error: None });
+            }),
+            // The tree's menu on the account.
+            ("crypt-tree-menu", |s| {
+                crypt_scene(s, false);
+                if let Some(node) = tree::node_of(s, &s.panes[0].loc.clone()) {
+                    s.tree_menu = Some((0, node, true, false, rune::PointerPress { x: 120.0, y: 170.0 }));
+                }
+            }),
             // That server in the left pane and, in the right, a scratch folder in %TEMP% holding
             // one small file: for trying an upload and a download headless.
             ("transfer", |s| {
@@ -6143,6 +6298,7 @@ fn accounts_hub_scene(s: &mut State) {
         cert: None,
         connections: 4,
         implicit: false,
+        base_id: String::new(), base_path: Vec::new(), base: None,
     };
     s.servers.list = vec![od_sv, mega_sv, sftp_sv];
     s.panes[1].go(Location::drive("caua@gmail.com", Space::MyDrive));
@@ -7321,6 +7477,7 @@ mod tests {
             cert: None,
             connections: 4,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         };
         let at = |path: &[&str]| Location::Server { server: Box::new(server.clone()), path: path.iter().map(|p| p.to_string()).collect(), find: None };
         s.panes[0] = Pane::new(at(&["Casa"]));
@@ -7383,6 +7540,7 @@ mod tests {
             cert: None,
             connections: 4,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         };
         s.servers.list = vec![sftp];
         set_main_tab(&mut s, MainTab::Accounts);

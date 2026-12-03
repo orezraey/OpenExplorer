@@ -987,7 +987,16 @@ pub fn crumbs(loc: &Location) -> Vec<Crumb> {
         }],
         Location::Server { server, path, find } => {
             let at = |path: &[String]| Location::Server { server: server.clone(), path: path.to_vec(), find: None };
-            let mut out = vec![Crumb { label: server.name.clone(), to: at(&[]) }];
+            let mut out = match server.base.as_deref().filter(|_| server.protocol == openexplorer_remote::Protocol::Crypt) {
+                // An encrypted folder: the path down to it where it's kept, its step its own.
+                Some(base) => {
+                    let mut out = crumbs(&Location::Server { server: Box::new(base.clone()), path: server.base_path.clone(), find: None });
+                    out.pop();
+                    out
+                }
+                None => Vec::new(),
+            };
+            out.push(Crumb { label: server.name.clone(), to: at(&[]) });
             for i in 0..path.len() {
                 out.push(Crumb { label: path[i].clone(), to: at(&path[..=i]) });
             }

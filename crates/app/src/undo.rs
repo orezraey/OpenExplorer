@@ -179,6 +179,22 @@ fn text(result: &Result<String, String>) -> String {
 /// An answer arrived: its records join the lists, then it's handled as any [`Msg::Done`]
 /// (its message, the panes to reload), sent back through the inbox so that stays in one place.
 pub fn arrived(s: &mut State, answer: Answer) {
+    // What moved on a server (a rename, a move, a batch rename, an undo or redo of one): the
+    // encrypted folders kept in it follow. Each step takes a move back, so the move done went
+    // from the step's `to` to its `from`.
+    if let Answer::Did { record: Some(r), .. } | Answer::Undid { back: Some(r), .. } = &answer {
+        let moves: Vec<(Server, String, String)> = r
+            .steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::ServerMove { server, from, to } => Some((server.clone(), to.clone(), from.clone())),
+                _ => None,
+            })
+            .collect();
+        if !moves.is_empty() {
+            crate::encrypted::moved(s, &moves);
+        }
+    }
     let h = &mut s.undo;
     let (reload, result) = match answer {
         Answer::Did { record, reload, result } => {
@@ -1236,6 +1252,7 @@ mod tests {
             cert: None,
             connections: 4,
             implicit: false,
+            base_id: String::new(), base_path: Vec::new(), base: None,
         };
         let mut reach = Fake::default();
         reach.conn.0.extend([("/docs".to_string(), true), ("/docs/b.txt".to_string(), false)]);

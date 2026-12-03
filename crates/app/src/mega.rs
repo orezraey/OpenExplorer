@@ -301,7 +301,7 @@ pub fn trash(s: &mut State, loc: &Location, items: Vec<Entry>) {
 
 /// Excluir permanentemente, confirmed: each item is found by what the pane shows (a twin in the
 /// bin can't take its place) and deleted for good.
-pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>) {
+pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>, gone: crate::encrypted::Gone) {
     let Some((server, _)) = at(loc) else { return };
     let server = server.clone();
     let reload = panes_on(s, &server.id);
@@ -311,8 +311,11 @@ pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>) {
         &server,
         t!("mega.delete_from_mega"),
         move |a| {
-            for (i, node) in nodes_of(a, &loc, &items)?.iter().enumerate() {
+            for (i, (node, e)) in nodes_of(a, &loc, &items)?.iter().zip(&items).enumerate() {
                 a.delete(node).map_err(|err| if i == 0 { err } else { tr!("mega.error_already_deleted_for_good", error = err, done = i) })?;
+                if let Some(path) = path_of(&loc, e) {
+                    gone.done(&path);
+                }
             }
             Ok(tr!("mega.deleted_for_good_items", items = crate::actions::count(n)))
         },

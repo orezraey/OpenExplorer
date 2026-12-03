@@ -44,9 +44,15 @@ muted for descriptions.
   `Neutral` for the rest; `ui::danger_button` for what can't be undone. A dialog's buttons sit
   at the bottom right.
 - **Icons**: Lucide line icons from `icons.rs` (`icon24!`), 14–16 pt in rows, muted grey
-  (`k.c.icon_muted`) unless they carry meaning. An icon button: `rules_ui::icon_btn`.
+  (`k.c.icon_muted`) unless they carry meaning. An icon button: `rules_ui::icon_btn`. A folder
+  that is more than a folder carries a white badge on the app's yellow folder:
+  `icons::FOLDER_LINK` (a Drive shortcut), `icons::FOLDER_LOCK` (an encrypted folder, whose
+  step in the path bar has a grey padlock).
 - **Text fields**: `rune_kit::TextInput`; inside a box drawn by the screen use `.plain()` and
   let the box take the focus ring (`k.c.border_focus`) and the error ring (`k.c.danger.fg`).
+  A password field ends in the eye that shows it, `ui::eye_toggle(k, key, revealed, flip)`
+  (`.revealed(..)` and `.trailing(eye)` on the field); a field in error takes `.invalid(true)`,
+  the words in `text_xsmall` `k.c.danger.fg` under its card.
 
 ## Dialogs
 
@@ -96,7 +102,9 @@ icon, not on the screen: `tips::tip(k, open, slot, key, tips::Body::new(title).a
 .step(..).codes([..]).link(label, url), layer)`. Resting the pointer shows it, a press pins
 it (X or Esc closes), and names to type exactly (permissions, scopes) are monospace chips
 that copy on a press. A short sentence can stay on the screen with `ui::acct_note`; a
-security note with `ui::acct_lock`.
+security note with `ui::acct_lock`. A warning that must not be missed (a lost password loses
+the files) goes in an orange strip under the cards: the triangle and the words on the orange
+tone's fill, radius 10, `ui::warn_strip(k, key, words)`.
 
 ## Colour, size and spacing
 

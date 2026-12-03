@@ -667,7 +667,7 @@ pub fn purge_note() -> &'static str {
 }
 
 /// Excluir todas as versões, confirmed.
-pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>) {
+pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>, gone: crate::encrypted::Gone) {
     let Some((server, _)) = at(loc) else { return };
     let server = server.clone();
     let reload = panes_on(s, &server.id);
@@ -679,6 +679,7 @@ pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>) {
             let mut versions = 0;
             for (i, (path, is_dir)) in paths.iter().enumerate() {
                 versions += a.purge(path, *is_dir).map_err(|e| if i == 0 { e } else { tr!("b2.error_already_deleted_for_good", error = e, done = i) })?;
+                gone.done(path);
             }
             Ok(tn!("b2.deleted_for_good_versions", versions, items = crate::actions::count(paths.len())))
         });

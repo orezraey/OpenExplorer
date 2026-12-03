@@ -892,7 +892,7 @@ fn parse_spec(raw: &str) -> PathSpec<'_> {
 #[derive(Clone, Debug)]
 enum RemoteKind {
     Drive { email: String },
-    Server(Server),
+    Server(Box<Server>),
 }
 
 #[derive(Clone, Debug)]
@@ -921,6 +921,8 @@ fn server_remote_name(sv: &Server) -> String {
         Protocol::B2 => format!("b2-{}", sv.name),
         Protocol::Telegram => format!("telegram-{}", sv.name),
         Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs => sv.name.clone(),
+        // Never a remote (see `collect_remotes`): shown as the place it's kept, by `display_location`.
+        Protocol::Crypt => format!("crypt-{}", sv.name),
     }
 }
 
@@ -933,11 +935,13 @@ fn collect_remotes(s: &State) -> Vec<Remote> {
             kind: RemoteKind::Drive { email: acc.email.clone() },
         });
     }
-    for sv in &s.servers.list {
+    // Not the encrypted folders, as on the Accounts page: they're reached through the folders
+    // that hold them (see `server_place`).
+    for sv in s.servers.list.iter().filter(|sv| !crate::ui::is_encrypted(sv)) {
         out.push(Remote {
             name: server_remote_name(sv),
             service: server_service(sv),
-            kind: RemoteKind::Server(sv.clone()),
+            kind: RemoteKind::Server(Box::new(sv.clone())),
         });
     }
     out
@@ -958,7 +962,8 @@ fn encode_address_path(path: &str) -> String {
 }
 
 /// Builds the address-bar text for `server` + `rel_path`, and resolves it through
-/// `servers::parse_address` + `servers::reach` against that single server.
+/// `servers::parse_address` + `servers::reach` against that single server, as stored there:
+/// use [`server_place`], which goes into an encrypted folder kept on the way.
 fn server_location(server: &Server, rel_path: &str, raw_spec: &str) -> Result<Location, String> {
     let root = servers::address_text(&servers::folder(server, Vec::new()));
     let clean = rel_path.trim_matches('/');
@@ -969,7 +974,56 @@ fn server_location(server: &Server, rel_path: &str, raw_spec: &str) -> Result<Lo
         if root.ends_with('/') { format!("{root}{encoded}") } else { format!("{root}/{encoded}") }
     };
     let parsed = servers::parse_address(&full).ok_or_else(|| tr!("cli.invalid_remote_address", path = raw_spec))?;
-    servers::reach(std::slice::from_ref(server), &parsed).map_err(|e| if e.is_empty() { tr!("cli.invalid_remote_address", path = raw_spec) } else { e })
+    let loc = servers::reach(std::slice::from_ref(server), &parsed).map_err(|e| if e.is_empty() { tr!("cli.invalid_remote_address", path = raw_spec) } else { e })?;
+    // A `.` step is the folder it's in; a `..` one is refused, for the path to be the one
+    // matched against the encrypted folders kept on the server (a server would climb it).
+    let Location::Server { server, path, find } = loc else { return Ok(loc) };
+    if path.iter().any(|step| step == "..") {
+        return Err(tr!("cli.invalid_remote_address", path = raw_spec));
+    }
+    Ok(Location::Server { server, path: path.into_iter().filter(|step| step != ".").collect(), find })
+}
+
+/// [`server_location`] in the encrypted folder kept there or above it, if there's one, as the
+/// app's panes go (`encrypted::opened`), with the server it's on and the steps below that
+/// server's folder. Those come from the location, never from the account holding it, so the
+/// encrypted folder's files are read and written through its encryption, under their real names.
+fn server_place(s: &State, server: &Server, rel_path: &str, raw_spec: &str) -> Result<(Location, Server, Vec<String>), String> {
+    split_place(opened_typed(s, server_location(server, rel_path, raw_spec)?, raw_spec)?, raw_spec)
+}
+
+/// `encrypted::opened` for a path typed here. One that names a kept encrypted folder with other
+/// capitals is refused: most servers would take it for that folder, and put what's sent there
+/// unencrypted among its files.
+fn opened_typed(s: &State, loc: Location, raw_spec: &str) -> Result<Location, String> {
+    let to = crate::encrypted::opened(s, loc.clone());
+    if to != loc {
+        return Ok(to);
+    }
+    let Location::Server { server, path, .. } = &loc else { return Ok(to) };
+    let lower = |steps: &[String]| steps.iter().map(|step| step.to_lowercase()).collect::<Vec<_>>();
+    let typed = lower(path);
+    match s.servers.list.iter().find(|f| crate::ui::is_encrypted(f) && f.base_id == server.id && typed.starts_with(&lower(&f.base_path))) {
+        Some(f) => Err(tr!("cli.encrypted_folder_spelled_differently", path = raw_spec, kept = server_spec(f, &[]))),
+        None => Ok(to),
+    }
+}
+
+fn split_place(loc: Location, raw_spec: &str) -> Result<(Location, Server, Vec<String>), String> {
+    let Location::Server { server, path, .. } = &loc else {
+        return Err(tr!("cli.invalid_remote_address", path = raw_spec));
+    };
+    let (server, path) = (Server::clone(server), path.clone());
+    Ok((loc, server, path))
+}
+
+/// The server and steps where a server location's files are stored: an encrypted folder's are
+/// on the account that holds it, below its folder there.
+fn stored_place(server: &Server, path: &[String]) -> (String, Vec<String>) {
+    match server.base.as_deref().filter(|_| crate::ui::is_encrypted(server)) {
+        Some(base) => (base.id.clone(), server.base_path.iter().chain(path).cloned().collect()),
+        None => (server.id.clone(), path.to_vec()),
+    }
 }
 
 fn current_local() -> Result<Location, String> {
@@ -1273,11 +1327,7 @@ fn resolve_source(s: &mut State, raw: &str) -> Result<ResolvedSource, String> {
                     }
                 }
                 RemoteKind::Server(server) => {
-                    let loc = server_location(&server, path, raw)?;
-                    let segs = match &loc {
-                        Location::Server { path, .. } => path.clone(),
-                        _ => Vec::new(),
-                    };
+                    let (loc, server, segs) = server_place(s, &server, path, raw)?;
                     if segs.is_empty() {
                         let entries = list_pane(s, loc.clone())?;
                         return Ok(ResolvedSource { loc, items: entries, is_dir: true });
@@ -1310,7 +1360,7 @@ fn resolve_source(s: &mut State, raw: &str) -> Result<ResolvedSource, String> {
 fn display_location(loc: &Location) -> String {
     match loc {
         Location::Local(dir) => dir.display().to_string(),
-        Location::Server { server, path, .. } => format!("{}:{}", server_remote_name(server), path.join("/")),
+        Location::Server { server, path, .. } => server_spec(server, path),
         Location::Drive { email, space, path } => {
             let mut parts: Vec<&str> = Vec::new();
             if let Space::Shared { name, .. } = space {
@@ -1324,13 +1374,22 @@ fn display_location(loc: &Location) -> String {
     }
 }
 
+/// `remote:path` for `path` of `server`: an encrypted folder's as the place it's kept, which
+/// typed back leads in again (as its address does, see `servers::address_text`).
+fn server_spec(server: &Server, path: &[String]) -> String {
+    match server.base.as_deref().filter(|_| crate::ui::is_encrypted(server)) {
+        Some(base) => server_spec(base, &server.base_path.iter().chain(path).cloned().collect::<Vec<_>>()),
+        None => format!("{}:{}", server_remote_name(server), path.join("/")),
+    }
+}
+
 fn display_item(parent: &Location, entry: &Entry) -> String {
     match parent {
         Location::Local(dir) => dir.join(&entry.name).display().to_string(),
         Location::Server { server, path, .. } => {
             let mut segs = path.clone();
             segs.push(entry.name.clone());
-            format!("{}:{}", server_remote_name(server), segs.join("/"))
+            server_spec(server, &segs)
         }
         Location::Drive { email, space, path } => {
             let mut parts: Vec<&str> = Vec::new();
@@ -1396,11 +1455,13 @@ fn check_dest_relation(from_loc: &Location, src_is_dir: bool, dest_loc: &Locatio
                 return Err(t!("cli.dest_inside_source").into());
             }
         }
-        (Location::Server { server: a, path: src, .. }, Location::Server { server: b, path: dst, .. }) if a.id == b.id => {
-            if src == dst {
+        // Where each side's files are stored: an encrypted folder's, in the folder holding it.
+        (Location::Server { server: a, path: src, .. }, Location::Server { server: b, path: dst, .. }) => {
+            let ((a, src), (b, dst)) = (stored_place(a, src), stored_place(b, dst));
+            if a == b && src == dst {
                 return Err(t!("cli.same_source_and_dest").into());
             }
-            if src_is_dir && dst.len() > src.len() && dst[..src.len()] == src[..] {
+            if a == b && src_is_dir && dst.len() > src.len() && dst[..src.len()] == src[..] {
                 return Err(t!("cli.dest_inside_source").into());
             }
         }
@@ -1493,14 +1554,17 @@ fn resolve_item(s: &mut State, raw: &str) -> Result<(Location, Entry), String> {
                     }
                 }
                 RemoteKind::Server(server) => {
-                    let loc = server_location(&server, path, raw)?;
-                    let segs = match &loc {
-                        Location::Server { path, .. } => path.clone(),
-                        _ => Vec::new(),
-                    };
-                    if segs.is_empty() {
+                    // The item's folder goes into an encrypted folder kept there, not the item:
+                    // one named itself is an item of the folder holding it, as its row in a pane
+                    // is, and is deleted or moved with what follows it (`encrypted::deleting`).
+                    let (_, _, mut segs) = split_place(server_location(&server, path, raw)?, raw)?;
+                    // Named with other capitals, refused all the same (see `opened_typed`).
+                    opened_typed(s, servers::folder(&server, segs.clone()), raw)?;
+                    let Some(last) = segs.pop() else {
                         return Err(tr!("cli.cant_delete_root", path = raw));
-                    }
+                    };
+                    let (_, server, mut segs) = split_place(opened_typed(s, servers::folder(&server, segs), raw)?, raw)?;
+                    segs.push(last);
                     let full = server.path(&segs);
                     let Some(item) = servers::with(&s.servers.pool, &server, |c| c.stat(&full))? else {
                         return Err(tr!("cli.path_not_found", path = raw));
@@ -1608,11 +1672,7 @@ fn validate_dest(s: &mut State, from_loc: &Location, src_is_dir: bool, dest: &st
                     Ok(format!("gdrive-{email}:{}", path.trim_matches('/')))
                 }
                 RemoteKind::Server(server) => {
-                    let loc = server_location(&server, path, dest)?;
-                    let segs = match &loc {
-                        Location::Server { path, .. } => path.clone(),
-                        _ => Vec::new(),
-                    };
+                    let (loc, server, segs) = server_place(s, &server, path, dest)?;
                     if !segs.is_empty() {
                         let full = server.path(&segs);
                         if let Some(item) = servers::with(&s.servers.pool, &server, |c| c.stat(&full))?
@@ -1709,11 +1769,14 @@ fn ensure_drive_folder(s: &mut State, email: &str, rel_path: &str, raw: &str) ->
 }
 
 fn ensure_server_folder(s: &mut State, server: &Server, rel_path: &str, raw: &str) -> Result<Location, String> {
-    let loc = server_location(server, rel_path, raw)?;
-    let segs = match &loc {
-        Location::Server { path, .. } => path.clone(),
-        _ => Vec::new(),
-    };
+    let (loc, server, segs) = server_place(s, server, rel_path, raw)?;
+    let server = &server;
+    // An encrypted folder is read before anything is written in it, as a pane reads it: a
+    // password missing here, or one that no longer opens it, is said now, never as an
+    // interrupted transfer or files written with a password its others don't share.
+    if crate::ui::is_encrypted(server) {
+        servers::with(&s.servers.pool, server, |c| c.list(&server.path(&[])).map(drop))?;
+    }
     if segs.is_empty() {
         return Ok(loc);
     }
@@ -1805,11 +1868,7 @@ fn resolve_listing_target(s: &mut State, raw: &str) -> Result<ListingTarget, Str
                     }
                 }
                 RemoteKind::Server(server) => {
-                    let loc = server_location(&server, path, raw)?;
-                    let segs = match &loc {
-                        Location::Server { path, .. } => path.clone(),
-                        _ => Vec::new(),
-                    };
+                    let (loc, server, segs) = server_place(s, &server, path, raw)?;
                     if segs.is_empty() {
                         return Ok(ListingTarget::Dir(loc));
                     }
@@ -2133,8 +2192,9 @@ fn cmd_about(s: &mut State, raw: &str, json: bool, out: &mut dyn Write) -> Resul
                     trashed: Some(q.deleted),
                 }
             }
-            // Named one by one, so a new protocol doesn't build until someone decides here.
-            Protocol::B2 | Protocol::Telegram | Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs => {
+            // Named one by one, so a new protocol doesn't build until someone decides here. An
+            // encrypted folder (Crypt) is never a remote: `find_remote` leaves it out.
+            Protocol::B2 | Protocol::Telegram | Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs | Protocol::Crypt => {
                 return Err(t!("cli.about_not_supported").into());
             }
         },
@@ -3263,6 +3323,12 @@ fn run_transfer_locs(
         });
     }
 
+    // As the app does (see `actions::copies_instead`), said here and counted as a copy.
+    let mut opts = opts;
+    if actions::copies_instead(s, opts.mode, &from_loc, &items, &dest_loc) {
+        opts.mode = ClipMode::Copy;
+        let _ = writeln!(err, "{}", t!("encrypted.copying_not_moving_it_holds"));
+    }
     let existed = dest_existing_info(s, &dest_loc, &items, opts.update)?;
     let before = s.transfers.len();
     s.status.clear();
@@ -3582,11 +3648,7 @@ fn existing_folder_loc(s: &mut State, raw: &str) -> Result<Option<Location>, Str
                     }
                 }
                 RemoteKind::Server(server) => {
-                    let loc = server_location(&server, path, raw)?;
-                    let segs = match &loc {
-                        Location::Server { path, .. } => path.clone(),
-                        _ => Vec::new(),
-                    };
+                    let (loc, server, segs) = server_place(s, &server, path, raw)?;
                     if segs.is_empty() {
                         return Ok(Some(loc));
                     }
@@ -3697,7 +3759,7 @@ fn cmd_transfer_to(s: &mut State, source: &str, dest: &str, opts: TransferOpts, 
             PathSpec::Remote { name, path } => {
                 let remote = find_remote(s, name)?;
                 match remote.kind {
-                    RemoteKind::Server(sv) => server_location(&sv, path, &dest_parent_spec)?,
+                    RemoteKind::Server(sv) => server_place(s, &sv, path, &dest_parent_spec)?.0,
                     RemoteKind::Drive { email } => Location::Drive { email, space: Space::MyDrive, path: Vec::new() },
                 }
             }
@@ -4351,6 +4413,9 @@ mod tests {
             Act::DeleteEveryVersion => GuiOnly("B2's older versions have no command"),
             Act::UnfinishedUploads => GuiOnly("a dialog of a B2 bucket's unfinished uploads"),
             Act::NewFolder => Cli(&["mkdir"]),
+            // Made or found in the window, where its password is asked; the command line then
+            // goes through an encrypted folder the app keeps.
+            Act::NewEncryptedFolder | Act::OpenAsEncryptedFolder => GuiOnly("asks for the encrypted folder's password in a dialog"),
             Act::DeletedItems => GuiOnly("a dialog of what a Dropbox folder lost, to bring back"),
             Act::Properties => GuiOnly("a dialog of details; size and lsjson print some of them"),
             Act::Restore | Act::EmptyTrash => GuiOnly("the command line has no trash commands"),
@@ -4709,6 +4774,9 @@ mod tests {
             cert: None,
             connections: 4,
             implicit: false,
+            base_id: String::new(),
+            base_path: Vec::new(),
+            base: None,
         };
         let sv2 = Server { id: "s2".into(), host: "10.0.0.2".into(), ..sv1.clone() };
         s.servers.list = vec![sv1, sv2, Server::dropbox("ana@db.test")];
@@ -5014,6 +5082,9 @@ mod tests {
             cert: None,
             connections: 4,
             implicit: false,
+            base_id: String::new(),
+            base_path: Vec::new(),
+            base: None,
         };
         let mut s = clean_state();
         s.servers.list = vec![server];
@@ -5749,6 +5820,9 @@ mod tests {
             cert: None,
             connections: 4,
             implicit: false,
+            base_id: String::new(),
+            base_path: Vec::new(),
+            base: None,
         };
         let mut s = clean_state();
         s.servers.list = vec![Server::dropbox(email), webdav, Server::telegram(7199, "CliTGAbout")];
@@ -5833,6 +5907,9 @@ mod tests {
             cert: None,
             connections: 3,
             implicit: false,
+            base_id: String::new(),
+            base_path: Vec::new(),
+            base: None,
         };
         let sv_b = Server { id: "sv-b".into(), name: "B".into(), connections: 5, ..sv_a.clone() };
         let loc_a = servers::folder(&sv_a, Vec::new());
@@ -5963,6 +6040,9 @@ mod tests {
             cert: None,
             connections: 2,
             implicit: false,
+            base_id: String::new(),
+            base_path: Vec::new(),
+            base: None,
         };
         check(&mut s, &servers::folder(&dav, vec!["Sub".into()]), true, "webdav");
 
@@ -6914,6 +6994,9 @@ mod tests {
             cert: None,
             connections: 4,
             implicit: false,
+            base_id: String::new(),
+            base_path: Vec::new(),
+            base: None,
         };
         (guard, server)
     }
@@ -7301,5 +7384,157 @@ mod tests {
         let (code, _, err) = run_on(&mut s, &["sync", &tree.display().to_string(), &other.display().to_string(), "--dry-run"]);
         assert_eq!(code, EXIT_OK, "{err}");
         assert_eq!(err.matches(&notice).count(), 1, "expected notice once in sync stderr:\n{err}");
+    }
+
+    fn segs(path: &[&str]) -> Vec<String> {
+        path.iter().map(|p| p.to_string()).collect()
+    }
+
+    /// Server `NAS` holding encrypted folder `Docs/Private`.
+    fn nas_with_private() -> (State, Server, Server) {
+        let nas = Server {
+            id: "nas".into(),
+            name: "NAS".into(),
+            protocol: Protocol::Sftp,
+            brand: None,
+            host: "10.0.0.1".into(),
+            port: 22,
+            user: "ana".into(),
+            root: "/".into(),
+            key: None,
+            host_key: None,
+            cert: None,
+            connections: 4,
+            implicit: false,
+            base_id: String::new(),
+            base_path: Vec::new(),
+            base: None,
+        };
+        let private = crate::encrypted::folder_on(&nas, segs(&["Docs", "Private"]), "Private".into());
+        let mut s = clean_state();
+        s.servers.list = vec![nas.clone(), private.clone()];
+        (s, nas, private)
+    }
+
+    /// An encrypted folder isn't a remote of its own, as it isn't an account on the Accounts
+    /// page: it's reached through the folder that holds it.
+    #[test]
+    fn an_encrypted_folder_is_not_a_remote() {
+        let (mut s, _, private) = nas_with_private();
+        let (code, out, err) = run_on(&mut s, &["listremotes", "--long"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.contains("NAS:"), "{out}");
+        assert_eq!(out.lines().count(), 1, "{out}");
+        assert!(find_remote(&s, &server_remote_name(&private)).is_err());
+    }
+
+    /// A server path at or inside a kept encrypted folder is that encrypted folder's own place,
+    /// the path below it kept; shown, it's the place it's kept; one beside it stays as stored;
+    /// and a folder copied into the encrypted folder it holds is a copy into itself.
+    #[test]
+    fn a_server_path_in_an_encrypted_folder_goes_into_it() {
+        let (s, nas, private) = nas_with_private();
+        let place = |rel: &str| server_place(&s, &nas, rel, rel).unwrap();
+        let (loc, server, path) = place("Docs/Private/Sub/x");
+        assert_eq!(loc, servers::folder(&private, segs(&["Sub", "x"])));
+        assert_eq!((server.id.as_str(), path), (private.id.as_str(), segs(&["Sub", "x"])));
+        assert_eq!(place("Docs/Private").0, servers::folder(&private, Vec::new()));
+        assert_eq!(place("Docs/Other").0, servers::folder(&nas, segs(&["Docs", "Other"])));
+        assert_eq!(place("Docs/PrivateX").0, servers::folder(&nas, segs(&["Docs", "PrivateX"])));
+        assert_eq!(display_location(&place("Docs/Private/Sub").0), "NAS:Docs/Private/Sub");
+        let docs = servers::folder(&nas, segs(&["Docs"]));
+        assert_eq!(check_dest_relation(&docs, true, &place("Docs/Private/Sub").0).unwrap_err(), t!("cli.dest_inside_source"));
+        assert!(check_dest_relation(&docs, true, &place("Other").0).is_ok());
+        // Read as typed: `.` steps dropped, `..` ones refused; other capitals refused too.
+        assert_eq!(place("Docs/./Private/Sub").0, servers::folder(&private, segs(&["Sub"])));
+        assert_eq!(server_place(&s, &nas, "Docs/X/../Private", "p").unwrap_err(), tr!("cli.invalid_remote_address", path = "p"));
+        let other_case = tr!("cli.encrypted_folder_spelled_differently", path = "p", kept = "NAS:Docs/Private");
+        assert_eq!(server_place(&s, &nas, "docs/PRIVATE/Sub", "p").unwrap_err(), other_case);
+        assert_eq!(server_place(&s, &nas, "Docs/private", "p").unwrap_err(), other_case);
+    }
+
+    /// Through the command line, a kept encrypted folder is used as the app uses it: a copy
+    /// into it is stored encrypted, listed and read back under its real names, an item in it
+    /// is the encrypted folder's, the folder itself an item of the one holding it, and a file
+    /// deleted in it goes through its encryption.
+    #[test]
+    fn a_kept_encrypted_folder_is_used_through_its_encryption() {
+        let fake = DropboxFake::start();
+        let email = "cli-crypt@cli.teste";
+        openexplorer_dropbox::account::adopt(email, Arc::new(fake.account()));
+        let account = Server::dropbox(email);
+        fake.make_dir("/Docs/Private");
+        let private = Server {
+            id: format!("teste-cli-crypt-{}", std::process::id()),
+            ..crate::encrypted::folder_on(&account, segs(&["Docs", "Private"]), "Private".into())
+        };
+        openexplorer_remote::store::hold(&private.id, "s3nha");
+        let mut s = clean_state();
+        s.servers.list = vec![account.clone(), private.clone()];
+
+        let tmp = TempDir::new("crypt");
+        let src = tmp.path().join("up");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("secret.txt"), b"plain words").unwrap();
+        let inside = format!("dropbox-{email}:Docs/Private");
+        let (code, _, err) = run_on(&mut s, &["copy", &src.display().to_string(), &inside]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        // Stored under a name and with bytes only its password reads.
+        assert!(!fake.has("/Docs/Private/secret.txt"));
+        let stored = servers::with(&s.servers.pool, &account, |c| c.list("/Docs/Private")).unwrap();
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert_ne!(fake.content(&format!("/Docs/Private/{}", stored[0].name)), b"plain words");
+
+        let (code, out, err) = run_on(&mut s, &["lsf", &inside]);
+        assert_eq!((code, out.trim()), (EXIT_OK, "secret.txt"), "{err}");
+        let down = tmp.path().join("down");
+        let (code, _, err) = run_on(&mut s, &["copy", &inside, &down.display().to_string()]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(std::fs::read(down.join("secret.txt")).unwrap(), b"plain words");
+        // Moved to another place under a new name, it's copied there as the app copies it (its
+        // stored files, as kept), the original left in place.
+        let got = tmp.path().join("got");
+        let (code, _, err) = run_on(&mut s, &["moveto", &inside, &got.display().to_string()]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(err.contains(&*t!("encrypted.copying_not_moving_it_holds")), "{err}");
+        let copied: Vec<_> = std::fs::read_dir(&got).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(copied, [std::ffi::OsString::from(&stored[0].name)]);
+        assert_eq!(servers::with(&s.servers.pool, &account, |c| c.list("/Docs/Private")).unwrap().len(), 1);
+        // One whose password isn't kept here says so.
+        fake.make_dir("/Docs/Locked");
+        let locked = Server { id: format!("{}-locked", private.id), ..crate::encrypted::folder_on(&account, segs(&["Docs", "Locked"]), "Locked".into()) };
+        s.servers.list.push(locked);
+        let (code, _, err) = run_on(&mut s, &["copy", &src.display().to_string(), &format!("dropbox-{email}:Docs/Locked")]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&*t!("remote.crypt_password_needed")), "{err}");
+        assert!(!fake.has("/Docs/Locked/secret.txt"));
+        // One whose kept password no longer opens it (rewritten with another): nothing written.
+        openexplorer_remote::store::hold(&private.id, "other");
+        s.servers.pool.forget(&private.id);
+        let (code, _, err) = run_on(&mut s, &["copy", &src.display().to_string(), &format!("{inside}/Sub")]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&*t!("remote.crypt_wrong_password")), "{err}");
+        assert_eq!(servers::with(&s.servers.pool, &account, |c| c.list("/Docs/Private")).unwrap().len(), 1);
+        openexplorer_remote::store::hold(&private.id, "s3nha");
+        s.servers.pool.forget(&private.id);
+        // Spelled with other capitals, which Dropbox takes for the same folder: refused.
+        let (code, _, err) = run_on(&mut s, &["copy", &src.display().to_string(), &format!("dropbox-{email}:docs/private")]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&format!("dropbox-{email}:Docs/Private")), "{err}");
+        assert!(!fake.has("/Docs/Private/secret.txt"));
+        assert_eq!(servers::with(&s.servers.pool, &account, |c| c.list("/Docs/Private")).unwrap().len(), 1);
+        // The folder itself named so, to move or delete it: refused too.
+        let other_case = tr!("cli.encrypted_folder_spelled_differently", path = format!("dropbox-{email}:docs/private"), kept = inside.clone());
+        assert_eq!(resolve_item(&mut s, &format!("dropbox-{email}:docs/private")).unwrap_err(), other_case);
+
+        let (parent, item) = resolve_item(&mut s, &format!("{inside}/secret.txt")).unwrap();
+        assert_eq!((parent, item.name.as_str()), (servers::folder(&private, Vec::new()), "secret.txt"));
+        let (parent, item) = resolve_item(&mut s, &inside).unwrap();
+        assert_eq!((parent, item.name.as_str(), item.is_dir), (servers::folder(&account, segs(&["Docs"])), "Private", true));
+
+        let (code, _, err) = run_on(&mut s, &["deletefile", &format!("{inside}/secret.txt"), "--permanent"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(servers::with(&s.servers.pool, &account, |c| c.list("/Docs/Private")).unwrap().is_empty());
+        assert!(fake.has("/Docs/Private"));
     }
 }

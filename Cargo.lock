@@ -4309,8 +4309,11 @@ dependencies = [
 name = "openexplorer-remote"
 version = "0.8.0"
 dependencies = [
+ "aes 0.9.4",
  "base64 0.22.1",
  "chrono",
+ "data-encoding",
+ "getrandom 0.3.4",
  "keyring",
  "openexplorer-b2",
  "openexplorer-dropbox",
@@ -4319,10 +4322,13 @@ dependencies = [
  "openexplorer-onedrive",
  "openexplorer-telegram",
  "percent-encoding",
+ "poly1305",
  "quick-xml 0.38.4",
  "russh",
  "russh-sftp",
  "rustls",
+ "salsa20",
+ "scrypt",
  "serde",
  "serde_json",
  "sha2 0.10.9",
