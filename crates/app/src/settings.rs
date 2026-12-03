@@ -397,7 +397,11 @@ impl Theme {
 }
 
 impl Settings {
+    /// The settings saved; in tests, the defaults, whatever whoever runs them chose.
     pub fn load() -> Settings {
+        if cfg!(test) {
+            return Settings::default();
+        }
         let s: Settings = std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         Settings { uploads: at_once(s.uploads.into()), downloads: at_once(s.downloads.into()), ..s }
     }
@@ -495,6 +499,8 @@ pub struct OptionsView {
     pub search: TextEdit,
     /// The language list is open.
     pub language_open: bool,
+    /// The page opens scrolled to its end: a scene's, to show its last group.
+    pub at_end: bool,
 }
 
 pub const MAX_LOG_LINES: usize = 300;
@@ -513,6 +519,7 @@ impl OptionsView {
             menu: None,
             search: TextEdit::default(),
             language_open: false,
+            at_end: false,
         };
         view.show_counts(settings);
         view
@@ -632,6 +639,7 @@ mod tests {
             menu: None,
             search: TextEdit::default(),
             language_open: false,
+            at_end: false,
         };
         assert_eq!(view.filtered_logs(), ["10:01:02.500 Erro ao conectar SFTP nas.local"]);
         view.log_filter = TextEdit::new("");

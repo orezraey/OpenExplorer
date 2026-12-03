@@ -157,7 +157,11 @@ fn file() -> std::path::PathBuf {
 }
 
 impl Layout {
+    /// The sizes saved; in tests, the defaults, never written (as [`crate::settings::Settings`]).
     pub fn load() -> Layout {
+        if cfg!(test) {
+            return Layout::default();
+        }
         let l: Layout = std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         Layout {
             tree: l.tree.map(clamp_tree),
@@ -173,6 +177,10 @@ impl Layout {
 
     /// Saved when a drag ends, not on every move.
     pub fn save(&self) {
+        // Tests drag dividers and columns as a hand does; the sizes of whoever runs them stay.
+        if cfg!(test) {
+            return;
+        }
         let Ok(text) = serde_json::to_vec_pretty(self) else { return };
         let _ = std::fs::create_dir_all(openexplorer_gdrive::config_dir());
         let _ = std::fs::write(file(), text);

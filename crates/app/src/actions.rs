@@ -799,14 +799,18 @@ pub(crate) fn moves_in_place(s: &State, from: &Location, to: &Location) -> bool 
 
 /// A drag of pane `from`'s selection let go over pane `to` in the same place: moves it there,
 /// as Recortar here and Colar there would, without touching what was picked up. Where
-/// Recortar can't take the items (Drive's views), they're copied.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Recortar can't take the items (Drive's views), they're copied. Drops go through
+/// [`move_into`] now; only a test still drags pane to pane this way.
+#[cfg(test)]
 pub fn move_across(s: &mut State, from: usize, to: usize) {
     let dest = s.panes[to].loc.clone();
     move_into(s, from, dest);
 }
 
-/// [`move_across`] into the folder `dest`: the one a pane shows, or one of a pane's tree.
+/// A drag of pane `from`'s selection let go in the same place, moved into the folder `dest`:
+/// the one a pane shows, or one of a pane's tree. As Recortar here and Colar there would,
+/// without touching what was picked up; where Recortar can't take the items (Drive's views),
+/// they're copied.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn move_into(s: &mut State, from: usize, dest: Location) {
     let loc = s.panes[from].loc.clone();
@@ -845,7 +849,7 @@ pub fn paste_into(s: &mut State, to: Location) {
 }
 
 /// Copies or moves `items` of `from` into `to`, or says why it can't.
-fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>, to: Location) {
+pub(crate) fn transfer_to(s: &mut State, mode: ClipMode, from: Location, items: Vec<Entry>, to: Location) {
     if (matches!(to, Location::Drive { .. }) && drive_folder(&to).is_none()) || (matches!(to, Location::Server { .. }) && !editable(&to)) {
         s.status = why_not(&to);
         return;
@@ -1003,13 +1007,7 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
     let who = email.clone();
     // As Google answers each call, the panes showing the two folders take what it did at once
     // (see `crate::placed`), rather than when the whole job is over and both are read again.
-    let (out, wake) = (s.outbox.clone(), s.waker.clone());
-    let tell = move |msg: Msg| {
-        let _ = out.send(msg);
-        if let Some(w) = &wake {
-            w();
-        }
-    };
+    let tell = teller(s);
     // A move leaves a folder; from a view or a search, nothing listed there changes.
     let left_from = drive_folder(&from).is_some().then(|| from.clone());
     let into = to.clone();
@@ -1019,7 +1017,7 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
     // The folders the panes keep up with as Google answers; search results the items left are
     // searched again at the end, where they may or may not still match.
     let folders: Vec<Location> = std::iter::once(to.clone()).chain(left_from.clone()).collect();
-    let (out, wake) = (s.outbox.clone(), s.waker.clone());
+    let settle = teller(s);
     undo::drive_job(s, &email, reload, move |n| transfer_words(op, n), move |d, rec| {
         // Held until the job is over, which lets the next one go.
         let turn = turn;
@@ -1153,21 +1151,48 @@ fn drive_within(s: &mut State, mode: ClipMode, from: &Location, items: Vec<Entry
             result
         });
         if all_told.load(Ordering::Relaxed) {
-            let _ = out.send(Msg::Settled(folders));
-            if let Some(w) = &wake {
-                w();
-            }
+            settle(Msg::Settled(folders));
         }
         done
     });
 }
 
-/// One item a Drive job moved, copied or replaced, as Google answered (see `crate::placed`).
+/// One item a Drive job moved, copied, replaced or renamed, as Google answered (see
+/// `crate::placed`).
 pub(crate) struct Placed {
     /// The folder it left, and its id: moved out, or replaced by one that arrived.
     pub left: Option<(Location, String)>,
-    /// The folder it arrived in, and the item as Google now has it there.
+    /// The folder it arrived in, and the item as Google now has it there: a renamed item
+    /// arrives where it already was, and takes the place of its old row.
     pub arrived: Option<(Location, Entry)>,
+}
+
+/// Sends `msg` to the window from a job's thread, and wakes it to take it at once.
+pub(crate) fn teller(s: &State) -> impl Fn(Msg) + Send + 'static {
+    let (out, wake) = (s.outbox.clone(), s.waker.clone());
+    move |msg| {
+        let _ = out.send(msg);
+        if let Some(w) = &wake {
+            w();
+        }
+    }
+}
+
+/// The [`Msg::Placed`] for Drive item `item`, listed in `loc`, which Google just renamed as
+/// `file` says: its row shows the new name at once, rather than when the whole job is over
+/// and the folder is read again. It keeps where a search found it, which Google's answer
+/// doesn't tell.
+pub(crate) fn renamed_on_drive(loc: &Location, item: &Entry, file: DriveFile) -> Msg {
+    let entry = Entry { drive_origin: item.drive_origin.clone(), ..crate::entry_of(file) };
+    Msg::Placed(Box::new(Placed { left: None, arrived: Some((loc.clone(), entry)) }))
+}
+
+/// What a Drive rename job in `loc` sends once every item is renamed: a folder, whose panes
+/// took each new name as Google answered, isn't read again at the end ([`Msg::Settled`]).
+/// Search results and the views (Recentes, Com estrela) are, as a new name may change what
+/// they list.
+pub(crate) fn rename_settled(loc: &Location) -> Option<Msg> {
+    drive_folder(loc).is_some().then(|| Msg::Settled(vec![loc.clone()]))
 }
 
 /// Copies or moves `sources` into the folder `dst` on a background thread, a row each in the
@@ -1351,8 +1376,8 @@ fn merge_drive_into(
             continue;
         };
         if child.is_dir && child.target.is_none() && ex.is_dir && ex.target.is_none() {
-            let child_src = if src_place.is_empty() { shown(&child.name) } else { format!("{src_place}\\{}", shown(&child.name)) };
-            let child_dst = if dst_place.is_empty() { shown(&ex.name) } else { format!("{dst_place}\\{}", shown(&ex.name)) };
+            let child_src = if src_place.is_empty() { shown(&child.name) } else { format!("{src_place}{}{}", crate::model::SHOWN_SEP, shown(&child.name)) };
+            let child_dst = if dst_place.is_empty() { shown(&ex.name) } else { format!("{dst_place}{}{}", crate::model::SHOWN_SEP, shown(&ex.name)) };
             let mut sub_kept = false;
             merge_drive_into(d, who, &child.id, &ex.id, move_item, &child_src, &child_dst, resolver, rec, cancelled, &mut sub_kept)?;
             if sub_kept {
@@ -1895,6 +1920,24 @@ pub fn pick_up_item(s: &mut State, parent: Location, item: Entry, mode: ClipMode
     };
 }
 
+/// Whether deleting in `loc` is permanent (no Recycle Bin or cloud trash): local disk with
+/// `skip_recycle_bin`, a network/WSL share, a server without a trash (FTP/SFTP/WebDAV, Telegram),
+/// or MEGA's Rubbish Bin / incoming shares. Shared between the GUI and the CLI.
+pub fn deletes_for_good(s: &State, loc: &Location) -> bool {
+    if loc.is_local() && s.settings.skip_recycle_bin {
+        return true;
+    }
+    if let Location::Local(dir) = loc
+        && crate::network::is_remote(dir)
+    {
+        return true;
+    }
+    if matches!(loc, Location::Server { .. }) && !accounts::keeps_deleted(loc) {
+        return true;
+    }
+    crate::mega::deletes_for_good(loc)
+}
+
 /// Asks to delete a folder right-clicked in the navigation tree.
 pub fn ask_delete_item(s: &mut State, p: usize, parent: Location, item: Entry) {
     if !items_editable(&parent) {
@@ -1904,9 +1947,8 @@ pub fn ask_delete_item(s: &mut State, p: usize, parent: Location, item: Entry) {
         s.status = share_stays().into();
         return;
     }
-    let kept = accounts::keeps_deleted(&parent);
     let remote = parent.local_path(&item).is_some_and(|path| crate::network::is_remote(&path));
-    if (parent.is_local() && s.settings.skip_recycle_bin) || (matches!(parent, Location::Server { .. }) && !kept) || remote {
+    if deletes_for_good(s, &parent) || remote {
         s.dialog = Some(Dialog::Purge { loc: parent, items: vec![item] });
         return;
     }
@@ -1950,11 +1992,7 @@ pub fn ask_delete(s: &mut State, p: usize) {
     // The network and WSL have no Lixeira: Del deletes for good there, after asking (as
     // Explorer does). By the items' own paths, so a search's results there count too.
     let loc = &s.panes[p].loc;
-    // A cloud account keeps what's deleted (MEGA's Rubbish Bin, deleting inside it being for
-    // good; Dropbox's deleted files; B2's hidden versions; OneDrive's recycle bin); a server
-    // doesn't.
-    let kept = accounts::keeps_deleted(loc);
-    if (loc.is_local() && s.settings.skip_recycle_bin) || (matches!(loc, Location::Server { .. }) && !kept) || items.iter().filter_map(|e| loc.local_path(e)).any(|path| crate::network::is_remote(&path)) {
+    if deletes_for_good(s, loc) || items.iter().filter_map(|e| loc.local_path(e)).any(|path| crate::network::is_remote(&path)) {
         s.dialog = Some(Dialog::Purge { loc: s.panes[p].loc.clone(), items });
         return;
     }
@@ -2292,22 +2330,21 @@ pub fn apply_name_in(s: &mut State, pane: usize, loc: Location, item: Option<Ent
                 Ok(tr!("common.folder_name_created", name))
             });
         }
-        (Location::Drive { email, .. }, Some(item)) => {
+        (Location::Drive { .. } | Location::DriveSearch(_), Some(item)) => {
+            let email = match &loc {
+                Location::Drive { email, .. } => Some(email.clone()),
+                _ => item_account(&loc, &item).map(str::to_string),
+            };
+            let Some(email) = email else { return };
             let what = tr!("actions.rename_shown_to_shown_name", shown = shown(&item.name), shown_name);
-            let who = email.clone();
-            undo::drive_job(s, email, account_panes_and(s, email, &loc), move |_| what, move |d, rec| {
-                let file = d.rename(&item.id, &name)?;
-                rec.add([Step::DriveRename { email: who, id: item.id, from: file.name, to: item.name }]);
-                Ok(tr!("actions.renamed_to_shown_name", shown_name))
-            });
-        }
-        (Location::DriveSearch(_), Some(item)) => {
-            let Some(email) = item_account(&loc, &item).map(str::to_string) else { return };
-            let what = tr!("actions.rename_shown_to_shown_name", shown = shown(&item.name), shown_name);
-            let who = email.clone();
+            let (who, tell, here) = (email.clone(), teller(s), loc.clone());
             undo::drive_job(s, &email, account_panes_and(s, &email, &loc), move |_| what, move |d, rec| {
                 let file = d.rename(&item.id, &name)?;
-                rec.add([Step::DriveRename { email: who, id: item.id, from: file.name, to: item.name }]);
+                rec.add([Step::DriveRename { email: who, id: item.id.clone(), from: file.name.clone(), to: item.name.clone() }]);
+                tell(renamed_on_drive(&here, &item, file));
+                if let Some(msg) = rename_settled(&here) {
+                    tell(msg);
+                }
                 Ok(tr!("actions.renamed_to_shown_name", shown_name))
             });
         }

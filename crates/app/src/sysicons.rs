@@ -407,10 +407,56 @@ fn lookup(_: &IconKey, _: bool) -> Option<IconBitmaps> {
     None
 }
 
+/// A bitmap's pixels, rows top first, 32 bits a pixel in the bitmap's own BGRA order: `w`×`h`
+/// of them, or `None` when GDI can't read it.
+#[cfg(windows)]
+fn dib_rows(bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP, w: i32, h: i32) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, GetDIBits};
+    let mut header = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // rows top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..unsafe { std::mem::zeroed() }
+        },
+        ..unsafe { std::mem::zeroed() }
+    };
+    let mut px = vec![0u8; w as usize * h as usize * 4];
+    // SAFETY: a memory DC for GetDIBits, a buffer of w×h×4 bytes for 32-bit rows.
+    let dc = unsafe { CreateCompatibleDC(std::ptr::null_mut()) };
+    let rows = unsafe { GetDIBits(dc, bitmap, 0, h as u32, px.as_mut_ptr().cast(), &mut header, DIB_RGB_COLORS) };
+    unsafe { DeleteDC(dc) };
+    (rows != 0).then_some(px)
+}
+
+/// A bitmap's pixels as RGBA, rows top first, its alpha as the bitmap has it; `None` past
+/// `most` pixels a side or when GDI can't read it. The bitmap stays the caller's.
+#[cfg(windows)]
+pub fn bitmap_rgba(bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP, most: i32) -> Option<Rgba> {
+    use windows_sys::Win32::Graphics::Gdi::{BITMAP, GetObjectW};
+    let mut info: BITMAP = unsafe { std::mem::zeroed() };
+    // SAFETY: a live bitmap and a BITMAP-sized out buffer.
+    if unsafe { GetObjectW(bitmap, std::mem::size_of::<BITMAP>() as i32, (&raw mut info).cast()) } == 0 {
+        return None;
+    }
+    let (w, h) = (info.bmWidth, info.bmHeight);
+    if w <= 0 || h <= 0 || w > most || h > most {
+        return None;
+    }
+    let mut px = dib_rows(bitmap, w, h)?;
+    for p in px.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+    }
+    Some((w as u32, h as u32, px))
+}
+
 /// An icon handle's pixels as straight-alpha RGBA; the handle is destroyed.
 #[cfg(windows)]
 fn hicon_rgba(icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> Option<Rgba> {
-    use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW};
+    use windows_sys::Win32::Graphics::Gdi::DeleteObject;
     use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
     let mut info: ICONINFO = unsafe { std::mem::zeroed() };
     // SAFETY: a live icon handle and an out struct.
@@ -422,57 +468,24 @@ fn hicon_rgba(icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> Optio
         if info.hbmColor.is_null() {
             return None;
         }
-        let mut bitmap: BITMAP = unsafe { std::mem::zeroed() };
-        // SAFETY: the icon's colour bitmap and a BITMAP-sized out buffer.
-        if unsafe { GetObjectW(info.hbmColor, std::mem::size_of::<BITMAP>() as i32, (&raw mut bitmap).cast()) } == 0 {
-            return None;
-        }
-        let (w, h) = (bitmap.bmWidth, bitmap.bmHeight);
-        if w <= 0 || h <= 0 || w > 512 || h > 512 {
-            return None;
-        }
-        let mut header = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h, // rows top-down
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                ..unsafe { std::mem::zeroed() }
-            },
-            ..unsafe { std::mem::zeroed() }
-        };
-        let mut px = vec![0u8; w as usize * h as usize * 4];
-        // SAFETY: a memory DC for GetDIBits, a buffer of w×h×4 bytes for 32-bit rows.
-        let dc = unsafe { CreateCompatibleDC(std::ptr::null_mut()) };
-        let rows = unsafe { GetDIBits(dc, info.hbmColor, 0, h as u32, px.as_mut_ptr().cast(), &mut header, DIB_RGB_COLORS) };
-        unsafe { DeleteDC(dc) };
-        if rows == 0 {
-            return None;
-        }
+        let (w, h, mut px) = bitmap_rgba(info.hbmColor, 512)?;
         // Old icons have no alpha (all zero): their mask says what's transparent instead, white
         // there. It's read the same way, 32 bits a pixel; without it they draw opaque.
         let mask = px.as_chunks::<4>().0.iter().all(|p| p[3] == 0).then(|| {
             if info.hbmMask.is_null() {
                 return None;
             }
-            let mut m = vec![0u8; px.len()];
-            // SAFETY: as above, for the mask bitmap of the same size.
-            let dc = unsafe { CreateCompatibleDC(std::ptr::null_mut()) };
-            let rows = unsafe { GetDIBits(dc, info.hbmMask, 0, h as u32, m.as_mut_ptr().cast(), &mut header, DIB_RGB_COLORS) };
-            unsafe { DeleteDC(dc) };
-            (rows != 0).then_some(m)
+            // As above, for the mask bitmap of the same size.
+            dib_rows(info.hbmMask, w as i32, h as i32)
         });
         for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            p.swap(0, 2);
             match &mask {
                 Some(Some(m)) => p[3] = if m[i * 4] == 0 { 255 } else { 0 },
                 Some(None) => p[3] = 255,
                 None => {}
             }
         }
-        Some((w as u32, h as u32, px))
+        Some((w, h, px))
     })();
     // SAFETY: the bitmaps GetIconInfo made and the icon SHGetFileInfoW handed over are ours.
     unsafe {

@@ -1,0 +1,9 @@
+[
+  {"t": 0.3, "type": "tap", "key": "pane-0"},
+  {"t": 0.6, "type": "type", "text": "notas"},
+  {"t": 1.2, "type": "key", "name": "F2"},
+  {"t": 1.6, "type": "type", "text": "lista"},
+  {"t": 2.0, "type": "mark", "name": "typed"},
+  {"t": 2.2, "type": "key", "name": "Enter"},
+  {"t": 4.0, "type": "mark", "name": "end"}
+]

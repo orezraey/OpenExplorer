@@ -17,6 +17,7 @@ mod b2;
 mod batch_rename;
 mod cache;
 mod caches;
+mod cli;
 mod conflict;
 mod downloads;
 mod dropbox;
@@ -30,6 +31,7 @@ mod icons;
 mod keyboard;
 mod lasso;
 mod layout;
+mod licenses;
 mod media_rename;
 mod mega;
 mod model;
@@ -42,6 +44,9 @@ mod showcase;
 mod sharing;
 mod places;
 mod power;
+mod preview;
+mod preview_pdf;
+mod preview_text;
 mod relay;
 mod rule_editor;
 mod rules_meta;
@@ -109,7 +114,7 @@ enum Msg {
     DriveNames(Vec<(PathBuf, String)>),
     /// A file operation finished: reload the panes showing `reload`, and say how it went.
     Done { reload: Vec<Location>, result: Result<String, String> },
-    /// A Drive job moved, copied or replaced one item, as Google just answered: the panes
+    /// A Drive job moved, copied, replaced or renamed one item, as Google just answered: the panes
     /// showing those folders, and the listings kept of them, take it at once (see [`placed`]).
     Placed(Box<actions::Placed>),
     /// A Drive job's folders, every change of which the panes took as it happened (see
@@ -171,6 +176,14 @@ enum Msg {
     SharedDrives { email: String, names: HashMap<String, String>, roles: HashMap<String, openexplorer_gdrive::DriveCapabilities> },
     /// Partial account failures during a multi-account Google Drive search.
     DriveSearchWarnings { pane: usize, request: u64, warnings: Vec<(String, String)> },
+    /// The bytes of image number `seq` for the preview (see [`preview::arrived`]), or why not.
+    Preview { seq: u64, result: Result<Vec<u8>, String> },
+    /// Text file number `seq` for the preview, read and ready (see [`preview::arrived_doc`]),
+    /// or why not.
+    PreviewDoc { seq: u64, result: Result<preview_text::Doc, String> },
+    /// What PDF number `seq`'s thread brought for the preview: its pages, or one drawn (see
+    /// [`preview::arrived_pdf`]).
+    PreviewPdf { seq: u64, got: preview_pdf::Got },
 }
 
 /// Which part of a listing a [`Msg::Listed`] is.
@@ -457,6 +470,14 @@ struct State {
     is_placeholder: bool,
     /// Built-in updater state (latest release, download progress, staged file).
     updater: updater::UpdateState,
+    /// The image preview, open with Space on an image (see [`preview`]).
+    preview: Option<preview::Lightbox>,
+    /// Its zoom, which Rune's preview reads and changes.
+    preview_zoom: rune_kit::ImageZoom,
+    /// What every preview shares: the decoder and which image was asked for last.
+    previews: preview::Previews,
+    /// Opções' Licenças de terceiros, open over it (see [`licenses`]).
+    licenses: Option<licenses::Licenses>,
 }
 
 /// Receipt or error passed via `--update-receipt` / `--update-error` on relaunch after an update.
@@ -652,31 +673,7 @@ impl State {
             cache: cache::Cache::memory_only(),
             mock: MockDrive::empty(),
             accounts: Vec::new(),
-            servers: servers::Servers {
-                list: Vec::new(),
-                pool: Arc::default(),
-                store: openexplorer_remote::Store::at(PathBuf::new()),
-                mega: openexplorer_mega::Store::at(PathBuf::new()),
-                mega_quotas: Default::default(),
-                mega_watch: Default::default(),
-                dropbox: openexplorer_dropbox::store::Store::at(PathBuf::new()),
-                dropbox_accounts: Vec::new(),
-                dropbox_quotas: Default::default(),
-                dropbox_watch: Default::default(),
-                dropbox_login: None,
-                b2: openexplorer_b2::Store::at(PathBuf::new()),
-                b2_watch: Default::default(),
-                onedrive: onedrive::Side {
-                    store: openexplorer_onedrive::Store::at(PathBuf::new()),
-                    accounts: Vec::new(),
-                    quotas: HashMap::new(),
-                    watch: HashMap::new(),
-                    login: None,
-                },
-                telegram: openexplorer_telegram::Store::at(PathBuf::new()),
-                telegram_watch: Default::default(),
-                attempts: 0,
-            },
+            servers: servers::Servers::empty(),
             drives: HashMap::new(),
             quotas: HashMap::new(),
             watch: HashMap::new(),
@@ -751,6 +748,10 @@ impl State {
             dialog_in_picker: false,
             is_placeholder: true,
             updater: updater::UpdateState::idle(),
+            preview: None,
+            preview_zoom: Default::default(),
+            previews: Default::default(),
+            licenses: None,
         }
     }
 
@@ -1121,7 +1122,9 @@ fn init() -> State {
         pane
     });
     panes[0] = first;
-    let accounts = store::accounts();
+    // Tests see none of the Google accounts of whoever runs them (nor their servers, settings,
+    // layout or syncs: see each `load`), so the tree they lay out is the same on every machine.
+    let accounts = if cfg!(test) { Vec::new() } else { store::accounts() };
     let tree = tree::Tree::new(accounts.iter().map(|a| a.email.clone()));
     let mut state = State {
         main_tab: MainTab::Explore,
@@ -1262,6 +1265,10 @@ fn init() -> State {
         dialog_in_picker: false,
         is_placeholder: false,
         updater: updater::UpdateState::new(),
+        preview: None,
+        preview_zoom: Default::default(),
+        previews: Default::default(),
+        licenses: None,
     };
     if let Some(notice) = STARTUP_UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         match notice {
@@ -1282,6 +1289,7 @@ fn init() -> State {
 fn setup(s: &mut State, waker: Waker) {
     let fixed = tree::fixed_icons(&s.places, &s.local_drives).into_iter().chain(sysicons::home_key());
     s.icons.start(rune::ImageCache::new(waker.clone()), s.outbox.clone(), waker.clone(), fixed);
+    s.previews.start(rune::ImageCache::new(waker.clone()));
     let combined: Waker = Arc::new(move || {
         waker();
         if let Some(aw) = ACCOUNT_WAKER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -1296,6 +1304,10 @@ fn setup(s: &mut State, waker: Waker) {
     });
     s.posters.start(rune::ImageCache::new(combined.clone()));
     s.waker = Some(combined);
+    // A preview a scene opened, before there was a decoder.
+    if s.preview.is_some() {
+        preview::start(s);
+    }
     // Disks mounted or removed while the app runs show in Este Computador at once.
     if !rune::is_headless() {
         tree::read_drive_names(s);
@@ -2064,6 +2076,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     s.drive_search_warnings[pane] = warnings;
                 }
             }
+            Msg::Preview { seq, result } => preview::arrived(s, seq, result),
+            Msg::PreviewDoc { seq, result } => preview::arrived_doc(s, seq, result),
+            Msg::PreviewPdf { seq, got } => preview::arrived_pdf(s, seq, got),
             Msg::Found { pane, request, result, info } => {
                 if s.live[pane].load(Ordering::Relaxed) != request {
                     continue;
@@ -2206,6 +2221,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= bring_into_view(s, p, tx);
     }
     changed |= dragged_away(s, now, tx);
+    changed |= preview::tick(s, now, tx);
     refresh_drive_map(s);
     // A drag of files held near the edge of a list or tree scrolls it.
     if autoscroll::tick(&mut s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), ui::HEADER_H, now, tx) {
@@ -2706,16 +2722,22 @@ fn changed_here(s: &mut State, reload: &[Location]) {
 
 /// [`Msg::Placed`]: an item leaves the folder it was moved out of, or replaced in, and arrives
 /// where Google put it, in the panes showing those folders and in the listings kept of them, as
-/// soon as Google answered, without reading the folders again. A folder moving also changes
+/// soon as Google or the server answered, without reading the folders again. A renamed item's
+/// new row takes the place of its old one: on Drive under the same id, on a server under its
+/// new name, still selected and focused if the old one was. A folder moving also changes
 /// the tree's folders there. A pane still reading that folder may get an answer from before
 /// the change: it's read again at the job's end (see [`State::relist`]).
 fn placed(s: &mut State, what: actions::Placed) {
     let mut folders = Vec::new();
+    // The panes where what left was selected, or had the keyboard: a renamed server item
+    // arrives under another id in the same pane, and keeps both.
+    let mut held: Vec<(usize, bool, bool)> = Vec::new();
     if let Some((loc, id)) = what.left {
         let mut was_dir = false;
         let at = places_showing(s, &loc);
         for &p in &at {
             let pane = &mut s.panes[p];
+            held.push((p, pane.selected.contains(&id), pane.cursor.as_deref() == Some(id.as_str())));
             was_dir |= pane.entry(&id).is_some_and(|e| e.is_dir);
             pane.entries.retain(|e| e.id != id);
             pane.version += 1;
@@ -2732,6 +2754,14 @@ fn placed(s: &mut State, what: actions::Placed) {
             let pane = &mut s.panes[p];
             pane.entries.retain(|e| e.id != entry.id);
             pane.append_entries(vec![entry.clone()]);
+            if let Some(&(_, selected, cursor)) = held.iter().find(|h| h.0 == p) {
+                if selected {
+                    pane.selected.insert(entry.id.clone());
+                }
+                if cursor {
+                    pane.cursor = Some(entry.id.clone());
+                }
+            }
         }
         keep_placed(s, &loc, &at, |entries| {
             entries.retain(|e| e.id != entry.id);
@@ -3472,6 +3502,11 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             return true;
         }
+        // Space on an image or a text file shows it over the window, unless it's part of a name being typed.
+        Key::Text(t) if t == " " && plain && !ev.mods.shift && owns && !s.typeahead.typing(p, s.now) && preview::open(s, p) => {
+            tx.focus(rune_kit::image_zoom::KEY, false);
+            return true;
+        }
         // Typing a name's start goes to it.
         Key::Text(t) if plain && owns => {
             let Some(query) = s.typeahead.push(p, t, s.now) else { return false };
@@ -3896,8 +3931,10 @@ fn pane_at(s: &State, (x, y): (f32, f32)) -> Option<usize> {
 
 /// Where a drag of Drive or server items lands. Rune's drop routing doesn't see those drags
 /// (they carry no files on disk), so the app works it out from where the pointer is, for the
-/// pointer as the drag goes (`dragout`) and for the drop: the same answer for both.
+/// pointer as the drag goes (`dragout`) and for the drop: the same answer for both. Only
+/// Windows drags Drive items out (`dragout`), so elsewhere only tests read the map.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum Landing {
     /// Nothing happens, and nothing to say why: over the list the items came from, or moved
     /// into the folder they're in. The pointer says "can't drop", as where nothing can.
@@ -3910,6 +3947,7 @@ pub(crate) enum Landing {
 
 /// What letting go over one place does, before Ctrl is counted.
 #[derive(Clone, Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
 enum Spot {
     Stay,
     Refused(Option<String>),
@@ -3921,10 +3959,12 @@ enum Spot {
 /// the "+" picker shows no folder): its folder (the tabs and bars too), its tree's lines and
 /// its list's folders, decided once as the drag starts. Where the pointer is on the tree and
 /// the list is read with their scroll as it is then.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct DropMap {
     panes: Vec<PaneSpots>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 struct PaneSpots {
     p: usize,
     /// The pane, tabs included, in main window points.
@@ -3939,6 +3979,7 @@ struct PaneSpots {
 
 impl DropMap {
     /// Where letting go at `at` (main window points) lands, with Ctrl held if `copy`.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn at(&self, at: (f32, f32), copy: bool) -> Landing {
         let (x, y) = at;
         let Some(pane) = self.panes.iter().find(|q| {
@@ -4584,6 +4625,162 @@ fn server_scene(s: &mut State, find: Option<&str>) {
     switch(s, 0, loc);
 }
 
+/// A file of the preview's scenes, its id its name.
+fn preview_entry(name: &str) -> Entry {
+    Entry { id: name.into(), name: name.into(), is_dir: false, size: None, modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None }
+}
+
+/// The left pane on the simulated drive listing `list`, `at` selected and in the preview.
+fn mock_scene(s: &mut State, list: Vec<Entry>, at: &str) {
+    s.panes[0].go(Location::Mock(Vec::new()));
+    s.panes[0].set_entries(Ok(list));
+    click(s, 0, at, Mods::default());
+    preview::open(s, 0);
+}
+
+/// A folder of sample pictures in %TEMP%, the left pane on it, and its landscape in the
+/// preview (`setup` decodes it).
+fn preview_scene(s: &mut State) {
+    let dir = std::env::temp_dir().join("openexplorer-preview-scene");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(dir.join("Plantas"));
+    let landscape = concat!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200" viewBox="0 0 1600 1200">"##,
+        r##"<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b8fd6"/><stop offset="1" stop-color="#e8c9b0"/></linearGradient>"##,
+        r##"<linearGradient id="lake" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c7b3c0"/><stop offset="1" stop-color="#6d86a8"/></linearGradient></defs>"##,
+        r##"<rect width="1600" height="700" fill="url(#sky)"/><circle cx="1090" cy="430" r="90" fill="#fff6dc"/>"##,
+        r##"<path d="M0 540 Q200 430 420 500 T860 470 T1250 420 T1600 470 V700 H0Z" fill="#9aa0c8"/>"##,
+        r##"<path d="M0 620 Q260 520 520 600 T1000 580 T1600 560 V700 H0Z" fill="#6f7fa8"/>"##,
+        r##"<rect y="700" width="1600" height="230" fill="url(#lake)"/>"##,
+        r##"<path d="M0 930 Q400 860 800 900 T1600 880 V1200 H0Z" fill="#4f8a3e"/>"##,
+        r##"<rect x="680" y="860" width="170" height="110" fill="#efe4d0"/><path d="M660 865 L765 790 L870 865Z" fill="#b5483a"/><rect x="745" y="905" width="36" height="65" fill="#6b4a32"/>"##,
+        r##"<path d="M120 1000 L190 760 L260 1000Z M300 1020 L370 700 L440 1020Z M1220 1010 L1300 720 L1380 1010Z M1400 1030 L1470 780 L1540 1030Z" fill="#244a33"/>"##,
+        "</svg>"
+    );
+    let _ = std::fs::write(dir.join("fachada_render_final.svg"), landscape);
+    let _ = std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icon.png"), dir.join("logo.png"));
+    let _ = std::fs::write(dir.join("IMG_2041.HEIC"), "heic");
+    let _ = std::fs::write(dir.join("notas da reunião.txt"), "txt");
+    switch(s, 0, Location::Local(dir));
+    click(s, 0, "fachada_render_final.svg", Mods::default());
+    preview::open(s, 0);
+}
+
+/// Opções › Geral: at its end, where Sobre is, or at its top with Licenças de terceiros open
+/// over it (`licenses`); in the dark theme when `dark`.
+fn about_scene(s: &mut State, licenses: bool, dark: bool) {
+    let mut view = settings::OptionsView::open(settings::OptionsTab::General, &s.settings);
+    view.at_end = !licenses;
+    s.dialog = Some(actions::Dialog::Options(Box::new(view)));
+    if licenses {
+        licenses::show(s);
+    }
+    if dark {
+        s.settings.theme = settings::Theme::Dark;
+    }
+}
+
+/// A folder of sample files in %TEMP% (a README, a Rust file, a spreadsheet as CSV, notes, a
+/// picture, a 12-page manual and a PDF that needs a password), the left pane on it, and `name`
+/// in the preview.
+fn text_preview_scene(s: &mut State, name: &str) {
+    let dir = std::env::temp_dir().join("openexplorer-text-preview-scene");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(dir.join("Plantas"));
+    let readme = "# Orçamento de obra
+
+Ferramenta de linha de comando que lê as planilhas de custos de uma obra e gera o orçamento em PDF, com os totais por etapa e por fornecedor. Funciona sem internet e não altera as planilhas originais.
+
+## Instalação
+
+Baixe o código e instale com o Cargo. Veja [as notas de versão](https://exemplo.com/orcamento-obra/notas) antes de atualizar.
+
+```sh
+# Precisa do Rust 1.80 ou mais novo
+git clone https://exemplo.com/orcamento-obra.git
+cd orcamento-obra
+cargo install --path .
+```
+
+## Uso
+
+- `orcamento gerar custos.csv` cria o orçamento em PDF na pasta atual.
+- `orcamento conferir` lista os itens sem preço ou sem fornecedor.
+- Use `--moeda EUR` para outra moeda; o padrão é o real.
+
+## Comandos
+
+| Comando | O que faz | Tempo médio |
+|---|---|---|
+| gerar | Cria o PDF do orçamento | 0,8 s |
+| conferir | Lista itens incompletos | 0,1 s |
+| exportar | Salva em CSV ou JSON | 0,3 s |
+
+## Licença
+
+Livre para uso pessoal e comercial. Veja o arquivo LICENSE.
+";
+    let code = "//! Budget lines read from a cost spreadsheet, summed by stage and by supplier.
+
+use std::collections::BTreeMap;
+
+use crate::money::Money;
+
+/// One line of the cost spreadsheet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub stage: String,
+    pub supplier: Option<String>,
+    pub quantity: f64,
+    pub unit_price: Money,
+}
+
+impl Line {
+    /// What this line costs: its quantity times its unit price.
+    pub fn total(&self) -> Money {
+        self.unit_price * self.quantity
+    }
+}
+
+/// Lines with no supplier or no price: the report lists them first.
+pub fn incomplete(lines: &[Line]) -> impl Iterator<Item = &Line> {
+    lines.iter().filter(|l| l.supplier.is_none() || l.unit_price == Money::ZERO || l.quantity <= 0.0 || l.stage.trim().is_empty())
+}
+
+/// The totals of every stage, in the order the spreadsheet names them.
+pub fn by_stage(lines: &[Line]) -> BTreeMap<&str, Money> {
+    let mut totals = BTreeMap::new();
+    for line in lines {
+        *totals.entry(line.stage.as_str()).or_insert(Money::ZERO) += line.total();
+    }
+    totals
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_without_a_supplier_is_incomplete() {
+        let line = Line { stage: \"Fundação\".into(), supplier: None, quantity: 2.0, unit_price: Money::reais(150) };
+        assert_eq!(incomplete(&[line]).count(), 1);
+    }
+}
+";
+    let _ = std::fs::write(dir.join("README.md"), readme);
+    let _ = std::fs::write(dir.join("budget.rs"), code);
+    let _ = std::fs::write(dir.join("custos.csv"), "etapa;fornecedor;quantidade;preço\nFundação;Concreta;12;150,00\n");
+    let notes = "Reunião de obra, 28/11\n\nPresentes: cliente, arquiteta e mestre de obras.\n\n1. Fundação: o fornecedor de concreto subiu o preço em 8%. Pedir mais dois orçamentos antes de fechar e conferir se o prazo de entrega muda com a troca.\n2. Esquadrias: medidas conferidas na planta revisada.\n\tFalta a da janela do banheiro.\n3. Próxima reunião na sexta, às 9h.\n";
+    let _ = std::fs::write(dir.join("notas da reunião.txt"), notes);
+    let _ = std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icon.png"), dir.join("logo.png"));
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let _ = std::fs::copy(data.join("manual.pdf"), dir.join("Manual do usuário.pdf"));
+    let _ = std::fs::copy(data.join("3-pages-password.pdf"), dir.join("Contrato assinado.pdf"));
+    switch(s, 0, Location::Local(dir));
+    click(s, 0, name, Mods::default());
+    preview::open(s, 0);
+}
+
 /// A few Drive items for the scenes of Drive's views.
 fn view_sample() -> Vec<Entry> {
     let ago = |days: u64| Some(SystemTime::now() - std::time::Duration::from_secs(days * 86_400));
@@ -4689,6 +4886,9 @@ fn main() {
     if args.first().is_some_and(|a| a == openexplorer_index::cli::ARG) {
         std::process::exit(openexplorer_index::cli::run(&args[1..]));
     }
+    if cli::handles(&args) {
+        std::process::exit(cli::run(&args));
+    }
     // `openexplorer --warm-gpu-cache`: the setup runs it once, hidden, as the person who
     // installs. Direct3D keeps the compiled pipelines per user and per exe path, so the first
     // launch reaches the GPU as fast as later ones (Rune: 1 to 2 s sooner). No window.
@@ -4783,6 +4983,16 @@ fn main() {
             ("server", |s| server_scene(s, None)),
             // The same server searched for "praia".
             ("server-search", |s| server_scene(s, Some("praia"))),
+            // That server in the left pane and, in the right, a scratch folder in %TEMP% holding
+            // one small file: for trying an upload and a download headless.
+            ("transfer", |s| {
+                let dir = std::env::temp_dir().join("openexplorer-transfer-scene");
+                let _ = std::fs::remove_dir_all(&dir);
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(dir.join("enviar.txt"), "Um arquivo pequeno para enviar ao servidor.\n");
+                server_scene(s, None);
+                switch(s, 1, Location::Local(dir));
+            }),
             // Opções open on each sidebar tab.
             ("options", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))))),
             ("options-animations", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Animations, &s.settings))))),
@@ -4804,6 +5014,12 @@ fn main() {
             }),
             ("options-transfers", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers, &s.settings))))),
             ("options-experimental", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Experimental, &s.settings))))),
+            // Opções › Geral at its end, where Sobre holds Licenças de terceiros.
+            ("options-about", |s| about_scene(s, false, false)),
+            ("options-about-dark", |s| about_scene(s, false, true)),
+            // Licenças de terceiros open over Opções.
+            ("licenses", |s| about_scene(s, true, false)),
+            ("licenses-dark", |s| about_scene(s, true, true)),
             // Sincronizar › Opções, its list of modes drawn as Opções' list of sections.
             ("sync-options", |s| {
                 s.main_tab = MainTab::Sync;
@@ -5189,6 +5405,58 @@ fn main() {
             ("remove-account", |s| {
                 s.dialog = Some(actions::Dialog::RemoveAccount { target: actions::AccountTarget::GoogleDrive("voce@gmail.com".into()), provider: "Google Drive".into(), who: "voce@gmail.com".into() });
             }),
+            // The image preview (Space on an image) on a folder of images in %TEMP%: a landscape
+            // and the app's icon, a picture this build can't decode, and a text file (which the
+            // arrows reach too, so the counter says 4).
+            ("image-preview", preview_scene),
+            // An image this build can't decode: no preview, and a way to open it.
+            ("image-preview-fallback", |s| {
+                let e = |name: &str, size: u64| Entry { size: Some(size), modified: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_762_000_000)), ..preview_entry(name) };
+                let list = vec![e("IMG_2041.HEIC", 3_250_000), e("IMG_2042.jpg", 2_900_000), e("notas.txt", 3_100)];
+                mock_scene(s, list, "IMG_2041.HEIC");
+            }),
+            // A README in the preview, formatted, at reading width (`setup` reads it).
+            ("text-preview-markdown", |s| text_preview_scene(s, "README.md")),
+            // The same at full width, as the header's button turns it.
+            ("text-preview-markdown-wide", |s| {
+                text_preview_scene(s, "README.md");
+                preview::toggle_width(s);
+            }),
+            // The README in the dark theme.
+            ("text-preview-markdown-dark", |s| {
+                text_preview_scene(s, "README.md");
+                s.settings.theme = settings::Theme::Dark;
+            }),
+            // Meeting notes in the preview: numbered lines wrapped at reading width.
+            ("text-preview-plain", |s| text_preview_scene(s, "notas da reunião.txt")),
+            // A Rust file in the preview: coloured, numbered, full width.
+            ("text-preview-code", |s| text_preview_scene(s, "budget.rs")),
+            // A 12-page manual in the preview: its pages at 91%, under each other (`setup`
+            // reads it and draws the pages in view).
+            ("pdf-preview", |s| text_preview_scene(s, "Manual do usuário.pdf")),
+            // The same, its pages as wide as the room between the arrows (the header's button).
+            ("pdf-preview-wide", |s| {
+                text_preview_scene(s, "Manual do usuário.pdf");
+                preview::toggle_width(s);
+            }),
+            // The manual at 200%, wider than the window, scrolled sideways to its right end:
+            // the pages' bars on strips of their own, 4 points off the pages.
+            ("pdf-preview-zoomed", |s| {
+                text_preview_scene(s, "Manual do usuário.pdf");
+                preview::pdf_scene_zoom(s, 200);
+            }),
+            // The manual in the dark theme: the pages stay white.
+            ("pdf-preview-dark", |s| {
+                text_preview_scene(s, "Manual do usuário.pdf");
+                s.settings.theme = settings::Theme::Dark;
+            }),
+            // A PDF that needs a password: no preview, and why.
+            ("pdf-preview-password", |s| text_preview_scene(s, "Contrato assinado.pdf")),
+            // A picture on its way: the simulated drive reads none, so it stays loading.
+            ("image-preview-loading", |s| {
+                let list = ["fachada_render_final.png", "planta_baixa.png", "notas.txt"].map(preview_entry).to_vec();
+                mock_scene(s, list, "fachada_render_final.png");
+            }),
             ("update-ready", |s| {
                 s.updater.support = Ok(updater::InstallKind::WindowsInstalled { install_dir: PathBuf::from(r"C:\Program Files\OpenExplorer") });
                 s.updater.release = Some(updater::Release {
@@ -5404,6 +5672,10 @@ fn main() {
     });
 
     let mut main_app = rune::App::new(main_spec)
+        // A headless capture waits for the preview's picture to decode.
+        .settle_ready(std::time::Duration::from_secs(5), |s: &State| {
+            if s.is_placeholder { SHARED_STATE.with(|c| c.borrow().as_ref().is_none_or(preview::settled)) } else { preview::settled(s) }
+        })
         .titlebar(rune::Titlebar::new(34.0))
         .wheel_curve(WHEEL)
         .font_smoothing(initial.text_render.smoothing())
@@ -7210,7 +7482,10 @@ mod tests {
             }
             v["children"].as_array()?.iter().find_map(|c| find(c, key))
         }
-        let mut rt = rune::Runtime::new(init(), ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        // An account, so the Contas section comes before the last one on every machine.
+        let mut s = init();
+        s.accounts = vec![StoredAccount { email: "ana@gmail.com".into(), name: "Ana Souza".into(), client_id: String::new() }];
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
         for _ in 0..3 {
             rt.frame(1.0 / 60.0);
         }
@@ -7792,6 +8067,7 @@ mod tests {
         assert_eq!(ui::found_tabs(""), settings::OptionsTab::ALL.to_vec());
         assert_eq!(ui::found_tabs("  ZEBRA "), vec![Animations]);
         assert_eq!(ui::found_tabs("mega"), vec![Cache]);
+        assert_eq!(ui::found_tabs(&t!("ui.third_party_licenses").to_uppercase()), vec![General], "Sobre's Licenças de terceiros");
         assert_eq!(ui::found_tabs("Ctrl+C"), vec![Animations]);
         assert!(ui::found_tabs("xyzzy").is_empty());
         assert_eq!(ui::fold("Ação Rápida Ç"), "acao rapida c");

@@ -4,9 +4,12 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-rune = { workspace = true }
-# `markdown`: the release notes in the update window.
+# `avif`: the image preview opens AVIF photos (rav1d, in Rust, on every platform).
+rune = { workspace = true, features = ["avif"] }
+# `markdown`: the release notes in the update window, and Markdown files in the preview.
 rune-kit = { workspace = true, features = ["markdown"] }
+# The preview reads text files in UTF-16 and Windows-1252 too.
+encoding_rs = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 openexplorer-dropbox = { path = "../dropbox" }
 openexplorer-b2 = { path = "../b2" }
@@ -37,6 +40,19 @@ ring = "0.17"
 # The resvg Rune draws colour icons with, the version it uses, made to draw raster images inside
 # an SVG too: Koofr's logo comes only as a PNG, which its brand terms say not to redraw.
 resvg = { version = "0.45", default-features = false, features = ["raster-images"] }
+# The one `image` Rune decodes with, the version it uses: Cargo merges a crate's features, so
+# `tiff` here turns TIFF on there too, and the image preview opens TIFF files.
+image = { version = "0.25", default-features = false, features = ["tiff"] }
+# JPEG XL for the image preview, a decoder added to that same `image` (`Previews::start`).
+jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
+# PDFs in the preview (`preview_pdf.rs`), drawn in Rust on every platform, with the standard
+# fonts and character maps built in for PDFs that don't embed them.
+hayro = "0.9"
+# The system's fonts for Chinese, Japanese and Korean text a PDF doesn't embed fonts for: the
+# fontique Rune's text uses, with its features, so Cargo.lock gains no package.
+fontique = { version = "0.12", default-features = false, features = ["std", "system", "fontconfig-dlopen"] }
+# Whether such a font has the characters (its cmap): the version hayro's skrifa reads fonts with.
+read-fonts = { version = "0.46.0", default-features = false, features = ["std"] }
 # The TMDB and TVDB keys, kept like the accounts' credentials.
 keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
 
@@ -60,7 +76,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_Controls", "Win32_System_Registry", "Win32_NetworkManagement_WNet", "Win32_NetworkManagement_NetManagement", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_Controls", "Win32_System_Registry", "Win32_NetworkManagement_WNet", "Win32_NetworkManagement_NetManagement", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Console"] }
 # COM objects for dragging Drive files out as virtual files (`dragout.rs`); the version Rune uses.
 windows-core = "0.62"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }

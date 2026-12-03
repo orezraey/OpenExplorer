@@ -24,12 +24,19 @@ Flow: plan-checker (when there is a plan to choose) → developer or designer �
 (`.claude/commands/review-loop.md`) → you commit and open the pull request. In parallel: one
 owner per file.
 
+Hand work over through the app's task mechanism (a subagent, a channel task), not a plain
+message: in some apps a plain message always lands in the teammate's main conversation and
+waits behind its other work. If a teammate is busy and plain messages are all you have, tell the
+maintainer instead of waiting.
+
 ## The worktree
 
 Each task gets a new worktree from the newest `origin/main`: first
 `git -C C:\projetos\OpenExplorer fetch origin`, then
 `git -C C:\projetos\OpenExplorer worktree add .claude\worktrees\<topic> -b claude/<topic> origin/main`.
-Never work in the main checkout: the maintainer builds and runs the app from it.
+Never work in the main checkout: the maintainer builds and runs the app from it. An agent app
+may create worktrees elsewhere (such as `C:\projetos\worktrees\OpenExplorer\…`):
+`git -C C:\projetos\OpenExplorer worktree list` shows them all, and the same rules apply.
 
 ## The brief (the agent hasn't seen this conversation)
 

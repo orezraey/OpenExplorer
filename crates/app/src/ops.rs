@@ -109,7 +109,8 @@ impl Progress {
     }
 
     /// Asks it to stop: one still waiting is cancelled at once and won't start; one running
-    /// stops within a chunk.
+    /// stops within a chunk. It wakes at once, on this thread: a wake that cancels must check
+    /// `cancelled()` first, or it recurses.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
         let _ = self.stage.compare_exchange(Stage::Waiting as u8, Stage::Cancelled as u8, Ordering::Relaxed, Ordering::Relaxed);
@@ -245,12 +246,25 @@ pub fn unique_in(dir: &Path, name: &str) -> PathBuf {
     unique_where(dir, name, &|_| false)
 }
 
-/// A temporary path next to `to` for atomic overwrite-safe transfers.
+/// A temporary path next to `to` for atomic overwrite-safe transfers. A name near the disks'
+/// 255-character limit is cut short in it, so the part file can always be made.
 pub fn part_path(to: &Path) -> PathBuf {
     static PARTS: AtomicU64 = AtomicU64::new(0);
     let n = PARTS.fetch_add(1, Ordering::Relaxed);
+    let suffix = format!(".{}-{n}.openexplorer-part", std::process::id());
     let mut name = to.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}-{n}.openexplorer-part", std::process::id()));
+    if name.len() + suffix.len() > 255 {
+        // Counted in bytes, which are never fewer than Windows' UTF-16 characters.
+        let mut short = String::new();
+        for c in name.to_string_lossy().chars() {
+            if short.len() + c.len_utf8() + suffix.len() > 255 {
+                break;
+            }
+            short.push(c);
+        }
+        name = short.into();
+    }
+    name.push(suffix);
     to.with_file_name(name)
 }
 
@@ -383,9 +397,21 @@ pub fn path_key(path: &Path) -> String {
     if IGNORES_CASE { path.to_lowercase() } else { path.into_owned() }
 }
 
-/// Same path as the system compares names: on Windows, renaming `a.txt` to `A.txt` is allowed.
-fn same_file(a: &Path, b: &Path) -> bool {
-    path_key(a) == path_key(b)
+/// Whether `a` and `b` name one item, so renaming `a.txt` to `A.txt` is allowed. On macOS a disk
+/// may still tell case apart (a case-sensitive volume): there `A.txt` can be another file, which
+/// the rename would replace, so the two must also be one file on disk.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    if path_key(a) != path_key(b) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    true
 }
 
 pub fn new_folder(dir: &Path, name: &str) -> Result<PathBuf, String> {
@@ -432,13 +458,16 @@ pub fn copy_into(src: &Path, dir: &Path, prog: &Progress) -> Result<PathBuf, Str
     copy_tree(src, &to, prog).map(|_| to.clone()).map_err(|e| failed(e, &to, &tr!("ops.couldnt_copy_name", name)))
 }
 
-/// The message for a copy that stopped. A cancelled one takes away the item it was in the
-/// middle of, so what's left in the destination is only whole items.
+/// The message for a copy that stopped. A cancelled one takes away the folder it was in the
+/// middle of, so what's left in the destination is only whole items; a file takes its own half
+/// away (see [`copy_file_to`]), and what has its name may be another job's by then.
 fn failed(e: std::io::Error, to: &Path, what: &str) -> String {
     if e.kind() != std::io::ErrorKind::Interrupted {
         return format!("{what}: {e}");
     }
-    let _ = if to.is_dir() { std::fs::remove_dir_all(to) } else { std::fs::remove_file(to) };
+    if to.is_dir() {
+        let _ = std::fs::remove_dir_all(to);
+    }
     CANCELLED.into()
 }
 
@@ -458,16 +487,53 @@ fn copy_tree(src: &Path, to: &Path, prog: &Progress) -> std::io::Result<()> {
     }
 }
 
+/// One file to a name that isn't taken (see [`copy_file_to`]).
+fn copy_file(src: &Path, to: &Path, prog: &Progress) -> std::io::Result<()> {
+    copy_file_to(src, to, false, prog)
+}
+
+/// Size from which a new file is copied through a part file. Below it the copy is over in a
+/// moment, and the rename would cost as much as the copy itself: half a millisecond a file
+/// with Windows' real-time scan on, which made 3,000 small files take 4.3 s instead of 2.7 s.
+pub const PART_FROM: u64 = 16 << 20;
+
+/// Copies a single file `src` to `to`. A big file's bytes go to a part file beside `to`, which
+/// takes `to`'s name only once whole: a copy cut short, even by the app or the command line
+/// closing mid-way, leaves a `.openexplorer-part` file, never a short file under the real name
+/// that a later copy would skip as already there. With `overwrite` any file goes through one, so
+/// a cancelled copy never destroys the previous file; without it a file that took the name
+/// meanwhile is kept and the copy fails. A Cancelar takes a file's half away in either case.
+pub fn copy_file_to(src: &Path, to: &Path, overwrite: bool, prog: &Progress) -> std::io::Result<()> {
+    if !overwrite && std::fs::metadata(src).is_ok_and(|m| m.len() < PART_FROM) {
+        return copy_bytes(src, to, prog);
+    }
+    let part = part_path(to);
+    let res = copy_bytes(src, &part, prog).and_then(|()| if overwrite { std::fs::rename(&part, to) } else { take_free_name(&part, to) });
+    if res.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    res
+}
+
+/// Gives `part` the name `to` only while no file has it, in one step: a hard link fails on a
+/// taken name, where a rename would replace whatever took it a moment before. A disk without
+/// hard links (FAT, some network folders) gets a check and a rename.
+fn take_free_name(part: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(part, to) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(part);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) if std::fs::symlink_metadata(to).is_ok() => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => std::fs::rename(part, to),
+    }
+}
+
 /// One file, through Windows' own copy (as Explorer does: attributes and dates come along),
 /// reporting each chunk and stopping, with the partial file removed, on Cancelar.
 #[cfg(windows)]
-fn copy_file(src: &Path, to: &Path, prog: &Progress) -> std::io::Result<()> {
-    copy_file_flags(src, to, prog, windows_sys::Win32::Storage::FileSystem::COPY_FILE_FAIL_IF_EXISTS)
-}
-
-#[cfg(windows)]
-fn copy_file_flags(src: &Path, to: &Path, prog: &Progress, flags: u32) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
+fn copy_bytes(src: &Path, to: &Path, prog: &Progress) -> std::io::Result<()> {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Storage::FileSystem::{CopyFileExW, PROGRESS_CANCEL, PROGRESS_CONTINUE};
     struct Sent<'a> {
@@ -485,9 +551,9 @@ fn copy_file_flags(src: &Path, to: &Path, prog: &Progress, flags: u32) -> std::i
         }
         if sent.prog.cancelled() { PROGRESS_CANCEL } else { PROGRESS_CONTINUE }
     }
-    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
-    let (from, into) = (wide(src), wide(to));
+    let (from, into) = (wide_path(src), wide_path(to));
     let mut sent = Sent { prog, bytes: 0 };
+    let flags = windows_sys::Win32::Storage::FileSystem::COPY_FILE_FAIL_IF_EXISTS;
     // SAFETY: NUL-terminated paths, and a callback whose data outlives the call.
     let ok = unsafe { CopyFileExW(from.as_ptr(), into.as_ptr(), Some(chunk), (&raw mut sent).cast(), std::ptr::null_mut(), flags) };
     if ok != 0 {
@@ -499,32 +565,189 @@ fn copy_file_flags(src: &Path, to: &Path, prog: &Progress, flags: u32) -> std::i
     }
 }
 
-#[cfg(not(windows))]
-fn copy_file(src: &Path, to: &Path, prog: &Progress) -> std::io::Result<()> {
-    prog.add_bytes(std::fs::copy(src, to)?);
-    Ok(())
+/// `p`, NUL-ended, as Windows' own calls take it. A path near 260 characters goes whole behind
+/// `\\?\`, as Rust's file calls pass it: a part file's longer name can be what crosses the limit.
+#[cfg(windows)]
+fn wide_path(p: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide = |p: &Path| p.as_os_str().encode_wide().collect::<Vec<u16>>();
+    let mut w = wide(p);
+    if (w.len() >= 248 || p.is_relative())
+        && let Ok(full) = std::path::absolute(p)
+        && full.as_os_str().len() >= 248
+    {
+        let full = wide(&full);
+        let slash = u16::from(b'\\');
+        w = match full.as_slice() {
+            // Already `\\?\…` or `\\.\…`.
+            [a, b, c, ..] if *a == slash && *b == slash && (*c == u16::from(b'?') || *c == u16::from(b'.')) => full,
+            // `\\server\share\…` becomes `\\?\UNC\server\share\…`.
+            [a, b, rest @ ..] if *a == slash && *b == slash => r"\\?\UNC\".encode_utf16().chain(rest.iter().copied()).collect(),
+            _ => r"\\?\".encode_utf16().chain(full).collect(),
+        };
+    }
+    w.push(0);
+    w
 }
 
-/// Copies a single file `src` to `to`, atomically replacing an existing destination via a `.part`
-/// file when `overwrite` is true so a cancelled copy never destroys the previous destination file.
-pub fn copy_file_to(src: &Path, to: &Path, overwrite: bool, prog: &Progress) -> std::io::Result<()> {
-    if !overwrite {
-        return copy_file(src, to, prog);
+/// One file, through macOS' own copy (as Finder does: a clone on the same APFS volume, extended
+/// attributes and dates come along), reporting each chunk and stopping, with the partial file
+/// removed, on Cancelar. A name taken meanwhile fails, as on Windows.
+#[cfg(target_os = "macos")]
+fn copy_bytes(src: &Path, to: &Path, prog: &Progress) -> std::io::Result<()> {
+    use libc::{c_char, c_int, c_void, copyfile_state_t};
+    use std::os::unix::ffi::OsStrExt;
+    struct Sent<'a> {
+        prog: &'a Progress,
+        bytes: u64,
     }
-    let part = part_path(to);
-    #[cfg(windows)]
-    let res = copy_file_flags(src, &part, prog, 0);
-    #[cfg(not(windows))]
-    let res = copy_file(src, &part, prog);
-    if let Err(e) = res {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
+    /// Called by copyfile between chunks, on this thread.
+    extern "C" fn chunk(what: c_int, stage: c_int, state: copyfile_state_t, _: *const c_char, _: *const c_char, data: *mut c_void) -> c_int {
+        // SAFETY: `data` is the `Sent` below, alive for the whole call.
+        let sent = unsafe { &mut *(data as *mut Sent) };
+        let mut done: libc::off_t = 0;
+        // SAFETY: the state copyfile is running, read into an off_t as COPIED is.
+        if what == libc::COPYFILE_COPY_DATA
+            && stage == libc::COPYFILE_PROGRESS
+            && unsafe { libc::copyfile_state_get(state, libc::COPYFILE_STATE_COPIED as u32, (&raw mut done).cast()) } == 0
+            && done.max(0) as u64 > sent.bytes
+        {
+            sent.prog.add_bytes(done as u64 - sent.bytes);
+            sent.bytes = done as u64;
+        }
+        if sent.prog.cancelled() { libc::COPYFILE_QUIT } else { libc::COPYFILE_CONTINUE }
     }
-    if let Err(e) = std::fs::rename(&part, to) {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
+    // A clone is done in one step and calls `chunk` never: a Cancelar already given stops it here.
+    if prog.cancelled() {
+        return Err(std::io::ErrorKind::Interrupted.into());
     }
-    Ok(())
+    // A link is copied as what it points to, as before; the clone would copy the link itself.
+    let real = std::fs::canonicalize(src)?;
+    let len = std::fs::metadata(&real)?.len();
+    let from = std::ffi::CString::new(real.as_os_str().as_bytes())?;
+    let into = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    let mut sent = Sent { prog, bytes: 0 };
+    // SAFETY: a fresh state, given the callback and its data, freed below.
+    let state = unsafe { libc::copyfile_state_alloc() };
+    let cb: extern "C" fn(c_int, c_int, copyfile_state_t, *const c_char, *const c_char, *mut c_void) -> c_int = chunk;
+    // SAFETY: NUL-terminated paths, and a callback whose data outlives the call.
+    let (ok, err) = unsafe {
+        libc::copyfile_state_set(state, libc::COPYFILE_STATE_STATUS_CB as u32, cb as *const c_void);
+        libc::copyfile_state_set(state, libc::COPYFILE_STATE_STATUS_CTX as u32, (&raw mut sent).cast());
+        let ok = libc::copyfile(from.as_ptr(), into.as_ptr(), state, libc::COPYFILE_CLONE);
+        let err = std::io::Error::last_os_error();
+        libc::copyfile_state_free(state);
+        (ok, err)
+    };
+    if ok == 0 {
+        // A clone reports no chunks.
+        prog.add_bytes(len.saturating_sub(sent.bytes));
+        keep_date(to, std::fs::metadata(&real).and_then(|m| m.modified()).ok());
+        return Ok(());
+    }
+    // The name taken by another file: that one stays.
+    if err.kind() == std::io::ErrorKind::AlreadyExists {
+        return Err(err);
+    }
+    let _ = std::fs::remove_file(to);
+    Err(if prog.cancelled() { std::io::ErrorKind::Interrupted.into() } else { err })
+}
+
+/// One file, in chunks the kernel copies itself where it can (a clone on Btrfs or XFS), reporting
+/// each and stopping, with the partial file removed, on Cancelar. A name taken meanwhile fails,
+/// as on Windows. Its permissions and date come along: the copy would otherwise be dated now and
+/// read as newer than what it was copied from.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn copy_bytes(src: &Path, to: &Path, prog: &Progress) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::PermissionsExt;
+    let from = std::fs::File::open(src)?;
+    let meta = from.metadata()?;
+    let into = std::fs::File::options().write(true).create_new(true).mode(meta.permissions().mode()).open(to)?;
+    let res = copy_chunks(&from, &into, meta.len(), prog);
+    if res.is_ok() {
+        let _ = into.set_permissions(meta.permissions());
+        if let Ok(at) = meta.modified() {
+            let _ = into.set_modified(at);
+        }
+        return Ok(());
+    }
+    drop(into);
+    let _ = std::fs::remove_file(to);
+    res
+}
+
+/// The bytes of `from` onto the end of `into`, a chunk at a time, Cancelar checked between them.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn copy_chunks(from: &std::fs::File, into: &std::fs::File, len: u64, prog: &Progress) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let stop = || if prog.cancelled() { Err(std::io::Error::from(std::io::ErrorKind::Interrupted)) } else { Ok(()) };
+    // The kernel copies by itself where it can: within one file system (a clone on Btrfs or
+    // XFS), else from its cache to another one, as the system's own copy does.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let (src, dst) = (from.as_raw_fd(), into.as_raw_fd());
+        let mut sent = 0u64;
+        for within in [true, false] {
+            loop {
+                stop()?;
+                // SAFETY: two open files; no offsets given, so each one's own position moves.
+                let n = unsafe {
+                    if within {
+                        libc::copy_file_range(src, std::ptr::null_mut(), dst, std::ptr::null_mut(), 8 << 20, 0)
+                    } else {
+                        libc::sendfile(dst, src, std::ptr::null_mut(), 8 << 20)
+                    }
+                };
+                if n > 0 {
+                    prog.add_bytes(n as u64);
+                    sent += n as u64;
+                    continue;
+                }
+                if n == 0 && sent > 0 {
+                    return Ok(());
+                }
+                // Nothing copied yet: an empty file, or a place this way can't serve (another
+                // kind of disk, a network folder), which the next way, or reading and writing,
+                // serves.
+                if n == 0 {
+                    break;
+                }
+                let e = std::io::Error::last_os_error();
+                match e.raw_os_error() {
+                    Some(libc::EINTR) => {}
+                    Some(libc::ENOSYS | libc::EXDEV | libc::EOPNOTSUPP | libc::EINVAL | libc::EPERM | libc::EBADF) if sent == 0 => break,
+                    _ => return Err(e),
+                }
+            }
+        }
+    }
+    let mut buf = vec![0u8; len.clamp(1, 1 << 20) as usize];
+    let (mut from, mut into) = (from, into);
+    loop {
+        stop()?;
+        let n = match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        into.write_all(&buf[..n])?;
+        prog.add_bytes(n as u64);
+    }
+}
+
+/// Gives the file at `path` the modification time `at`, when there is one. A place that keeps
+/// no dates (some network folders) leaves the file as it is. Elsewhere than on Windows a date
+/// is set through a file opened only to read, which a read-only copy allows its owner.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn keep_date(path: &Path, at: Option<std::time::SystemTime>) {
+    if let Some(at) = at
+        && let Ok(file) = std::fs::File::options().read(!cfg!(windows)).write(cfg!(windows)).open(path)
+    {
+        let _ = file.set_modified(at);
+    }
 }
 
 /// Result of a conflict-aware local transfer.
@@ -948,6 +1171,120 @@ mod tests {
         assert!(!out.join("pasta - Cópia").exists());
         let _ = std::fs::remove_dir_all(d);
         let _ = std::fs::remove_dir_all(out);
+    }
+
+    /// Cancelar stops a big file's copy mid-way and takes its half away. Not on macOS: on one
+    /// APFS volume the copy is a clone, over at once, with no chunk to stop between.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn cancel_stops_a_big_copy_mid_file() {
+        let d = scratch("cancel-mid");
+        let size = 2 * PART_FROM;
+        std::fs::write(d.join("big.bin"), vec![7u8; size as usize]).unwrap();
+        let out = d.join("out");
+        std::fs::create_dir(&out).unwrap();
+        // Cancelar is pressed when the first bytes are reported.
+        let me: Arc<std::sync::OnceLock<Arc<Progress>>> = Arc::default();
+        let seen = me.clone();
+        let prog = Arc::new(Progress::new(Some(Arc::new(move || {
+            // Cancelar wakes too: only the first wake with bytes presses it.
+            if let Some(p) = seen.get().filter(|p| !p.cancelled() && p.bytes.load(Ordering::Relaxed) > 0) {
+                p.cancel();
+            }
+        }))));
+        let _ = me.set(prog.clone());
+        // A wake comes at most every tenth of a second from when the progress was made.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let err = copy_file(&d.join("big.bin"), &out.join("big.bin"), &prog).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+        assert!(prog.bytes.load(Ordering::Relaxed) < size, "stopped before the end");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "nothing left behind");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A big file being copied keeps a part name until it's whole: the app or the command line
+    /// closed mid-way leaves no short file under the real name, which a later copy would skip
+    /// as already there. The copy keeps the original's date everywhere, a read-only one's too.
+    #[test]
+    fn a_copy_takes_its_name_only_when_whole_and_keeps_the_date() {
+        use std::time::{Duration, SystemTime};
+        let d = scratch("whole");
+        let bytes = (0..PART_FROM as u32 + 1).map(|i| (i % 251) as u8).collect::<Vec<u8>>();
+        std::fs::write(d.join("big.bin"), &bytes).unwrap();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_934_245);
+        std::fs::File::options().write(true).open(d.join("big.bin")).unwrap().set_modified(old).unwrap();
+        let mut read_only = std::fs::metadata(d.join("big.bin")).unwrap().permissions();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(d.join("big.bin"), read_only).unwrap();
+        let out = d.join("out");
+        std::fs::create_dir(&out).unwrap();
+
+        // What the destination folder holds each time the copy reports bytes.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (look, log) = (out.clone(), seen.clone());
+        let wake = move || {
+            let names = std::fs::read_dir(&look).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+            log.lock().unwrap().push(names);
+        };
+        let prog = Progress::new(Some(Arc::new(wake)));
+        // A wake comes at most every tenth of a second from when the progress was made.
+        std::thread::sleep(Duration::from_millis(150));
+        copy_file(&d.join("big.bin"), &out.join("big.bin"), &prog).unwrap();
+
+        let seen = seen.lock().unwrap().clone();
+        assert!(!seen.is_empty(), "the copy reported its bytes");
+        for names in &seen {
+            assert!(names.len() == 1 && names[0].starts_with("big.bin.") && names[0].ends_with(".openexplorer-part"), "mid-copy: {names:?}");
+        }
+        assert_eq!(std::fs::read(out.join("big.bin")).unwrap(), bytes);
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "no part file left");
+        assert_eq!(std::fs::metadata(out.join("big.bin")).unwrap().modified().unwrap(), old);
+
+        // A file that took the name meanwhile stays, and so does no part file.
+        assert_eq!(copy_file(&d.join("big.bin"), &out.join("big.bin"), &Progress::new(None)).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A big file with a name near the disks' 255-character limit still copies: its part file's
+    /// name is cut short. And a part file never takes a name another file took meanwhile.
+    #[test]
+    fn a_big_copy_with_a_long_name_goes_and_never_replaces() {
+        let d = scratch("longname");
+        let name = format!("{}.bin", "a".repeat(240));
+        std::fs::write(d.join("src.bin"), vec![7u8; PART_FROM as usize]).unwrap();
+        let out = d.join("out");
+        std::fs::create_dir(&out).unwrap();
+        copy_file(&d.join("src.bin"), &out.join(&name), &Progress::new(None)).unwrap();
+        assert_eq!(std::fs::metadata(out.join(&name)).unwrap().len(), PART_FROM);
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "no part file left");
+
+        let part = d.join("x.part");
+        std::fs::write(&part, "new").unwrap();
+        std::fs::write(d.join("x"), "theirs").unwrap();
+        assert_eq!(take_free_name(&part, &d.join("x")).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(d.join("x")).unwrap(), "theirs");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A file whose name fits Windows' 260 characters copies even when its part file's longer
+    /// name doesn't (a replacement always goes through one), and so does one past the limit.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_near_the_path_limit_still_goes() {
+        let d = scratch("long");
+        std::fs::write(d.join("a.txt"), "x").unwrap();
+        for total in [250, 300] {
+            let mut dir = d.join(format!("{total}"));
+            while dir.as_os_str().len() < total - 12 {
+                dir.push("pasta-longa");
+            }
+            std::fs::create_dir_all(&dir).unwrap();
+            let to = dir.join("a.txt");
+            copy_file_to(&d.join("a.txt"), &to, true, &Progress::new(None)).unwrap_or_else(|e| panic!("{} characters: {e}", to.as_os_str().len()));
+            assert_eq!(std::fs::read_to_string(&to).unwrap(), "x");
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

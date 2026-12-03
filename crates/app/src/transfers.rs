@@ -67,7 +67,7 @@ impl End {
             Location::Drive { email, .. } => format!(" [{email}]"),
             _ => String::new(),
         };
-        End { text: format!("{}{account}", parts.join("\\")), disk: None }
+        End { text: format!("{}{account}", parts.join(crate::model::SHOWN_SEP)), disk: None }
     }
 
     /// One Drive item `e` at `loc`, using its `drive_origin` when coming from search results.
@@ -79,7 +79,7 @@ impl End {
             } else {
                 format!(" [{}]", origin.email)
             };
-            return End { text: format!("{}\\{name}{account}", origin.label), disk: None };
+            return End { text: format!("{}{}{name}{account}", origin.label, crate::model::SHOWN_SEP), disk: None };
         }
         End::drive(loc, Some(&e.name))
     }
