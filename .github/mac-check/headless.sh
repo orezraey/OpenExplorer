@@ -41,24 +41,35 @@ server="${TMPDIR:-/tmp}"
 server="${server%/}/openexplorer-transfer-server"
 local_dir="${TMPDIR:-/tmp}"
 local_dir="${local_dir%/}/openexplorer-transfer-scene"
-fresh_server() {
+# Each run gets a new server on a new folder: rclone keeps a folder's listing for minutes, so a
+# file removed under it would still show (and the upload stop at "already exists").
+start_server() {
     rm -rf "$server" && mkdir -p "$server" && echo "Um arquivo pequeno para baixar do servidor." >"$server/baixar.txt"
-}
-if command -v rclone >/dev/null || brew install rclone >>"$OUT/headless-app.log" 2>&1; then
-    fresh_server
-    rclone serve webdav "$server" --addr 127.0.0.1:28095 >>"$OUT/rclone.log" 2>&1 &
+    rclone serve webdav "$server" --addr 127.0.0.1:28095 --dir-cache-time 0s >>"$OUT/rclone.log" 2>&1 &
     rclone_pid=$!
     sleep 3
-    snap 06-uploaded --scene transfer --script "$here/transfer.json" --at mark:uploaded
-    fresh_server
-    snap 07-downloaded --scene transfer --script "$here/transfer.json" --at mark:end
-    say "after the transfers, the server holds:"
-    ls -la "$server" 2>&1 | tee -a "$log"
-    say "and the local folder holds:"
-    ls -la "$local_dir" 2>&1 | tee -a "$log"
-    if [ -e "$server/enviar.txt" ]; then say "UPLOAD OK: enviar.txt reached the server"; else say "UPLOAD NOT DONE: enviar.txt is not on the server"; fi
-    if [ -e "$local_dir/baixar.txt" ]; then say "DOWNLOAD OK: baixar.txt reached the local folder"; else say "DOWNLOAD NOT DONE: baixar.txt is not in the local folder"; fi
+}
+stop_server() {
     kill "$rclone_pid" 2>/dev/null
+    wait "$rclone_pid" 2>/dev/null
+}
+show() {
+    say "the server holds:"
+    ls -la "$server" 2>&1 | tee -a "$log"
+    say "the local folder holds:"
+    ls -la "$local_dir" 2>&1 | tee -a "$log"
+}
+if command -v rclone >/dev/null || brew install rclone >>"$OUT/headless-app.log" 2>&1; then
+    start_server
+    snap 06-uploaded --scene transfer --script "$here/transfer.json" --at mark:uploaded
+    stop_server
+    show
+    if [ -e "$server/enviar.txt" ]; then say "UPLOAD OK: enviar.txt reached the server"; else say "UPLOAD NOT DONE: enviar.txt is not on the server"; fi
+    start_server
+    snap 07-downloaded --scene transfer --script "$here/transfer.json" --at mark:end
+    stop_server
+    show
+    if [ -e "$local_dir/baixar.txt" ]; then say "DOWNLOAD OK: baixar.txt reached the local folder"; else say "DOWNLOAD NOT DONE: baixar.txt is not in the local folder"; fi
 else
     say "FAILED to install rclone: no upload or download tried"
 fi

@@ -26,6 +26,7 @@ fi
 osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true" 2>>"$log" \
     && say "brought to the front" || say "could not bring it to the front"
 sleep 2
+say "frontmost app: $(osascript -e 'tell application "System Events" to name of first process whose frontmost is true' 2>&1)"
 shot 01-open
 
 keys 'keystroke "f" using command down'
