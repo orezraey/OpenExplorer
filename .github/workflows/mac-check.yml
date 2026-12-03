@@ -7,7 +7,7 @@
 #   (the real window on the Mac's screen), tests.txt and steps.txt. steps.txt says whether a
 #   rename, an upload and a download (to and from a WebDAV server on the Mac, rclone) really
 #   changed the files on disk.
-# - A push that changes this file or .github/mac-check/ runs it too, so a branch can try it
+# - Every push to the branch mac-check runs it too: put a change there to try it on a Mac
 #   before it reaches main (the Run workflow button only exists for files on main).
 #
 # The headless pictures and keys go through Rune's tooling (--scene, --script, --snap), which
@@ -24,7 +24,7 @@ name: Mac check
 on:
   workflow_dispatch:
   push:
-    paths: [".github/workflows/mac-check.yml", ".github/mac-check/**"]
+    branches: [mac-check]
 
 concurrency:
   group: mac-check-${{ github.ref }}
