@@ -66,14 +66,20 @@ pub(crate) fn wanted(ui: &TasksUi) -> Option<Jobs> {
 
 static REGISTERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-/// Whether this copy of the app has the tasks run with it closed: on Windows, the installed copy
-/// only, never a build of the source (it would leave jobs starting a build that goes; one built
-/// in a worktree reads as portable, its `target` folder being a link to a cache).
+/// Set only by the release workflow's build (`.github/workflows/release.yml`), never in a build of
+/// the source: one would leave jobs starting a program that goes (a copy, or one in a build cache,
+/// whatever its folder is called). Build with `OPENEXPLORER_RELEASE` set, to any value, to try the
+/// jobs by hand.
+const RELEASE: bool = option_env!("OPENEXPLORER_RELEASE").is_some();
+
+/// Whether this copy of the app has the tasks run with it closed: on Windows, a released copy,
+/// installed or portable. Every copy reads the same tasks, so the jobs are one set per user,
+/// starting the copy that last told them.
 pub fn registers() -> bool {
-    *REGISTERS.get_or_init(|| cfg!(windows) && matches!(crate::updater::detect_install(), Ok(crate::updater::InstallKind::WindowsInstalled { .. })))
+    *REGISTERS.get_or_init(|| cfg!(windows) && RELEASE)
 }
 
-/// The tab as the installed copy shows it, for a scene: nothing is registered in one (see
+/// The tab as a copy that registers its jobs shows it, for a scene: nothing is registered in one (see
 /// [`reconcile`]).
 pub fn show_registered() {
     let _ = REGISTERS.set(true);

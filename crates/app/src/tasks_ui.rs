@@ -1963,7 +1963,7 @@ pub fn scene_background(s: &mut State) {
     s.tasks.menu = Some(("sample-copy".into(), rune::PointerPress { x: 260.0, y: 190.0 }));
 }
 
-/// The installed copy: the foot says the tasks run even with the app closed.
+/// A copy that registers its jobs: the foot says the tasks run even with the app closed.
 pub fn scene_closed(s: &mut State) {
     samples(s);
     crate::tasks_os::show_registered();
@@ -1977,7 +1977,7 @@ pub fn scene_refused(s: &mut State) {
     crate::tasks_os::show_refused();
 }
 
-/// The editor's Agenda on a sample task at sign-in: in the installed copy (`registers`), it runs
+/// The editor's Agenda on a sample task at sign-in: in a copy that registers its jobs, it runs
 /// at each sign-in; elsewhere, each time the app opens at sign-in.
 pub fn scene_sign_in(s: &mut State, registers: bool) {
     samples(s);

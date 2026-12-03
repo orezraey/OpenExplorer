@@ -1194,7 +1194,7 @@ fn init() -> State {
         accounts_search: rune::TextEdit::new(""),
         sync: sync::SyncState::load(),
         // Opened at login, the app runs the tasks at login only where no job of the system's
-        // scheduler does (a portable copy, a build, Linux, macOS); where one does, that job hands
+        // scheduler does (a build of the source, Linux, macOS); where one does, that job hands
         // them to the app when the app holds the lock. Asked only when opened at login: a scene
         // sets what `registers` says, once.
         tasks: Box::new(tasks_ui::TasksUi::load(AUTOSTARTED.load(Ordering::Relaxed), AUTOSTARTED.load(Ordering::Relaxed) && tasks_os::registers())),
@@ -5147,7 +5147,7 @@ fn main() {
             ("tasks-elsewhere", tasks_ui::scene_elsewhere),
             // A run with no window holds the lock and runs a task: Parar stays, the rest is read only.
             ("tasks-background", tasks_ui::scene_background),
-            // The installed copy: the tasks run even with the app closed.
+            // A copy that registers its jobs: the tasks run even with the app closed.
             ("tasks-closed", tasks_ui::scene_closed),
             // Task Scheduler refused the tasks: they run only while the app is open.
             ("tasks-refused", tasks_ui::scene_refused),
@@ -5158,7 +5158,7 @@ fn main() {
             ("task-schedule", |s| tasks_ui::scene_editor(s, "sample-sync", tasks_ui::Section::Schedule)),
             ("task-schedule-menu", tasks_ui::scene_start_menu),
             ("task-schedule-monthly", tasks_ui::scene_monthly),
-            // A task at sign-in: as a portable copy runs it, and as the installed copy does.
+            // A task at sign-in: as a copy with no jobs runs it, and as one that registers them does.
             ("task-schedule-sign-in", |s| tasks_ui::scene_sign_in(s, false)),
             ("task-schedule-sign-in-closed", |s| tasks_ui::scene_sign_in(s, true)),
             ("task-log", |s| tasks_ui::scene_editor(s, "sample-copy", tasks_ui::Section::Log)),
