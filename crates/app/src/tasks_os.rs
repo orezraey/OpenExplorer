@@ -3,8 +3,8 @@
 //! `tasks::run_in_background`). Two jobs at most, each only while an enabled task needs it, never
 //! one per task: the times job's triggers are one pure function of the tasks ([`jobs`]), and the
 //! run sorts out which task is due (the days, weeks, months, the end). On Windows through Task
-//! Scheduler; on Linux a systemd user timer and an XDG autostart entry; elsewhere the tasks run
-//! while the app is open, as before.
+//! Scheduler; on Linux a systemd user timer and an XDG autostart entry; on macOS two launchd
+//! agents; elsewhere the tasks run while the app is open, as before.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -77,10 +77,21 @@ static REGISTERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 const RELEASE: bool = option_env!("OPENEXPLORER_RELEASE").is_some();
 
 /// Whether this copy of the app has the tasks run with it closed: a released copy on Windows
-/// (installed or portable) or Linux. Every copy reads the same tasks, so the jobs are one set per
-/// user, starting the copy that last told them.
+/// (installed or portable), Linux or macOS (there, one in its `.app`: see [`stays`]). Every copy
+/// reads the same tasks, so the jobs are one set per user, starting the copy that last told them.
 pub fn registers() -> bool {
-    *REGISTERS.get_or_init(|| (cfg!(windows) || cfg!(target_os = "linux")) && RELEASE)
+    *REGISTERS.get_or_init(|| {
+        RELEASE && (cfg!(windows) || cfg!(target_os = "linux") || (cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|exe| stays(&exe))))
+    })
+}
+
+/// Whether a job can start the program at `exe` again on macOS: it is in an `.app`, not run where
+/// macOS put an app opened from its download folder unmoved (App Translocation): a read-only copy
+/// at a random path, gone when the app quits.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn stays(exe: &std::path::Path) -> bool {
+    let exe = exe.to_string_lossy();
+    exe.contains(".app/Contents/MacOS/") && !exe.contains("/AppTranslocation/")
 }
 
 /// The tab as a copy that registers its jobs shows it, for a scene: nothing is registered in one (see
@@ -203,9 +214,11 @@ fn apply() {
 use win as sys;
 #[cfg(target_os = "linux")]
 use linux as sys;
+#[cfg(target_os = "macos")]
+use macos as sys;
 
 /// Elsewhere nothing registers (see [`registers`]).
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod sys {
     pub fn texts(_: &super::Jobs) -> Option<[Option<String>; 2]> {
         None
@@ -223,7 +236,7 @@ const MAX_TIMES: usize = 96;
 /// Every time of a day the times job starts at, the repeats within the day spelt out (a repeat
 /// past midnight wraps to the morning), each once and in order; None past [`MAX_TIMES`]: every
 /// minute. For a system whose calendar lists times, not repeats (Linux, macOS).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn minutes(times: &[Daily]) -> Option<Vec<NaiveTime>> {
     let mut all = Vec::new();
     for d in times {
@@ -357,12 +370,124 @@ mod linux {
     }
 }
 
+/// `text` for XML, as Task Scheduler's job and launchd's property list hold it.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// A launchd job on macOS, as `launchctl` reads it: `label` starts `exe --run-task mode` as the
+/// keys in `when` say. launchd starts no second run while one goes. No `ProcessType`: launchd's
+/// light limits on a background job's CPU and disk, as Task Scheduler's job runs below normal.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn plist(label: &str, exe: &std::path::Path, mode: &str, when: &str) -> String {
+    let exe = escape(&exe.to_string_lossy());
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{label}</string>\n  <key>ProgramArguments</key>\n  <array><string>{exe}</string><string>--run-task</string><string>{mode}</string></array>\n{when}</dict>\n</plist>\n"
+    )
+}
+
+/// When the times job starts on macOS, as launchd's keys: at each of `times` every day (one with
+/// seconds at the next minute, as launchd's calendar has none: a run takes a start up to
+/// `tasks::LATE` late), or every minute when None. A start missed asleep comes as the Mac wakes,
+/// and the run records it skipped when it is too late.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn calendar(times: Option<&[NaiveTime]>) -> String {
+    use chrono::Timelike;
+    let Some(times) = times else { return "  <key>StartInterval</key><integer>60</integer>\n".to_string() };
+    let mut minutes: Vec<(u32, u32)> = times
+        .iter()
+        .map(|&t| if t.second() > 0 || t.nanosecond() > 0 { t + chrono::TimeDelta::minutes(1) } else { t })
+        .map(|t| (t.hour(), t.minute()))
+        .collect();
+    minutes.sort();
+    minutes.dedup();
+    let dicts: String = minutes.iter().map(|(h, m)| format!("    <dict><key>Hour</key><integer>{h}</integer><key>Minute</key><integer>{m}</integer></dict>\n")).collect();
+    format!("  <key>StartCalendarInterval</key>\n  <array>\n{dicts}  </array>\n")
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use super::Jobs;
+
+    /// The jobs' labels, by the app's bundle identifier: the times job's, then the one at
+    /// sign-in's. Each is `<label>.plist` in the user's LaunchAgents.
+    const LABELS: [&str; 2] = ["io.github.openexplorer.tasks", "io.github.openexplorer.tasks-login"];
+
+    pub fn texts(want: &Jobs) -> Option<[Option<String>; 2]> {
+        let exe = std::env::current_exe().ok()?;
+        let times = (!want.times.is_empty()).then(|| super::plist(LABELS[0], &exe, "due", &super::calendar(super::minutes(&want.times).as_deref())));
+        let login = want.login.then(|| super::plist(LABELS[1], &exe, "login", "  <key>RunAtLoad</key><true/>\n"));
+        Some([times, login])
+    }
+
+    /// Writes job `i`'s file from `text`, or removes it with None; whether it did. launchd reads a
+    /// job's file only as it loads it: the times job is taken out and loaded again at once; the job
+    /// at sign-in loads as the user next signs in (loaded now, it would run now).
+    pub fn put(i: usize, text: Option<&str>) -> bool {
+        let Some(home) = std::env::var_os("HOME") else { return false };
+        let dir = PathBuf::from(home).join("Library").join("LaunchAgents");
+        let file = dir.join(format!("{}.plist", LABELS[i]));
+        // SAFETY: getuid has no preconditions and never fails.
+        let domain = format!("gui/{}", unsafe { libc::getuid() });
+        if i == 0 {
+            // Fails when it isn't loaded: nothing to take out. It would stop a run going, but only
+            // the app holding the tasks' lock puts a job, and a run then finds it held and ends.
+            launchctl(&["bootout", &format!("{domain}/{}", LABELS[0])], false);
+        }
+        let Some(text) = text else {
+            let _ = std::fs::remove_file(&file);
+            return !file.exists();
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, text)) {
+            openexplorer_gdrive::log(&format!("tarefas agendadas: {} não gravado: {e}", file.display()));
+            return false;
+        }
+        if i == 1 {
+            return true;
+        }
+        let path = file.to_string_lossy();
+        // Right after a bootout launchd may still be taking the old job out: once more, a moment
+        // later.
+        let loaded = launchctl(&["bootstrap", &domain, &path], false) || {
+            std::thread::sleep(Duration::from_millis(500));
+            launchctl(&["bootstrap", &domain, &path], true)
+        };
+        if !loaded {
+            // Not left to load at the next sign-in either, while the tab says the tasks run only
+            // with the app open.
+            let _ = std::fs::remove_file(&file);
+        }
+        loaded
+    }
+
+    /// `launchctl args`; whether it did it, its failure logged when `log`.
+    fn launchctl(args: &[&str], log: bool) -> bool {
+        match std::process::Command::new("launchctl").args(args).output() {
+            Ok(out) if out.status.success() => true,
+            Ok(out) => {
+                if log {
+                    openexplorer_gdrive::log(&format!("tarefas agendadas: launchctl {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+                }
+                false
+            }
+            Err(e) => {
+                openexplorer_gdrive::log(&format!("tarefas agendadas: launchctl não rodou: {e}"));
+                false
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use std::os::windows::process::CommandExt;
     use std::path::Path;
 
-    use super::{Daily, Jobs};
+    use super::{Daily, Jobs, escape};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -530,10 +655,6 @@ mod win {
         .concat()
     }
 
-    fn escape(text: &str) -> String {
-        text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-    }
-
     /// `text` as UTF-16 little-endian with its byte order mark, as the XML's first line says.
     pub(super) fn utf16(text: &str) -> Vec<u8> {
         let mut bytes = vec![0xFF, 0xFE];
@@ -696,6 +817,34 @@ mod tests {
         assert!(units(std::path::Path::new("/x"), None).unwrap().contains("\nOnCalendar=*-*-* *:*:00\nAccuracySec"));
         for path in ["/home/ana/it's", "/home/ana/say \"hi\"", "/home/ana/back\\slash"] {
             assert_eq!(units(std::path::Path::new(path), None), None, "{path}");
+        }
+    }
+
+    /// The times job on macOS as launchd reads it: the program and its arguments, any path written
+    /// as XML; a time with seconds at the next minute, past midnight too, each minute once.
+    #[test]
+    fn the_jobs_as_launchd_reads_them() {
+        let hms = |h, m, s| NaiveTime::from_hms_opt(h, m, s).unwrap();
+        let when = calendar(Some(&[hms(9, 0, 0), hms(9, 0, 30), hms(9, 1, 0), hms(23, 59, 1)]));
+        let exe = std::path::Path::new("/Users/ana/A&B <1>/Open Explorer.app/Contents/MacOS/openexplorer");
+        assert_eq!(
+            plist("io.github.openexplorer.tasks", exe, "due", &when),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>io.github.openexplorer.tasks</string>\n  <key>ProgramArguments</key>\n  <array><string>/Users/ana/A&amp;B &lt;1&gt;/Open Explorer.app/Contents/MacOS/openexplorer</string><string>--run-task</string><string>due</string></array>\n  <key>StartCalendarInterval</key>\n  <array>\n    <dict><key>Hour</key><integer>0</integer><key>Minute</key><integer>0</integer></dict>\n    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>\n    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>1</integer></dict>\n  </array>\n</dict>\n</plist>\n"
+        );
+        assert_eq!(calendar(None), "  <key>StartInterval</key><integer>60</integer>\n");
+    }
+
+    /// On macOS only a copy in its `.app`, and not one macOS runs from a translocated copy, has
+    /// jobs that can start it again.
+    #[test]
+    fn a_job_starts_only_an_app_that_stays() {
+        for (exe, stays_there) in [
+            ("/Applications/Open Explorer.app/Contents/MacOS/openexplorer", true),
+            ("/Users/ana/Downloads/Open Explorer.app/Contents/MacOS/openexplorer", true),
+            ("/private/var/folders/x/T/AppTranslocation/1A2B/d/Open Explorer.app/Contents/MacOS/openexplorer", false),
+            ("/Users/ana/src/openexplorer/target/release/openexplorer", false),
+        ] {
+            assert_eq!(stays(std::path::Path::new(exe)), stays_there, "{exe}");
         }
     }
 

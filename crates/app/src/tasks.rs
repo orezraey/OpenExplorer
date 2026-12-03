@@ -1259,13 +1259,14 @@ pub fn run_in_background(login: bool) -> i32 {
     let mut work = |task: &Task, cancel: &AtomicBool, told: &dyn Fn(Progress)| {
         let l = loaded.get_or_insert_with(Loaded::load);
         let job = Job::with(task, &l.saved, |pairs| Setup::with(&l.settings, l.servers.pool.clone(), l.servers.list.clone(), pairs, |_| None));
-        run_job(job, &task.name, task.log.as_deref(), Local::now().timestamp(), cancel, &|_| {}, told)
+        let report = run_job(job, &task.name, task.log.as_deref(), Local::now().timestamp(), cancel, &|_| {}, told);
+        // While this run holds the lock: once it lets go, the app may take it and put the jobs
+        // again, and on macOS that stops this run.
+        crate::accounts::save_caches();
+        report
     };
     let wait = if login { LOGIN_WAIT } else { Duration::ZERO };
     run_due(&lock_file(), login, wait, &mut Local::now, &mut work);
-    if loaded.is_some() {
-        crate::accounts::save_caches();
-    }
     0
 }
 
