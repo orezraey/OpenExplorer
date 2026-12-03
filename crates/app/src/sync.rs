@@ -2084,6 +2084,70 @@ pub(crate) struct ScannedItem {
 /// What one side of a pair holds, by path from its root.
 pub(crate) type Scanned = BTreeMap<String, ScannedItem>;
 
+/// Whether a side takes two names that differ only in case for one item: the disks of Windows
+/// and macOS, OneDrive, Dropbox and Telegram. Google Drive, MEGA, B2 and the servers tell them
+/// apart, as far as can be known without asking them.
+fn ignores_case(loc: &SyncLocation, servers_list: &[Server]) -> bool {
+    use openexplorer_remote::Protocol;
+    match loc {
+        SyncLocation::Local(_) => cfg!(any(windows, target_os = "macos")),
+        SyncLocation::Drive { .. } => false,
+        SyncLocation::Server { server_id, .. } => servers_list
+            .iter()
+            .find(|sv| sv.id == *server_id)
+            .is_some_and(|sv| matches!(sv.protocol, Protocol::OneDrive | Protocol::Dropbox | Protocol::Telegram)),
+    }
+}
+
+/// Whether the comparison pairs names that differ only in case, given whether the left and the
+/// right side ignore case: only where `rules` can write to or delete from a side that does.
+/// There a copy of `Docs/a.txt` lands on `docs/a.txt`, and a deletion of `docs/a.txt` then
+/// takes it. Elsewhere names pair as written: a side that tells case apart gets a name renamed
+/// only in case on the other side, as that side has it now. A row can only be switched off
+/// after the comparison, never given another action, so the rules are all a run can do.
+/// Returns what [`compare_maps`] takes: the two sides as they are, or neither ignoring case.
+fn case_folds((left_ignores, right_ignores): (bool, bool), rules: &SyncRules) -> (bool, bool) {
+    let right_written = rules.left_only == LeftOnlyAction::CopyToRight
+        || rules.right_only == RightOnlyAction::DeleteRight
+        || rules.left_newer == NewerAction::CopyToRight
+        || rules.right_newer == NewerAction::CopyToRight;
+    let left_written = rules.left_only == LeftOnlyAction::DeleteLeft
+        || rules.right_only == RightOnlyAction::CopyToLeft
+        || rules.left_newer == NewerAction::CopyToLeft
+        || rules.right_newer == NewerAction::CopyToLeft;
+    if (left_ignores && left_written) || (right_ignores && right_written) { (left_ignores, right_ignores) } else { (false, false) }
+}
+
+/// An item of a side, in the order [`compare_maps`] pairs them: its key (its path, or the path
+/// in lowercase where case is ignored), its own path when that differs from the key, and itself.
+type Keyed = (String, Option<String>, ScannedItem);
+
+/// The items of `side` by their key, in its order (see [`Keyed`]). Items whose paths differ only
+/// in case keep the order they had.
+fn keyed(side: Scanned, fold: bool) -> Box<dyn Iterator<Item = Keyed>> {
+    // A path with no capital (nor any letter past ASCII) is its own key. Each byte is looked at,
+    // without stopping at the first capital, which runs three times as fast.
+    let plain = |path: &str| !path.bytes().fold(false, |other, b| other | b.is_ascii_uppercase() | !b.is_ascii());
+    // A side all of such paths is in its order already, as it is read.
+    if !fold || side.keys().all(|path| plain(path)) {
+        return Box::new(side.into_iter().map(|(path, item)| (path, None, item)));
+    }
+    let mut items: Vec<Keyed> = side
+        .into_iter()
+        .map(|(path, item)| {
+            if plain(&path) {
+                return (path, None, item);
+            }
+            let mut key = String::with_capacity(path.len());
+            lower_into(&mut key, &path);
+            let own = (key != path).then_some(path);
+            (key, own, item)
+        })
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    Box::new(items.into_iter())
+}
+
 /// What a comparison answers for a pair whose sides overlap (see [`SyncLocation::overlaps`]).
 fn overlap_refused(left: &SyncLocation, right: &SyncLocation) -> String {
     tr!("sync.the_two_folders_of_a", left = left.display_label(), right = right.display_label())
@@ -2172,8 +2236,9 @@ pub fn start_compare(s: &mut State) {
 
                 say(t!("sync.comparing_differences").into());
                 let checking = |done: usize, total: usize| say(tr!("sync.comparing_content_done_of_total", done, total));
+                let folds = case_folds((ignores_case(left_loc, &servers_list), ignores_case(right_loc, &servers_list)), &options.effective_rules());
                 let (mut rows, filtered_out) =
-                    compare_maps(*pair_index, left_loc, right_loc, left_map, right_map, &options, now, &cancel, &checking);
+                    compare_maps(*pair_index, left_loc, right_loc, left_map, right_map, folds, &options, now, &cancel, &checking);
                 // A comparison stopped half way says nothing true about what is missing.
                 if cancel.load(Ordering::Relaxed) {
                     return Err(t!("sync.comparison_cancelled").into());
@@ -2807,6 +2872,8 @@ fn compare_maps(
     right_loc: &SyncLocation,
     left: BTreeMap<String, ScannedItem>,
     right: BTreeMap<String, ScannedItem>,
+    // Whether the left side and the right side ignore case (see [`ignores_case`]).
+    (left_folds, right_folds): (bool, bool),
     options: &SyncOptions,
     now: SystemTime,
     cancel: &AtomicBool,
@@ -2818,31 +2885,122 @@ fn compare_maps(
     let mut filtered_out = 0usize;
     // The rows of files with the same size on both sides, still to be told apart by content.
     let mut by_content = Vec::new();
-    // The paths that are a link to a folder on either side. Nothing at one or under it is
-    // copied or deleted on any side: the side with the link read nothing there, so what the
+    // The paths (keys) that are a link to a folder on either side. Nothing at one or under it
+    // is copied or deleted on any side: the side with the link read nothing there, so what the
     // other side holds would pass for missing from it, and a mirror would delete it.
     let mut links: std::collections::HashSet<String> = std::collections::HashSet::new();
     let under_a_link = |links: &std::collections::HashSet<String>, path: &str| path.match_indices('/').any(|(at, _)| links.contains(&path[..at]));
 
-    // Both sides come sorted by path: one pass takes the next path of either, or of both.
-    let (mut left, mut right) = (left.into_iter().peekable(), right.into_iter().peekable());
+    // Where a side ignores case, `Docs/a.txt` on one side and `docs/a.txt` on the other are one
+    // file: taken for two, a mirror copies one onto the other and then deletes it. So the sides
+    // pair by the path in lowercase, and a row goes by one path, which every action on both
+    // sides is made of: the spelling of the side that tells case apart, which only that one
+    // finds, or the right's when both ignore it. A side that ignores case finds it either way.
+    let fold = left_folds || right_folds;
+    let spell_left = right_folds && !left_folds;
+    // A folder of both sides spelled otherwise on one, by its key: what is in it on one side
+    // alone goes in it as the row spells it. Copied to a side that tells case apart as the
+    // other side spells it, it would make a second folder next to it, for good.
+    let mut respelled: HashMap<String, String> = HashMap::new();
+
+    // Both sides come sorted by key: one pass takes the next key of either, or of both.
+    let (mut left, mut right) = (keyed(left, fold).peekable(), keyed(right, fold).peekable());
     loop {
         let side = match (left.peek(), right.peek()) {
             (None, None) => break,
             (Some(_), None) => Less,
             (None, Some(_)) => Greater,
-            (Some((l, _)), Some((r, _))) => l.cmp(r),
+            (Some((l, ..)), Some((r, ..))) => l.cmp(r),
         };
         let (l_opt, r_opt) = (if side == Greater { None } else { left.next() }, if side == Less { None } else { right.next() });
-        let (rel_path, l_opt, r_opt) = match (l_opt, r_opt) {
-            (Some((path, l)), r) => (path, Some(l), r.map(|(_, r)| r)),
-            (None, Some((path, r))) => (path, None, Some(r)),
-            (None, None) => break,
-        };
         if cancel.load(Ordering::Relaxed) {
             break;
         }
+        let Some(key) = l_opt.as_ref().or(r_opt.as_ref()).map(|(key, ..)| key) else { break };
+
+        // Two items of one side by one key (`a.txt` and `A.txt`, from a side that tells case
+        // apart) are one on a side that doesn't: whichever were copied there would take the
+        // other's place. A file spelled exactly as the other side's pairs with it, as it did
+        // before case was ignored; the others are left alone as a link is. Folders are all left
+        // alone, with all that is under them: what is in each would pair by one key too.
+        let (l_opt, r_opt) = if fold && (left.peek().is_some_and(|(k, ..)| k == key) || right.peek().is_some_and(|(k, ..)| k == key)) {
+            let key = key.clone();
+            let mut twins: Vec<(bool, Keyed)> = l_opt.into_iter().map(|x| (true, x)).chain(r_opt.map(|x| (false, x))).collect();
+            while let Some(x) = left.next_if(|(k, ..)| *k == key) {
+                twins.push((true, x));
+            }
+            while let Some(x) = right.next_if(|(k, ..)| *k == key) {
+                twins.push((false, x));
+            }
+            fn path((_, (key, own, _)): &(bool, Keyed)) -> &str {
+                own.as_deref().unwrap_or(key)
+            }
+            let folders = twins.iter().any(|(_, (_, _, item))| item.is_dir) || under_a_link(&links, &key);
+            let exact = (!folders)
+                .then(|| twins.iter().enumerate().filter(|(_, t)| t.0).find_map(|(i, l)| twins.iter().position(|r| !r.0 && path(r) == path(l)).map(|j| (i, j))))
+                .flatten();
+            // Out of the list, the later first.
+            let pair = exact.map(|(i, j)| {
+                let (a, b) = if i > j { (twins.remove(i), twins.remove(j)) } else { (twins.remove(j), twins.remove(i)) };
+                if a.0 { (a.1, b.1) } else { (b.1, a.1) }
+            });
+            for (on_left, (k, own, item)) in twins {
+                let meta = Some(item.meta);
+                let (left, right) = if on_left { (meta, None) } else { (None, meta) };
+                let rel_path = own.unwrap_or(k);
+                rows.push(CompareRow { id: 0, pair_index, rel_path, is_dir: item.is_dir, left, right, action: SyncAction::None, enabled: false, status: RowStatus::Filtered });
+                filtered_out += 1;
+            }
+            match pair {
+                Some((l, r)) => (Some(l), Some(r)),
+                None => {
+                    if folders {
+                        links.insert(key);
+                    }
+                    continue;
+                }
+            }
+        } else {
+            (l_opt, r_opt)
+        };
+
+        let (key, (l_own, l_opt), (r_own, r_opt)) = match (l_opt, r_opt) {
+            (Some((key, l_own, l)), Some((_, r_own, r))) => (key, (l_own, Some(l)), (r_own, Some(r))),
+            (Some((key, l_own, l)), None) => (key, (l_own, Some(l)), (None, None)),
+            (None, Some((key, r_own, r))) => (key, (None, None), (r_own, Some(r))),
+            (None, None) => break,
+        };
         let is_dir = l_opt.as_ref().map(|x| x.is_dir).or_else(|| r_opt.as_ref().map(|x| x.is_dir)).unwrap_or(false);
+        // The path the row goes by, and the key it is paired by when that is another.
+        let (rel_path, key) = if !fold {
+            (key, None)
+        } else {
+            // The spelling the row takes (`None`: its key), and the other side's when both have it.
+            let (own, other) = match (l_opt.is_some(), r_opt.is_some()) {
+                (true, true) if spell_left => (l_own, Some(r_own)),
+                (true, true) => (r_own, Some(l_own)),
+                (true, false) => (l_own, None),
+                _ => (r_own, None),
+            };
+            // On one side alone, in its folder as the row of that folder is spelled.
+            let moved = match other {
+                None => key.rsplit_once('/').and_then(|(parent, _)| respelled.get(parent)).map(|parent| {
+                    let own = own.as_deref().unwrap_or(&key);
+                    format!("{parent}/{}", own.rsplit_once('/').map_or(own, |(_, name)| name))
+                }),
+                Some(_) => None,
+            };
+            let moved_differs = moved.as_deref().is_some_and(|path| path != own.as_deref().unwrap_or(&key));
+            let rel_path = moved.or(own);
+            let spelled = rel_path.as_deref().unwrap_or(&key);
+            if is_dir && (moved_differs || other.as_ref().is_some_and(|other| other.as_deref().unwrap_or(&key) != spelled)) {
+                respelled.insert(key.clone(), spelled.to_string());
+            }
+            match rel_path {
+                Some(rel_path) => (rel_path, Some(key)),
+                None => (key, None),
+            }
+        };
 
         // What the filter leaves out is still a row, for the table to show as filtered: with
         // no action, so nothing copies or deletes it, and a folder it is in is not deleted
@@ -2863,9 +3021,10 @@ fn compare_maps(
         // A link on one side is enough, whatever the other has by that name: a file there
         // would else be copied onto the link.
         let link = l_opt.as_ref().is_some_and(|x| x.link) || r_opt.as_ref().is_some_and(|x| x.link);
-        if link || (!links.is_empty() && under_a_link(&links, &rel_path)) {
+        let key = key.as_deref().unwrap_or(&rel_path);
+        if link || (!links.is_empty() && under_a_link(&links, key)) {
             if link {
-                links.insert(rel_path.clone());
+                links.insert(key.to_string());
             }
             filtered_out += 1;
             rows.push(filtered(rel_path, l_opt, r_opt));
@@ -4003,7 +4162,7 @@ mod tests {
         // skipped dir should not be scanned at all
         assert!(!lmap.contains_key("ignored_dir/x.txt"));
 
-        let (rows, filtered_out) = compare_maps(0, &left_loc, &right_loc, lmap, rmap, &opts, SystemTime::now(), &cancel, &|_, _| {});
+        let (rows, filtered_out) = compare_maps(0, &left_loc, &right_loc, lmap, rmap, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
         assert_eq!(filtered_out, 1); // skip.ini
 
         let by_path: HashMap<&str, SyncAction> = rows.iter().map(|r| (r.rel_path.as_str(), r.action)).collect();
@@ -4098,7 +4257,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let actions = |compare_hash: bool| {
             let opts = SyncOptions { compare_hash, ..SyncOptions::default() };
-            let (rows, _) = compare_maps(0, &left_loc, &right_loc, sides(t1), sides(t2), &opts, t1, &cancel, &|_, _| {});
+            let (rows, _) = compare_maps(0, &left_loc, &right_loc, sides(t1), sides(t2), (false, false), &opts, t1, &cancel, &|_, _| {});
             rows.into_iter().map(|r| (r.rel_path, r.action, r.enabled)).collect::<Vec<_>>()
         };
 
@@ -4280,7 +4439,7 @@ mod tests {
         let opts = SyncOptions::default();
         let compared = || {
             let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
-            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
             rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
             rows
         };
@@ -4477,7 +4636,7 @@ mod tests {
         let opts = SyncOptions { mode: SyncMode::Bidirectional, ..SyncOptions::default() };
         let compared = || {
             let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &servers, &drives, &cancel, &|_| {}).unwrap_or_else(|e| panic!("{kind}: {e}"));
-            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
             rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
             rows
         };
@@ -4587,7 +4746,7 @@ mod tests {
         let (left_loc, right_loc) = (SyncLocation::Local(left), SyncLocation::Local(right.clone()));
         let (pool, drives, cancel, opts) = (Pool::default(), HashMap::new(), AtomicBool::new(false), SyncOptions::default());
         let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
-        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
         rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
         assert!(rows.len() == 62 && rows.iter().all(|r| r.action == SyncAction::DeleteRight));
 
@@ -4659,7 +4818,7 @@ mod tests {
         opts.filter.exclude_patterns = "*.ini\nCache".into();
         opts.filter.skip_filtered_dirs = true;
         let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
-        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
         rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
         let row = |path: &str| rows.iter().find(|r| r.rel_path == path).unwrap_or_else(|| panic!("no row for {path}"));
         assert_eq!((row("C/skip.ini").action, &row("C/skip.ini").status), (SyncAction::None, &RowStatus::Filtered));
@@ -4771,7 +4930,7 @@ mod tests {
         let (left_loc, right_loc) = (SyncLocation::Local(left), SyncLocation::Server { server_id: server.id.clone(), server_name: server.name.clone(), path: Vec::new() });
         let (drives, cancel, opts) = (HashMap::new(), AtomicBool::new(false), SyncOptions::default());
         let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &servers, &drives, &cancel, &|_| {}).unwrap_or_else(|e| panic!("{kind}: {e}"));
-        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
         rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
         assert!(rows.len() == 8 && rows.iter().all(|r| r.action == SyncAction::DeleteRight), "{kind}: {rows:?}");
         let planned: Vec<CompareRow> = rows.iter().filter(|r| r.rel_path != "B/kept.txt").cloned().collect();
@@ -4837,7 +4996,7 @@ mod tests {
         // What a link points to is not read.
         assert!(l.keys().chain(r.keys()).all(|path| !path.contains("precious") && !path.contains("more.txt")), "{:?} {:?}", l.keys(), r.keys());
         assert!(r["Link"].link && l["Docs"].link && r["Old/Kept"].link && !r["Docs"].link && !r["Old"].link);
-        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
         rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
         let action = |path: &str| rows.iter().find(|r| r.rel_path == path).map(|r| (r.action, r.status.clone())).unwrap_or_else(|| panic!("no row for {path}"));
         for path in ["Link", "Docs", "Docs/real.txt", "Docs/Sub", "Docs/Sub/too.txt", "Old/Kept", "Clash"] {
@@ -4952,7 +5111,7 @@ mod tests {
         };
         let loc = SyncLocation::Local(PathBuf::from("nowhere"));
         let opts = SyncOptions { mode, filter, ..SyncOptions::default() };
-        let (rows, _) = compare_maps(0, &loc, &loc, side(left), side(right), &opts, now, &AtomicBool::new(false), &|_, _| {});
+        let (rows, _) = compare_maps(0, &loc, &loc, side(left), side(right), (false, false), &opts, now, &AtomicBool::new(false), &|_, _| {});
         rows.into_iter().map(|r| (r.rel_path, r.action, r.status)).collect()
     }
 
@@ -5096,7 +5255,7 @@ mod tests {
                 std::fs::write(right.join(format!("run {round} file {i:03}.txt")), b"").unwrap();
             }
             let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
-            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
             rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
             assert!(rows.len() == 200 && rows.iter().all(|r| r.action == SyncAction::DeleteRight));
             let known = Known::default();
@@ -5136,7 +5295,7 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&right);
                 std::fs::create_dir_all(&right).unwrap();
                 let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
-                let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+                let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
                 rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
                 let known = Known::default();
                 let run = Run { pairs: &pairs, skip_recycle_bin: true, segmented: false, pool: &pool, servers: &[], drives: &drives, cancel: &cancel, known: &known, at_once: AtOnce { uploads: 1, downloads: 1, disk, bin: BIN_AT_ONCE } };
@@ -5226,7 +5385,7 @@ mod tests {
         let file = || ScannedItem { is_dir: false, link: false, meta: SideMeta { id: String::new(), size: Some(1), modified: Some(now), md5: None, drive_file: None } };
         let side = |names: &[&str]| names.iter().map(|n| (n.to_string(), file())).collect::<BTreeMap<_, _>>();
         let (loc, cancel) = (SyncLocation::Local(PathBuf::from("x")), AtomicBool::new(false));
-        let (rows, _) = compare_maps(3, &loc, &loc, side(&["a", "b/1", "d"]), side(&["b/1", "c", "e"]), &SyncOptions::default(), now, &cancel, &|_, _| {});
+        let (rows, _) = compare_maps(3, &loc, &loc, side(&["a", "b/1", "d"]), side(&["b/1", "c", "e"]), (false, false), &SyncOptions::default(), now, &cancel, &|_, _| {});
         let got: Vec<_> = rows.iter().map(|r| (r.rel_path.as_str(), r.left.is_some(), r.right.is_some(), r.action)).collect();
         assert_eq!(
             got,
@@ -5239,6 +5398,284 @@ mod tests {
             ]
         );
         assert!(rows.iter().all(|r| r.pair_index == 3));
+    }
+
+    /// What [`compare_maps`] is told of case for two sides compared with `opts`, as
+    /// [`start_compare`] works it out.
+    fn folds(left: &SyncLocation, right: &SyncLocation, opts: &SyncOptions) -> (bool, bool) {
+        case_folds((ignores_case(left, &[]), ignores_case(right, &[])), &opts.effective_rules())
+    }
+
+    /// What a comparison by the rules of `mode` makes of two sides, each a list of paths with
+    /// how many days ago each was changed: a path ending in `/` is a folder, in `@` a link to a
+    /// folder. `ignores` says whether the left and the right side ignore case.
+    fn by_case(mode: SyncMode, ignores: (bool, bool), left: &[(&str, u64)], right: &[(&str, u64)]) -> Vec<(String, SyncAction, RowStatus)> {
+        let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let side = |items: &[(&str, u64)]| -> Scanned {
+            items
+                .iter()
+                .map(|&(path, days)| {
+                    let (path, is_dir, link) = match (path.strip_suffix('/'), path.strip_suffix('@')) {
+                        (Some(dir), _) => (dir, true, false),
+                        (_, Some(link)) => (link, true, true),
+                        _ => (path, false, false),
+                    };
+                    let meta = SideMeta { id: path.into(), size: (!is_dir).then_some(1), modified: Some(now - Duration::from_secs(days * 86_400)), md5: None, drive_file: None };
+                    (path.to_string(), ScannedItem { is_dir, link, meta })
+                })
+                .collect()
+        };
+        let loc = SyncLocation::Local(PathBuf::from("nowhere"));
+        let opts = SyncOptions { mode, ..SyncOptions::default() };
+        let folds = case_folds(ignores, &opts.effective_rules());
+        let (rows, _) = compare_maps(0, &loc, &loc, side(left), side(right), folds, &opts, now, &AtomicBool::new(false), &|_, _| {});
+        rows.into_iter().map(|r| (r.rel_path, r.action, r.status)).collect()
+    }
+
+    fn rows_of(expected: &[(&str, SyncAction, RowStatus)]) -> Vec<(String, SyncAction, RowStatus)> {
+        expected.iter().map(|(path, action, status)| (path.to_string(), *action, status.clone())).collect()
+    }
+
+    /// Where a side ignores case, `Docs/a.txt` on one side and `docs/a.txt` on the other (or
+    /// `Case.txt` and `case.txt`) are one file: one row, never a copy and a deletion of the same
+    /// file, which lost it. The row is spelled as the side that tells case apart spells it, or
+    /// as the right side when both ignore case. (A mirror onto a side that tells case apart
+    /// pairs names as written: see the test after this one.)
+    #[test]
+    fn names_that_differ_only_in_case_are_one_item_where_a_side_ignores_case() {
+        let left = [("Docs/", 1), ("Docs/a.txt", 1), ("Case.txt", 1)];
+        let right = [("docs/", 1), ("docs/a.txt", 1), ("case.txt", 1)];
+        let (none, idle) = (SyncAction::None, RowStatus::Idle);
+        let as_left = rows_of(&[("Case.txt", none, idle.clone()), ("Docs", none, idle.clone()), ("Docs/a.txt", none, idle.clone())]);
+        let as_right = rows_of(&[("case.txt", none, idle.clone()), ("docs", none, idle.clone()), ("docs/a.txt", none, idle.clone())]);
+        assert_eq!(by_case(SyncMode::Mirror, (false, true), &left, &right), as_left);
+        assert_eq!(by_case(SyncMode::Bidirectional, (true, false), &left, &right), as_right);
+        assert_eq!(by_case(SyncMode::Mirror, (true, true), &left, &right), as_right);
+    }
+
+    /// Names pair by case only where the rules can write to or delete from a side that ignores
+    /// it. A mirror from a side that ignores case onto one that doesn't is exact, as before: a
+    /// name changed only in case on the left (`docs` to `Docs`) reaches the right.
+    #[test]
+    fn a_name_changed_only_in_case_reaches_a_side_that_tells_case_apart() {
+        let left = [("Docs/", 1), ("Docs/a.txt", 1), ("Case.txt", 1)];
+        let right = [("docs/", 1), ("docs/a.txt", 1), ("case.txt", 1)];
+        let pending = RowStatus::Pending;
+        let (copy, delete) = (SyncAction::CopyRight, SyncAction::DeleteRight);
+        assert_eq!(
+            by_case(SyncMode::Mirror, (true, false), &left, &right),
+            rows_of(&[
+                ("Case.txt", copy, pending.clone()),
+                ("Docs", copy, pending.clone()),
+                ("Docs/a.txt", copy, pending.clone()),
+                ("case.txt", delete, pending.clone()),
+                ("docs", delete, pending.clone()),
+                ("docs/a.txt", delete, pending.clone()),
+            ])
+        );
+        // Which rules write to which side.
+        let rules = |mode: SyncMode| mode.preset_rules().unwrap();
+        for mode in [SyncMode::Mirror, SyncMode::MirrorUpdate, SyncMode::Update] {
+            assert_eq!(case_folds((true, false), &rules(mode)), (false, false), "{mode:?}");
+            assert_eq!(case_folds((false, true), &rules(mode)), (false, true), "{mode:?}");
+        }
+        assert_eq!(case_folds((true, false), &rules(SyncMode::Bidirectional)), (true, false));
+        let only = |left_only, right_only, left_newer, right_newer| SyncRules { left_only, right_only, left_newer, right_newer };
+        let (none_l, none_r, none_n) = (LeftOnlyAction::DoNothing, RightOnlyAction::DoNothing, NewerAction::DoNothing);
+        for (rules, left_written) in [
+            (only(LeftOnlyAction::DeleteLeft, none_r, none_n, none_n), true),
+            (only(none_l, RightOnlyAction::CopyToLeft, none_n, none_n), true),
+            (only(none_l, none_r, NewerAction::CopyToLeft, none_n), true),
+            (only(none_l, none_r, none_n, NewerAction::CopyToLeft), true),
+            (only(none_l, RightOnlyAction::DeleteRight, NewerAction::CopyToRight, NewerAction::CopyToRight), false),
+        ] {
+            assert_eq!(case_folds((true, false), &rules), (left_written, false), "{rules:?}");
+            assert_eq!(case_folds((false, true), &rules), (false, !left_written), "{rules:?}");
+        }
+    }
+
+    /// A newer file on the right spelled otherwise is not replaced by an older one from the left
+    /// where newer files on the right are kept (Espelhar e atualizar, Atualizar).
+    #[test]
+    fn a_newer_file_spelled_otherwise_is_kept() {
+        let left = [("Docs/", 5), ("Docs/a.txt", 5), ("Case.txt", 5)];
+        let right = [("docs/", 1), ("docs/a.txt", 1), ("case.txt", 1)];
+        let (none, idle) = (SyncAction::None, RowStatus::Idle);
+        let kept = rows_of(&[("Case.txt", none, idle.clone()), ("Docs", none, idle.clone()), ("Docs/a.txt", none, idle.clone())]);
+        for mode in [SyncMode::MirrorUpdate, SyncMode::Update] {
+            assert_eq!(by_case(mode, (false, true), &left, &right), kept, "{mode:?}");
+        }
+    }
+
+    /// A link to a folder spelled otherwise than a folder on the other side covers that folder
+    /// and all under it, whichever side the link is on: nothing is copied through it, and what
+    /// is under the real folder is not deleted for missing from the link's side.
+    #[test]
+    fn a_link_spelled_otherwise_covers_its_twin() {
+        let (none, filtered) = (SyncAction::None, RowStatus::Filtered);
+        // On the right, where a copy into it would land in the folder it points to.
+        let left = [("Docs/", 1), ("Docs/a.txt", 1)];
+        let right = [("docs@", 1)];
+        assert_eq!(by_case(SyncMode::Mirror, (true, true), &left, &right), rows_of(&[("docs", none, filtered.clone()), ("docs/a.txt", none, filtered.clone())]));
+        assert_eq!(by_case(SyncMode::Mirror, (false, true), &left, &right), rows_of(&[("Docs", none, filtered.clone()), ("Docs/a.txt", none, filtered.clone())]));
+        // On the left, where the right's real folder would be emptied.
+        let left = [("Docs@", 1)];
+        let right = [("docs/", 1), ("docs/real.txt", 1), ("docs/Sub/", 1), ("docs/Sub/too.txt", 1)];
+        let all_left_alone = rows_of(&[("docs", none, filtered.clone()), ("docs/real.txt", none, filtered.clone()), ("docs/Sub", none, filtered.clone()), ("docs/Sub/too.txt", none, filtered.clone())]);
+        assert_eq!(by_case(SyncMode::Mirror, (true, true), &left, &right), all_left_alone);
+        assert_eq!(by_case(SyncMode::Bidirectional, (true, false), &left, &right), all_left_alone);
+    }
+
+    /// Both ways: each file of one name goes the way its dates say, once, and what one side has
+    /// alone goes to the other into the folder of the same name, as that side spells it.
+    #[test]
+    fn both_ways_pair_names_that_differ_only_in_case() {
+        let (none, idle, pending) = (SyncAction::None, RowStatus::Idle, RowStatus::Pending);
+        let left = [("Docs/", 1), ("Docs/a.txt", 5), ("Docs/new.txt", 1), ("Case.txt", 1)];
+        let right = [("docs/", 1), ("docs/a.txt", 1), ("docs/other.txt", 1), ("case.txt", 5)];
+        assert_eq!(
+            by_case(SyncMode::Bidirectional, (true, false), &left, &right),
+            rows_of(&[
+                ("case.txt", SyncAction::CopyRight, pending.clone()),
+                ("docs", none, idle),
+                ("docs/a.txt", SyncAction::CopyLeft, pending.clone()),
+                ("docs/new.txt", SyncAction::CopyRight, pending.clone()),
+                ("docs/other.txt", SyncAction::CopyLeft, pending.clone()),
+            ])
+        );
+    }
+
+    /// Two items of one name but for case on a side that tells case apart (`a.txt` and `A.txt`)
+    /// are one on a side that ignores it, where either would take the other's place. A file
+    /// spelled exactly as the other side's pairs with it and goes the way its dates say; the
+    /// others are left alone. Folders are all left alone, with all under them.
+    #[test]
+    fn two_names_that_differ_only_in_case_on_one_side_are_left_alone() {
+        let (none, idle, pending, filtered) = (SyncAction::None, RowStatus::Idle, RowStatus::Pending, RowStatus::Filtered);
+        // From the side that tells case apart onto one that doesn't.
+        let left = [("a.txt", 1), ("A.txt", 1), ("Dir/", 1), ("Dir/x.txt", 1), ("Dir/f.txt", 1), ("dir/", 1), ("dir/y.txt", 1), ("dir/f.txt", 1), ("b.txt", 1)];
+        let right = [("a.txt", 5), ("b.txt", 1), ("dir/", 1), ("dir/f.txt", 5)];
+        assert_eq!(
+            by_case(SyncMode::Mirror, (false, true), &left, &right),
+            rows_of(&[
+                ("A.txt", none, filtered.clone()),
+                ("a.txt", SyncAction::CopyRight, pending.clone()),
+                ("b.txt", none, idle),
+                ("Dir", none, filtered.clone()),
+                ("dir", none, filtered.clone()),
+                ("Dir/f.txt", none, filtered.clone()),
+                ("dir/f.txt", none, filtered.clone()),
+                ("Dir/x.txt", none, filtered.clone()),
+                ("dir/y.txt", none, filtered.clone()),
+                ("dir", none, filtered.clone()),
+                ("dir/f.txt", none, filtered.clone()),
+            ])
+        );
+        // No twin spelled as the other side's file, or no file there: all are left alone.
+        let left = [("a.txt", 1), ("A.txt", 1)];
+        let all_alone = rows_of(&[("A.txt", none, filtered.clone()), ("a.txt", none, filtered.clone()), ("A.TXT", none, filtered.clone())]);
+        assert_eq!(by_case(SyncMode::Mirror, (false, true), &left, &[("A.TXT", 5)]), all_alone);
+        assert_eq!(by_case(SyncMode::Mirror, (false, true), &left, &[]), rows_of(&[("A.txt", none, filtered.clone()), ("a.txt", none, filtered.clone())]));
+        // Both ways with the twins on the right: the twin spelled as the left's file pairs.
+        let right = [("a.txt", 1), ("A.txt", 1)];
+        assert_eq!(
+            by_case(SyncMode::Bidirectional, (true, false), &[("a.txt", 5)], &right),
+            rows_of(&[("a.txt", SyncAction::CopyLeft, pending.clone()), ("A.txt", none, filtered.clone())])
+        );
+        // A mirror onto the side with the twins pairs names as written: the extra one goes.
+        assert_eq!(
+            by_case(SyncMode::Mirror, (true, false), &[("a.txt", 1)], &[("a.txt", 5), ("A.txt", 5)]),
+            rows_of(&[("a.txt", SyncAction::CopyRight, pending.clone()), ("A.txt", SyncAction::DeleteRight, pending)])
+        );
+    }
+
+    /// What only the side that ignores case has goes to the other side into its folders as that
+    /// side spells them, down to what is in a folder made there: `Docs/Sub/new.txt` against
+    /// `docs/sub` is `docs/sub/new.txt`, never a second `Docs` next to `docs`.
+    #[test]
+    fn what_one_side_alone_has_goes_into_the_folder_as_the_other_spells_it() {
+        let (none, idle, pending) = (SyncAction::None, RowStatus::Idle, RowStatus::Pending);
+        let left = [("Docs/", 1), ("Docs/Sub/", 1), ("Docs/Sub/new.txt", 1), ("Docs/New/", 1), ("Docs/New/deep.txt", 1)];
+        let right = [("docs/", 1), ("docs/sub/", 1)];
+        assert_eq!(
+            by_case(SyncMode::Bidirectional, (true, false), &left, &right),
+            rows_of(&[
+                ("docs", none, idle.clone()),
+                ("docs/New", SyncAction::CopyRight, pending.clone()),
+                ("docs/New/deep.txt", SyncAction::CopyRight, pending.clone()),
+                ("docs/sub", none, idle),
+                ("docs/sub/new.txt", SyncAction::CopyRight, pending),
+            ])
+        );
+    }
+
+    /// Where both sides tell case apart (Linux and an SFTP server, Drive and Drive), names that
+    /// differ in case are other items, as they always were.
+    #[test]
+    fn where_both_sides_tell_case_apart_names_pair_as_written() {
+        let pending = RowStatus::Pending;
+        let left = [("A.txt", 1), ("a.txt", 1), ("Docs/a.txt", 1), ("Case.txt", 1)];
+        let right = [("docs/a.txt", 1), ("case.txt", 1)];
+        assert_eq!(
+            by_case(SyncMode::Mirror, (false, false), &left, &right),
+            rows_of(&[
+                ("A.txt", SyncAction::CopyRight, pending.clone()),
+                ("Case.txt", SyncAction::CopyRight, pending.clone()),
+                ("Docs/a.txt", SyncAction::CopyRight, pending.clone()),
+                ("a.txt", SyncAction::CopyRight, pending.clone()),
+                ("case.txt", SyncAction::DeleteRight, pending.clone()),
+                ("docs/a.txt", SyncAction::DeleteRight, pending),
+            ])
+        );
+    }
+
+    /// On the disk of Windows, through the engine: a mirror from `Docs/a.txt` and `Case.txt`
+    /// onto `docs/a.txt` and `case.txt` leaves the files there with the left's content, and one
+    /// that keeps newer files on the right leaves the right's newer ones as they are.
+    #[cfg(windows)]
+    #[test]
+    fn a_mirror_onto_names_spelled_otherwise_keeps_the_files() {
+        /// Removes the folder when the test ends, failed or not.
+        struct Removed(PathBuf);
+        impl Drop for Removed {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!("oe-sync-case-{}", std::process::id()));
+        let _removed = Removed(root.clone());
+        let (left, right) = (root.join("left"), root.join("right"));
+        let hour = Duration::from_secs(3600);
+        for (mode, right_newer) in [(SyncMode::Mirror, false), (SyncMode::MirrorUpdate, true)] {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(left.join("Docs")).unwrap();
+            std::fs::create_dir_all(right.join("docs")).unwrap();
+            let now = SystemTime::now();
+            let (left_at, right_at) = if right_newer { (now - hour, now) } else { (now, now - hour) };
+            for (path, body, at) in [("left/Docs/a.txt", "left", left_at), ("left/Case.txt", "left", left_at), ("right/docs/a.txt", "right", right_at), ("right/case.txt", "right", right_at)] {
+                let path = local_join_rel(&root, path);
+                std::fs::write(&path, body).unwrap();
+                crate::ops::keep_date(&path, Some(at));
+            }
+
+            let (left_loc, right_loc) = (SyncLocation::Local(left.clone()), SyncLocation::Local(right.clone()));
+            let (pool, drives, cancel) = (Pool::default(), HashMap::new(), AtomicBool::new(false));
+            let opts = SyncOptions { mode, ..SyncOptions::default() };
+            let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
+            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
+            rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
+            let planned: Vec<CompareRow> = rows.iter().filter(|r| r.enabled && r.action != SyncAction::None).cloned().collect();
+            let pairs = [FolderPair { id: 1, left: Some(left_loc.clone()), right: Some(right_loc.clone()) }];
+            let known = Known::default();
+            let run = Run { pairs: &pairs, skip_recycle_bin: true, segmented: false, pool: &pool, servers: &[], drives: &drives, cancel: &cancel, known: &known, at_once: AtOnce { uploads: 1, downloads: 1, disk: 4, bin: BIN_AT_ONCE } };
+            let (_, failed, _) = run_plan(&run, planned, &mut |_, _| {});
+            assert_eq!(failed, 0, "{mode:?}");
+            let expected = if right_newer { "right" } else { "left" };
+            for path in ["docs/a.txt", "case.txt"] {
+                let there = std::fs::read_to_string(local_join_rel(&right, path)).unwrap_or_else(|e| panic!("{mode:?}: {path}: {e}"));
+                assert_eq!(there, expected, "{mode:?}: {path}");
+            }
+        }
     }
 
     /// What comparing two folders on the computer costs: 100,000 files of 1 KB a side in
@@ -5281,7 +5718,7 @@ mod tests {
                 let t0 = std::time::Instant::now();
                 let (lmap, rmap) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
                 let t1 = std::time::Instant::now();
-                let (rows, _) = compare_maps(0, &left_loc, &right_loc, lmap, rmap, opts, SystemTime::now(), &cancel, &|_, _| {});
+                let (rows, _) = compare_maps(0, &left_loc, &right_loc, lmap, rmap, folds(&left_loc, &right_loc, opts), opts, SystemTime::now(), &cancel, &|_, _| {});
                 let t2 = std::time::Instant::now();
                 rows_n = rows.len();
                 let (read, compared) = ((t1 - t0).as_secs_f64(), (t2 - t1).as_secs_f64());
