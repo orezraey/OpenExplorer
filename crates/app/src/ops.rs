@@ -1196,11 +1196,9 @@ mod tests {
         std::fs::write(d.join("big.bin"), &bytes).unwrap();
         let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_934_245);
         std::fs::File::options().write(true).open(d.join("big.bin")).unwrap().set_modified(old).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(d.join("big.bin"), std::fs::Permissions::from_mode(0o444)).unwrap();
-        }
+        let mut read_only = std::fs::metadata(d.join("big.bin")).unwrap().permissions();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(d.join("big.bin"), read_only).unwrap();
         let out = d.join("out");
         std::fs::create_dir(&out).unwrap();
 

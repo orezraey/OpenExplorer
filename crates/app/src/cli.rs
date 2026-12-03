@@ -3984,6 +3984,10 @@ fn write_random_file(path: &std::path::Path, size: u64, rng: &mut SmallRng) -> R
     let mut buf = vec![0u8; (size as usize).clamp(1, 1024 * 1024)];
     let mut left = size;
     while left > 0 {
+        // Ctrl+C stops it here too (see `cmd_speedtest`): an empty error, and the folder goes.
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            return Err(String::new());
+        }
         let chunk = (left as usize).min(buf.len());
         rng.fill_bytes(&mut buf[..chunk]);
         file.write_all(&buf[..chunk]).map_err(|e| tr!("common.couldnt_write_the_file_error", error = e))?;
@@ -4129,12 +4133,16 @@ fn cmd_speedtest(
 
     let mut expected_files: Vec<(String, u64, [u8; 32])> = Vec::with_capacity(files);
     let mut expected_names: HashSet<String> = HashSet::with_capacity(files);
+    // Writing the test data stops cleanly on Ctrl+C, as the transfers do: the guard above takes
+    // the local folder away.
+    STOPPABLE.store(true, Ordering::SeqCst);
     for idx in 1..=files {
         let name = format!("oe-speedtest-{idx:04}.bin");
         let hash = write_random_file(&up_dir.join(&name), size, &mut rng)?;
         expected_names.insert(name.clone());
         expected_files.push((name, size, hash));
     }
+    STOPPABLE.store(false, Ordering::SeqCst);
 
     let test_loc = create_child_folder(s, &parent_loc, &folder_name)?;
     let up_items = list_pane(s, Location::Local(up_dir.clone()))?;
