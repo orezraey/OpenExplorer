@@ -7876,22 +7876,30 @@ mod tests {
         poll(&mut s, 0.0, &mut Tx::default());
         assert_eq!(names(&s, 1), ["nota (2).txt"]);
 
+        // Whether a folder is read again shows in its pane's request number: a reading starts a
+        // real listing on another thread, whose answer (this machine's, without an account) may
+        // come in during the same poll and end the loading.
+        let reads = |s: &State| (s.live[0].load(Ordering::Relaxed), s.live[1].load(Ordering::Relaxed));
+
         // The job ends with every change taken: neither folder is read again.
+        let before = reads(&s);
         s.outbox.send(Msg::Settled(vec![right.clone(), left.clone()])).unwrap();
         s.outbox.send(Msg::Done { reload: vec![right.clone(), left.clone()], result: Ok("Movido: 1 item.".into()) }).unwrap();
         poll(&mut s, 0.0, &mut Tx::default());
-        assert!(!s.panes[0].loading && !s.panes[1].loading, "not read again");
+        assert_eq!(reads(&s), before, "not read again");
         assert!(s.settled.is_empty(), "settled for that job only");
         assert_eq!(names(&s, 1), ["nota (2).txt"]);
         // A job whose changes the panes didn't all take, or a folder still listing, is read again.
         s.panes[0].loading = true;
+        let before = reads(&s);
         s.outbox.send(Msg::Settled(vec![right.clone(), left.clone()])).unwrap();
         s.outbox.send(Msg::Done { reload: vec![right.clone(), left.clone()], result: Ok(String::new()) }).unwrap();
         poll(&mut s, 0.0, &mut Tx::default());
-        assert!(s.panes[0].loading && !s.panes[1].loading);
+        assert_eq!(reads(&s), (before.0 + 1, before.1), "only the folder still listing is read again");
+        let before = reads(&s);
         s.outbox.send(Msg::Done { reload: vec![right.clone()], result: Ok(String::new()) }).unwrap();
         poll(&mut s, 0.0, &mut Tx::default());
-        assert!(s.panes[1].loading, "read again");
+        assert_eq!(reads(&s), (before.0, before.1 + 1), "read again");
 
         // Moved out of search results, the item leaves the folder Drive named, by its id alone,
         // in the pane that shows it there.
@@ -7908,10 +7916,11 @@ mod tests {
         s.outbox.send(Msg::Listed { pane: 1, request: 9, part: Part::WHOLE, result: Ok(vec![file("1", "nota (2).txt")]), at: None }).unwrap();
         poll(&mut s, 0.0, &mut Tx::default());
         assert!(!s.panes[1].loading && names(&s, 1) == ["nota (2).txt"], "the older listing landed over it");
+        let before = reads(&s);
         s.outbox.send(Msg::Settled(vec![right.clone()])).unwrap();
         s.outbox.send(Msg::Done { reload: vec![right.clone()], result: Ok(String::new()) }).unwrap();
         poll(&mut s, 0.0, &mut Tx::default());
-        assert!(s.panes[1].loading && s.relist.is_empty(), "read again");
+        assert!(reads(&s).1 == before.1 + 1 && s.relist.is_empty(), "read again");
     }
 
     /// A fresh listing's last page keeps where in the change log it's valid; a cached listing
