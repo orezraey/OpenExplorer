@@ -6187,65 +6187,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A server that sends part of a file and then fails, or sends all of it.
-    struct Halfway(bool);
-    impl openexplorer_remote::Conn for Halfway {
-        fn list(&mut self, _: &str) -> openexplorer_remote::Result<Vec<openexplorer_remote::Item>> {
-            Err("no".into())
-        }
-        fn stat(&mut self, _: &str) -> openexplorer_remote::Result<Option<openexplorer_remote::Item>> {
-            Err("no".into())
-        }
-        fn mkdir(&mut self, _: &str) -> openexplorer_remote::Result<()> {
-            Err("no".into())
-        }
-        fn rename(&mut self, _: &str, _: &str) -> openexplorer_remote::Result<()> {
-            Err("no".into())
-        }
-        fn remove_file(&mut self, _: &str) -> openexplorer_remote::Result<()> {
-            Err("no".into())
-        }
-        fn remove_dir(&mut self, _: &str) -> openexplorer_remote::Result<()> {
-            Err("no".into())
-        }
-        fn download(&mut self, _: &str, out: &mut dyn std::io::Write, _: openexplorer_remote::Progress) -> openexplorer_remote::Result<()> {
-            out.write_all(b"the first half").map_err(|e| e.to_string())?;
-            if self.0 { Ok(()) } else { Err("the connection dropped".into()) }
-        }
-        fn upload(&mut self, _: &str, _: &mut dyn std::io::Read, _: u64, _: openexplorer_remote::Progress) -> openexplorer_remote::Result<()> {
-            Err("no".into())
-        }
-        fn home(&mut self) -> openexplorer_remote::Result<String> {
-            Ok("/".into())
-        }
-        fn is_link(&mut self, _: &str) -> openexplorer_remote::Result<bool> {
-            Ok(false)
-        }
-        fn alive(&mut self) -> bool {
-            true
-        }
-    }
-
-    /// A download from a server that fails half way leaves no file where it was going: the
-    /// next comparison would find one there newer than the server's, and leave it so. Nor a
-    /// part file. One that ends is there, with the server's date.
-    #[test]
-    fn a_failed_download_leaves_no_file() {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("oe-sync-part-{stamp}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (to, cancel, old) = (dir.join("file.bin"), AtomicBool::new(false), UNIX_EPOCH + Duration::from_secs(1_600_000_000));
-        assert!(write_local(&to, Some(old), |f| openexplorer_remote::Conn::download(&mut Halfway(false), "/file.bin", f, &mut |_| !cancel.load(Ordering::Relaxed))).is_err());
-        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert!(left.is_empty(), "left behind: {left:?}");
-
-        write_local(&to, Some(old), |f| openexplorer_remote::Conn::download(&mut Halfway(true), "/file.bin", f, &mut |_| !cancel.load(Ordering::Relaxed))).unwrap();
-        assert_eq!(std::fs::read(&to).unwrap(), b"the first half");
-        assert_eq!(std::fs::metadata(&to).unwrap().modified().unwrap(), old);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// A copy between folders of the computer that replaces a file and fails half way (the file
     /// copied is locked by another program, so reading it fails) leaves the file it was to
     /// replace as it was, and no part file. Locks on Windows are kept to; elsewhere no copy

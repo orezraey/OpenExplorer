@@ -5150,7 +5150,7 @@ fn main() {
             ("tasks-background", tasks_ui::scene_background),
             // A copy that registers its jobs: the tasks run even with the app closed.
             ("tasks-closed", tasks_ui::scene_closed),
-            // Task Scheduler refused the tasks: they run only while the app is open.
+            // The system's scheduler refused the tasks: they run only while the app is open.
             ("tasks-refused", tasks_ui::scene_refused),
             // tasks.json couldn't be read: where its copy is, and nothing saved.
             ("tasks-unreadable", tasks_ui::scene_unreadable),
