@@ -29,6 +29,7 @@ mod finder;
 mod history;
 mod icons;
 mod keyboard;
+mod keystore;
 mod lasso;
 mod layout;
 mod licenses;
@@ -4880,6 +4881,9 @@ fn rune_labels_on(label: rune::Label<'_>, mac: bool) -> Option<String> {
 }
 
 fn main() {
+    // Where the sign-in secrets live (on Linux), before anything reads one: the command line
+    // below does too.
+    keystore::install();
     // `openexplorer index …`: this executable as the search service (Windows starts it so), no
     // window at all.
     let args: Vec<String> = std::env::args().skip(1).collect();
