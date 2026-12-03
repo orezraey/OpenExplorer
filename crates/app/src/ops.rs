@@ -604,6 +604,10 @@ fn copy_bytes(src: &Path, to: &Path, prog: &Progress) -> std::io::Result<()> {
         }
         if sent.prog.cancelled() { libc::COPYFILE_QUIT } else { libc::COPYFILE_CONTINUE }
     }
+    // A clone is done in one step and calls `chunk` never: a Cancelar already given stops it here.
+    if prog.cancelled() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
     // A link is copied as what it points to, as before; the clone would copy the link itself.
     let real = std::fs::canonicalize(src)?;
     let len = std::fs::metadata(&real)?.len();
