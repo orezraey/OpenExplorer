@@ -170,7 +170,7 @@ pub fn target(loc: &Location) -> Option<(&Server, String)> {
 pub fn end(loc: &Location, name: Option<&str>) -> End {
     let Location::Server { server, path, .. } = loc else { return End { text: String::new(), disk: None } };
     let parts: Vec<&str> = std::iter::once(server.name.as_str()).chain(path.iter().map(String::as_str)).chain(name).collect();
-    End { text: format!("{} [{}]", parts.join("\\"), server.address()), disk: None }
+    End { text: format!("{} [{}]", parts.join(crate::model::SHOWN_SEP), server.address()), disk: None }
 }
 
 /// Runs `work` with a connection to `server`, given back to the pool afterwards.
@@ -534,7 +534,7 @@ fn worker<P>(
 
 fn child_place(place: &str, name: &str) -> String {
     let s = shown(name);
-    if place.is_empty() { s } else { format!("{place}\\{s}") }
+    if place.is_empty() { s } else { format!("{place}{}{s}", crate::model::SHOWN_SEP) }
 }
 
 /// Downloads `items` of the server folder `from` into the folder `dst` on the computer, a row
@@ -2760,6 +2760,17 @@ pub fn reach(servers: &[Server], a: &Address) -> Result<Location, String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A transfer's row names a server's file with the system's separator: `\` only on Windows.
+    #[test]
+    fn a_transfer_row_names_a_server_file_with_the_system_separator() {
+        let server = Server { id: "nas".into(), name: "NAS".into(), protocol: Protocol::Dav, brand: None, host: "127.0.0.1".into(), port: 8080, user: String::new(), root: "/".into(), key: None, host_key: None, cert: None, connections: 4, implicit: false, base_id: String::new(), base_path: Vec::new(), base: None };
+        let loc = Location::Server { server: Box::new(server), path: vec!["Fotos".into()], find: None };
+        let text = end(&loc, Some("praia.jpg")).text;
+        let sep = if cfg!(windows) { "\\" } else { "/" };
+        assert!(text.starts_with(&format!("NAS{sep}Fotos{sep}praia.jpg [")), "{text}");
+        assert_eq!(child_place("NAS", "Fotos"), format!("NAS{sep}Fotos"));
+    }
 
     /// A connection whose transfers report the counts given, in turn: a count that goes back
     /// is what a service sending a part again reports (OneDrive's upload session past 4 MiB).

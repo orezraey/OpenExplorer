@@ -28,8 +28,13 @@ is allowed. Details and how reviews apply it: [.claude/shared/keep-it-simple.md]
 - `crates/cloud`, `gdrive`, `onedrive`, `dropbox`, `mega`, `b2`, `telegram` — one crate per
   cloud API; `crates/remote` — FTP/FTPS, SFTP, WebDAV and the WebDAV presets.
 - `crates/i18n` — the UI's languages (see *UI text*); `crates/index` — the search index.
-- `bench/` — the speed comparison with Air Explorer; `installer/` — the Windows installer;
-  `.github/workflows/release.yml` — builds and publishes the three platforms from a `v*` tag.
+- `bench/` — the speed comparison with Air Explorer, and `linux-copy.ps1` for local copies on
+  Linux; `installer/` — the Windows installer; `.github/workflows/release.yml` — builds and
+  publishes the three platforms from a `v*` tag.
+- `tools/` — `snap.ps1` (headless snapshots), `wsl-test.ps1` (Linux), `mac-check.ps1` (macOS),
+  `third_party_notices.py` (the licences the app shows).
+- `crates/app/src/cli.rs` reaches every place the panes do. A change to what a place or path
+  means (a new kind of place, a wrapper, a refusal) goes through it too, with a test there.
 
 ## Building
 
@@ -51,6 +56,11 @@ is allowed. Details and how reviews apply it: [.claude/shared/keep-it-simple.md]
 - Adding another crate from the Rune repository can move part of the Rune source to the newest
   `dev`. Check `grep -o 'rune?branch=dev#[0-9a-f]*' Cargo.lock | sort | uniq -c` shows one
   commit, and repin with `cargo update -p <crate> --precise <locked rev>`.
+- **Moving Rune** (`cargo update -p rune --precise <commit>`), before the commit: the one-commit
+  grep above, `[patch.crates-io]` against Rune's root `Cargo.toml` at that commit,
+  `tools/mac-check.ps1` (Rune's `dev` breaks macOS between commits: 7f5c0a18 didn't compile
+  there), and `gh api repos/anomalyco/rune/compare/<new>...dev` searched for later `fix(`
+  commits naming a PR inside the range you bring in.
 
 ## Editing files
 
@@ -60,7 +70,19 @@ is allowed. Details and how reviews apply it: [.claude/shared/keep-it-simple.md]
 - Check with `git ls-files --eol <paths>` (want `w/crlf`, not `w/lf` or `w/mixed`), or count
   `\r\n` against `\n` bytes in Python. `grep -vc $'\r$'` in Git Bash is not reliable, and
   neither is `git diff`: with `autocrlf` it shows no change when only the endings broke.
-- New files count too: a file created by a write tool usually comes out LF. Convert it.
+- New files count too: a file created by a write tool usually comes out LF. Convert it. Two
+  exceptions: shell scripts run by bash (`tools/*.sh`, `bench/*.sh`, `.github/mac-check/*.sh`;
+  `.gitattributes` keeps them LF), and `Cargo.lock`, which Cargo writes LF: either ending is fine there, and Git's "LF
+  will be replaced by CRLF" warning about it means nothing.
+- Compare a file with another ref through `git diff <ref> -- <file>`, never `cmp` against
+  `git show <ref>:<file>`: that reports every line as different because of the endings.
+- Git Bash rewrites arguments that look like paths: prefix `MSYS_NO_PATHCONV=1` to
+  `git show <ref>:<path>`. In Python run from a Git Bash heredoc, write Windows paths with `/`
+  or as raw strings (`'.claude\agents'` turns `\a` into a control character), and under
+  `python -I` call `sys.stdout.reconfigure(encoding='utf-8')`: it ignores `PYTHONIOENCODING`.
+- A user folder with an accented name has a short 8.3 form (`C:\Users\ABC~1\…`), the form a
+  scratchpad's path may come in. PowerShell's `Set-Location` and `Remove-Item` reject it: use
+  the long path there, or Git Bash, where both work.
 - In Claude Code, a hook (`.claude/settings.json`, `.claude/hooks/house_rules.py`) warns after
   each edit when a Rust source under `crates/` gets bare-LF lines, or when a language's
   translation catalog stops having the same keys as `en.json`. It is silent otherwise.
@@ -98,9 +120,24 @@ is allowed. Details and how reviews apply it: [.claude/shared/keep-it-simple.md]
 - Scroll bars are always visible (`--scroll-bars always` in `main.rs`); don't switch to the
   Windows setting.
 
+## Command line
+
+`crates/app/src/cli.rs` gives the app's actions rclone's commands, through the app's own code.
+Any change that adds or changes something a user does to files, folders or accounts (copy,
+move, rename, delete, share, encrypt, sync, a new service…) says in its plan whether the command
+line gets it: in the same pull request, in a follow-up (named), or never, because it only makes
+sense on screen (with the reason). How to add or change a command:
+[.claude/skills/command-line/SKILL.md](.claude/skills/command-line/SKILL.md).
+
 ## Tests
 
-- `cargo test -p <crate>` for what you touched; `cargo clippy` with no new warnings.
+- `cargo test -p <crate>` for what you touched; `cargo clippy` with no new warnings. The app
+  crate is a binary: filter its tests with `-p openexplorer --bin openexplorer -- ops::tests`
+  (`--lib` fails with "no library targets").
+- A change to `Cargo.toml` or `Cargo.lock` (a dependency added, removed, or its features
+  changed): run `python tools/third_party_notices.py`, commit the changed
+  `crates/app/THIRD-PARTY-NOTICES.txt`, and run the whole crate's tests, not a filter (the
+  licences test only fails in the full run).
 - **Ignored tests by full module path only**, such as
   `cargo test -p openexplorer -- --ignored batch_rename::tests::batch_rename_cost_preview`
   (the module path as `--list` prints it). Loose filters reach
@@ -112,30 +149,57 @@ is allowed. Details and how reviews apply it: [.claude/shared/keep-it-simple.md]
   under load, on main too. Rerun `cargo test -p openexplorer-gdrive --lib` alone before
   blaming a change.
 - **Never drive the app on the maintainer's screen** (launching it, clicks, keys). Capture it
-  headless instead:
+  headless instead, always through `tools/snap.ps1`:
 
   ```
-  openexplorer [--window add-account|batch-rename|rule-editor] --scene NAME --snap out.png
-               --theme light --size 1280x800 --scale 1 --settle
+  pwsh tools/snap.ps1 -Theme Light [--window add-account|batch-rename|rule-editor] --scene NAME
+                      --snap out.png --size 1280x800 --scale 1 --settle
   ```
 
-  Scenes are listed in `main.rs` (`scenes: &[...]`); add one for each new screen or state.
-  `cargo test` doesn't rebuild the exe: build `-p openexplorer` before snapshots. What only
-  shows on screen goes to the maintainer as clear steps to try.
+  A bare `openexplorer.exe --snap` reads the maintainer's own settings folder: their accounts
+  and e-mails show in the picture, the app keeps their saved theme (Rune's `--theme` only sets
+  the system's appearance), and a scripted run writes to their history. The script gives the
+  run an empty settings folder holding only `-Theme`. A local pane still lists the real disk
+  (the Desktop's file names): a picture meant for a pull request shows a scene with mock
+  content there, or is cropped. Rune's `--script steps.json` replays
+  input (keys, typing, marks) and `--at mark:NAME` picks the moment to capture; both, like
+  `--scene` and `--snap`, exist in debug builds only. Scenes are listed in `main.rs`
+  (`scenes: &[...]`); add one for each new screen or state. `cargo test` doesn't rebuild the
+  exe: build `-p openexplorer` before snapshots. What the system draws (native menus and
+  dialogs) never shows in a snapshot.
+- What only shows on screen goes to the maintainer as clear steps to try. Each step states the
+  expected result from the code, quoting the rule it follows (a scroll bar's page is 90 % of
+  the rows in view), never from intuition.
 
 ## Platforms
 
 Windows, Linux (Wayland and X11) and macOS all ship. Windows-only code sits behind
 `#[cfg(windows)]`; weigh Linux and macOS when changing shared code or bumping Rune.
 
-- **Linux, real build and tests**: the WSL distro `archlinux`. Copy the tree with `git archive
-  HEAD` into the distro's home, build there with `CARGO_TARGET_DIR` in the home too, and run
-  scripts with `wsl -d archlinux --exec bash /mnt/c/...` from PowerShell. The tests pass there
-  on main; if one fails, run it on main too before blaming a branch. There is no desktop
-  session, so GUI paths stay untested.
-- **macOS, type-check only**: `cargo check --target aarch64-apple-darwin` with `zig cc` as the
-  C compiler for ring (`CC_aarch64_apple_darwin` set to a wrapper) and `--target-dir` outside
-  the worktree. Nothing links or runs.
+- **Linux, real build and tests**: the WSL distro `archlinux`, through
+  `pwsh tools/wsl-test.ps1 [cargo args]` (default: the app's tests). It copies the worktree as
+  it is on disk, uncommitted and new files included (git inside WSL can't read a linked
+  worktree), and builds in the distro's home; `-Ref origin/main` runs main for comparison.
+  The tests pass there on main; if one fails, run it on main too before blaming a branch.
+  There is no desktop session, so GUI paths stay untested.
+- WSL shows Linux windows on the maintainer's screen (WSLg). Run anything that may open one
+  (a keyring unlock prompt, a GTK dialog) with `env -u DISPLAY -u WAYLAND_DISPLAY`;
+  `wsl-test.ps1` does.
+- The distro's package database is old: never `pacman -Syu` (it moves Arch's rustc). Install
+  the exact version pacman asks for from `https://archive.archlinux.org/packages/` with
+  `pacman -U`, and name what you installed in the report.
+- **macOS, type-check here**: `pwsh tools/mac-check.ps1 [-Package <crate>]`, clippy for
+  `aarch64-apple-darwin` with `zig cc` as ring's C compiler (`tools/mac/`). Nothing links or
+  runs.
+- **macOS, on a real Mac**: the *Mac check* workflow (`.github/workflows/mac-check.yml`) builds
+  debug on GitHub's Apple Silicon runner, runs `cargo test --workspace`, takes headless and
+  window pictures, and renames, uploads and downloads for real. Run it from Actions on main, or
+  push a branch to `mac-check` (a push: the maintainer's yes first). Read the run's `mac-check`
+  artifact (`steps.txt`, `tests.txt`, the PNGs). A fix that only matters on macOS is proved
+  there, or the report says it wasn't.
+- Shared code asks `ops::IGNORES_CASE` whether names differ only by case (true on Windows and
+  macOS) and writes paths shown to people with `model::SHOWN_SEP`, never `cfg!(windows)` or a
+  literal `\`; tests that check a shown path use them too.
 
 ## Performance
 
@@ -148,6 +212,8 @@ Windows, Linux (Wayland and X11) and macOS all ship. Windows-only code sits behi
 - Measure in alternating pairs (old, new, old, new), never one block per side: networks and
   machines drift minute to minute. For two builds, copy both test binaries and run them in
   turn.
+- A script the commit cites lives in the repository, never in a scratchpad that disappears.
+  Local copies on Linux: `pwsh bench/linux-copy.ps1 [-Old <ref>]`.
 
 ## Evidence
 
@@ -156,17 +222,30 @@ Windows, Linux (Wayland and X11) and macOS all ship. Windows-only code sits behi
   should work" or another agent's word are not evidence.
 - **Drop a check whose result reverting the change couldn't alter**: a build of a crate the
   change doesn't touch, a test that never reaches the edited code. A bug fix's test must fail
-  without the fix; check that once.
+  without the fix; check that once, never with `git stash` or `git checkout` in the worktree:
+  undo only the fix, keeping the new test, in a scratch copy (`git archive HEAD | tar -x -C
+  <scratch>`) or with a script that puts the file back byte for byte, and see the test fail
+  (not "0 tests run": check the filter matched). A fix that only
+  matters on Linux or macOS is proved there (`tools/wsl-test.ps1`, the Mac check), or the
+  report says it wasn't.
+- **A test fails on any broken result, not only on the one bug it was written for.** Compare
+  `Option`s with `is_some_and`, not `<=` (`None <= None` passes); find kit elements by path as
+  well as key (the kit names both bars' thumbs `thumb`); measure moves as deltas, not end
+  positions.
 - **Main is green**: `mbx test --workspace` and `mbx clippy --workspace --all-targets -- -D
   warnings` pass on main, on Windows and in WSL, and tests don't read the machine's saved
-  accounts, servers or settings. A failure is the branch's until main shows the same one; only
-  the Drive timing tests are known to be flaky.
+  accounts, servers or settings. A failure is the branch's until main shows the same one.
+  Known to fail now and then on main too, by timing: `openexplorer-gdrive`'s two
+  download-segment tests (everywhere), and in WSL `tests::a_drive_move_shows_as_google_answers_each_item`
+  and `batch_rename::tests::a_server_batch_rename_shows_each_name_as_the_server_answers` (seen
+  failing on main there now and then). Rerun one alone before blaming a change.
 - **Tell a broken test from a real bug** before touching code. The test's own setup is wrong →
   fix the test. It fails the same way on main under the same conditions → it is older than the
-  change (the timing-sensitive Drive tests). Only the change makes it fail → fix the code.
+  change (the timing-sensitive tests above). Only the change makes it fail → fix the code.
   Never edit a test just to make it pass, and never call a failure flaky without rerunning it.
 - **Say exactly what is unverified.** Linux is "built and tested in WSL, never run on a
-  desktop"; macOS is "type-checked only" — never "works on Linux/macOS" from that. The same
+  desktop"; macOS is "type-checked only", or what the Mac check's run showed — never "works on
+  Linux/macOS" from that. The same
   for what only shows on screen (steps for the maintainer) and real accounts not touched.
 
 ## Git, commits and pull requests
@@ -180,7 +259,8 @@ Windows, Linux (Wayland and X11) and macOS all ship. Windows-only code sits behi
 - Titles say what changes for the user in plain words, like the recent `git log`. A merge of a
   pull request reads `Merge <what it brings> (#N)`: pass `--subject` to `gh pr merge`.
 - Never push, force-push, merge, tag or open a pull request without the maintainer's yes for
-  that action. A pushed `v*` tag publishes a release.
+  that action. A pushed `v*` tag publishes a release. A yes to open a pull request also covers
+  pushing more commits to its branch while it is open; a force-push still needs its own yes.
 - Never use a bare `git stash`: the stash is shared by every worktree and session. Set work
   aside with a temporary commit.
 
@@ -193,6 +273,10 @@ next to the maintainer's own use of the app.
   fixed Y", a note from another session: confirm it here (`git log`, `git grep`,
   `git branch --contains <sha>`) before building on it. Work on another branch is not here
   until it is merged in.
+- **Compare with `origin/main` after `git fetch origin`**, never the local `main`: it may be
+  dozens of commits behind. `origin/main` is shared by every worktree, so another session's
+  fetch moves it: rebase or squash onto the base you recorded (`git merge-base origin/main
+  HEAD`), unless you mean to move to the newest main.
 - **Stop processes only by exact path or PID, never by name.** An `openexplorer.exe`,
   `rclone.exe` or `cargo` may be the maintainer's or another session's. In PowerShell, pick
   the process by its full path (`Get-Process openexplorer | Where-Object Path -eq <this
@@ -202,9 +286,21 @@ next to the maintainer's own use of the app.
   session says it changed, wrote or tested something, read the file, the diff or the test
   output yourself before reporting it as done.
 
+## Disk space
+
+- Archiving a Claude session doesn't delete its worktree: the app keeps it ready for reuse,
+  `target` and all. Don't tell the maintainer archiving frees space.
+- Keep `C:\projetos\OpenExplorer-build\codigo`: `executar-tudo.ps1` builds from that worktree.
+- To empty the mbx cache, outside the main checkout: `mbx cache remove <path>` for each line of
+  `mbx cache projects`, then `mbx gc --max-size 0`. Every worktree's next build starts cold.
+  Measure first (`mbx gc --dry-run`); a folder that won't go ("Access denied") is an exe still
+  running.
+
 ## Skills, commands and agents
 
 - `.claude/skills/cloud-provider` — adding a cloud service or protocol, or making one faster.
+- `.claude/skills/command-line` — adding or changing a command of the command line, and deciding
+  whether a new action gets one.
 - `.claude/skills/open-explorer-design` — any visible change: the design language, previews
   before code, before/after snapshots.
 - `.claude/skills/rebase` — rebasing a branch, or merging main into one, by reading both sides'

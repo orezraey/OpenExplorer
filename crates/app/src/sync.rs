@@ -2099,13 +2099,77 @@ pub(crate) struct ScannedItem {
 /// What one side of a pair holds, by path from its root.
 pub(crate) type Scanned = BTreeMap<String, ScannedItem>;
 
+/// Whether a side takes two names that differ only in case for one item: the disks of Windows
+/// and macOS, OneDrive, Dropbox and Telegram. Google Drive, MEGA, B2 and the servers tell them
+/// apart, as far as can be known without asking them.
+fn ignores_case(loc: &SyncLocation, servers_list: &[Server]) -> bool {
+    use openexplorer_remote::Protocol;
+    match loc {
+        SyncLocation::Local(_) => cfg!(any(windows, target_os = "macos")),
+        SyncLocation::Drive { .. } => false,
+        SyncLocation::Server { server_id, .. } => servers_list
+            .iter()
+            .find(|sv| sv.id == *server_id)
+            .is_some_and(|sv| matches!(sv.protocol, Protocol::OneDrive | Protocol::Dropbox | Protocol::Telegram)),
+    }
+}
+
+/// Whether the comparison pairs names that differ only in case, given whether the left and the
+/// right side ignore case: only where `rules` can write to or delete from a side that does.
+/// There a copy of `Docs/a.txt` lands on `docs/a.txt`, and a deletion of `docs/a.txt` then
+/// takes it. Elsewhere names pair as written: a side that tells case apart gets a name renamed
+/// only in case on the other side, as that side has it now. A row can only be switched off
+/// after the comparison, never given another action, so the rules are all a run can do.
+/// Returns what [`compare_maps`] takes: the two sides as they are, or neither ignoring case.
+fn case_folds((left_ignores, right_ignores): (bool, bool), rules: &SyncRules) -> (bool, bool) {
+    let right_written = rules.left_only == LeftOnlyAction::CopyToRight
+        || rules.right_only == RightOnlyAction::DeleteRight
+        || rules.left_newer == NewerAction::CopyToRight
+        || rules.right_newer == NewerAction::CopyToRight;
+    let left_written = rules.left_only == LeftOnlyAction::DeleteLeft
+        || rules.right_only == RightOnlyAction::CopyToLeft
+        || rules.left_newer == NewerAction::CopyToLeft
+        || rules.right_newer == NewerAction::CopyToLeft;
+    if (left_ignores && left_written) || (right_ignores && right_written) { (left_ignores, right_ignores) } else { (false, false) }
+}
+
+/// An item of a side, in the order [`compare_maps`] pairs them: its key (its path, or the path
+/// in lowercase where case is ignored), its own path when that differs from the key, and itself.
+type Keyed = (String, Option<String>, ScannedItem);
+
+/// The items of `side` by their key, in its order (see [`Keyed`]). Items whose paths differ only
+/// in case keep the order they had.
+fn keyed(side: Scanned, fold: bool) -> Box<dyn Iterator<Item = Keyed>> {
+    // A path with no capital (nor any letter past ASCII) is its own key. Each byte is looked at,
+    // without stopping at the first capital, which runs three times as fast.
+    let plain = |path: &str| !path.bytes().fold(false, |other, b| other | b.is_ascii_uppercase() | !b.is_ascii());
+    // A side all of such paths is in its order already, as it is read.
+    if !fold || side.keys().all(|path| plain(path)) {
+        return Box::new(side.into_iter().map(|(path, item)| (path, None, item)));
+    }
+    let mut items: Vec<Keyed> = side
+        .into_iter()
+        .map(|(path, item)| {
+            if plain(&path) {
+                return (path, None, item);
+            }
+            let mut key = String::with_capacity(path.len());
+            lower_into(&mut key, &path);
+            let own = (key != path).then_some(path);
+            (key, own, item)
+        })
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    Box::new(items.into_iter())
+}
+
 /// What a comparison answers for a pair whose sides overlap (see [`SyncLocation::overlaps`]).
 fn overlap_refused(left: &SyncLocation, right: &SyncLocation) -> String {
     tr!("sync.the_two_folders_of_a", left = left.display_label(), right = right.display_label())
 }
 
 pub fn start_compare(s: &mut State) {
-    if s.sync.is_busy() {
+    if s.sync.is_busy() || task_running(s) {
         return;
     }
     // A path typed in a folder field and not taken yet (with Enter, or by leaving the field)
@@ -2118,14 +2182,7 @@ pub fn start_compare(s: &mut State) {
     if !s.sync.side_edits.is_empty() {
         return;
     }
-    let valid_pairs: Vec<(usize, SyncLocation, SyncLocation)> = s
-        .sync
-        .pairs
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| Some((i, p.left.clone()?, p.right.clone()?)))
-        .collect();
-    if valid_pairs.is_empty() {
+    if !s.sync.pairs.iter().any(|p| p.left.is_some() && p.right.is_some()) {
         crate::fail(s, t!("sync.select_at_least_one_folder").into());
         return;
     }
@@ -2142,68 +2199,136 @@ pub fn start_compare(s: &mut State) {
     s.sync.open_menu = None;
 
     let options = s.sync.options.clone();
-    let show_hidden = s.settings.show_hidden;
-    let pool = s.servers.pool.clone();
-    let servers_list = s.servers.list.clone();
-
-    // Pre-capture AccountRefs for any Drive accounts involved
-    let mut drive_refs: HashMap<String, AccountRef> = HashMap::new();
-    for (_, l, r) in &valid_pairs {
-        for loc in [l, r] {
-            if let SyncLocation::Drive { email, .. } = loc {
-                drive_refs.entry(email.clone()).or_insert_with(|| AccountRef::of(s, email));
-            }
-        }
-    }
+    let pairs = s.sync.pairs.clone();
+    let mut setup = Setup::of(s, &pairs);
 
     background(s, move |emit| {
         let result = catch_panic(t!("sync.compare_folders"), || {
-            let mut drives: HashMap<String, Arc<Drive>> = HashMap::new();
-            for (email, aref) in drive_refs {
-                drives.insert(email, aref.open(emit)?);
-            }
-            let now = SystemTime::now();
-            let mut all_rows = Vec::new();
-            let mut total_filtered_out = 0usize;
-            let hit_max_depth = AtomicBool::new(false);
-
-            // Before any pair is read: asked here, off the window's thread, for it asks the disk.
-            if let Some((_, left_loc, right_loc)) = valid_pairs.iter().find(|(_, left_loc, right_loc)| left_loc.overlaps_in(right_loc, &servers_list)) {
-                return Err(overlap_refused(left_loc, right_loc));
-            }
-
-            for (pair_index, left_loc, right_loc) in &valid_pairs {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(t!("sync.comparison_cancelled").into());
-                }
-                let say = |text: String| emit(Msg::Sync(Answer::CompareProgress { job, text }));
-                say(t!("sync.reading_folders").into());
-                let reading = |seen: usize| say(tn!("sync.reading_folders_count", seen));
-                let (left_map, right_map) =
-                    scan_both_inner(left_loc, right_loc, &options.filter, show_hidden, &pool, &servers_list, &drives, &cancel, &hit_max_depth, &reading)?;
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(t!("sync.comparison_cancelled").into());
-                }
-
-                say(t!("sync.comparing_differences").into());
-                let checking = |done: usize, total: usize| say(tr!("sync.comparing_content_done_of_total", done, total));
-                let (mut rows, filtered_out) =
-                    compare_maps(*pair_index, left_loc, right_loc, left_map, right_map, &options, now, &cancel, &checking);
-                // A comparison stopped half way says nothing true about what is missing.
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(t!("sync.comparison_cancelled").into());
-                }
-                total_filtered_out += filtered_out;
-                all_rows.append(&mut rows);
-            }
-
-            for (idx, row) in all_rows.iter_mut().enumerate() {
-                row.id = idx;
-            }
-            Ok((all_rows, total_filtered_out, hit_max_depth.load(Ordering::Relaxed)))
+            setup.open(emit)?;
+            let (rows, hit_max_depth) = compare(&setup, &pairs, &options, &cancel, &|text| emit(Msg::Sync(Answer::CompareProgress { job, text })))?;
+            // What the filter left out is each row it made a filtered one.
+            let filtered_out = rows.iter().filter(|r| r.status == RowStatus::Filtered).count();
+            Ok((rows, filtered_out, hit_max_depth))
         });
         emit(Msg::Sync(Answer::CompareFinished { job, result }));
     });
+}
+
+/// Whether a scheduled task runs, here or in a run with no window, which says so: one comparison
+/// or run goes at a time.
+fn task_running(s: &mut State) -> bool {
+    let running = s.tasks.sched.running.is_some() || s.tasks.sched.in_background();
+    if running {
+        s.status = t!("sync.a_scheduled_task_is_running").into();
+    }
+    running
+}
+
+/// What a comparison and a run take from the app, gathered on the window's thread (see
+/// [`Setup::of`]) so that either can then go on any other: the one the Sync tab starts, or a
+/// scheduled task's.
+pub struct Setup {
+    pub show_hidden: bool,
+    pub skip_recycle_bin: bool,
+    pub segmented: bool,
+    pub at_once: AtOnce,
+    pub pool: Arc<Pool>,
+    pub servers: Vec<Server>,
+    /// The Drive accounts the pairs use, as taken, until [`Setup::open`] opens them.
+    accounts: HashMap<String, AccountRef>,
+    /// The Drive accounts opened, by e-mail.
+    drives: HashMap<String, Arc<Drive>>,
+}
+
+impl Setup {
+    /// What `pairs` (those with both sides set) need from the app, and Opções' settings. On the
+    /// window's thread; [`Setup::open`] then opens the Drive accounts off it.
+    pub fn of(s: &State, pairs: &[FolderPair]) -> Setup {
+        Setup::with(&s.settings, s.servers.pool.clone(), s.servers.list.clone(), pairs, |email| s.drives.get(email).cloned())
+    }
+
+    /// The same from values, for a run with no window (`tasks::run_in_background`): `kept` gives
+    /// the Drive already open for an account, if any.
+    pub fn with(settings: &crate::settings::Settings, pool: Arc<Pool>, servers: Vec<Server>, pairs: &[FolderPair], kept: impl Fn(&str) -> Option<Arc<Drive>>) -> Setup {
+        let mut accounts = HashMap::new();
+        for pair in pairs.iter().filter(|p| p.left.is_some() && p.right.is_some()) {
+            for loc in [&pair.left, &pair.right].into_iter().flatten() {
+                if let SyncLocation::Drive { email, .. } = loc {
+                    accounts.entry(email.clone()).or_insert_with(|| AccountRef { email: email.clone(), kept: kept(email) });
+                }
+            }
+        }
+        Setup {
+            show_hidden: settings.show_hidden,
+            skip_recycle_bin: settings.skip_recycle_bin,
+            segmented: settings.segmented_downloads,
+            at_once: AtOnce { uploads: settings.uploads.into(), downloads: settings.downloads.into(), disk: DISK_AT_ONCE, bin: BIN_AT_ONCE },
+            pool,
+            servers,
+            accounts,
+            drives: HashMap::new(),
+        }
+    }
+
+    /// Opens the Drive accounts the pairs use, those not opened yet: off the window's thread,
+    /// before [`compare`] or [`run`]. The first that can't be opened is the error.
+    pub fn open(&mut self, emit: &dyn Fn(Msg)) -> Result<(), String> {
+        for (email, account) in std::mem::take(&mut self.accounts) {
+            let drive = account.open(emit)?;
+            self.drives.insert(email, drive);
+        }
+        Ok(())
+    }
+}
+
+/// Compares each of `pairs` with both sides set, on the calling thread: reads the two sides and
+/// says what the rules of `options` do with each item. The rows are numbered in order from 0.
+/// `say` hears how far it got. A side whose folder isn't there, or whose account or server is
+/// gone, is an error, as is a cancel: a comparison stopped half way says nothing true about what
+/// is missing. With the rows, whether a side reached [`MAX_DEPTH`] and wasn't read deeper.
+pub fn compare(setup: &Setup, pairs: &[FolderPair], options: &SyncOptions, cancel: &AtomicBool, say: &dyn Fn(String)) -> Result<(Vec<CompareRow>, bool), String> {
+    catch_panic(t!("sync.compare_folders"), || {
+        let valid_pairs: Vec<(usize, &SyncLocation, &SyncLocation)> =
+            pairs.iter().enumerate().filter_map(|(i, p)| Some((i, p.left.as_ref()?, p.right.as_ref()?))).collect();
+        if valid_pairs.is_empty() {
+            return Err(t!("sync.select_at_least_one_folder").into());
+        }
+        let now = SystemTime::now();
+        let mut all_rows = Vec::new();
+        let hit_max_depth = AtomicBool::new(false);
+
+        // Before any pair is read: asked here, off the window's thread, for it asks the disk.
+        if let Some((_, left_loc, right_loc)) = valid_pairs.iter().find(|(_, left_loc, right_loc)| left_loc.overlaps_in(right_loc, &setup.servers)) {
+            return Err(overlap_refused(left_loc, right_loc));
+        }
+
+        for (pair_index, left_loc, right_loc) in valid_pairs {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(t!("sync.comparison_cancelled").into());
+            }
+            say(t!("sync.reading_folders").into());
+            let reading = |seen: usize| say(tn!("sync.reading_folders_count", seen));
+            let (left_map, right_map) =
+                scan_both_inner(left_loc, right_loc, &options.filter, setup.show_hidden, &setup.pool, &setup.servers, &setup.drives, cancel, &hit_max_depth, &reading)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(t!("sync.comparison_cancelled").into());
+            }
+
+            say(t!("sync.comparing_differences").into());
+            let checking = |done: usize, total: usize| say(tr!("sync.comparing_content_done_of_total", done, total));
+            let folds = case_folds((ignores_case(left_loc, &setup.servers), ignores_case(right_loc, &setup.servers)), &options.effective_rules());
+            let (mut rows, _) = compare_maps(pair_index, left_loc, right_loc, left_map, right_map, folds, options, now, cancel, &checking);
+            if cancel.load(Ordering::Relaxed) {
+                return Err(t!("sync.comparison_cancelled").into());
+            }
+            all_rows.append(&mut rows);
+        }
+
+        for (idx, row) in all_rows.iter_mut().enumerate() {
+            row.id = idx;
+        }
+        Ok((all_rows, hit_max_depth.load(Ordering::Relaxed)))
+    })
 }
 
 /// Scans `root` with an optional `max_depth` (`1` = direct children only, `None` =
@@ -2257,7 +2382,14 @@ fn scan_location_inner(
                 .map(|(id, _)| id.as_str())
                 .or(shared_drive_id.as_deref())
                 .unwrap_or("root");
-            return scan_drive(drive, folder_id, shared_drive_id.as_deref(), filter, depth_limit, cancel, seen, hit_max_depth);
+            let found = scan_drive(drive, folder_id, shared_drive_id.as_deref(), filter, depth_limit, cancel, seen, hit_max_depth)?;
+            // A folder deleted or in the trash lists as empty, and a mirror from it would
+            // delete everything on the other side: asked of the folder itself, only then, so
+            // the usual comparison pays nothing for it.
+            if found.is_empty() && !path.is_empty() && !cancel.load(Ordering::Relaxed) && !drive.status(folder_id).is_ok_and(|st| !st.trashed) {
+                return Err(tr!("sync.folder_not_found_dir", dir = root.display_label()));
+            }
+            return Ok(found);
         }
         SyncLocation::Server { server_id, path, .. } => {
             let server = servers_list
@@ -2266,7 +2398,14 @@ fn scan_location_inner(
                 .ok_or_else(|| t!("sync.server_not_found").to_string())?;
             let base = server.path(path);
             servers::with(pool, server, |conn| {
-                scan_server_dir_limited(conn, &base, "", 0, depth_limit, filter, show_hidden, cancel, seen, hit_max_depth, &mut out)
+                scan_server_dir_limited(conn, &base, "", 0, depth_limit, filter, show_hidden, cancel, seen, hit_max_depth, &mut out)?;
+                // Some services list a folder that isn't there as empty (those that only know
+                // the paths of files, like B2): asked of the folder itself, as on Drive above.
+                // Only a clear "not there" is an error; a service that can't say leaves it be.
+                if out.is_empty() && !path.is_empty() && !cancel.load(Ordering::Relaxed) && matches!(conn.stat(&base), Ok(None)) {
+                    return Err(tr!("sync.folder_not_found_dir", dir = root.display_label()));
+                }
+                Ok(())
             })?;
         }
     }
@@ -2822,6 +2961,8 @@ fn compare_maps(
     right_loc: &SyncLocation,
     left: BTreeMap<String, ScannedItem>,
     right: BTreeMap<String, ScannedItem>,
+    // Whether the left side and the right side ignore case (see [`ignores_case`]).
+    (left_folds, right_folds): (bool, bool),
     options: &SyncOptions,
     now: SystemTime,
     cancel: &AtomicBool,
@@ -2833,31 +2974,122 @@ fn compare_maps(
     let mut filtered_out = 0usize;
     // The rows of files with the same size on both sides, still to be told apart by content.
     let mut by_content = Vec::new();
-    // The paths that are a link to a folder on either side. Nothing at one or under it is
-    // copied or deleted on any side: the side with the link read nothing there, so what the
+    // The paths (keys) that are a link to a folder on either side. Nothing at one or under it
+    // is copied or deleted on any side: the side with the link read nothing there, so what the
     // other side holds would pass for missing from it, and a mirror would delete it.
     let mut links: std::collections::HashSet<String> = std::collections::HashSet::new();
     let under_a_link = |links: &std::collections::HashSet<String>, path: &str| path.match_indices('/').any(|(at, _)| links.contains(&path[..at]));
 
-    // Both sides come sorted by path: one pass takes the next path of either, or of both.
-    let (mut left, mut right) = (left.into_iter().peekable(), right.into_iter().peekable());
+    // Where a side ignores case, `Docs/a.txt` on one side and `docs/a.txt` on the other are one
+    // file: taken for two, a mirror copies one onto the other and then deletes it. So the sides
+    // pair by the path in lowercase, and a row goes by one path, which every action on both
+    // sides is made of: the spelling of the side that tells case apart, which only that one
+    // finds, or the right's when both ignore it. A side that ignores case finds it either way.
+    let fold = left_folds || right_folds;
+    let spell_left = right_folds && !left_folds;
+    // A folder of both sides spelled otherwise on one, by its key: what is in it on one side
+    // alone goes in it as the row spells it. Copied to a side that tells case apart as the
+    // other side spells it, it would make a second folder next to it, for good.
+    let mut respelled: HashMap<String, String> = HashMap::new();
+
+    // Both sides come sorted by key: one pass takes the next key of either, or of both.
+    let (mut left, mut right) = (keyed(left, fold).peekable(), keyed(right, fold).peekable());
     loop {
         let side = match (left.peek(), right.peek()) {
             (None, None) => break,
             (Some(_), None) => Less,
             (None, Some(_)) => Greater,
-            (Some((l, _)), Some((r, _))) => l.cmp(r),
+            (Some((l, ..)), Some((r, ..))) => l.cmp(r),
         };
         let (l_opt, r_opt) = (if side == Greater { None } else { left.next() }, if side == Less { None } else { right.next() });
-        let (rel_path, l_opt, r_opt) = match (l_opt, r_opt) {
-            (Some((path, l)), r) => (path, Some(l), r.map(|(_, r)| r)),
-            (None, Some((path, r))) => (path, None, Some(r)),
-            (None, None) => break,
-        };
         if cancel.load(Ordering::Relaxed) {
             break;
         }
+        let Some(key) = l_opt.as_ref().or(r_opt.as_ref()).map(|(key, ..)| key) else { break };
+
+        // Two items of one side by one key (`a.txt` and `A.txt`, from a side that tells case
+        // apart) are one on a side that doesn't: whichever were copied there would take the
+        // other's place. A file spelled exactly as the other side's pairs with it, as it did
+        // before case was ignored; the others are left alone as a link is. Folders are all left
+        // alone, with all that is under them: what is in each would pair by one key too.
+        let (l_opt, r_opt) = if fold && (left.peek().is_some_and(|(k, ..)| k == key) || right.peek().is_some_and(|(k, ..)| k == key)) {
+            let key = key.clone();
+            let mut twins: Vec<(bool, Keyed)> = l_opt.into_iter().map(|x| (true, x)).chain(r_opt.map(|x| (false, x))).collect();
+            while let Some(x) = left.next_if(|(k, ..)| *k == key) {
+                twins.push((true, x));
+            }
+            while let Some(x) = right.next_if(|(k, ..)| *k == key) {
+                twins.push((false, x));
+            }
+            fn path((_, (key, own, _)): &(bool, Keyed)) -> &str {
+                own.as_deref().unwrap_or(key)
+            }
+            let folders = twins.iter().any(|(_, (_, _, item))| item.is_dir) || under_a_link(&links, &key);
+            let exact = (!folders)
+                .then(|| twins.iter().enumerate().filter(|(_, t)| t.0).find_map(|(i, l)| twins.iter().position(|r| !r.0 && path(r) == path(l)).map(|j| (i, j))))
+                .flatten();
+            // Out of the list, the later first.
+            let pair = exact.map(|(i, j)| {
+                let (a, b) = if i > j { (twins.remove(i), twins.remove(j)) } else { (twins.remove(j), twins.remove(i)) };
+                if a.0 { (a.1, b.1) } else { (b.1, a.1) }
+            });
+            for (on_left, (k, own, item)) in twins {
+                let meta = Some(item.meta);
+                let (left, right) = if on_left { (meta, None) } else { (None, meta) };
+                let rel_path = own.unwrap_or(k);
+                rows.push(CompareRow { id: 0, pair_index, rel_path, is_dir: item.is_dir, left, right, action: SyncAction::None, enabled: false, status: RowStatus::Filtered });
+                filtered_out += 1;
+            }
+            match pair {
+                Some((l, r)) => (Some(l), Some(r)),
+                None => {
+                    if folders {
+                        links.insert(key);
+                    }
+                    continue;
+                }
+            }
+        } else {
+            (l_opt, r_opt)
+        };
+
+        let (key, (l_own, l_opt), (r_own, r_opt)) = match (l_opt, r_opt) {
+            (Some((key, l_own, l)), Some((_, r_own, r))) => (key, (l_own, Some(l)), (r_own, Some(r))),
+            (Some((key, l_own, l)), None) => (key, (l_own, Some(l)), (None, None)),
+            (None, Some((key, r_own, r))) => (key, (None, None), (r_own, Some(r))),
+            (None, None) => break,
+        };
         let is_dir = l_opt.as_ref().map(|x| x.is_dir).or_else(|| r_opt.as_ref().map(|x| x.is_dir)).unwrap_or(false);
+        // The path the row goes by, and the key it is paired by when that is another.
+        let (rel_path, key) = if !fold {
+            (key, None)
+        } else {
+            // The spelling the row takes (`None`: its key), and the other side's when both have it.
+            let (own, other) = match (l_opt.is_some(), r_opt.is_some()) {
+                (true, true) if spell_left => (l_own, Some(r_own)),
+                (true, true) => (r_own, Some(l_own)),
+                (true, false) => (l_own, None),
+                _ => (r_own, None),
+            };
+            // On one side alone, in its folder as the row of that folder is spelled.
+            let moved = match other {
+                None => key.rsplit_once('/').and_then(|(parent, _)| respelled.get(parent)).map(|parent| {
+                    let own = own.as_deref().unwrap_or(&key);
+                    format!("{parent}/{}", own.rsplit_once('/').map_or(own, |(_, name)| name))
+                }),
+                Some(_) => None,
+            };
+            let moved_differs = moved.as_deref().is_some_and(|path| path != own.as_deref().unwrap_or(&key));
+            let rel_path = moved.or(own);
+            let spelled = rel_path.as_deref().unwrap_or(&key);
+            if is_dir && (moved_differs || other.as_ref().is_some_and(|other| other.as_deref().unwrap_or(&key) != spelled)) {
+                respelled.insert(key.clone(), spelled.to_string());
+            }
+            match rel_path {
+                Some(rel_path) => (rel_path, Some(key)),
+                None => (key, None),
+            }
+        };
 
         // What the filter leaves out is still a row, for the table to show as filtered: with
         // no action, so nothing copies or deletes it, and a folder it is in is not deleted
@@ -2878,9 +3110,10 @@ fn compare_maps(
         // A link on one side is enough, whatever the other has by that name: a file there
         // would else be copied onto the link.
         let link = l_opt.as_ref().is_some_and(|x| x.link) || r_opt.as_ref().is_some_and(|x| x.link);
-        if link || (!links.is_empty() && under_a_link(&links, &rel_path)) {
+        let key = key.as_deref().unwrap_or(&rel_path);
+        if link || (!links.is_empty() && under_a_link(&links, key)) {
             if link {
-                links.insert(rel_path.clone());
+                links.insert(key.to_string());
             }
             filtered_out += 1;
             rows.push(filtered(rel_path, l_opt, r_opt));
@@ -3020,16 +3253,10 @@ fn decide_by_time(l: &SideMeta, r: &SideMeta, rules: &SyncRules) -> SyncAction {
 // Execution engine
 
 pub fn start_sync(s: &mut State) {
-    if s.sync.is_busy() {
+    if s.sync.is_busy() || task_running(s) {
         return;
     }
-    let planned: Vec<CompareRow> = s
-        .sync
-        .rows
-        .iter()
-        .filter(|r| r.enabled && r.action != SyncAction::None && !matches!(r.status, RowStatus::Done))
-        .cloned()
-        .collect();
+    let planned: Vec<CompareRow> = s.sync.rows.iter().filter(|r| to_run(r)).cloned().collect();
     if planned.is_empty() {
         s.status = t!("sync.no_pending_actions_to_run").into();
         return;
@@ -3047,60 +3274,138 @@ pub fn start_sync(s: &mut State) {
     s.sync.open_menu = None;
 
     let pairs = s.sync.pairs.clone();
-    let skip_recycle_bin = s.settings.skip_recycle_bin;
-    let segmented = s.settings.segmented_downloads;
-    let pool = s.servers.pool.clone();
-    let servers_list = s.servers.list.clone();
-
-    let mut drive_refs: HashMap<String, AccountRef> = HashMap::new();
-    for p in &pairs {
-        for loc in [&p.left, &p.right].into_iter().flatten() {
-            if let SyncLocation::Drive { email, .. } = loc {
-                drive_refs.entry(email.clone()).or_insert_with(|| AccountRef::of(s, email));
-            }
-        }
-    }
+    let mut setup = Setup::of(s, &pairs);
     let known = Known::from_comparison(&s.sync.rows, &pairs);
-    let at_once = AtOnce { uploads: s.settings.uploads.into(), downloads: s.settings.downloads.into(), disk: DISK_AT_ONCE, bin: BIN_AT_ONCE };
 
     background(s, move |emit| {
-        let mut drives: HashMap<String, Arc<Drive>> = HashMap::new();
-        for (email, aref) in drive_refs {
-            match aref.open(emit) {
-                Ok(d) => {
-                    drives.insert(email, d);
-                }
-                Err(e) => {
-                    for r in &planned {
-                        emit(Msg::Sync(Answer::RowStatus {
-                            job,
-                            row_id: r.id,
-                            status: RowStatus::Failed(e.clone()),
-                            done: 0,
-                            total: planned.len(),
-                        }));
-                    }
-                    emit(Msg::Sync(Answer::SyncFinished { job, ok: 0, failed: planned.len(), cancelled: false, undated: 0, kept: 0 }));
-                    return;
-                }
+        if let Err(e) = setup.open(emit) {
+            for r in &planned {
+                emit(Msg::Sync(Answer::RowStatus {
+                    job,
+                    row_id: r.id,
+                    status: RowStatus::Failed(e.clone()),
+                    done: 0,
+                    total: planned.len(),
+                }));
             }
+            emit(Msg::Sync(Answer::SyncFinished { job, ok: 0, failed: planned.len(), cancelled: false, undated: 0, kept: 0 }));
+            return;
         }
-
-        let run = Run {
-            pairs: &pairs,
-            skip_recycle_bin,
-            segmented,
-            pool: &pool,
-            servers: &servers_list,
-            drives: &drives,
-            cancel: &cancel,
-            known: &known,
-            at_once,
-        };
         let total = planned.len();
-        let (ok, failed, cancelled) = run_plan(&run, planned, &mut |changes, done| emit(Msg::Sync(Answer::RowStatuses { job, changes, done, total })));
-        emit(Msg::Sync(Answer::SyncFinished { job, ok, failed, cancelled, undated: known.undated.load(Ordering::Relaxed), kept: known.kept.load(Ordering::Relaxed) }));
+        let end = run_known(&setup, &pairs, &known, planned, false, &cancel, &mut |changes, done| emit(Msg::Sync(Answer::RowStatuses { job, changes, done, total })));
+        let RunEnd { ok, failed, cancelled, undated, kept, .. } = end;
+        emit(Msg::Sync(Answer::SyncFinished { job, ok, failed, cancelled, undated, kept }));
     });
+}
+
+/// Whether a row of a comparison is to run: switched on, with something to do, and not done
+/// already.
+fn to_run(r: &CompareRow) -> bool {
+    r.enabled && r.action != SyncAction::None && !matches!(r.status, RowStatus::Done)
+}
+
+/// How a run ended.
+#[derive(Debug, Default)]
+pub struct RunEnd {
+    /// Each row that ran, by its id, and how it ended: [`RowStatus::Done`],
+    /// [`RowStatus::Failed`], or [`RowStatus::Skipped`] for a folder to delete that stayed, for
+    /// something was still in it. A row a cancel stopped before it started isn't here.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the tests; a scheduled task counts from what `told` hears, as the run goes"))]
+    pub rows: Vec<(usize, RowStatus)>,
+    pub ok: usize,
+    pub failed: usize,
+    pub cancelled: bool,
+    /// Files a server dated itself, for want of a way to keep theirs.
+    pub undated: usize,
+    /// Folders to delete that stayed, for something was still in them.
+    pub kept: usize,
+    /// Files a move copied whose original couldn't then be deleted: failed rows too.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the tests; a scheduled task counts from what `told` hears, as the run goes"))]
+    pub move_failed: usize,
+}
+
+/// Runs the rows of `rows` (a whole comparison of `pairs`, as [`compare`] gave it) that are
+/// switched on, have something to do and aren't done yet, on the calling thread, in the order
+/// and as many at a time as the Sync tab's Start does. `told` hears which rows changed status
+/// (a few at a time) and how many are done. Stops early when `cancel` is set.
+///
+/// With `moving`, it is a move: each file copied to the right is deleted from the left once all
+/// of its copy is there (never one whose copy failed or was cancelled), and then each folder of
+/// the left those files were in goes if nothing is left in it, the deepest first. The left
+/// side's own folder always stays.
+pub fn run(setup: &Setup, pairs: &[FolderPair], rows: &[CompareRow], moving: bool, cancel: &AtomicBool, told: &mut dyn FnMut(Vec<(usize, RowStatus)>, usize)) -> RunEnd {
+    let known = Known::from_comparison(rows, pairs);
+    let planned = rows.iter().filter(|r| to_run(r)).cloned().collect();
+    run_known(setup, pairs, &known, planned, moving, cancel, told)
+}
+
+/// [`run`] of the rows `planned`, with the folders the comparison saw in `known`.
+fn run_known(setup: &Setup, pairs: &[FolderPair], known: &Known, planned: Vec<CompareRow>, moving: bool, cancel: &AtomicBool, told: &mut dyn FnMut(Vec<(usize, RowStatus)>, usize)) -> RunEnd {
+    let run = Run {
+        pairs,
+        skip_recycle_bin: setup.skip_recycle_bin,
+        segmented: setup.segmented,
+        pool: &setup.pool,
+        servers: &setup.servers,
+        drives: &setup.drives,
+        cancel,
+        known,
+        at_once: setup.at_once,
+    };
+    // The files a move takes from the left: their row, pair and path.
+    let moves: Vec<(usize, usize, String)> = match moving {
+        true => planned.iter().filter(|r| r.action == SyncAction::CopyRight && !r.is_dir).map(|r| (r.id, r.pair_index, r.rel_path.clone())).collect(),
+        false => Vec::new(),
+    };
+    let mut rows = Vec::new();
+    let (ok, failed, cancelled) = run_plan_moving(&run, planned, moving, &mut |changes, done| {
+        rows.extend(changes.iter().filter(|(_, status)| *status != RowStatus::Running).cloned());
+        told(changes, done);
+    });
+    if !moves.is_empty() {
+        let moved: std::collections::HashSet<usize> = rows.iter().filter(|(_, status)| *status == RowStatus::Done).map(|(id, _)| *id).collect();
+        remove_emptied(&run, moves.into_iter().filter(|(id, _, _)| moved.contains(id)).map(|(_, pair, rel)| (pair, rel)));
+    }
+    RunEnd {
+        rows,
+        ok,
+        failed,
+        cancelled,
+        undated: known.undated.load(Ordering::Relaxed),
+        kept: known.kept.load(Ordering::Relaxed),
+        move_failed: known.move_failed.load(Ordering::Relaxed),
+    }
+}
+
+/// After a move: each folder of the left the files `moved` (by pair and path) were in, and
+/// those above it, goes if nothing is left in it, the deepest first ([`delete_item`] leaves a
+/// folder that holds something). Not the left side's own folder. One that won't go stays, and
+/// says nothing: no file is lost by it.
+fn remove_emptied(run: &Run, moved: impl Iterator<Item = (usize, String)>) {
+    let mut folders = std::collections::BTreeSet::new();
+    for (pair, rel) in moved {
+        let mut at = rel.as_str();
+        while let Some((parent, _)) = at.rsplit_once('/') {
+            if !folders.insert((pair, parent.to_string())) {
+                break;
+            }
+            at = parent;
+        }
+    }
+    let mut folders: Vec<(usize, String)> = folders.into_iter().collect();
+    folders.sort_by_key(|(_, rel)| std::cmp::Reverse(rel.matches('/').count()));
+    for (pair, rel) in folders {
+        let Some(left) = run.pairs.get(pair).and_then(|p| p.left.as_ref()) else { continue };
+        // On Drive a folder goes by its id, which the comparison read; one it didn't see stays.
+        let meta = match drive_side(left) {
+            Some((side, _)) => match run.known.drive.lock().unwrap().get(&(side, rel.clone())) {
+                Some(id) => Some(SideMeta { id: id.clone(), size: None, modified: None, md5: None, drive_file: None }),
+                None => continue,
+            },
+            None => None,
+        };
+        let _ = catch_panic(t!("sync.sync_item"), || delete_item(left, &rel, true, meta.as_ref(), run.skip_recycle_bin, run.pool, run.servers, run.drives));
+    }
 }
 
 /// How many files a run copies at the same time, by where they go.
@@ -3149,6 +3454,27 @@ impl Run<'_> {
         catch_panic(t!("sync.sync_item"), || {
             let (left, right) = self.sides(row)?;
             execute_row(row, left, right, self.skip_recycle_bin, self.segmented, self.pool, self.servers, self.drives, self.cancel, self.known)
+        })
+    }
+
+    /// Does what `row` says, and of a move (`moving`, a file copied to the right) deletes the
+    /// original too, only once all of the copy is there: a copy that failed or was cancelled
+    /// leaves it. An original that won't go fails the row, said apart from a failed copy.
+    /// A Google Docs, Sheets or Slides file (any of Google's own formats) always stays: what
+    /// went is an export to another format, not the file itself.
+    fn one_moving(&self, row: &CompareRow, moving: bool) -> Result<bool, String> {
+        let done = self.one(row)?;
+        let google = row.left.as_ref().and_then(|m| m.drive_file.as_deref()).is_some_and(|f| f.mime.starts_with("application/vnd.google-apps."));
+        if !(moving && row.action == SyncAction::CopyRight && !row.is_dir) || google {
+            return Ok(done);
+        }
+        catch_panic(t!("sync.sync_item"), || {
+            let (left, _) = self.sides(row)?;
+            delete_item(left, &row.rel_path, false, row.left.as_ref(), self.skip_recycle_bin, self.pool, self.servers, self.drives)
+        })
+        .map_err(|error| {
+            self.known.move_failed.fetch_add(1, Ordering::Relaxed);
+            tr!("sync.copied_but_the_original_error", error)
         })
     }
 
@@ -3252,7 +3578,14 @@ const TOLD_EVERY: Duration = Duration::from_millis(40);
 ///
 /// A folder to delete goes only if nothing is left in it once its rows have run; one that
 /// stays ends as skipped, and is counted in `run.known.kept`, not as done nor as failed.
+#[cfg(test)]
 fn run_plan(run: &Run, planned: Vec<CompareRow>, told: &mut dyn FnMut(Vec<(usize, RowStatus)>, usize)) -> (usize, usize, bool) {
+    run_plan_moving(run, planned, false, told)
+}
+
+/// [`run_plan`], and with `moving` each file copied to the right is then deleted from the
+/// left (see [`Run::one_moving`]).
+fn run_plan_moving(run: &Run, planned: Vec<CompareRow>, moving: bool, told: &mut dyn FnMut(Vec<(usize, RowStatus)>, usize)) -> (usize, usize, bool) {
     let depth = |r: &CompareRow| r.rel_path.matches('/').count();
     let copies = |r: &CompareRow| matches!(r.action, SyncAction::CopyRight | SyncAction::CopyLeft);
     let mut make: Vec<&CompareRow> = planned.iter().filter(|r| copies(r) && r.is_dir).collect();
@@ -3311,7 +3644,7 @@ fn run_plan(run: &Run, planned: Vec<CompareRow>, told: &mut dyn FnMut(Vec<(usize
                             let _ = send.send((row.id, RowStatus::Running));
                         }
                         let ended = match job[..] {
-                            [row] => vec![run.one(row)],
+                            [row] => vec![run.one_moving(row, moving)],
                             _ => run.recycle(job),
                         };
                         for (row, ended) in job.iter().zip(ended) {
@@ -3435,12 +3768,13 @@ fn copy_item(
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let failed = |e| tr!("sync.failed_to_copy_rel_path", rel_path, error = e);
-        // A big file through a part file: a run cut short leaves the old file whole, never a
-        // short one the next comparison could take for done. A small one is over in a moment,
-        // and written into, as the rename would cost as much as its copy. A link is written
-        // through, as before, whatever the size: the rename would put a file in its place.
+        // A big file, or one that replaces another, through a part file: a run cut short leaves
+        // the old file whole, never a short one the next comparison could take for done (a
+        // scheduled task runs unseen). A small new one is over in a moment, and written into, as
+        // the rename would cost as much as its copy. A link is written through, as before,
+        // whatever the size: the rename would put a file in its place.
         let link = std::fs::symlink_metadata(&to).is_ok_and(|m| m.file_type().is_symlink());
-        if !link && std::fs::metadata(&from).is_ok_and(|m| m.len() >= crate::ops::PART_FROM) {
+        if !link && (dst_meta.is_some() || std::fs::metadata(&from).is_ok_and(|m| m.len() >= crate::ops::PART_FROM)) {
             // Cancelar stops it between chunks, as it does the app's own copies.
             let prog = crate::ops::Progress::new(None);
             if cancel.load(Ordering::Relaxed) {
@@ -3721,6 +4055,8 @@ struct Known {
     undated: AtomicUsize,
     /// Folders to delete that stayed, for something was still in them (see [`delete_item`]).
     kept: AtomicUsize,
+    /// Files a move copied whose original couldn't then be deleted.
+    move_failed: AtomicUsize,
 }
 
 /// The account and folder a Drive side starts at, to tell one side's folders from another's,
@@ -4018,7 +4354,7 @@ mod tests {
         // skipped dir should not be scanned at all
         assert!(!lmap.contains_key("ignored_dir/x.txt"));
 
-        let (rows, filtered_out) = compare_maps(0, &left_loc, &right_loc, lmap, rmap, &opts, SystemTime::now(), &cancel, &|_, _| {});
+        let (rows, filtered_out) = compare_maps(0, &left_loc, &right_loc, lmap, rmap, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
         assert_eq!(filtered_out, 1); // skip.ini
 
         let by_path: HashMap<&str, SyncAction> = rows.iter().map(|r| (r.rel_path.as_str(), r.action)).collect();
@@ -4113,7 +4449,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let actions = |compare_hash: bool| {
             let opts = SyncOptions { compare_hash, ..SyncOptions::default() };
-            let (rows, _) = compare_maps(0, &left_loc, &right_loc, sides(t1), sides(t2), &opts, t1, &cancel, &|_, _| {});
+            let (rows, _) = compare_maps(0, &left_loc, &right_loc, sides(t1), sides(t2), (false, false), &opts, t1, &cancel, &|_, _| {});
             rows.into_iter().map(|r| (r.rel_path, r.action, r.enabled)).collect::<Vec<_>>()
         };
 
@@ -4295,7 +4631,7 @@ mod tests {
         let opts = SyncOptions::default();
         let compared = || {
             let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
-            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
             rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
             rows
         };
@@ -4492,7 +4828,7 @@ mod tests {
         let opts = SyncOptions { mode: SyncMode::Bidirectional, ..SyncOptions::default() };
         let compared = || {
             let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &servers, &drives, &cancel, &|_| {}).unwrap_or_else(|e| panic!("{kind}: {e}"));
-            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
             rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
             rows
         };
@@ -4602,7 +4938,7 @@ mod tests {
         let (left_loc, right_loc) = (SyncLocation::Local(left), SyncLocation::Local(right.clone()));
         let (pool, drives, cancel, opts) = (Pool::default(), HashMap::new(), AtomicBool::new(false), SyncOptions::default());
         let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
-        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
         rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
         assert!(rows.len() == 62 && rows.iter().all(|r| r.action == SyncAction::DeleteRight));
 
@@ -4674,7 +5010,7 @@ mod tests {
         opts.filter.exclude_patterns = "*.ini\nCache".into();
         opts.filter.skip_filtered_dirs = true;
         let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
-        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
         rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
         let row = |path: &str| rows.iter().find(|r| r.rel_path == path).unwrap_or_else(|| panic!("no row for {path}"));
         assert_eq!((row("C/skip.ini").action, &row("C/skip.ini").status), (SyncAction::None, &RowStatus::Filtered));
@@ -4786,7 +5122,7 @@ mod tests {
         let (left_loc, right_loc) = (SyncLocation::Local(left), SyncLocation::Server { server_id: server.id.clone(), server_name: server.name.clone(), path: Vec::new() });
         let (drives, cancel, opts) = (HashMap::new(), AtomicBool::new(false), SyncOptions::default());
         let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &servers, &drives, &cancel, &|_| {}).unwrap_or_else(|e| panic!("{kind}: {e}"));
-        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
         rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
         assert!(rows.len() == 8 && rows.iter().all(|r| r.action == SyncAction::DeleteRight), "{kind}: {rows:?}");
         let planned: Vec<CompareRow> = rows.iter().filter(|r| r.rel_path != "B/kept.txt").cloned().collect();
@@ -4852,7 +5188,7 @@ mod tests {
         // What a link points to is not read.
         assert!(l.keys().chain(r.keys()).all(|path| !path.contains("precious") && !path.contains("more.txt")), "{:?} {:?}", l.keys(), r.keys());
         assert!(r["Link"].link && l["Docs"].link && r["Old/Kept"].link && !r["Docs"].link && !r["Old"].link);
-        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+        let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
         rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
         let action = |path: &str| rows.iter().find(|r| r.rel_path == path).map(|r| (r.action, r.status.clone())).unwrap_or_else(|| panic!("no row for {path}"));
         for path in ["Link", "Docs", "Docs/real.txt", "Docs/Sub", "Docs/Sub/too.txt", "Old/Kept", "Clash"] {
@@ -4967,7 +5303,7 @@ mod tests {
         };
         let loc = SyncLocation::Local(PathBuf::from("nowhere"));
         let opts = SyncOptions { mode, filter, ..SyncOptions::default() };
-        let (rows, _) = compare_maps(0, &loc, &loc, side(left), side(right), &opts, now, &AtomicBool::new(false), &|_, _| {});
+        let (rows, _) = compare_maps(0, &loc, &loc, side(left), side(right), (false, false), &opts, now, &AtomicBool::new(false), &|_, _| {});
         rows.into_iter().map(|r| (r.rel_path, r.action, r.status)).collect()
     }
 
@@ -5127,7 +5463,7 @@ mod tests {
                 std::fs::write(right.join(format!("run {round} file {i:03}.txt")), b"").unwrap();
             }
             let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
-            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
             rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
             assert!(rows.len() == 200 && rows.iter().all(|r| r.action == SyncAction::DeleteRight));
             let known = Known::default();
@@ -5167,7 +5503,7 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&right);
                 std::fs::create_dir_all(&right).unwrap();
                 let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
-                let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, &opts, SystemTime::now(), &cancel, &|_, _| {});
+                let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
                 rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
                 let known = Known::default();
                 let run = Run { pairs: &pairs, skip_recycle_bin: true, segmented: false, pool: &pool, servers: &[], drives: &drives, cancel: &cancel, known: &known, at_once: AtOnce { uploads: 1, downloads: 1, disk, bin: BIN_AT_ONCE } };
@@ -5257,7 +5593,7 @@ mod tests {
         let file = || ScannedItem { is_dir: false, link: false, meta: SideMeta { id: String::new(), size: Some(1), modified: Some(now), md5: None, drive_file: None } };
         let side = |names: &[&str]| names.iter().map(|n| (n.to_string(), file())).collect::<BTreeMap<_, _>>();
         let (loc, cancel) = (SyncLocation::Local(PathBuf::from("x")), AtomicBool::new(false));
-        let (rows, _) = compare_maps(3, &loc, &loc, side(&["a", "b/1", "d"]), side(&["b/1", "c", "e"]), &SyncOptions::default(), now, &cancel, &|_, _| {});
+        let (rows, _) = compare_maps(3, &loc, &loc, side(&["a", "b/1", "d"]), side(&["b/1", "c", "e"]), (false, false), &SyncOptions::default(), now, &cancel, &|_, _| {});
         let got: Vec<_> = rows.iter().map(|r| (r.rel_path.as_str(), r.left.is_some(), r.right.is_some(), r.action)).collect();
         assert_eq!(
             got,
@@ -5270,6 +5606,284 @@ mod tests {
             ]
         );
         assert!(rows.iter().all(|r| r.pair_index == 3));
+    }
+
+    /// What [`compare_maps`] is told of case for two sides compared with `opts`, as
+    /// [`start_compare`] works it out.
+    fn folds(left: &SyncLocation, right: &SyncLocation, opts: &SyncOptions) -> (bool, bool) {
+        case_folds((ignores_case(left, &[]), ignores_case(right, &[])), &opts.effective_rules())
+    }
+
+    /// What a comparison by the rules of `mode` makes of two sides, each a list of paths with
+    /// how many days ago each was changed: a path ending in `/` is a folder, in `@` a link to a
+    /// folder. `ignores` says whether the left and the right side ignore case.
+    fn by_case(mode: SyncMode, ignores: (bool, bool), left: &[(&str, u64)], right: &[(&str, u64)]) -> Vec<(String, SyncAction, RowStatus)> {
+        let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let side = |items: &[(&str, u64)]| -> Scanned {
+            items
+                .iter()
+                .map(|&(path, days)| {
+                    let (path, is_dir, link) = match (path.strip_suffix('/'), path.strip_suffix('@')) {
+                        (Some(dir), _) => (dir, true, false),
+                        (_, Some(link)) => (link, true, true),
+                        _ => (path, false, false),
+                    };
+                    let meta = SideMeta { id: path.into(), size: (!is_dir).then_some(1), modified: Some(now - Duration::from_secs(days * 86_400)), md5: None, drive_file: None };
+                    (path.to_string(), ScannedItem { is_dir, link, meta })
+                })
+                .collect()
+        };
+        let loc = SyncLocation::Local(PathBuf::from("nowhere"));
+        let opts = SyncOptions { mode, ..SyncOptions::default() };
+        let folds = case_folds(ignores, &opts.effective_rules());
+        let (rows, _) = compare_maps(0, &loc, &loc, side(left), side(right), folds, &opts, now, &AtomicBool::new(false), &|_, _| {});
+        rows.into_iter().map(|r| (r.rel_path, r.action, r.status)).collect()
+    }
+
+    fn rows_of(expected: &[(&str, SyncAction, RowStatus)]) -> Vec<(String, SyncAction, RowStatus)> {
+        expected.iter().map(|(path, action, status)| (path.to_string(), *action, status.clone())).collect()
+    }
+
+    /// Where a side ignores case, `Docs/a.txt` on one side and `docs/a.txt` on the other (or
+    /// `Case.txt` and `case.txt`) are one file: one row, never a copy and a deletion of the same
+    /// file, which lost it. The row is spelled as the side that tells case apart spells it, or
+    /// as the right side when both ignore case. (A mirror onto a side that tells case apart
+    /// pairs names as written: see the test after this one.)
+    #[test]
+    fn names_that_differ_only_in_case_are_one_item_where_a_side_ignores_case() {
+        let left = [("Docs/", 1), ("Docs/a.txt", 1), ("Case.txt", 1)];
+        let right = [("docs/", 1), ("docs/a.txt", 1), ("case.txt", 1)];
+        let (none, idle) = (SyncAction::None, RowStatus::Idle);
+        let as_left = rows_of(&[("Case.txt", none, idle.clone()), ("Docs", none, idle.clone()), ("Docs/a.txt", none, idle.clone())]);
+        let as_right = rows_of(&[("case.txt", none, idle.clone()), ("docs", none, idle.clone()), ("docs/a.txt", none, idle.clone())]);
+        assert_eq!(by_case(SyncMode::Mirror, (false, true), &left, &right), as_left);
+        assert_eq!(by_case(SyncMode::Bidirectional, (true, false), &left, &right), as_right);
+        assert_eq!(by_case(SyncMode::Mirror, (true, true), &left, &right), as_right);
+    }
+
+    /// Names pair by case only where the rules can write to or delete from a side that ignores
+    /// it. A mirror from a side that ignores case onto one that doesn't is exact, as before: a
+    /// name changed only in case on the left (`docs` to `Docs`) reaches the right.
+    #[test]
+    fn a_name_changed_only_in_case_reaches_a_side_that_tells_case_apart() {
+        let left = [("Docs/", 1), ("Docs/a.txt", 1), ("Case.txt", 1)];
+        let right = [("docs/", 1), ("docs/a.txt", 1), ("case.txt", 1)];
+        let pending = RowStatus::Pending;
+        let (copy, delete) = (SyncAction::CopyRight, SyncAction::DeleteRight);
+        assert_eq!(
+            by_case(SyncMode::Mirror, (true, false), &left, &right),
+            rows_of(&[
+                ("Case.txt", copy, pending.clone()),
+                ("Docs", copy, pending.clone()),
+                ("Docs/a.txt", copy, pending.clone()),
+                ("case.txt", delete, pending.clone()),
+                ("docs", delete, pending.clone()),
+                ("docs/a.txt", delete, pending.clone()),
+            ])
+        );
+        // Which rules write to which side.
+        let rules = |mode: SyncMode| mode.preset_rules().unwrap();
+        for mode in [SyncMode::Mirror, SyncMode::MirrorUpdate, SyncMode::Update] {
+            assert_eq!(case_folds((true, false), &rules(mode)), (false, false), "{mode:?}");
+            assert_eq!(case_folds((false, true), &rules(mode)), (false, true), "{mode:?}");
+        }
+        assert_eq!(case_folds((true, false), &rules(SyncMode::Bidirectional)), (true, false));
+        let only = |left_only, right_only, left_newer, right_newer| SyncRules { left_only, right_only, left_newer, right_newer };
+        let (none_l, none_r, none_n) = (LeftOnlyAction::DoNothing, RightOnlyAction::DoNothing, NewerAction::DoNothing);
+        for (rules, left_written) in [
+            (only(LeftOnlyAction::DeleteLeft, none_r, none_n, none_n), true),
+            (only(none_l, RightOnlyAction::CopyToLeft, none_n, none_n), true),
+            (only(none_l, none_r, NewerAction::CopyToLeft, none_n), true),
+            (only(none_l, none_r, none_n, NewerAction::CopyToLeft), true),
+            (only(none_l, RightOnlyAction::DeleteRight, NewerAction::CopyToRight, NewerAction::CopyToRight), false),
+        ] {
+            assert_eq!(case_folds((true, false), &rules), (left_written, false), "{rules:?}");
+            assert_eq!(case_folds((false, true), &rules), (false, !left_written), "{rules:?}");
+        }
+    }
+
+    /// A newer file on the right spelled otherwise is not replaced by an older one from the left
+    /// where newer files on the right are kept (Espelhar e atualizar, Atualizar).
+    #[test]
+    fn a_newer_file_spelled_otherwise_is_kept() {
+        let left = [("Docs/", 5), ("Docs/a.txt", 5), ("Case.txt", 5)];
+        let right = [("docs/", 1), ("docs/a.txt", 1), ("case.txt", 1)];
+        let (none, idle) = (SyncAction::None, RowStatus::Idle);
+        let kept = rows_of(&[("Case.txt", none, idle.clone()), ("Docs", none, idle.clone()), ("Docs/a.txt", none, idle.clone())]);
+        for mode in [SyncMode::MirrorUpdate, SyncMode::Update] {
+            assert_eq!(by_case(mode, (false, true), &left, &right), kept, "{mode:?}");
+        }
+    }
+
+    /// A link to a folder spelled otherwise than a folder on the other side covers that folder
+    /// and all under it, whichever side the link is on: nothing is copied through it, and what
+    /// is under the real folder is not deleted for missing from the link's side.
+    #[test]
+    fn a_link_spelled_otherwise_covers_its_twin() {
+        let (none, filtered) = (SyncAction::None, RowStatus::Filtered);
+        // On the right, where a copy into it would land in the folder it points to.
+        let left = [("Docs/", 1), ("Docs/a.txt", 1)];
+        let right = [("docs@", 1)];
+        assert_eq!(by_case(SyncMode::Mirror, (true, true), &left, &right), rows_of(&[("docs", none, filtered.clone()), ("docs/a.txt", none, filtered.clone())]));
+        assert_eq!(by_case(SyncMode::Mirror, (false, true), &left, &right), rows_of(&[("Docs", none, filtered.clone()), ("Docs/a.txt", none, filtered.clone())]));
+        // On the left, where the right's real folder would be emptied.
+        let left = [("Docs@", 1)];
+        let right = [("docs/", 1), ("docs/real.txt", 1), ("docs/Sub/", 1), ("docs/Sub/too.txt", 1)];
+        let all_left_alone = rows_of(&[("docs", none, filtered.clone()), ("docs/real.txt", none, filtered.clone()), ("docs/Sub", none, filtered.clone()), ("docs/Sub/too.txt", none, filtered.clone())]);
+        assert_eq!(by_case(SyncMode::Mirror, (true, true), &left, &right), all_left_alone);
+        assert_eq!(by_case(SyncMode::Bidirectional, (true, false), &left, &right), all_left_alone);
+    }
+
+    /// Both ways: each file of one name goes the way its dates say, once, and what one side has
+    /// alone goes to the other into the folder of the same name, as that side spells it.
+    #[test]
+    fn both_ways_pair_names_that_differ_only_in_case() {
+        let (none, idle, pending) = (SyncAction::None, RowStatus::Idle, RowStatus::Pending);
+        let left = [("Docs/", 1), ("Docs/a.txt", 5), ("Docs/new.txt", 1), ("Case.txt", 1)];
+        let right = [("docs/", 1), ("docs/a.txt", 1), ("docs/other.txt", 1), ("case.txt", 5)];
+        assert_eq!(
+            by_case(SyncMode::Bidirectional, (true, false), &left, &right),
+            rows_of(&[
+                ("case.txt", SyncAction::CopyRight, pending.clone()),
+                ("docs", none, idle),
+                ("docs/a.txt", SyncAction::CopyLeft, pending.clone()),
+                ("docs/new.txt", SyncAction::CopyRight, pending.clone()),
+                ("docs/other.txt", SyncAction::CopyLeft, pending.clone()),
+            ])
+        );
+    }
+
+    /// Two items of one name but for case on a side that tells case apart (`a.txt` and `A.txt`)
+    /// are one on a side that ignores it, where either would take the other's place. A file
+    /// spelled exactly as the other side's pairs with it and goes the way its dates say; the
+    /// others are left alone. Folders are all left alone, with all under them.
+    #[test]
+    fn two_names_that_differ_only_in_case_on_one_side_are_left_alone() {
+        let (none, idle, pending, filtered) = (SyncAction::None, RowStatus::Idle, RowStatus::Pending, RowStatus::Filtered);
+        // From the side that tells case apart onto one that doesn't.
+        let left = [("a.txt", 1), ("A.txt", 1), ("Dir/", 1), ("Dir/x.txt", 1), ("Dir/f.txt", 1), ("dir/", 1), ("dir/y.txt", 1), ("dir/f.txt", 1), ("b.txt", 1)];
+        let right = [("a.txt", 5), ("b.txt", 1), ("dir/", 1), ("dir/f.txt", 5)];
+        assert_eq!(
+            by_case(SyncMode::Mirror, (false, true), &left, &right),
+            rows_of(&[
+                ("A.txt", none, filtered.clone()),
+                ("a.txt", SyncAction::CopyRight, pending.clone()),
+                ("b.txt", none, idle),
+                ("Dir", none, filtered.clone()),
+                ("dir", none, filtered.clone()),
+                ("Dir/f.txt", none, filtered.clone()),
+                ("dir/f.txt", none, filtered.clone()),
+                ("Dir/x.txt", none, filtered.clone()),
+                ("dir/y.txt", none, filtered.clone()),
+                ("dir", none, filtered.clone()),
+                ("dir/f.txt", none, filtered.clone()),
+            ])
+        );
+        // No twin spelled as the other side's file, or no file there: all are left alone.
+        let left = [("a.txt", 1), ("A.txt", 1)];
+        let all_alone = rows_of(&[("A.txt", none, filtered.clone()), ("a.txt", none, filtered.clone()), ("A.TXT", none, filtered.clone())]);
+        assert_eq!(by_case(SyncMode::Mirror, (false, true), &left, &[("A.TXT", 5)]), all_alone);
+        assert_eq!(by_case(SyncMode::Mirror, (false, true), &left, &[]), rows_of(&[("A.txt", none, filtered.clone()), ("a.txt", none, filtered.clone())]));
+        // Both ways with the twins on the right: the twin spelled as the left's file pairs.
+        let right = [("a.txt", 1), ("A.txt", 1)];
+        assert_eq!(
+            by_case(SyncMode::Bidirectional, (true, false), &[("a.txt", 5)], &right),
+            rows_of(&[("a.txt", SyncAction::CopyLeft, pending.clone()), ("A.txt", none, filtered.clone())])
+        );
+        // A mirror onto the side with the twins pairs names as written: the extra one goes.
+        assert_eq!(
+            by_case(SyncMode::Mirror, (true, false), &[("a.txt", 1)], &[("a.txt", 5), ("A.txt", 5)]),
+            rows_of(&[("a.txt", SyncAction::CopyRight, pending.clone()), ("A.txt", SyncAction::DeleteRight, pending)])
+        );
+    }
+
+    /// What only the side that ignores case has goes to the other side into its folders as that
+    /// side spells them, down to what is in a folder made there: `Docs/Sub/new.txt` against
+    /// `docs/sub` is `docs/sub/new.txt`, never a second `Docs` next to `docs`.
+    #[test]
+    fn what_one_side_alone_has_goes_into_the_folder_as_the_other_spells_it() {
+        let (none, idle, pending) = (SyncAction::None, RowStatus::Idle, RowStatus::Pending);
+        let left = [("Docs/", 1), ("Docs/Sub/", 1), ("Docs/Sub/new.txt", 1), ("Docs/New/", 1), ("Docs/New/deep.txt", 1)];
+        let right = [("docs/", 1), ("docs/sub/", 1)];
+        assert_eq!(
+            by_case(SyncMode::Bidirectional, (true, false), &left, &right),
+            rows_of(&[
+                ("docs", none, idle.clone()),
+                ("docs/New", SyncAction::CopyRight, pending.clone()),
+                ("docs/New/deep.txt", SyncAction::CopyRight, pending.clone()),
+                ("docs/sub", none, idle),
+                ("docs/sub/new.txt", SyncAction::CopyRight, pending),
+            ])
+        );
+    }
+
+    /// Where both sides tell case apart (Linux and an SFTP server, Drive and Drive), names that
+    /// differ in case are other items, as they always were.
+    #[test]
+    fn where_both_sides_tell_case_apart_names_pair_as_written() {
+        let pending = RowStatus::Pending;
+        let left = [("A.txt", 1), ("a.txt", 1), ("Docs/a.txt", 1), ("Case.txt", 1)];
+        let right = [("docs/a.txt", 1), ("case.txt", 1)];
+        assert_eq!(
+            by_case(SyncMode::Mirror, (false, false), &left, &right),
+            rows_of(&[
+                ("A.txt", SyncAction::CopyRight, pending.clone()),
+                ("Case.txt", SyncAction::CopyRight, pending.clone()),
+                ("Docs/a.txt", SyncAction::CopyRight, pending.clone()),
+                ("a.txt", SyncAction::CopyRight, pending.clone()),
+                ("case.txt", SyncAction::DeleteRight, pending.clone()),
+                ("docs/a.txt", SyncAction::DeleteRight, pending),
+            ])
+        );
+    }
+
+    /// On the disk of Windows, through the engine: a mirror from `Docs/a.txt` and `Case.txt`
+    /// onto `docs/a.txt` and `case.txt` leaves the files there with the left's content, and one
+    /// that keeps newer files on the right leaves the right's newer ones as they are.
+    #[cfg(windows)]
+    #[test]
+    fn a_mirror_onto_names_spelled_otherwise_keeps_the_files() {
+        /// Removes the folder when the test ends, failed or not.
+        struct Removed(PathBuf);
+        impl Drop for Removed {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!("oe-sync-case-{}", std::process::id()));
+        let _removed = Removed(root.clone());
+        let (left, right) = (root.join("left"), root.join("right"));
+        let hour = Duration::from_secs(3600);
+        for (mode, right_newer) in [(SyncMode::Mirror, false), (SyncMode::MirrorUpdate, true)] {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(left.join("Docs")).unwrap();
+            std::fs::create_dir_all(right.join("docs")).unwrap();
+            let now = SystemTime::now();
+            let (left_at, right_at) = if right_newer { (now - hour, now) } else { (now, now - hour) };
+            for (path, body, at) in [("left/Docs/a.txt", "left", left_at), ("left/Case.txt", "left", left_at), ("right/docs/a.txt", "right", right_at), ("right/case.txt", "right", right_at)] {
+                let path = local_join_rel(&root, path);
+                std::fs::write(&path, body).unwrap();
+                crate::ops::keep_date(&path, Some(at));
+            }
+
+            let (left_loc, right_loc) = (SyncLocation::Local(left.clone()), SyncLocation::Local(right.clone()));
+            let (pool, drives, cancel) = (Pool::default(), HashMap::new(), AtomicBool::new(false));
+            let opts = SyncOptions { mode, ..SyncOptions::default() };
+            let (l, r) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
+            let (mut rows, _) = compare_maps(0, &left_loc, &right_loc, l, r, folds(&left_loc, &right_loc, &opts), &opts, SystemTime::now(), &cancel, &|_, _| {});
+            rows.iter_mut().enumerate().for_each(|(i, r)| r.id = i);
+            let planned: Vec<CompareRow> = rows.iter().filter(|r| r.enabled && r.action != SyncAction::None).cloned().collect();
+            let pairs = [FolderPair { id: 1, left: Some(left_loc.clone()), right: Some(right_loc.clone()) }];
+            let known = Known::default();
+            let run = Run { pairs: &pairs, skip_recycle_bin: true, segmented: false, pool: &pool, servers: &[], drives: &drives, cancel: &cancel, known: &known, at_once: AtOnce { uploads: 1, downloads: 1, disk: 4, bin: BIN_AT_ONCE } };
+            let (_, failed, _) = run_plan(&run, planned, &mut |_, _| {});
+            assert_eq!(failed, 0, "{mode:?}");
+            let expected = if right_newer { "right" } else { "left" };
+            for path in ["docs/a.txt", "case.txt"] {
+                let there = std::fs::read_to_string(local_join_rel(&right, path)).unwrap_or_else(|e| panic!("{mode:?}: {path}: {e}"));
+                assert_eq!(there, expected, "{mode:?}: {path}");
+            }
+        }
     }
 
     /// What comparing two folders on the computer costs: 100,000 files of 1 KB a side in
@@ -5312,7 +5926,7 @@ mod tests {
                 let t0 = std::time::Instant::now();
                 let (lmap, rmap) = scan_both(&left_loc, &right_loc, &opts.filter, true, &pool, &[], &drives, &cancel, &|_| {}).unwrap();
                 let t1 = std::time::Instant::now();
-                let (rows, _) = compare_maps(0, &left_loc, &right_loc, lmap, rmap, opts, SystemTime::now(), &cancel, &|_, _| {});
+                let (rows, _) = compare_maps(0, &left_loc, &right_loc, lmap, rmap, folds(&left_loc, &right_loc, opts), opts, SystemTime::now(), &cancel, &|_, _| {});
                 let t2 = std::time::Instant::now();
                 rows_n = rows.len();
                 let (read, compared) = ((t1 - t0).as_secs_f64(), (t2 - t1).as_secs_f64());
@@ -5433,5 +6047,223 @@ mod tests {
         assert_eq!((sync.done_count, sync.bytes_done, sync.rows[0].status.clone()), (1, 0, RowStatus::Pending));
         sync.clear_rows();
         assert_eq!((sync.bytes_done, sync.counts().copy_bytes), (0, 0));
+    }
+
+    /// A tree of files on the left of a fresh pair, nothing on the right, compared with the rules
+    /// a scheduled move uses (what only the left has goes right; nothing else), and run.
+    fn moved_tree(name: &str, files: &[&str], moving: bool, before_run: impl FnOnce(&Path) -> Option<std::fs::File>) -> (PathBuf, RunEnd, Vec<CompareRow>) {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("oe-sync-{name}-{stamp}"));
+        let (left, right) = (root.join("left"), root.join("right"));
+        std::fs::create_dir_all(&right).unwrap();
+        for rel in files {
+            let path = local_join_rel(&left, rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, rel.as_bytes()).unwrap();
+        }
+        let pairs = [FolderPair { id: 1, left: Some(SyncLocation::Local(left.clone())), right: Some(SyncLocation::Local(right)) }];
+        let rules = SyncRules { left_only: LeftOnlyAction::CopyToRight, right_only: RightOnlyAction::DoNothing, left_newer: NewerAction::DoNothing, right_newer: NewerAction::DoNothing };
+        let options = SyncOptions { mode: SyncMode::Custom, rules, ..SyncOptions::default() };
+        let (setup, cancel) = (local_setup(), AtomicBool::new(false));
+        let rows = compare(&setup, &pairs, &options, &cancel, &|_| {}).unwrap().0;
+        let held = before_run(&left);
+        let end = run(&setup, &pairs, &rows, moving, &cancel, &mut |_, _| {});
+        drop(held);
+        (root, end, rows)
+    }
+
+    /// Every file and folder under `dir`, by path from it.
+    fn tree_of(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(at) = todo.pop() {
+            for e in std::fs::read_dir(&at).unwrap() {
+                let path = e.unwrap().path();
+                out.push(path.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/"));
+                if path.is_dir() {
+                    todo.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    const MOVED_TREE: [&str; 4] = ["a.txt", "sub/b.txt", "sub/deep/c.txt", "other/d.txt"];
+
+    /// A move takes every file to the right and then the folders they were in from the left,
+    /// which is left there, empty.
+    #[test]
+    fn a_move_leaves_the_left_empty_and_the_right_full() {
+        let (root, end, _) = moved_tree("move", &MOVED_TREE, true, |_| None);
+        assert_eq!((end.ok, end.failed, end.move_failed, end.cancelled), (7, 0, 0, false), "4 files and 3 folders");
+        assert_eq!(tree_of(&root.join("right")), ["a.txt", "other", "other/d.txt", "sub", "sub/b.txt", "sub/deep", "sub/deep/c.txt"]);
+        assert_eq!(std::fs::read(root.join("right/sub/deep/c.txt")).unwrap(), b"sub/deep/c.txt");
+        assert!(root.join("left").is_dir(), "the left side's own folder stays");
+        assert_eq!(tree_of(&root.join("left")), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Without `moving`, the same run copies and deletes nothing.
+    #[test]
+    fn a_run_that_is_no_move_deletes_nothing() {
+        let (root, end, _) = moved_tree("copy", &MOVED_TREE, false, |_| None);
+        assert_eq!((end.ok, end.failed, end.move_failed), (7, 0, 0));
+        assert_eq!(tree_of(&root.join("left")), tree_of(&root.join("right")));
+        assert_eq!(tree_of(&root.join("left")).len(), 7);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A file a move fails to copy (locked by another program, so it can't be read) stays on the
+    /// left, and so does its folder; the rest moves, and an emptied folder above it goes.
+    #[cfg(windows)]
+    #[test]
+    fn a_move_keeps_the_file_it_failed_to_copy() {
+        let files = ["sub/deep/locked.txt", "sub/deep/c.txt", "sub/b.txt", "other/d.txt"];
+        let (root, end, rows) = moved_tree("move-locked", &files, true, |left| {
+            let held = std::fs::File::options().read(true).write(true).open(left.join("sub/deep/locked.txt")).unwrap();
+            held.lock().unwrap();
+            Some(held)
+        });
+        assert_eq!((end.ok, end.failed, end.move_failed), (6, 1, 0), "3 files and 3 folders moved, 1 file not");
+        let locked = rows.iter().find(|r| r.rel_path == "sub/deep/locked.txt").unwrap().id;
+        assert!(end.rows.iter().any(|(id, status)| *id == locked && matches!(status, RowStatus::Failed(_))));
+        assert_eq!(tree_of(&root.join("left")), ["sub", "sub/deep", "sub/deep/locked.txt"]);
+        assert_eq!(std::fs::read(root.join("left/sub/deep/locked.txt")).unwrap(), b"sub/deep/locked.txt");
+        assert_eq!(tree_of(&root.join("right")), ["other", "other/d.txt", "sub", "sub/b.txt", "sub/deep", "sub/deep/c.txt"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A [`Setup`] for folders of the computer alone, as a scheduled task would take it.
+    fn local_setup() -> Setup {
+        Setup {
+            show_hidden: true,
+            skip_recycle_bin: true,
+            segmented: false,
+            at_once: AtOnce { uploads: 1, downloads: 1, disk: DISK_AT_ONCE, bin: BIN_AT_ONCE },
+            pool: Arc::default(),
+            servers: Vec::new(),
+            accounts: HashMap::new(),
+            drives: HashMap::new(),
+        }
+    }
+
+    /// A comparison and a run go on the thread that calls them, with what a [`Setup`] holds and
+    /// no window: what a scheduled task does.
+    #[test]
+    fn a_comparison_and_a_run_go_on_the_calling_thread() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("oe-sync-headless-{stamp}"));
+        let (left, right) = (root.join("left"), root.join("right"));
+        std::fs::create_dir_all(left.join("sub")).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        std::fs::write(left.join("a.txt"), b"a").unwrap();
+        std::fs::write(left.join("sub/b.txt"), b"b").unwrap();
+        std::fs::write(left.join("skip.ini"), b"x").unwrap();
+        std::fs::write(right.join("extra.txt"), b"x").unwrap();
+        // A pair with a side not set is passed over.
+        let pairs = [
+            FolderPair { id: 1, left: Some(SyncLocation::Local(left.clone())), right: None },
+            FolderPair { id: 2, left: Some(SyncLocation::Local(left.clone())), right: Some(SyncLocation::Local(right.clone())) },
+        ];
+        let mut options = SyncOptions { mode: SyncMode::Update, ..SyncOptions::default() };
+        options.filter.exclude_patterns = "*.ini".into();
+        let (setup, cancel) = (local_setup(), AtomicBool::new(false));
+        let said = RefCell::new(Vec::new());
+        let rows = compare(&setup, &pairs, &options, &cancel, &|text| said.borrow_mut().push(text)).unwrap().0;
+        assert!(!said.borrow().is_empty());
+        let actions: Vec<(&str, SyncAction, usize, usize)> = rows.iter().map(|r| (r.rel_path.as_str(), r.action, r.pair_index, r.id)).collect();
+        assert_eq!(
+            actions,
+            [("a.txt", SyncAction::CopyRight, 1, 0), ("skip.ini", SyncAction::None, 1, 1), ("sub", SyncAction::CopyRight, 1, 2), ("sub/b.txt", SyncAction::CopyRight, 1, 3), ("extra.txt", SyncAction::None, 1, 4)]
+        );
+
+        let mut told = 0;
+        let end = run(&setup, &pairs, &rows, false, &cancel, &mut |changes, _| told += changes.len());
+        assert_eq!((end.ok, end.failed, end.cancelled, end.undated, end.kept), (3, 0, false, 0, 0));
+        let mut ended = end.rows.clone();
+        ended.sort_by_key(|(id, _)| *id);
+        assert_eq!(ended, [(0, RowStatus::Done), (2, RowStatus::Done), (3, RowStatus::Done)]);
+        assert_eq!(told, 6, "each row started and ended");
+        assert_eq!(std::fs::read(right.join("sub/b.txt")).unwrap(), b"b");
+        assert!(!right.join("skip.ini").exists() && right.join("extra.txt").exists());
+        // Nothing left to do, and nothing to run.
+        let again = compare(&setup, &pairs, &options, &cancel, &|_| {}).unwrap().0;
+        assert!(again.iter().all(|r| r.action == SyncAction::None));
+        assert!(run(&setup, &pairs, &again, false, &cancel, &mut |_, _| {}).rows.is_empty());
+
+        // Cancelled, a comparison is an error, never rows that say less than is there.
+        cancel.store(true, Ordering::Relaxed);
+        assert!(compare(&setup, &pairs, &options, &cancel, &|_| {}).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A side whose folder isn't there is an error, not a side with nothing in it, which a
+    /// mirror would then empty the other side to match. A folder there with nothing in it is not.
+    #[test]
+    fn a_comparison_with_a_side_that_is_not_there_fails() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("oe-sync-missing-{stamp}"));
+        let (left, right) = (root.join("left"), root.join("right"));
+        std::fs::create_dir_all(&right).unwrap();
+        std::fs::write(right.join("keep.txt"), b"x").unwrap();
+        let pairs = [FolderPair { id: 1, left: Some(SyncLocation::Local(left.clone())), right: Some(SyncLocation::Local(right.clone())) }];
+        let (setup, cancel) = (local_setup(), AtomicBool::new(false));
+        let missing = compare(&setup, &pairs, &SyncOptions::default(), &cancel, &|_| {}).unwrap_err();
+        assert!(missing.contains(&left.display().to_string()), "{missing}");
+
+        std::fs::create_dir_all(&left).unwrap();
+        let rows = compare(&setup, &pairs, &SyncOptions::default(), &cancel, &|_| {}).unwrap().0;
+        assert_eq!(rows.iter().map(|r| (r.rel_path.as_str(), r.action)).collect::<Vec<_>>(), [("keep.txt", SyncAction::DeleteRight)]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A copy between folders of the computer that replaces a file and fails half way (the file
+    /// copied is locked by another program, so reading it fails) leaves the file it was to
+    /// replace as it was, and no part file. Locks on Windows are kept to; elsewhere no copy
+    /// minds them.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_replacement_keeps_the_old_file() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("oe-sync-replace-{stamp}"));
+        let (left, right) = (root.join("left"), root.join("right"));
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        std::fs::write(left.join("a.txt"), vec![7u8; 1 << 20]).unwrap();
+        std::fs::write(right.join("a.txt"), b"old").unwrap();
+        let held = std::fs::File::options().read(true).write(true).open(left.join("a.txt")).unwrap();
+        held.lock().unwrap();
+        let (pool, drives, cancel) = (Pool::default(), HashMap::new(), AtomicBool::new(false));
+        let (left_loc, right_loc) = (SyncLocation::Local(left.clone()), SyncLocation::Local(right.clone()));
+        let meta = SideMeta { id: String::new(), size: Some(3), modified: None, md5: None, drive_file: None };
+        let copied = copy_item(&left_loc, &right_loc, "a.txt", false, Some(&meta), Some(&meta), false, &pool, &[], &drives, &cancel, &Known::default());
+        drop(held);
+        assert!(copied.is_err());
+        assert_eq!(std::fs::read(right.join("a.txt")).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&right).unwrap().count(), 1, "a part file is left");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A copy between folders of the computer that replaces a file goes through a part file:
+    /// one that can't then be named as the file (a folder by that name took the file's place
+    /// since the comparison) fails, and leaves no part file behind.
+    #[test]
+    fn a_failed_copy_between_folders_leaves_no_part_file() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("oe-sync-blocked-{stamp}"));
+        let (left, right) = (root.join("left"), root.join("right"));
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(right.join("a.txt")).unwrap();
+        std::fs::write(left.join("a.txt"), b"a").unwrap();
+        let (pool, drives, cancel) = (Pool::default(), HashMap::new(), AtomicBool::new(false));
+        let (left_loc, right_loc) = (SyncLocation::Local(left.clone()), SyncLocation::Local(right.clone()));
+        let meta = SideMeta { id: String::new(), size: Some(1), modified: None, md5: None, drive_file: None };
+        let copied = copy_item(&left_loc, &right_loc, "a.txt", false, Some(&meta), Some(&meta), false, &pool, &[], &drives, &cancel, &Known::default());
+        assert!(copied.is_err());
+        assert!(right.join("a.txt").is_dir());
+        let there: Vec<_> = std::fs::read_dir(&right).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(there, ["a.txt"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

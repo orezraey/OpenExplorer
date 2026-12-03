@@ -10,7 +10,7 @@ use rune_kit::{Button, ButtonVariant, Kit, MenuItem, Toast, ToastRegion, context
 
 use crate::conflict::{self, Choice};
 use crate::model::{Kind, Location, SortCol, Space, ViewMode, crumbs, format_bytes, format_long, format_size, format_size_exact, format_time, format_time_secs, shown};
-use crate::actions::{self, ClipMode, Dialog};
+use crate::actions::{self, Act, ClipMode, Dialog};
 use crate::{MainTab, State, click, drag_item, dragged_ids, dropped, go_back, go_forward, go_up, key, load, navigate, open, pane_key, paths_for, refresh, row_key, set_sort};
 use crate::icons;
 use crate::ops::Stage;
@@ -111,12 +111,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let queue_menu = transfer_context(s, &k, &mut layer);
     let address_menu = address_context(s, &k, false, &mut layer);
     let address_field_menu = address_field_context(s, &k, false, &mut layer);
+    // The window's height, so Opções, Registrar conta and the task editor always fit inside
+    // short windows from the very first frame they open.
+    let window_h = (s.dialog.is_some() || s.tasks.editor.is_some()).then(|| cx.layout_with("window", |r| r[3])).flatten();
     if !s.dialog_in_picker {
-        // The window's height, so Opções and Registrar conta always fit inside short windows
-        // from the very first frame they open.
-        let window_h = s.dialog.is_some().then(|| cx.layout_with("window", |r| r[3])).flatten();
         dialog(s, &k, window_h, backdrop, &mut layer);
     }
+    crate::tasks_ui::dialogs(s, &k, window_h, &mut layer);
     quit_question(s, &k, &mut layer);
     // Linux: a menu Rune asks for (a text field's Recortar, Copiar, Colar), as the system draws
     // none there.
@@ -128,6 +129,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         MainTab::Explore => panes(s, &k, see_through, &mut layer),
         MainTab::Accounts => accounts_hub(s, &k),
         MainTab::Sync => crate::sync_ui::sync_view(s, &k, backdrop, &mut layer),
+        MainTab::Tasks => crate::tasks_ui::tasks_view(s, &k, backdrop, &mut layer),
     };
     let toolbar_el = toolbar(s, &k, &mut layer);
     let page = if see_through { Color::TRANSPARENT } else { k.c.page };
@@ -166,6 +168,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     }
                     MainTab::Accounts => crate::refresh_all_quotas(s),
                     MainTab::Sync => crate::sync::start_compare(s),
+                    MainTab::Tasks => crate::tasks_ui::reload(s),
                 }
                 return true;
             }
@@ -262,6 +265,10 @@ fn toggle_clear_completed(s: &mut State) {
 
 fn reset_settings(s: &mut State, tx: &mut Tx) {
     let (was_hidden, had_mica) = (s.settings.show_hidden, s.settings.mica);
+    // Abrir com o sistema goes back off, for the system too.
+    if crate::settings::login_shown(s) || s.settings.open_at_login {
+        crate::settings::set_open_at_login(s, false);
+    }
     // Where the window was isn't an option: it stays.
     s.settings = crate::settings::Settings { window: s.settings.window, ..Default::default() };
     // The limits on transfers at once go back too, for those running now as well.
@@ -1224,6 +1231,49 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .child(divider())
                 .child(control_row("row-language", t!("ui.language"), t!("ui.automatic_follows_windows_language"), language));
 
+            // Ao iniciar e fechar: opening at login, and the tray. The tray rows show on Windows
+            // only (see `tray::close_to_tray`): only the first row elsewhere.
+            let login_desc = if s.login_item_error {
+                t!("ui.couldnt_change_it_the_system")
+            } else if s.login_item == Some(rune::LoginItemStatus::RequiresApproval) {
+                t!("ui.turned_off_in_the_systems")
+            } else {
+                t!("ui.open_explorer_opens_by_itself")
+            };
+            let mut startup_card = card_box("card-startup").child(switch_row(
+                "opt-open-at-login",
+                t!("ui.open_with_the_system"),
+                login_desc,
+                None,
+                crate::settings::login_shown(s),
+                |s| {
+                    let on = !crate::settings::login_shown(s);
+                    crate::settings::set_open_at_login(s, on);
+                },
+            ));
+            // The tray rows on Windows only (see `tray::close_to_tray`).
+            if cfg!(windows) {
+                startup_card = startup_card
+                    .child(divider())
+                    .child(switch_row(
+                        "opt-start-in-tray",
+                        t!("ui.open_minimized_in_the_tray"),
+                        t!("ui.only_when_it_opens_with"),
+                        None,
+                        st.start_in_tray,
+                        |s| change_settings(s, |c| c.start_in_tray = !c.start_in_tray),
+                    ))
+                    .child(divider())
+                    .child(switch_row(
+                        "opt-close-to-tray",
+                        t!("ui.closing_the_window_keeps_the"),
+                        t!("ui.the_tray_icon_brings_the"),
+                        None,
+                        st.close_to_tray,
+                        |s| change_settings(s, |c| c.close_to_tray = !c.close_to_tray),
+                    ));
+            }
+
             let purge_badge = st.skip_recycle_bin.then_some((t!("ui.permanent"), rune_kit::BadgeVariant::Accent));
             let files_card = card_box("card-files")
                 .child(switch_row(
@@ -1300,6 +1350,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
 
             opt_page(k, "page-general", t!("common.general"))
                 .child(opt_group(k, Some(t!("ui.appearance")), appearance, None))
+                .child(opt_group(k, Some(t!("ui.on_start_and_close")), startup_card, None))
                 .child(opt_group(k, Some(t!("ui.files")), files_card, None))
                 .child(opt_group(k, Some(t!("ui.updates")), updates_card, None))
                 .child(opt_group(k, Some(t!("ui.about")), about_card, None))
@@ -1772,6 +1823,10 @@ fn tab_terms(tab: crate::settings::OptionsTab) -> Vec<&'static str> {
             t!("ui.app_theme"),
             t!("ui.interface_font"),
             t!("ui.language"),
+            t!("ui.on_start_and_close"),
+            t!("ui.open_with_the_system"),
+            t!("ui.open_minimized_in_the_tray"),
+            t!("ui.closing_the_window_keeps_the"),
             t!("ui.files"),
             t!("ui.show_hidden_files"),
             t!("ui.dont_move_local_files_to"),
@@ -2181,14 +2236,14 @@ fn queue_totals(s: &State, k: &Kit) -> El {
 
 /// A menu spaced and edged as the app's pop-ups: 5 points around its rows and on each side of
 /// a separator, and a faint line around it.
-fn spaced(menu: rune_kit::Menu) -> rune_kit::Menu {
+pub(crate) fn spaced(menu: rune_kit::Menu) -> rune_kit::Menu {
     menu.padding(5.0).separator_spacing(5.0, 5.0).inner_border(1.0)
 }
 
 /// The kit a right-click menu is built with: drawn as [`popup_surface`] (white in the light, a
 /// step lighter than the page in the dark, rounder corners, a faint line), its rows rounded
 /// and its separators as faint.
-fn menu_kit(k: &Kit) -> Kit {
+pub(crate) fn menu_kit(k: &Kit) -> Kit {
     let mut m = k.clone();
     m.radius.md = 12.0;
     m.metrics.popup_row = Some(rune_kit::PopupRowMetrics { height: 28.0, radius: 7.0 });
@@ -2309,7 +2364,8 @@ pub(crate) fn address_field_context(s: &State, k: &Kit, picker: bool, layer: &mu
 
 /// The right-click menu of a node in the navigation tree: Expandir/Recolher, Recortar,
 /// Copiar, Colar, Excluir, Renomear, Nova pasta, and Propriedades. Drawn by the window of its
-/// pane: Procurar pasta's (`picker`) for its own, the main window's for the others.
+/// pane: Procurar pasta's (`picker`) for its own, the main window's for the others. Each item
+/// starts from an [`Act`] (see there before adding one).
 pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> El {
     let anchor = el().key("tree-menu-anchor").size(0.0, 0.0);
     let Some((p, node, open, empty, at)) = s.tree_menu.clone().filter(|m| (m.0 == layout::PICKER_PANE) == picker) else { return anchor };
@@ -2329,15 +2385,16 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     let can_new_folder = loc.as_ref().is_some_and(actions::editable);
     let can_props = parent_entry.is_some();
 
-    let toggle_label = if open { t!("ui.collapse") } else { t!("ui.expand") };
+    let act_item = |act: Act| MenuItem::new(act.label());
+    let toggle = if open { Act::Collapse } else { Act::Expand };
     let n_toggle = node.clone();
-    let expand_item = MenuItem::new(toggle_label).disabled(!can_expand).on_select(move |s: &mut State| {
+    let expand_item = act_item(toggle).disabled(!can_expand).on_select(move |s: &mut State| {
         s.tree_menu = None;
         crate::tree::toggle(s, p, &n_toggle);
     });
 
     let cut_pe = parent_entry.clone();
-    let cut_item = MenuItem::new(t!("ui.cut")).icon(&icons::M_CUT).disabled(!can_cut).on_select(move |s: &mut State| {
+    let cut_item = act_item(Act::Cut).icon(&icons::M_CUT).disabled(!can_cut).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = cut_pe.clone() {
             actions::pick_up_item(s, par, item, ClipMode::Cut);
@@ -2345,7 +2402,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     });
 
     let copy_pe = parent_entry.clone();
-    let copy_item = MenuItem::new(t!("common.copy")).icon(&icons::M_COPY).disabled(!can_copy).on_select(move |s: &mut State| {
+    let copy_item = act_item(Act::Copy).icon(&icons::M_COPY).disabled(!can_copy).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = copy_pe.clone() {
             actions::pick_up_item(s, par, item, ClipMode::Copy);
@@ -2353,7 +2410,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     });
 
     let paste_loc = loc.clone();
-    let paste_item = MenuItem::new(t!("ui.paste")).icon(&icons::M_PASTE).disabled(!can_paste).on_select(move |s: &mut State| {
+    let paste_item = act_item(Act::Paste).icon(&icons::M_PASTE).disabled(!can_paste).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some(to) = paste_loc.clone() {
             actions::paste_into(s, to);
@@ -2361,7 +2418,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     });
 
     let del_pe = parent_entry.clone();
-    let del_item = MenuItem::new(t!("common.delete")).icon(&icons::M_DELETE).disabled(!can_delete).danger(true).on_select(move |s: &mut State| {
+    let del_item = act_item(Act::Delete).icon(&icons::M_DELETE).disabled(!can_delete).danger(true).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = del_pe.clone() {
             actions::ask_delete_item(s, p, par, item);
@@ -2369,7 +2426,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     });
 
     let ren_pe = parent_entry.clone();
-    let ren_item = MenuItem::new(t!("common.rename")).icon(&icons::M_RENAME).disabled(!can_rename).on_select(move |s: &mut State| {
+    let ren_item = act_item(Act::Rename).icon(&icons::M_RENAME).disabled(!can_rename).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = ren_pe.clone() {
             actions::ask_rename_item(s, p, par, item);
@@ -2377,7 +2434,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     });
 
     let nf_loc = loc.clone();
-    let new_folder_item = MenuItem::new(t!("common.new_folder")).key("tree-menu-new-folder").icon(&icons::M_NEW_FOLDER).disabled(!can_new_folder).on_select_tx(move |s: &mut State, tx: &mut Tx| {
+    let new_folder_item = act_item(Act::NewFolder).key("tree-menu-new-folder").icon(&icons::M_NEW_FOLDER).disabled(!can_new_folder).on_select_tx(move |s: &mut State, tx: &mut Tx| {
         s.tree_menu = None;
         if let Some(to) = nf_loc.clone() {
             actions::ask_new_folder_in(s, p, to, tx);
@@ -2386,14 +2443,14 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
 
     // Nova pasta criptografada, where one can be kept.
     let crypt_item = loc.clone().filter(crate::encrypted::offered).map(|to| {
-        MenuItem::new(t!("encrypted.new_encrypted_folder")).key("tree-menu-new-encrypted").icon(&icons::M_FOLDER_LOCK).on_select(move |s: &mut State| {
+        act_item(Act::NewEncryptedFolder).key("tree-menu-new-encrypted").icon(&icons::M_FOLDER_LOCK).on_select(move |s: &mut State| {
             s.tree_menu = None;
             crate::encrypted::ask_create(s, p, to.clone());
         })
     });
 
     let props_pe = parent_entry;
-    let props_item = MenuItem::new(t!("common.properties")).key("tree-menu-properties").icon(&icons::M_PROPERTIES).disabled(!can_props).on_select(move |s: &mut State| {
+    let props_item = act_item(Act::Properties).key("tree-menu-properties").icon(&icons::M_PROPERTIES).disabled(!can_props).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = props_pe.clone() {
             actions::properties_of(s, p, par, vec![item]);
@@ -2425,14 +2482,14 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
 // Context menu
 
 /// The right-click menu of the pane it was opened in: on the selection, or on the folder
-/// when opened over empty space.
+/// when opened over empty space. Each item starts from an [`Act`] (see there before adding one).
 pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> El {
     let anchor = el().key("menu-anchor").size(0.0, 0.0);
     let Some((p, at)) = s.menu.filter(|m| (m.0 == layout::PICKER_PANE) == picker) else { return anchor };
     let n = s.panes[p].selected.len();
     let editable = actions::editable(&s.panes[p].loc);
-    let item = |label: &str, glyph: &'static Icon, keys: &str, enabled: bool, f: fn(&mut State, usize, &mut Tx)| {
-        MenuItem::new(label).icon(glyph).shortcut(keys).disabled(!enabled).on_select_tx(move |s: &mut State, tx: &mut Tx| {
+    let item = |act: Act, glyph: &'static Icon, keys: &str, enabled: bool, f: fn(&mut State, usize, &mut Tx)| {
+        MenuItem::new(act.label()).icon(glyph).shortcut(keys).disabled(!enabled).on_select_tx(move |s: &mut State, tx: &mut Tx| {
             s.menu = None;
             f(s, p, tx);
         })
@@ -2444,50 +2501,50 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
         menu = menu.min_width(270.0);
         if n > 0 {
             menu = menu
-                .item(item(t!("common.open"), &icons::M_OPEN, "Enter", n == 1, actions::open))
+                .item(item(Act::Open, &icons::M_OPEN, "Enter", n == 1, actions::open))
                 .separator()
-                .item(item(t!("common.restore"), &icons::M_RESTORE, "", true, |s, p, _| actions::restore(s, p)))
-                .item(item(t!("ui.delete_permanently"), &icons::M_DELETE, "Del", true, |s, p, _| actions::ask_purge(s, p)).danger(true))
+                .item(item(Act::Restore, &icons::M_RESTORE, "", true, |s, p, _| actions::restore(s, p)))
+                .item(item(Act::DeletePermanently, &icons::M_DELETE, "Del", true, |s, p, _| actions::ask_purge(s, p)).danger(true))
                 .separator()
-                .item(item(t!("common.properties"), &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)))
+                .item(item(Act::Properties, &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)))
                 .separator();
         }
-        menu = menu.item(item(t!("common.empty_trash"), &icons::M_EMPTY_TRASH, "", true, |s, p, _| actions::ask_empty_trash(s, p)).danger(true));
+        menu = menu.item(item(Act::EmptyTrash, &icons::M_EMPTY_TRASH, "", true, |s, p, _| actions::ask_empty_trash(s, p)).danger(true));
         return menu.on_close(|s: &mut State| s.menu = None).build(&menu_kit(k), layer);
     }
     let changeable = actions::items_editable(&s.panes[p].loc);
     if n > 0 {
-        menu = menu.item(item(t!("common.open"), &icons::M_OPEN, "Enter", n == 1, actions::open));
+        menu = menu.item(item(Act::Open, &icons::M_OPEN, "Enter", n == 1, actions::open));
         if actions::shows_results(&s.panes[p].loc) {
-            menu = menu.item(item(t!("ui.show_in_folder"), &icons::M_SHOW_IN_FOLDER, "", n == 1, actions::show_in_folder));
+            menu = menu.item(item(Act::ShowInFolder, &icons::M_SHOW_IN_FOLDER, "", n == 1, actions::show_in_folder));
         }
         // A folder made by rclone or on another computer.
         if crate::encrypted::open_as_target(s, p).is_some() {
-            menu = menu.min_width(250.0).item(item(t!("encrypted.open_as_encrypted_folder"), &icons::M_FOLDER_LOCK, "", true, crate::encrypted::ask_open_as));
+            menu = menu.min_width(250.0).item(item(Act::OpenAsEncryptedFolder, &icons::M_FOLDER_LOCK, "", true, crate::encrypted::ask_open_as));
         }
         menu = menu
             .separator()
-            .item(item(t!("ui.cut"), &icons::M_CUT, "Ctrl+X", actions::cuttable(&s.panes[p].loc), |s, p, _| actions::pick_up(s, p, ClipMode::Cut)))
-            .item(item(t!("common.copy"), &icons::M_COPY, "Ctrl+C", changeable, |s, p, _| actions::pick_up(s, p, ClipMode::Copy)));
+            .item(item(Act::Cut, &icons::M_CUT, "Ctrl+X", actions::cuttable(&s.panes[p].loc), |s, p, _| actions::pick_up(s, p, ClipMode::Cut)))
+            .item(item(Act::Copy, &icons::M_COPY, "Ctrl+C", changeable, |s, p, _| actions::pick_up(s, p, ClipMode::Copy)));
     }
-    menu = menu.item(item(t!("ui.paste"), &icons::M_PASTE, "Ctrl+V", actions::can_paste(s, p), |s, p, _| actions::paste(s, p)));
+    menu = menu.item(item(Act::Paste, &icons::M_PASTE, "Ctrl+V", actions::can_paste(s, p), |s, p, _| actions::paste(s, p)));
     if n > 0 {
-        let rename_label = if n > 1 { t!("ui.batch_rename") } else { t!("common.rename") };
+        let rename = if n > 1 { Act::BatchRename } else { Act::Rename };
         menu = menu
             .separator()
-            .item(item(t!("common.delete"), &icons::M_DELETE, "Del", changeable, |s, p, _| actions::ask_delete(s, p)).danger(true))
-            .item(item(rename_label, &icons::M_RENAME, "F2", changeable, actions::ask_rename));
+            .item(item(Act::Delete, &icons::M_DELETE, "Del", changeable, |s, p, _| actions::ask_delete(s, p)).danger(true))
+            .item(item(rename, &icons::M_RENAME, "F2", changeable, actions::ask_rename));
         if changeable && matches!(s.panes[p].loc, Location::Drive { .. } | Location::DriveSearch(_)) {
-            let label = if actions::stars_to_add(s, p) { t!("common.add_star") } else { t!("common.remove_star") };
-            menu = menu.item(item(label, &icons::M_STAR, "", true, |s, p, _| actions::star(s, p)));
+            let star = if actions::stars_to_add(s, p) { Act::AddStar } else { Act::RemoveStar };
+            menu = menu.item(item(star, &icons::M_STAR, "", true, |s, p, _| actions::star(s, p)));
         }
     }
     // Sharing, for one Drive item.
     if n == 1 && editable && matches!(s.panes[p].loc, Location::Drive { .. }) {
         menu = menu
             .separator()
-            .item(item(t!("common.copy_link"), &icons::M_LINK, "", true, crate::sharing::copy_link))
-            .item(item(t!("ui.share"), &icons::M_SHARE, "", true, crate::sharing::ask_share));
+            .item(item(Act::CopyLink, &icons::M_LINK, "", true, crate::sharing::copy_link))
+            .item(item(Act::Share, &icons::M_SHARE, "", true, crate::sharing::ask_share));
     }
     // Public or sharing links, for one item of a cloud account that makes them.
     if n == 1
@@ -2496,30 +2553,30 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
     {
         menu = menu
             .separator()
-            .item(item(t!("common.copy_link"), &icons::M_LINK, "", true, copy))
-            .item(item(t!("ui.remove_link"), &icons::M_LINK, "", true, remove));
+            .item(item(Act::CopyLink, &icons::M_LINK, "", true, copy))
+            .item(item(Act::RemoveLink, &icons::M_LINK, "", true, remove));
     }
     // Every version of a B2 item, for good.
     if n > 0 && changeable && crate::b2::at(&s.panes[p].loc).is_some() {
-        menu = menu.min_width(250.0).item(item(t!("ui.delete_every_version"), &icons::M_DELETE, "", true, crate::b2::ask_purge).danger(true));
+        menu = menu.min_width(250.0).item(item(Act::DeleteEveryVersion, &icons::M_DELETE, "", true, crate::b2::ask_purge).danger(true));
     }
     // A B2 bucket's large uploads that stopped midway.
     if crate::b2::menu_bucket(s, p).is_some() {
-        menu = menu.separator().item(item(t!("ui.unfinished_uploads"), &icons::M_PROPERTIES, "", true, crate::b2::ask_unfinished));
+        menu = menu.separator().item(item(Act::UnfinishedUploads, &icons::M_PROPERTIES, "", true, crate::b2::ask_unfinished));
     }
-    menu = menu.separator().item(item(t!("common.new_folder"), &icons::M_NEW_FOLDER, "Ctrl+Shift+N", editable, actions::ask_new_folder));
+    menu = menu.separator().item(item(Act::NewFolder, &icons::M_NEW_FOLDER, "Ctrl+Shift+N", editable, actions::ask_new_folder));
     if crate::encrypted::offered(&s.panes[p].loc) {
-        menu = menu.item(item(t!("encrypted.new_encrypted_folder"), &icons::M_FOLDER_LOCK, "", true, |s, p, _| {
+        menu = menu.item(item(Act::NewEncryptedFolder, &icons::M_FOLDER_LOCK, "", true, |s, p, _| {
             let loc = s.panes[p].loc.clone();
             crate::encrypted::ask_create(s, p, loc);
         }));
     }
     // What was deleted from a Dropbox folder, to bring back.
     if crate::dropbox::shows_folder(s, p) {
-        menu = menu.item(item(t!("ui.deleted_items"), &icons::M_RESTORE, "", true, crate::dropbox::show_deleted));
+        menu = menu.item(item(Act::DeletedItems, &icons::M_RESTORE, "", true, crate::dropbox::show_deleted));
     }
     if n > 0 {
-        menu = menu.separator().item(item(t!("common.properties"), &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)));
+        menu = menu.separator().item(item(Act::Properties, &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)));
     }
     menu.on_close(|s: &mut State| s.menu = None).build(&menu_kit(k), layer)
 }
@@ -4439,7 +4496,8 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let waiting_oauth = s.login.is_some() || s.servers.onedrive.login.is_some() || s.servers.dropbox_login.is_some();
     let total_accounts = s.accounts.len() + s.servers.list.iter().filter(|sv| !is_encrypted(sv)).count();
 
-    let nav_tab = |key: &'static str, tab: MainTab, glyph: &'static Icon, label: &str, badge: Option<usize>, busy_dot: bool| -> El {
+    // `running`: words in a blue pill after the label, as Agendar's while a task runs.
+    let nav_tab = |key: &'static str, tab: MainTab, glyph: &'static Icon, label: &str, badge: Option<usize>, busy_dot: bool, running: Option<String>| -> El {
         let on = s.main_tab == tab;
         let ink = if on { k.c.text_accent } else { k.c.text_base };
         let icon_ink = if on { k.c.text_accent } else { k.c.icon_muted };
@@ -4454,7 +4512,19 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(icon(glyph, 16.0).color(icon_ink))
             .child(text(label.to_string()).font(font).color(ink));
 
-        if busy_dot {
+        if let Some(words) = running {
+            let (_, fill, ink) = tone(k, Tone::Blue);
+            inner = inner.child(
+                row()
+                    .key(format!("{key}-running"))
+                    .h(16.0)
+                    .px(6.0)
+                    .center()
+                    .radius(8.0)
+                    .fill(fill)
+                    .child(text(words).font(rune::TextStyle { weight: 500.0, ..k.ty.caption() }).color(ink)),
+            );
+        } else if busy_dot {
             inner = inner.child(el().size(6.0, 6.0).radius(3.0).fill(k.c.text_accent));
         } else if let Some(count) = badge.filter(|&n| n > 0) {
             let pill_bg = if on {
@@ -4498,10 +4568,13 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_press(move |s: &mut State| crate::set_main_tab(s, tab))
     };
 
+    // One task runs at a time across the app.
+    let tasks_running = (s.tasks.sched.running.is_some() || s.tasks.sched.background_task().is_some()).then(|| tn!("ui.n_running", 1));
     let refresh_help = match s.main_tab {
         MainTab::Explore => t!("ui.reload_the_current_folder"),
         MainTab::Accounts => t!("ui.refresh_storage_usage_across_accounts"),
         MainTab::Sync => t!("ui.compare_configured_folders"),
+        MainTab::Tasks => t!("ui.reload_the_scheduled_tasks"),
     };
 
     let view_label = t!("ui.view");
@@ -4577,9 +4650,10 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .center_y()
         .fill(k.c.bg_base)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak)
-        .child(nav_tab("tab-explore", MainTab::Explore, &icons::TAB_EXPLORE, t!("ui.explore"), None, false))
-        .child(nav_tab("tab-accounts", MainTab::Accounts, &icons::TAB_ACCOUNTS, t!("common.accounts"), Some(total_accounts), waiting_oauth))
-        .child(nav_tab("tab-sync", MainTab::Sync, &icons::TAB_SYNC, t!("ui.sync"), None, s.sync.is_busy()))
+        .child(nav_tab("tab-explore", MainTab::Explore, &icons::TAB_EXPLORE, t!("ui.explore"), None, false, None))
+        .child(nav_tab("tab-accounts", MainTab::Accounts, &icons::TAB_ACCOUNTS, t!("common.accounts"), Some(total_accounts), waiting_oauth, None))
+        .child(nav_tab("tab-sync", MainTab::Sync, &icons::TAB_SYNC, t!("ui.sync"), None, s.sync.is_busy(), None))
+        .child(nav_tab("tab-tasks", MainTab::Tasks, &crate::tasks_ui::TAB_ICON, t!("ui.scheduled_tasks"), None, false, tasks_running))
         .child(sep())
         .child(
             tool(k, "reload-all", &icons::REFRESH, t!("common.refresh"), true, |s: &mut State, _| match s.main_tab {
@@ -4590,6 +4664,7 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 }
                 MainTab::Accounts => crate::refresh_all_quotas(s),
                 MainTab::Sync => crate::sync::start_compare(s),
+                MainTab::Tasks => crate::tasks_ui::reload(s),
             })
             .help(refresh_help)
             .help_keys(["F5"]),
@@ -6346,22 +6421,21 @@ fn path_bar(s: &State, k: &Kit, p: usize) -> El {
     let steps = crumbs(&s.panes[p].loc);
     let last = steps.len().saturating_sub(1);
     let lock = crate::encrypted::lock_step(&s.panes[p].loc);
+    // The steps before the folder shown keep their names and, when the bar is short, are cut
+    // from the left, as in Explorer: the nearest folders stay in sight. The folder shown keeps
+    // its name up to a width. Squeezing every step alike left a deep path (macOS' /var/folders/…)
+    // in a narrow bar without a letter, the folder shown too.
+    let mut before = row().key("crumbs-before").min_w(0.0).shrink().justify_end().center_y().clip_soft(8.0);
     for (i, c) in steps.into_iter().enumerate() {
-        if i > 0 {
-            path = path.child(icon(&icons::CHEVRON, 12.0).color(k.c.icon_faint));
-        }
         let to = c.to;
         let step = row().key(format!("crumb-{i}")).role("link").label(c.label.clone());
         // The last step is the folder shown, which screen readers say is the current one.
-        let step = if i == last { step.current(rune::Current::Location) } else { step };
-        path = path.child(
-            step
+        let step = if i == last { step.current(rune::Current::Location).max_w(160.0) } else { step };
+        let step = step
                 .h(22.0)
                 .px(5.0)
                 .center_y()
                 .radius(k.radius.sm)
-                .min_w(0.0)
-                .shrink()
                 .hover(k.c.hover)
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State| navigate(s, p, to.clone()))
@@ -6375,8 +6449,12 @@ fn path_bar(s: &State, k: &Kit, p: usize) -> El {
                         .shrink()
                         .min_w(0.0)
                         .help_when_truncated(c.label),
-                ),
-        );
+                );
+        if i < last {
+            before = before.child(step).child(icon(&icons::CHEVRON, 12.0).color(k.c.icon_faint));
+        } else {
+            path = path.child(std::mem::replace(&mut before, row())).child(step);
+        }
     }
     // The bar's empty part, after the last step: a click there edits the address.
     path.child(el().key("address-edit").grow(1.0).h_full().min_w(16.0).cursor(Cursor::Text).on_press(move |s: &mut State| actions::edit_address(s, p)))

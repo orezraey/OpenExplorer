@@ -334,15 +334,17 @@ como um objeto JSON na saída padrão, no lugar do resumo do fim: `bytes`, `seco
 `bytes_per_second`, `copied`, `replaced`, `deleted`, `kept`, `case_kept` e `errors`. O `--json` e o
 `--dry-run` não podem ir juntos. As contagens são de arquivos e pastas.
 
-Onde o destino não distingue maiúsculas e minúsculas, um item de lá cujo nome difere do da origem
-só nisso é tomado pelo mesmo item: fica com o nome que tem e é comparado com o da origem como um
-só, então é substituído, mantido (com `-u`) ou deixado como está, e nunca excluído. Cada um é
-informado, e os totais contam esses itens (`case_kept`). Um arquivo e uma pasta não podem ser
-pareados assim: a cópia do da origem falha e é informada como erro, e então nada é excluído. O
-destino não distingue maiúsculas e minúsculas no PC quando o disco não distingue, como os discos
-do Windows, e em toda nuvem e servidor, menos no Google Drive, que mantém esses nomes separados. A
-janela Sincronizar do app ainda não tem essa proteção, e nomes que diferem só na forma como as
-letras acentuadas são codificadas (normalização Unicode) não são pareados.
+Onde um lado não distingue maiúsculas e minúsculas, um item cujo nome difere do do outro lado só
+nisso é tomado pelo mesmo item: os dois são comparados como um só, então ele é substituído,
+mantido (com `-u`) ou deixado como está, e nunca excluído. Um arquivo e uma pasta não podem ser
+pareados assim: a cópia do da origem falha e é informada como erro, e então nada é excluído. Os
+discos do Windows e do macOS, o OneDrive, o Dropbox e o Telegram não distinguem maiúsculas e
+minúsculas, e o Google Drive mantém esses nomes separados. Nos servidores FTP, SFTP e WebDAV, no
+MEGA e no B2 a linha de comando não tem como saber (um servidor FTP, SFTP ou WebDAV no Windows não
+distingue), então ali o `sync` mantém um item escrito de outro jeito com o nome que tem e nunca o
+exclui: cada um é informado, e os totais contam esses itens (`case_kept`). A janela Sincronizar do
+app pareia os nomes nos discos e nuvens do mesmo jeito, mas não nos servidores. Nomes que diferem
+só na forma como as letras acentuadas são codificadas (normalização Unicode) não são pareados.
 
 O `speedtest <pasta>` mede o envio e o download separadamente. Ele cria arquivos de dados
 aleatórios no PC (um de 100 MiB, a não ser que `--size` e `--files` digam outra coisa; K, M e G

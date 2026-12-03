@@ -55,6 +55,9 @@ helper there when a second provider needs it.
   for `Protocol::B2` to find every spot.
 - `settings.rs`: transfers at once (`uploads`, `downloads`, up to 10) and
   `big_files_in_segments`.
+- `cli.rs`, the command line: `server_remote_name` gives the provider its remote name, and
+  `cmd_about` reports its space or answers "not supported". Both match every `Protocol`, so the
+  app doesn't build until each has an arm. See `.claude/skills/command-line/SKILL.md`.
 - Strings go through `t!("key")`, `tr!("key", name)` and `tn!("key", count)` from
   `openexplorer_i18n`, with each message added, translated, to every language's catalog in
   `crates/i18n/locales/app/` under the same key (`<file or crate>.<words>`, placeholders as

@@ -487,14 +487,14 @@ fn there(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
-/// Same path, as the system compares them: Windows ignores case.
+/// Same path, as the system compares them: Windows and macOS ignore case.
 fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) { a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() } else { a == b }
+    if crate::ops::IGNORES_CASE { a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() } else { a == b }
 }
 
 /// What two paths share when they are the [`same_path`], to keep many of them in a set.
 fn path_key(path: &Path) -> PathBuf {
-    if cfg!(windows) { PathBuf::from(path.to_string_lossy().to_lowercase()) } else { path.to_path_buf() }
+    if crate::ops::IGNORES_CASE { PathBuf::from(path.to_string_lossy().to_lowercase()) } else { path.to_path_buf() }
 }
 
 /// The server path's name.
@@ -573,7 +573,7 @@ impl Step {
                 if !there(from) {
                     return Err(tr!("undo.name_is_no_longer_in_folder", name = name_of(from), folder = dir_of(from)));
                 }
-                if there(to) && !same_path(from, to) {
+                if there(to) && !ops::same_file(from, to) {
                     return Err(tr!("undo.name_already_exists_in_folder", name = name_of(to), folder = dir_of(to)));
                 }
                 if !to.parent().is_some_and(Path::is_dir) {
@@ -1056,6 +1056,23 @@ mod tests {
         std::fs::create_dir(&fresh).unwrap();
         undo_then_redo(record("criar", vec![Step::RemoveDir { path: fresh.clone() }]), &mut reach, |_| assert!(!fresh.exists()));
         assert!(fresh.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A rename that only changes case goes back and forth, on disks that ignore case too
+    /// (Windows', macOS'), where the old name "exists" as the file itself.
+    #[test]
+    fn a_case_only_rename_goes_back_and_forth() {
+        let dir = scratch("case");
+        let (lower, upper) = (dir.join("nota.txt"), dir.join("NOTA.txt"));
+        std::fs::write(&lower, "oi").unwrap();
+        let names = || std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let mut reach = Fake::default();
+        std::fs::rename(&lower, &upper).unwrap();
+        undo_then_redo(record("renomear", vec![Step::Move { from: upper.clone(), to: lower.clone() }]), &mut reach, |_| {
+            assert_eq!(names(), ["nota.txt"]);
+        });
+        assert_eq!(names(), ["NOTA.txt"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

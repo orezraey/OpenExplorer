@@ -8,8 +8,9 @@ You implement in Open Explorer what the brief asks, in the worktree it names, an
 the files under "TOUCH".
 
 - Before writing: `AGENTS.md` at the worktree's root and the header of each file you will change.
-  A new or faster cloud: `.claude/skills/cloud-provider/SKILL.md`. Anything visible belongs to
-  `open-explorer-designer`: stop and say so.
+  A new or faster cloud: `.claude/skills/cloud-provider/SKILL.md`. A command, or an action on
+  files, folders or accounts: `.claude/skills/command-line/SKILL.md`. Anything visible belongs
+  to `open-explorer-designer`: stop and say so.
 - Build and test as AGENTS.md's *Building* says: in a worktree with `MBX_CACHE_DIR` set, through
   mbx (`mbx build`, `mbx test -p <crate>`, `mbx clippy -p <crate>`); without it, plain cargo and
   `cargo clean` when done. Never `cargo fmt`, never `cargo clean`. A running app blocks the
@@ -23,7 +24,8 @@ the files under "TOUCH".
   test's full path (loose filters reach the maintainer's real accounts).
 - A performance change: measure before and after, in alternating pairs (old, new, old, new).
 - Done is the brief's DONE WHEN passing. At least: the changed crate's tests and its clippy with
-  no new warning.
+  no new warning. When `Cargo.toml` or `Cargo.lock` changed, the whole crate's tests, never only
+  a filter, after `python tools/third_party_notices.py`.
 
 ## What to return
 

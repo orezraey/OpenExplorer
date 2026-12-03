@@ -109,7 +109,8 @@ impl Progress {
     }
 
     /// Asks it to stop: one still waiting is cancelled at once and won't start; one running
-    /// stops within a chunk.
+    /// stops within a chunk. It wakes at once, on this thread: a wake that cancels must check
+    /// `cancelled()` first, or it recurses.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
         let _ = self.stage.compare_exchange(Stage::Waiting as u8, Stage::Cancelled as u8, Ordering::Relaxed, Ordering::Relaxed);
@@ -396,9 +397,21 @@ pub fn path_key(path: &Path) -> String {
     if IGNORES_CASE { path.to_lowercase() } else { path.into_owned() }
 }
 
-/// Same path as the system compares names: on Windows, renaming `a.txt` to `A.txt` is allowed.
-fn same_file(a: &Path, b: &Path) -> bool {
-    path_key(a) == path_key(b)
+/// Whether `a` and `b` name one item, so renaming `a.txt` to `A.txt` is allowed. On macOS a disk
+/// may still tell case apart (a case-sensitive volume): there `A.txt` can be another file, which
+/// the rename would replace, so the two must also be one file on disk.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    if path_key(a) != path_key(b) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    true
 }
 
 pub fn new_folder(dir: &Path, name: &str) -> Result<PathBuf, String> {
@@ -603,6 +616,10 @@ fn copy_bytes(src: &Path, to: &Path, prog: &Progress) -> std::io::Result<()> {
             sent.bytes = done as u64;
         }
         if sent.prog.cancelled() { libc::COPYFILE_QUIT } else { libc::COPYFILE_CONTINUE }
+    }
+    // A clone is done in one step and calls `chunk` never: a Cancelar already given stops it here.
+    if prog.cancelled() {
+        return Err(std::io::ErrorKind::Interrupted.into());
     }
     // A link is copied as what it points to, as before; the clone would copy the link itself.
     let real = std::fs::canonicalize(src)?;

@@ -17,6 +17,10 @@ helper; copy its values only when none fits, and then add the new part here.
 Cards hold rows; rows never get their own borders. A list in a dialog is a card of rows with
 dividers, not boxed items.
 
+Every window's view ends with `ui::window_root(base, layer, page colour)`, never a bare
+`rune_kit::root`: Rune draws the system's menus and tooltips light or dark by the root's fill,
+so without it they follow Windows' theme, not the app's.
+
 ## Rows
 
 | Row | Helper |
@@ -71,6 +75,10 @@ close every dialog.
   with `rename_menu_row` (name, a grey hint at the right, a check on the chosen one),
   `rename_menu_label` for group names and `rename_menu_line` between groups. Never a modal
   dialog for what is a list of choices.
+- **A text field's menu** (Cut, Copy, Paste) is drawn by Windows and macOS unless the field
+  sets `on_secondary_press`. To give it the app's menu, follow the address field
+  (`ui::address_field_context`): the field stays open while the menu shows, and the focus goes
+  back to it when the menu closes.
 
 ## Pills, chips and dots
 

@@ -67,6 +67,12 @@ Open Explorer X.Y.Z <one sentence: the two or three things this version brings>.
 - Leave out what users don't see: refactors, tests, CI, the build cache, agent tooling,
   dependency bumps with no visible effect.
 - Fold many commits about one feature into one or two bullets.
+- **Fixes** lists only what was broken in a released version: check that the commit that broke
+  it is in the last tag (`git merge-base --is-ancestor <commit that broke it> <last tag>`). A
+  fix of something that came after the tag, or a change that only undoes a workaround, is left
+  out.
+- **Before you update** stays only while what it warns about can still happen to someone
+  updating from a version still in use; say in step 4 whether you kept it and why.
 - Every translation has the same `## X.Y.Z - YYYY-MM-DD` heading, byte for byte, and the same
   sections and bullets. No `## ` line inside an entry: the release workflow cuts each entry at
   the next one.
@@ -114,7 +120,17 @@ update note.>
 Show `git log -1 --stat`. Then ask before each of these, separately; never do one without its
 own yes:
 
-- pushing the commit (to `main`, or opening a pull request if it is on another branch);
+- pushing the commit (to `main`, or opening a pull request if it is on another branch). Just
+  before, `git fetch origin` and read `git log --oneline HEAD..origin/main`: when `main` moved
+  and nothing there is visible to users, `git rebase origin/main`, rerun the changelog test,
+  and push; when something is, add it to the entry and ask for approval again;
 - tagging: `git tag vX.Y.Z <commit on main>` and `git push origin vX.Y.Z`. The tag must match
   the version in `Cargo.toml` and point at the commit that is on `main`. Pushing it publishes
   the release.
+
+After the tag: `gh run list --workflow release.yml` shows two runs. The version commit's push to
+`main` starts a build-only run (it changed `Cargo.lock`); the release is the run whose branch is
+`vX.Y.Z`. When it ends, `gh release view vX.Y.Z` must list the packages of the three platforms
+(Windows setup and portable, Linux `.tar.gz`, macOS `.zip`), `checksums.txt`,
+`checksums.txt.sig` and one `release-notes.<id>.md` per language other than English.
+Report it done only after that.

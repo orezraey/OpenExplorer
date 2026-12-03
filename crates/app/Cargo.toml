@@ -54,7 +54,7 @@ fontique = { version = "0.12", default-features = false, features = ["std", "sys
 # Whether such a font has the characters (its cmap): the version hayro's skrifa reads fonts with.
 read-fonts = { version = "0.46.0", default-features = false, features = ["std"] }
 # The TMDB and TVDB keys, kept like the accounts' credentials.
-keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native", "sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
 # Tests read the Portuguese words.

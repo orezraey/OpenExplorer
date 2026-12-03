@@ -900,6 +900,10 @@ pub fn shown(name: &str) -> String {
     name.replace('/', &NAME_SLASH.to_string())
 }
 
+/// What separates the folders of a place as the app writes it out ("Servidor\Pasta\item" in the
+/// transfers): the system's own, `\` on Windows and `/` on macOS and Linux.
+pub const SHOWN_SEP: &str = if cfg!(windows) { "\\" } else { "/" };
+
 /// A name typed over a shown one, as Drive gets it: each [`NAME_SLASH`] back to `/`.
 pub fn typed(name: &str) -> String {
     name.replace(NAME_SLASH, "/")

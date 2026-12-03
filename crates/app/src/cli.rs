@@ -2192,7 +2192,11 @@ fn cmd_about(s: &mut State, raw: &str, json: bool, out: &mut dyn Write) -> Resul
                     trashed: Some(q.deleted),
                 }
             }
-            _ => return Err(t!("cli.about_not_supported").into()),
+            // Named one by one, so a new protocol doesn't build until someone decides here. An
+            // encrypted folder (Crypt) is never a remote: `find_remote` leaves it out.
+            Protocol::B2 | Protocol::Telegram | Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs | Protocol::Crypt => {
+                return Err(t!("cli.about_not_supported").into());
+            }
         },
     };
 
@@ -2399,9 +2403,11 @@ fn sync_dry_run_summary(copied: usize, replaced: usize, deleted: usize, kept: us
 }
 
 /// What `sync` changes in the engine's plan for paths that differ only in letter case. The
-/// engine pairs paths by their exact text, so on a destination that ignores case `Docs/a.txt`
-/// (only the source's) and `docs/a.txt` (only the destination's) are a copy and a deletion of
-/// the same item there, and a link spelled otherwise than on the other side is not seen as one.
+/// engine pairs such names where it knows a side ignores case (Windows and macOS disks,
+/// OneDrive, Dropbox, Telegram), and then this finds nothing. It takes every other server for
+/// one that tells case apart, but an FTP, SFTP or WebDAV server on Windows doesn't: there
+/// `Docs/a.txt` (only the source's) and `docs/a.txt` (only the destination's) would be a copy
+/// and a deletion of the same item, and a link spelled otherwise would not be seen as one.
 #[derive(Default)]
 struct CaseTwins {
     /// The destination's items kept for a source path spelled otherwise (their twin), as
@@ -3597,7 +3603,7 @@ fn split_dest_path(raw: &str) -> Result<(String, String), String> {
 
 fn names_match(loc: &Location, a: &str, b: &str) -> bool {
     match loc {
-        Location::Local(_) if cfg!(windows) => a.to_lowercase() == b.to_lowercase(),
+        Location::Local(_) if crate::ops::IGNORES_CASE => a.to_lowercase() == b.to_lowercase(),
         Location::Server { .. } => a.to_lowercase() == b.to_lowercase(),
         _ => a == b,
     }
@@ -4327,6 +4333,7 @@ mod tests {
     use openexplorer_telegram::fake::Fake as TelegramFake;
 
     use super::*;
+    use crate::actions::Act;
 
     fn s_vec(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()
@@ -4371,6 +4378,73 @@ mod tests {
         s.accounts.clear();
         s.servers.list.clear();
         s
+    }
+
+    /// Whether the command line does what a right-click menu action does.
+    enum Parity {
+        /// The commands that do it.
+        Cli(&'static [&'static str]),
+        /// Why only the window does it, in a few words.
+        GuiOnly(&'static str),
+    }
+
+    /// Every right-click menu action ([`Act`]) against the command line as it is. A new `Act`
+    /// doesn't build until it is answered here: name the commands that do the same (the test
+    /// below checks each is a real command), or say why the window keeps it to itself. No `_`
+    /// arm, on purpose.
+    fn parity(a: Act) -> Parity {
+        use Parity::{Cli, GuiOnly};
+        match a {
+            Act::Open => GuiOnly("opens the file in its app, or the folder in the pane"),
+            Act::ShowInFolder => GuiOnly("leaves a search's results for the item's folder; the command line doesn't search"),
+            Act::Cut => Cli(&["move", "moveto"]),
+            Act::Copy => Cli(&["copy", "copyto"]),
+            Act::Paste => Cli(&["copy", "copyto", "move", "moveto"]),
+            // A file with deletefile, a folder with purge: to the Recycle Bin or the cloud's
+            // trash where there is one, for good with --permanent where there isn't.
+            Act::Delete => Cli(&["deletefile", "purge"]),
+            // moveto to a new name in the same folder renames in place.
+            Act::Rename => Cli(&["moveto"]),
+            Act::BatchRename => GuiOnly("rules and a preview in a dialog"),
+            Act::AddStar | Act::RemoveStar => GuiOnly("Drive's stars have no command"),
+            Act::CopyLink => GuiOnly("puts a sharing or public link on the clipboard; no command makes links"),
+            Act::Share => GuiOnly("Drive's sharing dialog"),
+            Act::RemoveLink => GuiOnly("no command makes or removes links"),
+            Act::DeleteEveryVersion => GuiOnly("B2's older versions have no command"),
+            Act::UnfinishedUploads => GuiOnly("a dialog of a B2 bucket's unfinished uploads"),
+            Act::NewFolder => Cli(&["mkdir"]),
+            // Made or found in the window, where its password is asked; the command line then
+            // goes through an encrypted folder the app keeps.
+            Act::NewEncryptedFolder | Act::OpenAsEncryptedFolder => GuiOnly("asks for the encrypted folder's password in a dialog"),
+            Act::DeletedItems => GuiOnly("a dialog of what a Dropbox folder lost, to bring back"),
+            Act::Properties => GuiOnly("a dialog of details; size and lsjson print some of them"),
+            Act::Restore | Act::EmptyTrash => GuiOnly("the command line has no trash commands"),
+            // Shown in a trash, it takes items out of it for good. deletefile and purge do that
+            // with --permanent in MEGA's Rubbish Bin only, where every delete is for good;
+            // Drive's trash can't be reached by a path (address.rs), and elsewhere they still
+            // send to a trash wherever there is one.
+            Act::DeletePermanently => Cli(&["deletefile", "purge"]),
+            Act::Expand | Act::Collapse => GuiOnly("opens or closes a folder in the tree on screen"),
+        }
+    }
+
+    /// Each command [`parity`] names is one the command line runs and has help for; each
+    /// action left to the window says why.
+    #[test]
+    fn menu_actions_name_real_commands() {
+        for a in Act::ALL {
+            match parity(a) {
+                Parity::Cli(names) => {
+                    assert!(!names.is_empty(), "{a:?} names no command");
+                    for &name in names {
+                        assert!(handles(&s_vec(&[name])), "{a:?}: `{name}` isn't a command");
+                        let help = parse_args(&s_vec(&["help", name]));
+                        assert!(matches!(help, Ok(Command::Help(topic)) if topic != HelpTopic::Main), "{a:?}: `help {name}` gives {help:?}");
+                    }
+                }
+                Parity::GuiOnly(why) => assert!(!why.trim().is_empty(), "{a:?} says no reason"),
+            }
+        }
     }
 
     #[test]
@@ -6879,37 +6953,24 @@ mod tests {
         assert_eq!(names, vec!["a.txt", "b.txt"], "{listed}");
     }
 
-    /// `sync` to a local `rclone serve webdav`: WebDAV keeps no trash, so deletions need
-    /// `--permanent`, and then dest lists as src does.
-    /// Run with: `mbx test -p openexplorer -- --ignored cli::tests::sync_webdav_rclone_roundtrip`
-    #[test]
-    #[ignore]
-    fn sync_webdav_rclone_roundtrip() {
-        let tmp = TempDir::new("sync-rclone-webdav");
-        let served = tmp.path().join("served");
-        let src = tmp.path().join("src");
-        std::fs::create_dir_all(served.join("Mirror/oldsub")).unwrap();
-        std::fs::write(served.join("Mirror/extra.txt"), b"extra").unwrap();
-        std::fs::write(served.join("Mirror/oldsub/x.txt"), b"x").unwrap();
-        std::fs::write(served.join("Mirror/a.txt"), b"old").unwrap();
-        std::fs::create_dir_all(src.join("sub")).unwrap();
-        std::fs::write(src.join("a.txt"), b"alpha-new").unwrap();
-        std::fs::write(src.join("sub/b.txt"), b"beta").unwrap();
+    /// Stops the `rclone` it holds when dropped.
+    struct Kill(std::process::Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
 
-        let port: u16 = 28592;
+    /// `rclone serve webdav` of `served` on `port`, listening, and the server "SyncDAV" that
+    /// reaches it. The server stops when the returned [`Kill`] drops.
+    fn serve_webdav(served: &Path, port: u16) -> (Kill, Server) {
         let child = std::process::Command::new("rclone")
             .args(["serve", "webdav", &served.display().to_string(), "--addr", &format!("127.0.0.1:{port}")])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("rclone on PATH");
-        struct Kill(std::process::Child);
-        impl Drop for Kill {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
         let mut guard = Kill(child);
         let deadline = Instant::now() + Duration::from_secs(10);
         while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
@@ -6919,7 +6980,6 @@ mod tests {
             assert!(Instant::now() < deadline, "rclone serve webdav did not listen on 127.0.0.1:{port} within 10s");
             std::thread::sleep(Duration::from_millis(100));
         }
-
         let server = Server {
             id: "cli-sync-webdav-test".into(),
             name: "SyncDAV".into(),
@@ -6938,6 +6998,27 @@ mod tests {
             base_path: Vec::new(),
             base: None,
         };
+        (guard, server)
+    }
+
+    /// `sync` to a local `rclone serve webdav`: WebDAV keeps no trash, so deletions need
+    /// `--permanent`, and then dest lists as src does.
+    /// Run with: `mbx test -p openexplorer -- --ignored cli::tests::sync_webdav_rclone_roundtrip`
+    #[test]
+    #[ignore]
+    fn sync_webdav_rclone_roundtrip() {
+        let tmp = TempDir::new("sync-rclone-webdav");
+        let served = tmp.path().join("served");
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(served.join("Mirror/oldsub")).unwrap();
+        std::fs::write(served.join("Mirror/extra.txt"), b"extra").unwrap();
+        std::fs::write(served.join("Mirror/oldsub/x.txt"), b"x").unwrap();
+        std::fs::write(served.join("Mirror/a.txt"), b"old").unwrap();
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("a.txt"), b"alpha-new").unwrap();
+        std::fs::write(src.join("sub/b.txt"), b"beta").unwrap();
+
+        let (_rclone, server) = serve_webdav(&served, 28592);
         let mut s = clean_state();
         s.servers.list = vec![server];
         let src_s = src.display().to_string();
@@ -6956,8 +7037,36 @@ mod tests {
         assert_eq!(std::fs::read(served.join("Mirror/a.txt")).unwrap(), b"alpha-new");
     }
 
-    /// QA's case: the engine pairs by exact text, so `Docs/…` (source) and `docs/…`
-    /// (destination) are a copy and a deletion of the same item where case is ignored.
+    /// A WebDAV server on a disk that ignores case (`rclone serve webdav` of a Windows or macOS
+    /// folder): the engine takes a server for one that tells case apart, so the command line's
+    /// own guard keeps `docs/…` and `oe-qa-sync-case.txt` as the source's twins, replaced and
+    /// said, never copied onto and then deleted.
+    /// Run with: `mbx test -p openexplorer -- --ignored cli::tests::sync_keeps_case_twins_on_a_webdav_server_that_ignores_case`
+    #[test]
+    #[ignore]
+    fn sync_keeps_case_twins_on_a_webdav_server_that_ignores_case() {
+        let tmp = TempDir::new("sync-case-webdav");
+        let (src, served) = (tmp.path().join("src"), tmp.path().join("served"));
+        write_case_shape(&src, &served.join("Mirror"));
+        if !served.join("Mirror/DOCS").exists() {
+            return; // Case matters on this disk: two items, nothing to guard.
+        }
+        let (_rclone, server) = serve_webdav(&served, 28593);
+        let mut s = clean_state();
+        s.servers.list = vec![server];
+        let src_s = src.display().to_string();
+
+        let (code, out, err) = run_on(&mut s, &["sync", &src_s, "SyncDAV:Mirror", "--permanent", "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
+        assert_eq!(std::fs::read(served.join("Mirror/docs/oe-qa-sync-in.txt")).unwrap(), b"source in", "{v}\n{err}");
+        assert_eq!(std::fs::read(served.join("Mirror/oe-qa-sync-case.txt")).unwrap(), b"source case", "{v}\n{err}");
+        assert_eq!(["copied", "replaced", "deleted", "case_kept", "errors"].map(|k| v[k].as_u64().unwrap()), [0, 2, 0, 3, 0], "{v}");
+        assert!(err.contains(&tr!("cli.notice_case_kept", path = "docs/", source = "Docs/")), "{err}");
+    }
+
+    /// QA's case: `Docs/…` (source) and `docs/…` (destination) are one item where case is
+    /// ignored, never a copy plus a deletion of it (the engine pairs them, see `sync::keyed`).
     fn write_case_shape(src: &Path, dst_seed: &Path) {
         std::fs::create_dir_all(src.join("Docs")).unwrap();
         std::fs::write(src.join("Docs/oe-qa-sync-in.txt"), b"source in").unwrap();
@@ -6994,7 +7103,7 @@ mod tests {
         // A dry run: two replacements, no copy of the folder there, no deletion of them.
         let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent", "--dry-run"]);
         assert_eq!(code, EXIT_OK, "{err}");
-        for path in ["Docs/oe-qa-sync-in.txt", "oe-qa-sync-Case.txt"] {
+        for path in ["docs/oe-qa-sync-in.txt", "oe-qa-sync-case.txt"] {
             let line = tr!("cli.dry_run_sync_replace", path);
             assert!(out.lines().any(|l| l == line), "expected {line:?} in:\n{out}");
         }
@@ -7004,25 +7113,20 @@ mod tests {
             assert!(!out.lines().any(|l| l == delete), "{delete:?} must not be planned:\n{out}");
         }
         assert!(out.lines().any(|l| l == tr!("cli.dry_run_sync_summary", copied = 0, replaced = 2, deleted = 0, size = format_size_exact(20))), "{out}");
-        assert!(err.contains(&tr!("cli.notice_case_kept", path = "oe-qa-sync-case.txt", source = "oe-qa-sync-Case.txt")), "{err}");
 
         let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent", "--json"]);
         assert_eq!(code, EXIT_OK, "{err}");
         let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
         assert_eq!(std::fs::read(dst.join("docs/oe-qa-sync-in.txt")).unwrap(), b"source in", "{err}");
         assert_eq!(std::fs::read(dst.join("oe-qa-sync-case.txt")).unwrap(), b"source case", "{err}");
-        let counts = |v: &serde_json::Value| ["copied", "replaced", "deleted", "case_kept", "errors"].map(|k| v[k].as_u64().unwrap());
-        assert_eq!(counts(&v), [0, 2, 0, 3, 0], "{v}");
-        for (path, source) in [("docs/", "Docs/"), ("docs/oe-qa-sync-in.txt", "Docs/oe-qa-sync-in.txt"), ("oe-qa-sync-case.txt", "oe-qa-sync-Case.txt")] {
-            let notice = tr!("cli.notice_case_kept", path, source);
-            assert!(err.contains(&notice), "expected {notice:?} in:\n{err}");
-        }
+        let counts = |v: &serde_json::Value| ["copied", "replaced", "deleted", "errors"].map(|k| v[k].as_u64().unwrap());
+        assert_eq!(counts(&v), [0, 2, 0, 0], "{v}");
 
         // Once alike, as one name spelled alike: nothing to do.
         let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent", "--json"]);
         assert_eq!(code, EXIT_OK, "{err}");
         let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
-        assert_eq!(counts(&v), [0, 0, 0, 3, 0], "{v}\n{err}");
+        assert_eq!(counts(&v), [0, 0, 0, 0], "{v}\n{err}");
     }
 
     /// QA's case: a file at the destination newer than its twin at the source, spelled
@@ -7045,7 +7149,7 @@ mod tests {
         let mut s = clean_state();
         s.settings.skip_recycle_bin = true;
         let (src_s, dst_s) = (src.display().to_string(), dst.display().to_string());
-        let counts = |v: &serde_json::Value| ["copied", "replaced", "deleted", "kept", "case_kept", "errors"].map(|k| v[k].as_u64().unwrap());
+        let counts = |v: &serde_json::Value| ["copied", "replaced", "deleted", "kept", "errors"].map(|k| v[k].as_u64().unwrap());
 
         let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "-u", "--permanent", "--dry-run"]);
         assert_eq!(code, EXIT_OK, "{err}");
@@ -7056,20 +7160,19 @@ mod tests {
         assert_eq!(code, EXIT_OK, "{err}");
         let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
         assert_eq!(std::fs::read(dst.join("oe-qa-sync-case.txt")).unwrap(), b"dst NEWER edit", "-u must keep the newer file: {v}\n{err}");
-        assert_eq!(counts(&v), [0, 0, 0, 1, 1, 0], "{v}");
+        assert_eq!(counts(&v), [0, 0, 0, 1, 0], "{v}");
 
         let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent", "--json"]);
         assert_eq!(code, EXIT_OK, "{err}");
         let v: serde_json::Value = serde_json::from_str(out.trim()).expect("sync --json");
         assert_eq!(std::fs::read(dst.join("oe-qa-sync-case.txt")).unwrap(), b"src old", "a mirror replaces it: {v}\n{err}");
-        assert_eq!(counts(&v), [0, 1, 0, 0, 1, 0], "{v}");
+        assert_eq!(counts(&v), [0, 1, 0, 0, 0], "{v}");
     }
 
     /// A file at one side and a folder at the other, spelled otherwise: not one item, so not
-    /// compared. Each side's name is said with its own kind; the destination's stays as it was,
-    /// and the failed copy is an error.
+    /// compared. The destination's stays as it was, and the failed copy is an error.
     #[test]
-    fn sync_keeps_a_case_twin_of_the_other_kind_and_says_so() {
+    fn sync_keeps_a_case_twin_of_the_other_kind() {
         let tmp = TempDir::new("sync-case-kind");
         std::fs::write(tmp.path().join("probe"), b"").unwrap();
         if !tmp.path().join("PROBE").exists() {
@@ -7097,10 +7200,6 @@ mod tests {
             let (code, _, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent"]);
             assert_eq!(code, EXIT_ERR, "{case}: the failed copy is an error:\n{err}");
             assert_eq!(tree_of(&dst), before, "{case}: the destination's item stays as it was:\n{err}");
-            let (path, source) = if src_is_dir { (dst_name.to_string(), format!("{src_name}/")) } else { (format!("{dst_name}/"), src_name.to_string()) };
-            let notice = tr!("cli.notice_case_kept_other_kind", path, source);
-            assert!(err.contains(&notice), "{case}: expected {notice:?} in:\n{err}");
-            assert!(!err.contains(&tr!("cli.notice_case_kept", path, source)), "{case}: not compared as one item:\n{err}");
         }
     }
 
@@ -7131,8 +7230,8 @@ mod tests {
             let delete = tr!("cli.dry_run_delete_permanent", path);
             assert!(!out.lines().any(|l| l == delete), "{delete:?} must not be planned:\n{out}");
         }
-        assert!(err.contains(&tr!("cli.notice_skipped_link", path = "Lnk")), "{err}");
-        assert!(!err.contains(&tr!("cli.notice_case_kept", path = "lnk/", source = "Lnk/")), "no content is copied over it:\n{err}");
+        // One item on both sides, named as the engine spells its row (the destination's here).
+        assert!(err.contains(&tr!("cli.notice_skipped_link", path = "lnk")), "{err}");
 
         let (code, out, err) = run_on(&mut s, &["sync", &src_s, &dst_s, "--permanent", "--json"]);
         assert_eq!(code, EXIT_OK, "{err}");
@@ -7196,8 +7295,7 @@ mod tests {
         assert!(fake.has("/Area/docs/oe-qa-sync-in.txt") && fake.has("/Area/oe-qa-sync-case.txt"), "dest must not end empty: {v}\n{err}");
         assert_eq!(fake.content("/Area/docs/oe-qa-sync-in.txt"), b"source in");
         assert_eq!(fake.content("/Area/oe-qa-sync-case.txt"), b"source case");
-        assert_eq!(["copied", "replaced", "deleted", "case_kept", "errors"].map(|k| v[k].as_u64().unwrap()), [0, 2, 0, 3, 0], "{v}");
-        assert!(err.contains(&tr!("cli.notice_case_kept", path = "docs/", source = "Docs/")), "{err}");
+        assert_eq!(["copied", "replaced", "deleted", "errors"].map(|k| v[k].as_u64().unwrap()), [0, 2, 0, 0], "{v}");
     }
 
     #[test]

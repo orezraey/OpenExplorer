@@ -1373,7 +1373,7 @@ mod tests {
         resume_upload(&mut s, "4_za");
         assert!(s.dialog.is_none());
         assert_eq!(s.transfers.len(), 1);
-        assert!(s.transfers[0].from.text.ends_with("ferias-2025.mp4") && s.transfers[0].to.text.contains("fotos-familia\\videos\\ferias-2025.mp4"), "{}", s.transfers[0].to.text);
+        assert!(s.transfers[0].from.text.ends_with("ferias-2025.mp4") && s.transfers[0].to.text.contains(&["fotos-familia", "videos", "ferias-2025.mp4"].join(crate::model::SHOWN_SEP)), "{}", s.transfers[0].to.text);
     }
 
     #[test]

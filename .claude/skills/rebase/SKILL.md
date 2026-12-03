@@ -21,7 +21,12 @@ authors would have written together, in the shape the new base has now.
 - Nothing that opens an editor. Use `git -c core.editor=true rebase --continue`. `-i` only
   when commits must be dropped or reordered, and then only with `GIT_SEQUENCE_EDITOR` set to
   a script that edits the todo list and `GIT_EDITOR` set to a non-interactive command (show
-  the todo list it produces).
+  the todo list it produces). Folding fixes into earlier commits:
+  `git commit --fixup=<sha>`, then
+  `GIT_SEQUENCE_EDITOR=true git -c core.editor=true rebase -i --autosquash REPLAY_BASE`, onto
+  the base you recorded, not a fresh `origin/main` (another session's fetch may have moved
+  it). A fixup of lines a later commit also touches will conflict: resolve it as in §3, or
+  keep it as its own commit.
 - Never push or force-push. If the branch was already pushed, say it now needs a force-push
   and ask.
 - Ask the user only about real contradictions (step 4 of *Each conflict*), never about
@@ -89,10 +94,14 @@ with `git show :2:<file>` against content you know is upstream.
      meaning the commit depends on, or both changed the same visible behavior in opposite
      directions) → ask the user: the file and region, one sentence per side naming the commits,
      and 2–4 concrete options (keep the base's behavior and drop this part / port the change
-     to the new meaning / keep both under a condition / …). Wait for the answer; never
-     continue past an open question.
+     to the new meaning / keep both under a condition / …). Put the option you recommend
+     first, marked (Recommended), each with one plain sentence on what the user would notice:
+     the maintainer doesn't read code. Wait for the answer; never continue past an open
+     question.
 5. **Verify, then continue**:
-   - `grep -nE '^(<{7}|={7}|>{7})' <file>` prints nothing.
+   - `grep -nE $'^(<{7}|\\|{7}|>{7})( |\r?$)|^={7}\r?$' <file>` (Git Bash) prints nothing. It
+     matches only whole marker lines, CRLF included, not the `=====` rules of
+     `THIRD-PARTY-NOTICES.txt`.
    - `git diff REBASE_HEAD^ REBASE_HEAD -- <file>`: every part of the original change is
      accounted for in the result.
    - `git add <file>`, then `git -c core.editor=true rebase --continue`.
@@ -129,6 +138,10 @@ If the state isn't clear, stop and report it as it is: don't abort to tidy up.
   intended result with `ONTO`; record it with that evidence.
 - `git diff --stat ONTO..HEAD`: a file shown as fully rewritten (all lines removed and added)
   that the branch only touched in places means a resolution replaced it whole. Find out why.
+- Files with repeated, near-identical blocks (`.github/workflows/*.yml`, the catalogs): read
+  `git diff ONTO..HEAD -- <file>` whole even when it merged cleanly. Git can land an
+  automatically merged hunk in the wrong block: a rebase once moved `OPENEXPLORER_RELEASE`
+  off the Windows build step with no conflict.
 - `git ls-files --eol <every resolved file>` shows `w/crlf`. With `autocrlf`, git's diffs
   don't show line endings that broke, so check them here and convert any `w/lf` or `w/mixed`.
   `Cargo.lock` is the exception: Cargo always writes it LF, and git normalizes it.

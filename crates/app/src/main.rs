@@ -30,6 +30,7 @@ mod finder;
 mod history;
 mod icons;
 mod keyboard;
+mod keystore;
 mod lasso;
 mod layout;
 mod licenses;
@@ -61,6 +62,9 @@ mod sync;
 mod sync_ui;
 mod sysicons;
 mod tabs;
+mod tasks;
+mod tasks_os;
+mod tasks_ui;
 mod tips;
 mod telegram;
 mod transfers;
@@ -161,8 +165,17 @@ enum Msg {
     Caches(caches::Answer),
     /// Background progress or result from folder synchronization.
     Sync(sync::Answer),
+    /// Executar agora on a scheduled task (see [`tasks::run_now`]).
+    RunTask { id: String },
+    /// Parar on a scheduled task's run under way (see [`tasks::stop`]).
+    StopTask { id: String },
+    /// Progress or the end of a scheduled task's run.
+    Task(tasks::Answer),
     /// Background TMDB / TVDB search, episode list or poster cover for batch rename.
     Media(media_rename::Answer),
+    /// What the system said of opening the app at login, after Abrir com o sistema changed
+    /// (`error` when the change failed) or as the app started.
+    LoginItem { status: rune::LoginItemStatus, error: Option<String> },
     /// Installing the search service ended: search again in the panes `reload` shows.
     Installed { reload: Vec<Location>, result: Result<String, String> },
     /// A drag of Drive items `ids` out of pane `from` ended.
@@ -209,6 +222,7 @@ pub enum MainTab {
     Explore,
     Accounts,
     Sync,
+    Tasks,
 }
 
 struct State {
@@ -236,6 +250,9 @@ struct State {
     accounts_hovered: Option<String>,
     accounts_search: rune::TextEdit,
     sync: sync::SyncState,
+    /// Agendar: the scheduled tasks and the editor of one. Boxed: its fields' states are large,
+    /// and the state is moved on the stack.
+    tasks: Box<tasks_ui::TasksUi>,
     panes: [Pane; MAX_PANES],
     tabs: [tabs::PaneTabs; MAX_PANES],
     /// Whether each pane's left folder tree is shown.
@@ -430,6 +447,11 @@ struct State {
     account_win: Option<rune::AppHandle<State>>,
     main_win: Option<rune::AppHandle<State>>,
     tray: Option<rune::Tray>,
+    /// What the system last said of opening the app at login (Opções › Geral › Abrir com o
+    /// sistema); None before it answers.
+    login_item: Option<rune::LoginItemStatus>,
+    /// The last change of Abrir com o sistema failed (why is in the log).
+    login_item_error: bool,
     account_dirty: bool,
     /// Whether the account window was last asked to show (and not closed since).
     account_shown: bool,
@@ -520,10 +542,31 @@ pub(crate) static MICA_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::
 /// Reiniciar (Opções): once the app has ended, it opens again (see `relaunch`).
 pub(crate) static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The argument the system opens the app with at login (Opções › Geral › Abrir com o sistema).
+pub(crate) const AUTOSTART: &str = "--autostart";
+/// The system opened the app at login (`--autostart`): its tasks at login run once.
+static AUTOSTARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The app shows a scene (`--scene NAME`), also opened in a window: its sample data stands in for
+/// the user's, so nothing runs their tasks, takes the tasks' lock or registers the app at login.
+static IN_SCENE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the app shows a scene (see [`IN_SCENE`]).
+pub(crate) fn in_scene() -> bool {
+    IN_SCENE.load(Ordering::Relaxed)
+}
+
+/// The command line without [`AUTOSTART`], and whether it had it: Rune doesn't read it.
+fn take_autostart(args: Vec<String>) -> (Vec<String>, bool) {
+    let had = args.iter().any(|a| a == AUTOSTART);
+    (args.into_iter().filter(|a| a != AUTOSTART).collect(), had)
+}
+
 /// Opens this same program again, with the same arguments, for Reiniciar. Called as the app ends,
-/// after the caches are saved, so the new copy starts from them.
+/// after the caches are saved, so the new copy starts from them. Not as opened at login: the
+/// window shows, and the tasks at login, which ran, don't run again.
 fn relaunch() {
-    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn());
+    let args = std::env::args_os().skip(1).filter(|a| a != AUTOSTART);
+    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(args).spawn());
     if let Err(e) = started {
         openexplorer_gdrive::log(&format!("erro: reiniciar o Open Explorer: {e}"));
     }
@@ -556,6 +599,11 @@ thread_local! {
     /// Whether `State::dialog` was open as the turn started: one opened during a turn belongs to
     /// that turn's window (see [`note_dialog_host`]).
     static DIALOG_BEFORE_TURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Procurar pasta's window: choosing a folder for a scheduled task, or for a pair of Sincronizar.
+fn picker_window_view(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+    if s.tasks.browse.is_some() { tasks_ui::picker_window_view(s, cx) } else { sync_ui::picker_window_view(s, cx) }
 }
 
 fn picker_window_created(window: &rune::WindowHandle) {
@@ -627,6 +675,7 @@ impl State {
             accounts_hovered: None,
             accounts_search: rune::TextEdit::new(""),
             sync: sync::SyncState::load(),
+            tasks: Box::default(),
             panes: std::array::from_fn(|_| Pane::new(loc.clone())),
             tabs: std::array::from_fn(|_| tabs::PaneTabs::initial()),
             show_tree: [true; MAX_PANES],
@@ -718,6 +767,8 @@ impl State {
             account_win: None,
             main_win: None,
             tray: None,
+            login_item: None,
+            login_item_error: false,
             account_dirty: false,
             account_shown: false,
             account_closes: 0,
@@ -993,6 +1044,7 @@ impl State {
     fn picker_left(&mut self) {
         let p = PICKER_PANE;
         self.sync.browse = None;
+        self.tasks.browse = None;
         if self.menu.as_ref().is_some_and(|(mp, _)| *mp == p) {
             self.menu = None;
         }
@@ -1144,6 +1196,12 @@ fn init() -> State {
         accounts_hovered: None,
         accounts_search: rune::TextEdit::new(""),
         sync: sync::SyncState::load(),
+        // Opened at login, the app runs the tasks at login only where no job of the system's
+        // scheduler does (a build of the source; on macOS, where the app isn't told it opened at
+        // login, only that job runs them); where one does, that job hands them to the app when
+        // the app holds the lock. Asked only when opened at login: a scene sets what `registers`
+        // says, once.
+        tasks: Box::new(tasks_ui::TasksUi::load(AUTOSTARTED.load(Ordering::Relaxed), AUTOSTARTED.load(Ordering::Relaxed) && tasks_os::registers())),
         panes,
         tabs: std::array::from_fn(|_| tabs::PaneTabs::initial()),
         show_tree: [true; MAX_PANES],
@@ -1235,6 +1293,8 @@ fn init() -> State {
         account_win: None,
         main_win: None,
         tray: None,
+        login_item: None,
+        login_item_error: false,
         account_dirty: false,
         account_shown: false,
         account_closes: 0,
@@ -1331,6 +1391,8 @@ fn setup(s: &mut State, waker: Waker) {
     if !rune::is_headless() && s.updater.should_auto_check(updater::now_unix()) {
         actions::check_updates(s, false);
     }
+    // Whether the system opens the app at login, for Opções › Geral.
+    settings::read_login_item(s);
 }
 
 fn init_account_window() -> State {
@@ -1806,6 +1868,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // A viewport's content became wider or narrower than it: its bottom scroll bar comes or goes.
     changed |= scrollbars::take_stale();
     changed |= notice(s, now, &mut |text, how| tx.announce(text, how));
+    // The task editor's tip opens and closes on its own time.
+    if s.tasks.editor.is_some() {
+        changed |= tips::poll(&mut s.tasks.tip, now, tx);
+    }
     // Smooth Ctrl+wheel / pinch zoom, keyboard selection glide, and sort row reorder animations.
     let mut anim_wake = false;
     for p in 0..MAX_PANES {
@@ -2058,6 +2124,17 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 changed |= sync::arrived(s, answer);
             }
             Msg::Media(answer) => media_rename::arrived(s, answer),
+            Msg::LoginItem { status, error } => {
+                if let Some(e) = &error {
+                    openexplorer_gdrive::log(&format!("erro: abrir com o sistema: {e}"));
+                }
+                s.login_item = Some(status);
+                s.login_item_error = error.is_some();
+                changed = true;
+            }
+            Msg::RunTask { id } => tasks::run_now(s, &id),
+            Msg::StopTask { id } => tasks::stop(s, &id),
+            Msg::Task(answer) => changed |= tasks::arrived(s, answer),
             Msg::Changes { email, result } => watch::arrived(s, email, result, now),
             Msg::Quota { email, result } => {
                 if s.accounts.iter().any(|a| a.email == email) {
@@ -2224,6 +2301,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at(at);
     }
     changed |= watch::tick(s, now);
+    // Scheduled tasks whose time came start, after the messages: a run that just ended frees
+    // the way for the next.
+    changed |= tasks::tick(s, tx, now);
     accounts::tick(s, now);
     if let Some(at) = accounts::next_ask(s) {
         tx.wake_at(at);
@@ -2308,7 +2388,7 @@ fn poll_picker_window(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.resize_window_instant((w.max(layout::BROWSE_MIN[0]), h.max(layout::BROWSE_MIN[1])));
         tx.center_window();
     }
-    let title = sync_ui::picker_title(s);
+    let title = if s.tasks.browse.is_some() { tasks_ui::picker_title(s) } else { sync_ui::picker_title(s) };
     if s.picker_title != Some(title) {
         s.picker_title = Some(title);
         tx.set_title(title);
@@ -4971,6 +5051,9 @@ fn rune_labels_on(label: rune::Label<'_>, mac: bool) -> Option<String> {
 }
 
 fn main() {
+    // Where the sign-in secrets live (on Linux), before anything reads one: the command line
+    // below does too.
+    keystore::install();
     // `openexplorer index …`: this executable as the search service (Windows starts it so), no
     // window at all.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -4992,6 +5075,9 @@ fn main() {
             }
         });
     }
+    let (args, autostart) = take_autostart(args);
+    AUTOSTARTED.store(autostart, Ordering::Relaxed);
+    IN_SCENE.store(args.iter().any(|a| a == "--scene"), Ordering::Relaxed);
     let cli = updater::intercept_cli(args);
     if let Some(notice) = cli.notice {
         *STARTUP_UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(notice);
@@ -5000,6 +5086,17 @@ fn main() {
     // The interface's language before anything is written in it; Rune's own words (a text
     // field's menu, the window buttons' names for screen readers) in it too.
     initial.language.apply();
+    // `openexplorer --run-task due|login`: the system's scheduler runs the tasks with the app
+    // closed (see `tasks_os`). No window, tray nor updater. `--remove-tasks`: the uninstaller
+    // removes the user's jobs.
+    match cli.args.first().map(String::as_str) {
+        Some("--run-task") => std::process::exit(tasks::run_in_background(cli.args.get(1).is_some_and(|a| a == "login"))),
+        Some("--remove-tasks") => {
+            tasks_os::remove();
+            std::process::exit(0);
+        }
+        _ => {}
+    }
     rune::set_labels(rune_labels);
     if !rune::is_headless() {
         // Linux: fontconfig's font list is built on a thread of its own now, not the first
@@ -5138,8 +5235,25 @@ fn main() {
                     s.tree_menu = Some((0, node, true, false, rune::PointerPress { x: 120.0, y: 170.0 }));
                 }
             }),
+            // That server in the left pane and, in the right, a scratch folder in %TEMP% holding
+            // one small file: for trying an upload and a download headless.
+            ("transfer", |s| {
+                let dir = std::env::temp_dir().join("openexplorer-transfer-scene");
+                let _ = std::fs::remove_dir_all(&dir);
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(dir.join("enviar.txt"), "Um arquivo pequeno para enviar ao servidor.\n");
+                server_scene(s, None);
+                switch(s, 1, Location::Local(dir));
+            }),
             // Opções open on each sidebar tab.
             ("options", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))))),
+            // Opções › Geral with Ao iniciar e fechar all on, over the sample tasks (never the
+            // user's panes or accounts).
+            ("options-startup", |s| {
+                tasks_ui::scene_list(s);
+                s.login_item = Some(rune::LoginItemStatus::Enabled);
+                s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))));
+            }),
             ("options-animations", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Animations, &s.settings))))),
             // With the language list open.
             ("options-language", |s| {
@@ -5176,6 +5290,35 @@ fn main() {
                 sync::open_filter(s);
             }),
             ("sync", |s| s.main_tab = MainTab::Sync),
+            // Agendar, with sample tasks only (never the user's tasks.json): empty, with three
+            // tasks, and the editor on each of its sections.
+            ("tasks-empty", tasks_ui::scene_empty),
+            ("tasks", tasks_ui::scene_list),
+            ("tasks-delete", tasks_ui::scene_delete),
+            ("tasks-menu", tasks_ui::scene_row_menu),
+            ("tasks-running", tasks_ui::scene_running),
+            // The toolbar's Agendar tab says a task runs.
+            ("tasks-running-tab", tasks_ui::scene_running_tab),
+            // A second copy of the app open: the other one runs the tasks.
+            ("tasks-elsewhere", tasks_ui::scene_elsewhere),
+            // A run with no window holds the lock and runs a task: Parar stays, the rest is read only.
+            ("tasks-background", tasks_ui::scene_background),
+            // A copy that registers its jobs: the tasks run even with the app closed.
+            ("tasks-closed", tasks_ui::scene_closed),
+            // The system's scheduler refused the tasks: they run only while the app is open.
+            ("tasks-refused", tasks_ui::scene_refused),
+            // tasks.json couldn't be read: where its copy is, and nothing saved.
+            ("tasks-unreadable", tasks_ui::scene_unreadable),
+            ("task-what", |s| tasks_ui::scene_editor(s, "sample-copy", tasks_ui::Section::What)),
+            ("task-what-sync", |s| tasks_ui::scene_editor(s, "sample-sync", tasks_ui::Section::What)),
+            ("task-schedule", |s| tasks_ui::scene_editor(s, "sample-sync", tasks_ui::Section::Schedule)),
+            ("task-schedule-menu", tasks_ui::scene_start_menu),
+            ("task-schedule-monthly", tasks_ui::scene_monthly),
+            // A task at sign-in: as a copy with no jobs runs it, and as one that registers them does.
+            ("task-schedule-sign-in", |s| tasks_ui::scene_sign_in(s, false)),
+            ("task-schedule-sign-in-closed", |s| tasks_ui::scene_sign_in(s, true)),
+            ("task-log", |s| tasks_ui::scene_editor(s, "sample-copy", tasks_ui::Section::Log)),
+            ("task-status", |s| tasks_ui::scene_editor(s, "sample-copy", tasks_ui::Section::Status)),
             // A folder chosen on the left, and where to browse from open on the right.
             ("sync-browse-menu", |s| {
                 s.main_tab = MainTab::Sync;
@@ -5845,7 +5988,9 @@ fn main() {
         .on_power(main_power)
         // The app ends without returning from `run`: what the cloud accounts changed since their
         // trees and listings were last kept is kept here, so the next start has less to catch up on.
-        .on_quit(|_, _| {
+        .on_quit(|s, _| {
+            // A scheduled task's run under way stops, and is recorded so.
+            tasks::quit(s);
             accounts::save_caches();
             // Logging off, restarting or shutting down: nothing new starts while the system ends
             // the session. A scheduled update stays downloaded for the next start, and Restart
@@ -5857,7 +6002,20 @@ fn main() {
                 relaunch();
             }
         })
-        .on_close_request(|s, _| actions::close_requested(s))
+        .on_close_request(|s, _| {
+            // Closing leaves the app in the tray, its window hidden, when Opções asks for it.
+            // Before the question about transfers: they go on too. A scene closes.
+            let ending = actions::restarting() || s.quit_asked || s.quit_app || matches!(s.updater.download, updater::DownloadState::Installing);
+            if !s.is_placeholder
+                && !in_scene()
+                && tray::close_to_tray(s.settings.close_to_tray, s.tray.is_some(), ending)
+                && let Some(win) = &s.main_win
+            {
+                win.hide();
+                return rune::CloseResponse::Defer;
+            }
+            actions::close_requested(s)
+        })
         // macOS: ⌘Q, Encerrar in the Dock, logging out. Elsewhere Rune never calls it.
         .on_quit_request(actions::quit_requested)
         // Linux has no system pop-up menu: a text field's is drawn in the window.
@@ -5878,9 +6036,11 @@ fn main() {
     // Experimental too, off Windows: the system's material behind the page and the folder
     // trees, which also needs a transparent window.
     let acrylic = initial.acrylic_window();
-    if place.is_some() || mica || acrylic {
+    // Opened by the system at login, the window starts hidden in the tray when Opções asks.
+    let hidden = tray::start_hidden(autostart, initial.start_in_tray);
+    if place.is_some() || mica || acrylic || hidden {
         let maximized = place.is_some() && initial.window.is_some_and(|w| w.maximized);
-        main_app = main_app.window_options(rune::WindowOptions { transparent: mica || acrylic, ..place.unwrap_or_default() }).maximized(maximized);
+        main_app = main_app.window_options(rune::WindowOptions { transparent: mica || acrylic, visible: !hidden, ..place.unwrap_or_default() }).maximized(maximized);
     }
     if mica {
         main_app = main_app.window_backdrop(initial.material.backdrop());
@@ -6048,7 +6208,7 @@ fn main() {
         families: initial.font.families(),
         poll: Some(poll_picker_window),
         on_key: Some(picker_window_key),
-        ..AppSpec::new(t!("sync_ui.select_folder"), (layout::BROWSE[0], layout::BROWSE[1]), State::placeholder, sync_ui::picker_window_view)
+        ..AppSpec::new(t!("sync_ui.select_folder"), (layout::BROWSE[0], layout::BROWSE[1]), State::placeholder, picker_window_view)
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
@@ -6082,7 +6242,11 @@ fn main() {
             s.rule_editor_win = Some(rule_editor_handle);
             s.picker_win = Some(picker_handle);
             s.main_win = Some(main_handle.clone());
-            s.tray = tray::start(main_handle);
+            s.tray = tray::start(main_handle.clone());
+            // No tray came: nothing could bring a hidden window back.
+            if hidden && s.tray.is_none() {
+                main_handle.open();
+            }
             s
         })
         .run();
@@ -7808,6 +7972,41 @@ mod tests {
         rt.pointer_up(x, y);
     }
 
+    /// A click on Details' track below the thumb pages by the rows in view, not counting the
+    /// column header's height as rows (rune#3202): the next page starts right where it should.
+    #[test]
+    fn a_track_click_pages_by_the_rows_under_the_header() {
+        let mut s = init();
+        s.panes[0].set_entries(Ok(entries(0, 2272)));
+        s.panes[0].view_mode = model::ViewMode::Details;
+        let pitch = s.zoom[0].row_height();
+        let scroll = s.views[0].scroll.clone();
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        let all = rt.elements();
+        let in_bars = |key: &str| all.iter().find(|e| !e.exiting && e.path.contains("bars-viewport-0") && e.key.as_deref() == Some(key)).map(|e| e.rect);
+        let thumb = all.iter().find(|e| !e.exiting && e.path.contains("bars-viewport-0") && e.path.contains("/scroll-bar/") && e.key.as_deref() == Some("thumb")).expect("the vertical thumb").rect;
+        let (head, viewport) = (in_bars("v-head").expect("the header's gutter"), in_bars("viewport-0").expect("the viewport"));
+        let visible = viewport[3] - head[3];
+        // The kit's page over evenly spaced rows: 90% of what's in view, in whole rows plus a quarter.
+        let page = |seen: f32| ((seen * 0.9 / pitch - 0.25).round() + 0.25) * pitch;
+        assert!(head[3] > 0.0 && page(visible) != page(viewport[3]), "the header must change the page: {head:?} {viewport:?}");
+        let (x, y) = (thumb[0] + thumb[2] / 2.0, thumb[1] + thumb[3] + 40.0);
+        let before = scroll.get().y;
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 240.0);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 240.0);
+        rt.pointer_up(x, y);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let moved = scroll.get().y - before;
+        assert!((moved - page(visible)).abs() < 0.5, "paged {moved}, the rows in view make {} (with the header {})", page(visible), page(viewport[3]));
+    }
+
     /// What scrolling Details costs on the frames that bring new rows in: Rune mounts them
     /// without running the view (a remount, not a rebuild) when the lists whose rows move allow
     /// it. 2 000 items in
@@ -7989,22 +8188,30 @@ mod tests {
         poll(&mut s, 0.0, &mut Tx::default());
         assert_eq!(names(&s, 1), ["nota (2).txt"]);
 
+        // Whether a folder is read again shows in its pane's request number: a reading starts a
+        // real listing on another thread, whose answer (this machine's, without an account) may
+        // come in during the same poll and end the loading.
+        let reads = |s: &State| (s.live[0].load(Ordering::Relaxed), s.live[1].load(Ordering::Relaxed));
+
         // The job ends with every change taken: neither folder is read again.
+        let before = reads(&s);
         s.outbox.send(Msg::Settled(vec![right.clone(), left.clone()])).unwrap();
         s.outbox.send(Msg::Done { reload: vec![right.clone(), left.clone()], result: Ok("Movido: 1 item.".into()) }).unwrap();
         poll(&mut s, 0.0, &mut Tx::default());
-        assert!(!s.panes[0].loading && !s.panes[1].loading, "not read again");
+        assert_eq!(reads(&s), before, "not read again");
         assert!(s.settled.is_empty(), "settled for that job only");
         assert_eq!(names(&s, 1), ["nota (2).txt"]);
         // A job whose changes the panes didn't all take, or a folder still listing, is read again.
         s.panes[0].loading = true;
+        let before = reads(&s);
         s.outbox.send(Msg::Settled(vec![right.clone(), left.clone()])).unwrap();
         s.outbox.send(Msg::Done { reload: vec![right.clone(), left.clone()], result: Ok(String::new()) }).unwrap();
         poll(&mut s, 0.0, &mut Tx::default());
-        assert!(s.panes[0].loading && !s.panes[1].loading);
+        assert_eq!(reads(&s), (before.0 + 1, before.1), "only the folder still listing is read again");
+        let before = reads(&s);
         s.outbox.send(Msg::Done { reload: vec![right.clone()], result: Ok(String::new()) }).unwrap();
         poll(&mut s, 0.0, &mut Tx::default());
-        assert!(s.panes[1].loading, "read again");
+        assert_eq!(reads(&s), (before.0, before.1 + 1), "read again");
 
         // Moved out of search results, the item leaves the folder Drive named, by its id alone,
         // in the pane that shows it there.
@@ -8021,10 +8228,11 @@ mod tests {
         s.outbox.send(Msg::Listed { pane: 1, request: 9, part: Part::WHOLE, result: Ok(vec![file("1", "nota (2).txt")]), at: None }).unwrap();
         poll(&mut s, 0.0, &mut Tx::default());
         assert!(!s.panes[1].loading && names(&s, 1) == ["nota (2).txt"], "the older listing landed over it");
+        let before = reads(&s);
         s.outbox.send(Msg::Settled(vec![right.clone()])).unwrap();
         s.outbox.send(Msg::Done { reload: vec![right.clone()], result: Ok(String::new()) }).unwrap();
         poll(&mut s, 0.0, &mut Tx::default());
-        assert!(s.panes[1].loading && s.relist.is_empty(), "read again");
+        assert!(reads(&s).1 == before.1 + 1 && s.relist.is_empty(), "read again");
     }
 
     /// A fresh listing's last page keeps where in the change log it's valid; a cached listing

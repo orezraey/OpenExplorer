@@ -87,6 +87,9 @@ jobs:
       - name: Build (Windows)
         if: runner.os == 'Windows'
         env:
+          # Marks the build as a release: only a released copy registers the scheduled tasks
+          # with the system (see `tasks_os::RELEASE`).
+          OPENEXPLORER_RELEASE: "1"
           OPENEXPLORER_GOOGLE_CLIENT_ID: ${{ secrets.OPENEXPLORER_GOOGLE_CLIENT_ID }}
           OPENEXPLORER_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENEXPLORER_GOOGLE_CLIENT_SECRET }}
         run: cargo build --release --locked -p openexplorer -p openexplorer-cli
@@ -94,6 +97,9 @@ jobs:
       - name: Build (Linux)
         if: runner.os == 'Linux'
         env:
+          # Marks the build as a release: only a released copy registers the scheduled tasks
+          # with the system (see `tasks_os::RELEASE`).
+          OPENEXPLORER_RELEASE: "1"
           OPENEXPLORER_GOOGLE_CLIENT_ID: ${{ secrets.OPENEXPLORER_GOOGLE_CLIENT_ID }}
           OPENEXPLORER_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENEXPLORER_GOOGLE_CLIENT_SECRET }}
         run: cargo build --release --locked -p openexplorer
@@ -102,6 +108,9 @@ jobs:
         if: runner.os == 'macOS'
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          # Marks the build as a release: only a released copy registers the scheduled tasks
+          # with the system (see `tasks_os::RELEASE`).
+          OPENEXPLORER_RELEASE: "1"
           OPENEXPLORER_GOOGLE_CLIENT_ID: ${{ secrets.OPENEXPLORER_GOOGLE_CLIENT_ID }}
           OPENEXPLORER_GOOGLE_CLIENT_SECRET: ${{ secrets.OPENEXPLORER_GOOGLE_CLIENT_SECRET }}
         run: |
