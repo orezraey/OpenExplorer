@@ -340,10 +340,13 @@ fn other_programs(name: &str) -> bool {
     name.starts_with('.') || name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("thumbs.db")
 }
 
-/// Whether stored item `i` is another program's file (see [`other_programs`]), which a delete
-/// takes with the folder holding it. A folder so named (`.git`) isn't: what it holds stays.
+/// Whether stored item `i` is a file a desktop writes into any folder it shows (`.DS_Store`,
+/// `._` files, `desktop.ini`, `Thumbs.db`), which a delete takes with the folder holding it.
+/// Other dot-files (`.env`) and folders (`.git`) may be someone's work: they stay.
 fn others_file(i: &Item) -> bool {
-    !i.is_dir && other_programs(&i.name)
+    let n = &i.name;
+    !i.is_dir
+        && (n == ".DS_Store" || n.starts_with("._") || n.eq_ignore_ascii_case("desktop.ini") || n.eq_ignore_ascii_case("thumbs.db"))
 }
 
 /// Tries password `secret` on encrypted folder `server`: `true` when the folder holds nothing
@@ -1048,6 +1051,13 @@ mod tests {
         std::fs::write(stored(&["Pasta", "Vazia"]).join("desktop.ini"), b"x").unwrap();
         c.remove_dir("/Pasta/Vazia").unwrap();
         assert!(!stored(&["Pasta", "Vazia"]).exists());
+
+        // Any other dot-file may be someone's work (`.env`): it stays, and its folder with it.
+        c.mkdir("/Pasta/Env").unwrap();
+        std::fs::write(stored(&["Pasta", "Env"]).join(".env"), b"x").unwrap();
+        assert_eq!(c.remove_dir("/Pasta/Env"), left);
+        assert!(stored(&["Pasta", "Env"]).join(".env").exists(), "a .env went");
+        std::fs::remove_dir_all(stored(&["Pasta", "Env"])).unwrap();
 
         // A folder named like another program's file is kept, and so is what holds it.
         std::fs::remove_dir_all(stored(&["Pasta"])).unwrap();
