@@ -559,7 +559,7 @@ pub fn tasks_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El
     } else if s.tasks.sched.elsewhere() {
         t!("tasks_ui.another_window_runs_the_tasks")
     } else if crate::tasks_os::refused() {
-        t!("tasks_ui.windows_refused_the_tasks")
+        if cfg!(windows) { t!("tasks_ui.windows_refused_the_tasks") } else { t!("tasks_ui.the_system_refused_the_tasks") }
     } else if crate::tasks_os::registers() {
         t!("tasks_ui.tasks_run_even_with_open_explorer_closed")
     } else {

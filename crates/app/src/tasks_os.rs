@@ -2,8 +2,12 @@
 //! due` at the tasks' times and `openexplorer --run-task login` at sign-in (see
 //! `tasks::run_in_background`). Two jobs at most, each only while an enabled task needs it, never
 //! one per task: the times job's triggers are one pure function of the tasks ([`jobs`]), and the
-//! run sorts out which task is due (the days, weeks, months, the end). Windows only for now,
-//! through Task Scheduler; elsewhere the tasks run while the app is open, as before.
+//! run sorts out which task is due (the days, weeks, months, the end). On Windows through Task
+//! Scheduler; on Linux a systemd user timer and an XDG autostart entry; elsewhere the tasks run
+//! while the app is open, as before.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use chrono::NaiveTime;
 
@@ -72,11 +76,11 @@ static REGISTERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// jobs by hand.
 const RELEASE: bool = option_env!("OPENEXPLORER_RELEASE").is_some();
 
-/// Whether this copy of the app has the tasks run with it closed: on Windows, a released copy,
-/// installed or portable. Every copy reads the same tasks, so the jobs are one set per user,
-/// starting the copy that last told them.
+/// Whether this copy of the app has the tasks run with it closed: a released copy on Windows
+/// (installed or portable) or Linux. Every copy reads the same tasks, so the jobs are one set per
+/// user, starting the copy that last told them.
 pub fn registers() -> bool {
-    *REGISTERS.get_or_init(|| cfg!(windows) && RELEASE)
+    *REGISTERS.get_or_init(|| (cfg!(windows) || cfg!(target_os = "linux")) && RELEASE)
 }
 
 /// The tab as a copy that registers its jobs shows it, for a scene: nothing is registered in one (see
@@ -92,49 +96,271 @@ pub fn reconcile(ui: &TasksUi) {
         return;
     }
     let Some(want) = wanted(ui) else { return };
-    #[cfg(windows)]
-    win::ask(want);
-    #[cfg(not(windows))]
-    let _ = want;
+    ask(want);
 }
 
-/// `openexplorer --remove-tasks`, as the app is uninstalled: removes every job of the app, each
-/// user's (the uninstaller runs as an administrator, who may be another user).
+/// `openexplorer --remove-tasks`, as the app is uninstalled on Windows: removes every job of the
+/// app, each user's (the uninstaller runs as an administrator, who may be another user).
 pub fn remove() {
     #[cfg(windows)]
     win::remove();
 }
 
+/// What was asked last, when the system last refused it, whether it answered that ask, and what
+/// each job is as this session last left it, as its system's text (None: not known yet;
+/// `Some(None)`: removed).
+struct Reg {
+    asked: Option<Jobs>,
+    refused: Option<Instant>,
+    answered: bool,
+    done: [Option<Option<String>>; 2],
+}
+
+static REG: Mutex<Reg> = Mutex::new(Reg { asked: None, refused: None, answered: false, done: [None, None] });
+/// One thread at a time asks the system's scheduler.
+static APPLYING: Mutex<()> = Mutex::new(());
+
+/// How long the same ask waits after the system refused it (a policy, the service off): the
+/// tasks' file is saved every minute while a task at set times is on, and each save asks.
+/// Changed tasks, or the next start of the app, ask at once.
+const RETRY: Duration = Duration::from_secs(60 * 60);
+
+fn reg() -> std::sync::MutexGuard<'static, Reg> {
+    REG.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn ask(want: Jobs) {
+    {
+        let mut reg = reg();
+        if skip(reg.asked.as_ref(), reg.refused.map(|at| at.elapsed()), &want) {
+            return;
+        }
+        (reg.asked, reg.refused) = (Some(want), None);
+    }
+    std::thread::spawn(apply);
+}
+
+/// Whether `want` needs no ask: it is what was `asked` last, and the system took it, or
+/// `refused` it less than [`RETRY`] ago.
+fn skip(asked: Option<&Jobs>, refused: Option<Duration>, want: &Jobs) -> bool {
+    asked == Some(want) && refused.is_none_or(|ago| ago < RETRY)
+}
+
 /// Whether the system's scheduler refused what this session last asked of it: the tasks run only
 /// while the app is open then, as the Agendar tab's foot says.
 pub fn refused() -> bool {
-    #[cfg(windows)]
-    return win::refused();
-    #[cfg(not(windows))]
-    false
+    reg().refused.is_some()
 }
 
-/// Whether the system's scheduler refused the job at sign-in this session asked for; None until
-/// it answered this session's ask.
+/// Whether the system's scheduler refused the job at sign-in this session asked for: it was asked
+/// for and isn't there as asked. None until it answered this session's ask.
 pub fn sign_in_refused() -> Option<bool> {
-    #[cfg(windows)]
-    return win::sign_in_refused();
-    #[cfg(not(windows))]
-    None
+    let reg = reg();
+    reg.answered.then(|| reg.asked.as_ref().is_some_and(|a| a.login) && !matches!(reg.done[1], Some(Some(_))))
 }
 
-/// The tab as a copy whose jobs Task Scheduler refused shows it, for a scene.
+/// The tab as a copy whose jobs the system refused shows it, for a scene.
 pub fn show_refused() {
-    #[cfg(windows)]
-    win::show_refused();
+    let mut reg = reg();
+    (reg.refused, reg.answered) = (Some(Instant::now()), true);
+}
+
+/// Brings both jobs to what was asked last: a thread that comes late applies the newest ask, not
+/// its own. Each system says what its jobs are as text (`sys::texts`), and puts or removes one
+/// (`sys::put`).
+fn apply() {
+    let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(want) = reg().asked.clone() else { return };
+    let Some(texts) = sys::texts(&want) else {
+        // Nothing can be registered: as refused, so the tab says so and the tasks at login run in
+        // the app opened at login.
+        openexplorer_gdrive::log("tarefas agendadas: sem usuário ou caminho do programa; nada registrado no agendador do sistema");
+        let mut reg = reg();
+        if reg.asked.as_ref() == Some(&want) {
+            (reg.refused, reg.answered) = (Some(Instant::now()), true);
+        }
+        return;
+    };
+    let mut failed = false;
+    for (i, text) in texts.into_iter().enumerate() {
+        if reg().done[i].as_ref() == Some(&text) {
+            continue;
+        }
+        let done = sys::put(i, text.as_deref());
+        // Failed, the job may be neither as before nor as asked (a put may take back what it
+        // wrote): unknown, so the same ask later puts it again.
+        reg().done[i] = done.then_some(text);
+        failed |= !done;
+    }
+    // Refused (the service busy, a policy): asked again later (see [`RETRY`]).
+    let mut reg = reg();
+    if reg.asked.as_ref() == Some(&want) {
+        (reg.refused, reg.answered) = (failed.then(Instant::now), true);
+    }
+}
+
+#[cfg(windows)]
+use win as sys;
+#[cfg(target_os = "linux")]
+use linux as sys;
+
+/// Elsewhere nothing registers (see [`registers`]).
+#[cfg(not(any(windows, target_os = "linux")))]
+mod sys {
+    pub fn texts(_: &super::Jobs) -> Option<[Option<String>; 2]> {
+        None
+    }
+
+    pub fn put(_: usize, _: Option<&str>) -> bool {
+        false
+    }
+}
+
+/// The most start times of a day the times job lists one by one, on Linux and macOS; past them it
+/// starts every minute (see [`minutes`]).
+const MAX_TIMES: usize = 96;
+
+/// Every time of a day the times job starts at, the repeats within the day spelt out (a repeat
+/// past midnight wraps to the morning), each once and in order; None past [`MAX_TIMES`]: every
+/// minute. For a system whose calendar lists times, not repeats (Linux, macOS).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn minutes(times: &[Daily]) -> Option<Vec<NaiveTime>> {
+    let mut all = Vec::new();
+    for d in times {
+        // `span` holds one minute more than the window (see `jobs`): the starts are those before it.
+        let (every, span) = d.repeat.map_or((1, 1), |r| (r.every, r.span));
+        all.extend((0..span).step_by(every.max(1) as usize).map(|off| d.at + chrono::TimeDelta::minutes(i64::from(off))));
+    }
+    all.sort();
+    all.dedup();
+    (all.len() <= MAX_TIMES).then_some(all)
+}
+
+/// Between the service's text and the timer's in the times job's text on Linux.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const UNITS_SPLIT: &str = "\n#--\n";
+
+/// The times job on Linux, as systemd's user manager reads it: a service that starts `exe
+/// --run-task due`, then [`UNITS_SPLIT`] and the timer that starts it at `times` (every minute
+/// when None), not late after the computer was off. An active run isn't started again. None when
+/// systemd can't start a program at `exe`: it refuses a path with a quote or a backslash.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn units(exe: &std::path::Path, times: Option<&[NaiveTime]>) -> Option<String> {
+    let exe = exe.to_string_lossy();
+    if exe.contains(['"', '\'', '\\']) {
+        return None;
+    }
+    let calendars: String = match times {
+        Some(times) => times.iter().map(|t| format!("OnCalendar=*-*-* {}\n", t.format("%H:%M:%S"))).collect(),
+        None => "OnCalendar=*-*-* *:*:00\n".to_string(),
+    };
+    // In quotes, with `%` doubled: systemd reads `%` as a specifier everywhere, and `$` as a
+    // variable only in the arguments.
+    let exe = exe.replace('%', "%%");
+    Some(format!(
+        "[Unit]\nDescription=Open Explorer scheduled tasks\n\n[Service]\nType=oneshot\nExecStart=\"{exe}\" --run-task due\n{UNITS_SPLIT}[Unit]\nDescription=Open Explorer scheduled tasks\n\n[Timer]\n{calendars}AccuracySec=1s\nPersistent=false\n\n[Install]\nWantedBy=timers.target\n"
+    ))
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::path::PathBuf;
+
+    use openexplorer_i18n::t;
+
+    use super::Jobs;
+
+    /// The times job's units, `openexplorer-tasks.service` and `.timer`.
+    const UNIT: &str = "openexplorer-tasks";
+    /// The job at sign-in's XDG autostart entry, `openexplorer-tasks.desktop`: the app's own
+    /// (Opções › Abrir com o sistema) is another.
+    const AUTOSTART: &str = "openexplorer-tasks";
+
+    pub fn texts(want: &Jobs) -> Option<[Option<String>; 2]> {
+        let exe = std::env::current_exe().ok()?;
+        let times = (!want.times.is_empty()).then(|| {
+            super::units(&exe, super::minutes(&want.times).as_deref()).unwrap_or_else(|| {
+                // A text with no units in it: `put_units` refuses it, writing nothing.
+                openexplorer_gdrive::log(&format!("tarefas agendadas: o systemd não inicia um programa em {}: o caminho tem aspas ou barra invertida", exe.display()));
+                String::new()
+            })
+        });
+        Some([times, want.login.then(|| format!("autostart {}", exe.display()))])
+    }
+
+    pub fn put(i: usize, text: Option<&str>) -> bool {
+        if i == 0 { put_units(UNIT, text) } else { put_autostart(text.is_some()) }
+    }
+
+    /// Where the user's own units go.
+    fn unit_dir() -> Option<PathBuf> {
+        let config = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+        Some(config.join("systemd").join("user"))
+    }
+
+    /// `systemctl --user args`; whether it did it.
+    fn systemctl(args: &[&str]) -> bool {
+        match std::process::Command::new("systemctl").arg("--user").args(args).output() {
+            Ok(out) if out.status.success() => true,
+            Ok(out) => {
+                openexplorer_gdrive::log(&format!("tarefas agendadas: systemctl --user {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+                false
+            }
+            Err(e) => {
+                openexplorer_gdrive::log(&format!("tarefas agendadas: systemctl não rodou: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Writes the units `name`.service and .timer from `text` (see [`super::units`]) and starts the
+    /// timer, now and at each sign-in; with None, stops and removes them. Whether it did. Restarting
+    /// the timer takes a changed schedule, and starts no run.
+    pub(super) fn put_units(name: &str, text: Option<&str>) -> bool {
+        let Some(dir) = unit_dir() else { return false };
+        let (service, timer) = (dir.join(format!("{name}.service")), dir.join(format!("{name}.timer")));
+        let timer_unit = format!("{name}.timer");
+        let Some(text) = text else {
+            if !service.exists() && !timer.exists() {
+                return true;
+            }
+            systemctl(&["disable", "--now", &timer_unit]);
+            let _ = std::fs::remove_file(&service);
+            let _ = std::fs::remove_file(&timer);
+            systemctl(&["daemon-reload"]);
+            return !service.exists() && !timer.exists();
+        };
+        let Some((service_text, timer_text)) = text.split_once(super::UNITS_SPLIT) else { return false };
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&service, service_text)).and_then(|()| std::fs::write(&timer, timer_text)) {
+            openexplorer_gdrive::log(&format!("tarefas agendadas: {} não gravado: {e}", dir.display()));
+            return false;
+        }
+        let started = systemctl(&["daemon-reload"]) && systemctl(&["enable", &timer_unit]) && systemctl(&["restart", &timer_unit]);
+        if !started {
+            // No user manager to take them (no systemd, no session bus): none left behind.
+            put_units(name, None);
+        }
+        started
+    }
+
+    /// Puts (`on`) or removes the XDG autostart entry that starts `--run-task login` as the user
+    /// signs in to the desktop, through Rune's login item, as Opções › Abrir com o sistema does.
+    fn put_autostart(on: bool) -> bool {
+        let options = rune::LoginItemOptions::new().app_id(AUTOSTART).display_name(t!("tasks_os.open_explorer_tasks_at_sign_in").to_string()).args(["--run-task", "login"]);
+        match rune::login_item::set_enabled_with(on, &options) {
+            Ok(status) => status.is_enabled() == on,
+            Err(e) => {
+                openexplorer_gdrive::log(&format!("tarefas agendadas: entrada de início automático não gravada: {e}"));
+                false
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
 mod win {
     use std::os::windows::process::CommandExt;
     use std::path::Path;
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
 
     use super::{Daily, Jobs};
 
@@ -155,97 +381,21 @@ mod win {
         })
     }
 
-    /// What was asked last, when the system last refused it, whether it answered that ask, and
-    /// what each job is as this session last left it (None: not known yet; `Some(None)`: removed).
-    struct Reg {
-        asked: Option<Jobs>,
-        refused: Option<Instant>,
-        answered: bool,
-        done: [Option<Option<String>>; 2],
-    }
-
-    static REG: Mutex<Reg> = Mutex::new(Reg { asked: None, refused: None, answered: false, done: [None, None] });
-    /// One thread at a time calls `schtasks`.
-    static APPLYING: Mutex<()> = Mutex::new(());
-
-    /// How long the same ask waits after the system refused it (a policy, the service off): the
-    /// tasks' file is saved every minute while a task at set times is on, and each save asks.
-    /// Changed tasks, or the next start of the app, ask at once.
-    const RETRY: Duration = Duration::from_secs(60 * 60);
-
-    fn reg() -> std::sync::MutexGuard<'static, Reg> {
-        REG.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    pub fn ask(want: Jobs) {
-        {
-            let mut reg = reg();
-            if skip(reg.asked.as_ref(), reg.refused.map(|at| at.elapsed()), &want) {
-                return;
-            }
-            (reg.asked, reg.refused) = (Some(want), None);
-        }
-        std::thread::spawn(apply);
-    }
-
-    /// Whether `want` needs no ask: it is what was `asked` last, and the system took it, or
-    /// `refused` it less than [`RETRY`] ago.
-    pub(super) fn skip(asked: Option<&Jobs>, refused: Option<Duration>, want: &Jobs) -> bool {
-        asked == Some(want) && refused.is_none_or(|ago| ago < RETRY)
-    }
-
-    pub fn refused() -> bool {
-        reg().refused.is_some()
-    }
-
-    /// The job at sign-in was asked for and isn't registered as asked; None before the answer.
-    pub fn sign_in_refused() -> Option<bool> {
-        let reg = reg();
-        reg.answered.then(|| reg.asked.as_ref().is_some_and(|a| a.login) && !matches!(reg.done[1], Some(Some(_))))
-    }
-
-    pub fn show_refused() {
-        let mut reg = reg();
-        (reg.refused, reg.answered) = (Some(Instant::now()), true);
-    }
-
-    /// Brings both jobs to what was asked last: a thread that comes late applies the newest ask,
-    /// not its own.
-    fn apply() {
-        let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(want) = reg().asked.clone() else { return };
-        let (Some(names), Some(user), Ok(exe)) = (names(), user_id(), std::env::current_exe()) else {
-            // Nothing can be registered: as refused, so the tab says so and the tasks at login
-            // run in the app opened at login.
-            openexplorer_gdrive::log("tarefas agendadas: sem nome de usuário ou caminho do programa; nada registrado no Agendador de Tarefas");
-            let mut reg = reg();
-            if reg.asked.as_ref() == Some(&want) {
-                (reg.refused, reg.answered) = (Some(Instant::now()), true);
-            }
-            return;
-        };
-        let xmls = [
+    /// The two jobs as Task Scheduler reads them; None without a user or a path to start.
+    pub fn texts(want: &Jobs) -> Option<[Option<String>; 2]> {
+        let (_, user, exe) = (names()?, user_id()?, std::env::current_exe().ok()?);
+        Some([
             (!want.times.is_empty()).then(|| job_xml(&times_triggers(&want.times), &user, &exe, "due")),
             want.login.then(|| job_xml(&logon_trigger(&user), &user, &exe, "login")),
-        ];
-        let mut failed = false;
-        for (i, (name, xml)) in names.iter().zip(xmls).enumerate() {
-            if reg().done[i].as_ref() == Some(&xml) {
-                continue;
-            }
-            let done = match &xml {
-                Some(xml) => create(name, xml),
-                None => delete(name),
-            };
-            if done {
-                reg().done[i] = Some(xml);
-            }
-            failed |= !done;
-        }
-        // Refused (the service busy, a policy): asked again later (see [`RETRY`]).
-        let mut reg = reg();
-        if reg.asked.as_ref() == Some(&want) {
-            (reg.refused, reg.answered) = (failed.then(Instant::now), true);
+        ])
+    }
+
+    /// Registers job `i` from its `xml`, or removes it; whether it did.
+    pub fn put(i: usize, xml: Option<&str>) -> bool {
+        let Some(names) = names() else { return false };
+        match xml {
+            Some(xml) => create(&names[i], xml),
+            None => delete(&names[i]),
         }
     }
 
@@ -502,21 +652,110 @@ mod tests {
         assert_eq!(bytes, [0xFF, 0xFE, b'<', 0, b'?', 0, 0xE3, 0]);
     }
 
-    /// The same ask goes to Task Scheduler once; refused, again only an hour later; a changed one
-    /// at once.
-    #[cfg(windows)]
+    /// The same ask goes to the system's scheduler once; refused, again only an hour later; a
+    /// changed one at once.
     #[test]
     fn a_refused_ask_waits_an_hour() {
-        use std::time::Duration;
         let want = Jobs { times: vec![daily("09:00")], login: true };
         let other = Jobs { times: Vec::new(), login: true };
-        let minutes = |m: u64| Some(Duration::from_secs(m * 60));
-        assert!(!win::skip(None, None, &want), "the first ask was skipped");
-        assert!(win::skip(Some(&want), None, &want), "a taken ask went again");
-        assert!(win::skip(Some(&want), minutes(10), &want), "a refused ask went again within the hour");
-        assert!(!win::skip(Some(&want), minutes(61), &want), "a refused ask never went again");
-        assert!(!win::skip(Some(&other), minutes(10), &want), "a changed ask waited");
-        assert!(!win::skip(Some(&other), None, &want), "a changed ask was skipped");
+        let ago = |m: u64| Some(Duration::from_secs(m * 60));
+        assert!(!skip(None, None, &want), "the first ask was skipped");
+        assert!(skip(Some(&want), None, &want), "a taken ask went again");
+        assert!(skip(Some(&want), ago(10), &want), "a refused ask went again within the hour");
+        assert!(!skip(Some(&want), ago(61), &want), "a refused ask never went again");
+        assert!(!skip(Some(&other), ago(10), &want), "a changed ask waited");
+        assert!(!skip(Some(&other), None, &want), "a changed ask was skipped");
+    }
+
+    /// The times listed one by one, as systemd and launchd take them: the repeats within the day
+    /// spelt out, one past midnight in the morning, each once; past 96 times, every minute.
+    #[test]
+    fn the_times_of_a_day_one_by_one() {
+        let times = |list: &[Daily]| minutes(list).map(|t| t.iter().map(|t| t.format("%H:%M").to_string()).collect::<Vec<_>>());
+        let every = |hm: &str, every: u32, for_min: u32| Daily { at: at(hm), repeat: Some(Every { every, span: for_min + 1 }) };
+        assert_eq!(times(&[daily("09:00")]).unwrap(), ["09:00"]);
+        // Every hour for two hours from 23:00, and 09:00 twice: once.
+        assert_eq!(times(&[every("23:00", 60, 120), daily("09:00"), every("09:00", 30, 30)]).unwrap(), ["00:00", "01:00", "09:00", "09:30", "23:00"]);
+        // A run at the window's very end comes; none after it.
+        assert_eq!(times(&[every("10:00", 15, 45)]).unwrap(), ["10:00", "10:15", "10:30", "10:45"]);
+        assert_eq!(times(&[every("00:00", 10, 95 * 10)]).map(|t| t.len()), Some(96));
+        assert_eq!(times(&[every("00:00", 10, 96 * 10)]), None, "97 times weren't every minute");
+        // As `jobs` writes it past 48 start times: every minute all day.
+        assert_eq!(times(&[every("00:00", 1, 24 * 60)]), None);
+    }
+
+    /// The times job on Linux: the service with its program quoted for systemd (`%` doubled, `$`
+    /// as it is: systemd expands it only in the arguments), and the timer. A path systemd won't
+    /// start a program at, with a quote or a backslash, gives none.
+    #[test]
+    fn the_units_as_systemd_reads_them() {
+        let text = units(std::path::Path::new("/home/ana/Open Explorer/100% ação/$x"), Some(&[at("09:00"), at("23:30")])).unwrap();
+        let (service, timer) = text.split_once(UNITS_SPLIT).unwrap();
+        assert_eq!(service, "[Unit]\nDescription=Open Explorer scheduled tasks\n\n[Service]\nType=oneshot\nExecStart=\"/home/ana/Open Explorer/100%% ação/$x\" --run-task due\n");
+        assert_eq!(timer, "[Unit]\nDescription=Open Explorer scheduled tasks\n\n[Timer]\nOnCalendar=*-*-* 09:00:00\nOnCalendar=*-*-* 23:30:00\nAccuracySec=1s\nPersistent=false\n\n[Install]\nWantedBy=timers.target\n");
+        assert!(units(std::path::Path::new("/x"), None).unwrap().contains("\nOnCalendar=*-*-* *:*:00\nAccuracySec"));
+        for path in ["/home/ana/it's", "/home/ana/say \"hi\"", "/home/ana/back\\slash"] {
+            assert_eq!(units(std::path::Path::new(path), None), None, "{path}");
+        }
+    }
+
+    /// The times job in this user's own systemd, for real (WSL archlinux has a user manager), under
+    /// a test name: a changed time takes effect, putting it starts no run, the units are valid, and
+    /// removing them leaves nothing. Run only by its full path:
+    /// `cargo test -p openexplorer -- --ignored tasks_os::tests::a_timer_in_this_users_systemd`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "puts a timer in this user's systemd"]
+    fn a_timer_in_this_users_systemd() {
+        const NAME: &str = "openexplorer-tasks-test";
+        let show = |unit: &str, what: &str| {
+            let out = std::process::Command::new("systemctl").args(["--user", "show", unit, "-p", what, "--value"]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        // A run of this test that failed leaves its service's start time in the user manager.
+        let _ = std::process::Command::new("systemctl").args(["--user", "reset-failed", &format!("{NAME}.service")]).status();
+        // A program at a path with a space, `%` and `$` in it, which writes what it was given.
+        let folder = std::env::temp_dir().join(format!("oe test 100% $HOME {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (program, said) = (folder.join("run me"), folder.join("said"));
+        std::fs::write(&program, format!("#!/bin/sh\necho \"$0|$*\" > '{}'\n", said.display())).unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let text = |hm: &str| units(&program, Some(&[at(hm)])).unwrap();
+        assert!(linux::put_units(NAME, Some(&text("03:00"))), "the timer wasn't put");
+        let first = show(&format!("{NAME}.timer"), "NextElapseUSecRealtime");
+        assert!(linux::put_units(NAME, Some(&text("04:00"))));
+        let second = show(&format!("{NAME}.timer"), "NextElapseUSecRealtime");
+        assert!(!first.is_empty() && first != second, "a changed time didn't take: {first} / {second}");
+        assert_eq!(show(&format!("{NAME}.timer"), "ActiveState"), "active");
+        assert_eq!(show(&format!("{NAME}.service"), "ExecMainStartTimestampMonotonic"), "0", "putting the timer ran the job");
+        // Started by hand, the service runs its program, which gets `--run-task due`.
+        let started = std::process::Command::new("systemctl").args(["--user", "start", &format!("{NAME}.service")]).status().unwrap();
+        assert!(started.success());
+        assert_eq!(show(&format!("{NAME}.service"), "Result"), "success");
+        assert_eq!(std::fs::read_to_string(&said).unwrap().trim(), format!("{}|--run-task due", program.display()));
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(linux::put_units(NAME, None), "the timer wasn't removed");
+        let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".config/systemd/user");
+        assert!(!dir.join(format!("{NAME}.timer")).exists() && !dir.join(format!("{NAME}.service")).exists());
+        assert_eq!(show(&format!("{NAME}.timer"), "LoadState"), "not-found");
+    }
+
+    /// The job at sign-in on Linux, for real: an XDG autostart entry of its own that starts this
+    /// program with `--run-task login`, and none once removed. It replaces the user's own entry
+    /// while it runs: run it only where no released copy registered one, by its full path:
+    /// `cargo test -p openexplorer -- --ignored tasks_os::tests::an_autostart_entry_for_sign_in`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "writes this user's XDG autostart entry"]
+    fn an_autostart_entry_for_sign_in() {
+        let config = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".config"));
+        let file = config.join("autostart/openexplorer-tasks.desktop");
+        assert!(linux::put(1, Some("autostart")), "the entry wasn't put");
+        let entry = std::fs::read_to_string(&file).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert!(entry.lines().any(|l| l.starts_with("Exec=") && l.contains(&*exe.to_string_lossy()) && l.ends_with("--run-task login")), "{entry}");
+        assert!(linux::put(1, None), "the entry wasn't removed");
+        assert!(!file.exists());
     }
 
     /// A job is gone when `/Delete` did it, or when `/Query` (asked only then) finds none; a

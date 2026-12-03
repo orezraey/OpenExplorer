@@ -1194,7 +1194,7 @@ fn init() -> State {
         accounts_search: rune::TextEdit::new(""),
         sync: sync::SyncState::load(),
         // Opened at login, the app runs the tasks at login only where no job of the system's
-        // scheduler does (a build of the source, Linux, macOS); where one does, that job hands
+        // scheduler does (a build of the source, macOS); where one does, that job hands
         // them to the app when the app holds the lock. Asked only when opened at login: a scene
         // sets what `registers` says, once.
         tasks: Box::new(tasks_ui::TasksUi::load(AUTOSTARTED.load(Ordering::Relaxed), AUTOSTARTED.load(Ordering::Relaxed) && tasks_os::registers())),
