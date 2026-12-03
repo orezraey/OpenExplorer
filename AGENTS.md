@@ -23,7 +23,8 @@ is allowed. Details and how reviews apply it: [.claude/shared/keep-it-simple.md]
 ## Layout
 
 - `crates/app` — the app: UI (`ui.rs`, `main.rs`), panes, transfers, sync, settings, updater,
-  and the rclone-style command line (`cli.rs`).
+  and the rclone-style command line (`cli.rs`). `crates/cli-launcher` — `openexplorer-cli.exe`,
+  the Windows console launcher that waits for that command line.
 - `crates/cloud`, `gdrive`, `onedrive`, `dropbox`, `mega`, `b2`, `telegram` — one crate per
   cloud API; `crates/remote` — FTP/FTPS, SFTP, WebDAV and the WebDAV presets.
 - `crates/i18n` — the UI's languages (see *UI text*); `crates/index` — the search index.
