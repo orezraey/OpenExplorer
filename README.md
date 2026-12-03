@@ -323,18 +323,16 @@ whether it goes to a trash or is permanent, and ends with the totals (with `-u`,
 newer files it would keep); it changes nothing, and a missing destination is not created. It
 refuses permanent deletions without `--permanent` as the real run does. With `--json`, the totals
 come as one JSON object on standard output instead of the closing summary: `bytes`, `seconds`,
-`bytes_per_second`, `copied`, `replaced`, `deleted`, `kept`, `case_kept` and `errors`. `--json`
-and `--dry-run` can't go together. Counts are of files and folders.
+`bytes_per_second`, `copied`, `replaced`, `deleted`, `kept` and `errors`. `--json` and
+`--dry-run` can't go together. Counts are of files and folders.
 
-Where the destination ignores letter case, an item there whose name differs from the source's
-only in case is taken for the same item: it keeps its own name and is compared with the source's
-as one, so it is replaced, kept (with `-u`) or left as it is, and never deleted. Each one is
-reported, and the totals count them (`case_kept`). A file against a folder can't be paired that
-way: copying the source's fails and is reported as an error, and then nothing is deleted. The
-destination ignores case on the PC when its disk does, as Windows disks do, and on every cloud and
-server except Google Drive, which keeps such names apart. The app's Sync window doesn't have this
-guard yet, and names that differ only in how their accented letters are encoded (Unicode
-normalization) are not paired.
+Where a side ignores letter case, an item whose name differs from the other side's only in case
+is taken for the same item: the two are compared as one, so it is replaced, kept (with `-u`) or
+left as it is, and never deleted. A file against a folder can't be paired that way: copying the
+source's fails and is reported as an error, and then nothing is deleted. Windows and macOS disks,
+OneDrive, Dropbox and Telegram ignore case; Google Drive, MEGA, B2 and FTP, SFTP and WebDAV
+servers keep such names apart. The app's Sync window pairs them the same way. Names that differ
+only in how their accented letters are encoded (Unicode normalization) are not paired.
 
 `speedtest <folder>` measures upload and download separately. It makes files of random data on
 the PC (one of 100 MiB unless `--size` and `--files` say otherwise; K, M and G count in 1024s),
