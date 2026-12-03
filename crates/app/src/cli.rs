@@ -3532,7 +3532,7 @@ fn split_dest_path(raw: &str) -> Result<(String, String), String> {
 
 fn names_match(loc: &Location, a: &str, b: &str) -> bool {
     match loc {
-        Location::Local(_) if cfg!(windows) => a.to_lowercase() == b.to_lowercase(),
+        Location::Local(_) if crate::ops::IGNORES_CASE => a.to_lowercase() == b.to_lowercase(),
         Location::Server { .. } => a.to_lowercase() == b.to_lowercase(),
         _ => a == b,
     }
