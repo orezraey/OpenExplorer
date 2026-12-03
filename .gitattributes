@@ -1,0 +1,2 @@
+# Run by bash on the Mac and in Git Bash: carriage returns would break them.
+.github/mac-check/*.sh text eol=lf

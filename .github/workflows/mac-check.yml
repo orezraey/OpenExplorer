@@ -1,0 +1,87 @@
+# Runs Open Explorer on a real Mac (GitHub's Apple Silicon runner) and brings back pictures of
+# it, the test log and what the steps saw, so the macOS side can be looked at without owning a
+# Mac. Nothing here publishes anything.
+#
+# - Run it by hand: Actions > Mac check > Run workflow. Its results are the run's "mac-check"
+#   artifact, kept for 7 days: headless-*.png (the app's own renderer, no window), window-*.png
+#   (the real window on the Mac's screen), tests.txt and steps.txt.
+# - A push that changes this file or .github/mac-check/ runs it too, so a branch can try it
+#   before it reaches main (the Run workflow button only exists for files on main).
+#
+# The headless pictures and keys go through Rune's tooling (--scene, --script, --snap), which
+# only a debug build has, so this builds debug. They use the app's real code on macOS (AppKit
+# icons, the real file system, renaming) but not the real window, keyboard or menus; the
+# window-*.png pictures are the real thing, as far as the runner lets a script drive it.
+#
+# Every step goes on after a failure of the one before: a red test or a refused keystroke still
+# leaves the pictures. The job is green when the app built; read steps.txt and tests.txt for
+# the rest.
+
+name: Mac check
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/mac-check.yml", ".github/mac-check/**"]
+
+concurrency:
+  group: mac-check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  OUT: ${{ github.workspace }}/mac-check-out
+
+jobs:
+  mac:
+    name: Run on macOS
+    runs-on: macos-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          rustup toolchain install --profile minimal
+          rustc --version
+          sw_vers
+          mkdir -p "$OUT"
+
+      # Its own cache (debug builds share nothing with the release ones), saved only from main:
+      # the repository's 10 GB of caches are mostly the release builds'.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mac-check
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build (debug)
+        run: cargo build --locked -p openexplorer
+
+      - name: Headless pictures and keys
+        continue-on-error: true
+        run: bash .github/mac-check/headless.sh target/debug/openexplorer
+
+      - name: The real window
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bash .github/mac-check/window.sh target/debug/openexplorer
+
+      - name: Tests
+        continue-on-error: true
+        timeout-minutes: 60
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace --no-fail-fast 2>&1 | tee "$OUT/tests.txt"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-check
+          path: mac-check-out/
+          retention-days: 7
