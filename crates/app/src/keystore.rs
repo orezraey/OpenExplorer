@@ -22,22 +22,34 @@ struct Layered<M, O> {
     o: O,
 }
 
+/// One secret operation at a time: a read moving an old copy to `m` while a write lands there
+/// would otherwise put the older value back over the newer one.
+#[cfg(any(target_os = "linux", test))]
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(any(target_os = "linux", test))]
 impl<M: CredentialApi + 'static, O: CredentialApi + 'static> CredentialApi for Layered<M, O> {
-    /// Into `m`, and the old store's copy goes; without `m`, into the old store.
+    /// Into `m`, and the old store's copy goes; when `m` is missing or locked, into the old
+    /// store. Any other refusal of `m`'s is the caller's to see.
     fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+        let _one = one_at_a_time();
         match self.m.set_secret(secret) {
             Ok(()) => {
                 let _ = self.o.delete_credential();
                 Ok(())
             }
-            Err(_) => self.o.set_secret(secret),
+            Err(keyring::Error::PlatformFailure(_) | keyring::Error::NoStorageAccess(_)) => self.o.set_secret(secret),
+            Err(e) => Err(e),
         }
     }
 
     /// The old store's copy first, as it is the newer one; it moves to `m`, and leaves the old
     /// store only once `m` has it.
     fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+        let _one = one_at_a_time();
         match self.o.get_secret() {
             Ok(secret) => {
                 if self.m.set_secret(&secret).is_ok() {
@@ -51,6 +63,7 @@ impl<M: CredentialApi + 'static, O: CredentialApi + 'static> CredentialApi for L
 
     /// From both stores; done when either had it.
     fn delete_credential(&self) -> keyring::Result<()> {
+        let _one = one_at_a_time();
         let m = self.m.delete_credential();
         let o = self.o.delete_credential();
         match (m, o) {
@@ -66,17 +79,19 @@ impl<M: CredentialApi + 'static, O: CredentialApi + 'static> CredentialApi for L
 
 /// Makes each `keyring::Entry` a [`Layered`] of the Secret Service over the kernel keyring.
 /// The kernel keyring's key reads `keyring-rs:{user}@{service}`, as keyring's default wrote it,
-/// so the secrets saved before still turn up.
+/// so the secrets saved before still turn up. Where the kernel keyring can't be opened (a
+/// sandbox blocking keyctl), the Secret Service alone.
 #[cfg(target_os = "linux")]
 struct Builder;
 
 #[cfg(target_os = "linux")]
 impl keyring::credential::CredentialBuilderApi for Builder {
     fn build(&self, target: Option<&str>, service: &str, user: &str) -> keyring::Result<Box<keyring::Credential>> {
-        Ok(Box::new(Layered {
-            m: keyring::secret_service::SsCredential::new_with_target(target, service, user)?,
-            o: keyring::keyutils::KeyutilsCredential::new_with_target(target, service, user)?,
-        }))
+        let m = keyring::secret_service::SsCredential::new_with_target(target, service, user)?;
+        Ok(match keyring::keyutils::KeyutilsCredential::new_with_target(target, service, user) {
+            Ok(o) => Box::new(Layered { m, o }),
+            Err(_) => Box::new(m),
+        })
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -170,6 +185,15 @@ mod tests {
         s.set_secret(b"new").unwrap();
         assert_eq!(held(&s.m), None);
         assert_eq!(held(&s.o).as_deref(), Some(&b"new"[..]));
+    }
+
+    #[test]
+    fn a_write_the_main_store_refuses_isnt_hidden_in_the_old_one() {
+        let s = stores();
+        s.m.set_error(Error::Invalid("secret".into(), "refused".into()));
+        assert!(matches!(s.set_secret(b"new"), Err(Error::Invalid(_, _))));
+        assert_eq!(held(&s.m), None);
+        assert_eq!(held(&s.o), None);
     }
 
     #[test]
