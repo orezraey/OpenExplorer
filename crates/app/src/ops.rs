@@ -577,14 +577,148 @@ fn wide_path(p: &Path) -> Vec<u16> {
     w
 }
 
-/// One file, through the system's copy; its date is given by hand, for the copy would
-/// otherwise be dated now and read as newer than what it was copied from. Like Windows' own,
-/// it doesn't stop mid-file.
-#[cfg(not(windows))]
+/// One file, through macOS' own copy (as Finder does: a clone on the same APFS volume, extended
+/// attributes and dates come along), reporting each chunk and stopping, with the partial file
+/// removed, on Cancelar. A name taken meanwhile fails, as on Windows.
+#[cfg(target_os = "macos")]
 fn copy_bytes(src: &Path, to: &Path, prog: &Progress) -> std::io::Result<()> {
-    prog.add_bytes(std::fs::copy(src, to)?);
-    keep_date(to, std::fs::metadata(src).and_then(|m| m.modified()).ok());
-    Ok(())
+    use libc::{c_char, c_int, c_void, copyfile_state_t};
+    use std::os::unix::ffi::OsStrExt;
+    struct Sent<'a> {
+        prog: &'a Progress,
+        bytes: u64,
+    }
+    /// Called by copyfile between chunks, on this thread.
+    extern "C" fn chunk(what: c_int, stage: c_int, state: copyfile_state_t, _: *const c_char, _: *const c_char, data: *mut c_void) -> c_int {
+        // SAFETY: `data` is the `Sent` below, alive for the whole call.
+        let sent = unsafe { &mut *(data as *mut Sent) };
+        let mut done: libc::off_t = 0;
+        // SAFETY: the state copyfile is running, read into an off_t as COPIED is.
+        if what == libc::COPYFILE_COPY_DATA
+            && stage == libc::COPYFILE_PROGRESS
+            && unsafe { libc::copyfile_state_get(state, libc::COPYFILE_STATE_COPIED as u32, (&raw mut done).cast()) } == 0
+            && done.max(0) as u64 > sent.bytes
+        {
+            sent.prog.add_bytes(done as u64 - sent.bytes);
+            sent.bytes = done as u64;
+        }
+        if sent.prog.cancelled() { libc::COPYFILE_QUIT } else { libc::COPYFILE_CONTINUE }
+    }
+    // A link is copied as what it points to, as before; the clone would copy the link itself.
+    let real = std::fs::canonicalize(src)?;
+    let len = std::fs::metadata(&real)?.len();
+    let from = std::ffi::CString::new(real.as_os_str().as_bytes())?;
+    let into = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    let mut sent = Sent { prog, bytes: 0 };
+    // SAFETY: a fresh state, given the callback and its data, freed below.
+    let state = unsafe { libc::copyfile_state_alloc() };
+    let cb: extern "C" fn(c_int, c_int, copyfile_state_t, *const c_char, *const c_char, *mut c_void) -> c_int = chunk;
+    // SAFETY: NUL-terminated paths, and a callback whose data outlives the call.
+    let (ok, err) = unsafe {
+        libc::copyfile_state_set(state, libc::COPYFILE_STATE_STATUS_CB as u32, cb as *const c_void);
+        libc::copyfile_state_set(state, libc::COPYFILE_STATE_STATUS_CTX as u32, (&raw mut sent).cast());
+        let ok = libc::copyfile(from.as_ptr(), into.as_ptr(), state, libc::COPYFILE_CLONE);
+        let err = std::io::Error::last_os_error();
+        libc::copyfile_state_free(state);
+        (ok, err)
+    };
+    if ok == 0 {
+        // A clone reports no chunks.
+        prog.add_bytes(len.saturating_sub(sent.bytes));
+        keep_date(to, std::fs::metadata(&real).and_then(|m| m.modified()).ok());
+        return Ok(());
+    }
+    // The name taken by another file: that one stays.
+    if err.kind() == std::io::ErrorKind::AlreadyExists {
+        return Err(err);
+    }
+    let _ = std::fs::remove_file(to);
+    Err(if prog.cancelled() { std::io::ErrorKind::Interrupted.into() } else { err })
+}
+
+/// One file, in chunks the kernel copies itself where it can (a clone on Btrfs or XFS), reporting
+/// each and stopping, with the partial file removed, on Cancelar. A name taken meanwhile fails,
+/// as on Windows. Its permissions and date come along: the copy would otherwise be dated now and
+/// read as newer than what it was copied from.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn copy_bytes(src: &Path, to: &Path, prog: &Progress) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::PermissionsExt;
+    let from = std::fs::File::open(src)?;
+    let meta = from.metadata()?;
+    let into = std::fs::File::options().write(true).create_new(true).mode(meta.permissions().mode()).open(to)?;
+    let res = copy_chunks(&from, &into, meta.len(), prog);
+    if res.is_ok() {
+        let _ = into.set_permissions(meta.permissions());
+        if let Ok(at) = meta.modified() {
+            let _ = into.set_modified(at);
+        }
+        return Ok(());
+    }
+    drop(into);
+    let _ = std::fs::remove_file(to);
+    res
+}
+
+/// The bytes of `from` onto the end of `into`, a chunk at a time, Cancelar checked between them.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn copy_chunks(from: &std::fs::File, into: &std::fs::File, len: u64, prog: &Progress) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let stop = || if prog.cancelled() { Err(std::io::Error::from(std::io::ErrorKind::Interrupted)) } else { Ok(()) };
+    // The kernel copies by itself where it can: within one file system (a clone on Btrfs or
+    // XFS), else from its cache to another one, as the system's own copy does.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let (src, dst) = (from.as_raw_fd(), into.as_raw_fd());
+        let mut sent = 0u64;
+        for within in [true, false] {
+            loop {
+                stop()?;
+                // SAFETY: two open files; no offsets given, so each one's own position moves.
+                let n = unsafe {
+                    if within {
+                        libc::copy_file_range(src, std::ptr::null_mut(), dst, std::ptr::null_mut(), 8 << 20, 0)
+                    } else {
+                        libc::sendfile(dst, src, std::ptr::null_mut(), 8 << 20)
+                    }
+                };
+                if n > 0 {
+                    prog.add_bytes(n as u64);
+                    sent += n as u64;
+                    continue;
+                }
+                if n == 0 && sent > 0 {
+                    return Ok(());
+                }
+                // Nothing copied yet: an empty file, or a place this way can't serve (another
+                // kind of disk, a network folder), which the next way, or reading and writing,
+                // serves.
+                if n == 0 {
+                    break;
+                }
+                let e = std::io::Error::last_os_error();
+                match e.raw_os_error() {
+                    Some(libc::EINTR) => {}
+                    Some(libc::ENOSYS | libc::EXDEV | libc::EOPNOTSUPP | libc::EINVAL | libc::EPERM | libc::EBADF) if sent == 0 => break,
+                    _ => return Err(e),
+                }
+            }
+        }
+    }
+    let mut buf = vec![0u8; len.clamp(1, 1 << 20) as usize];
+    let (mut from, mut into) = (from, into);
+    loop {
+        stop()?;
+        let n = match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        into.write_all(&buf[..n])?;
+        prog.add_bytes(n as u64);
+    }
 }
 
 /// Gives the file at `path` the modification time `at`, when there is one. A place that keeps
@@ -1020,6 +1154,35 @@ mod tests {
         assert!(!out.join("pasta - Cópia").exists());
         let _ = std::fs::remove_dir_all(d);
         let _ = std::fs::remove_dir_all(out);
+    }
+
+    /// Cancelar stops a big file's copy mid-way and takes its half away. Not on macOS: on one
+    /// APFS volume the copy is a clone, over at once, with no chunk to stop between.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn cancel_stops_a_big_copy_mid_file() {
+        let d = scratch("cancel-mid");
+        let size = 2 * PART_FROM;
+        std::fs::write(d.join("big.bin"), vec![7u8; size as usize]).unwrap();
+        let out = d.join("out");
+        std::fs::create_dir(&out).unwrap();
+        // Cancelar is pressed when the first bytes are reported.
+        let me: Arc<std::sync::OnceLock<Arc<Progress>>> = Arc::default();
+        let seen = me.clone();
+        let prog = Arc::new(Progress::new(Some(Arc::new(move || {
+            // Cancelar wakes too: only the first wake with bytes presses it.
+            if let Some(p) = seen.get().filter(|p| !p.cancelled() && p.bytes.load(Ordering::Relaxed) > 0) {
+                p.cancel();
+            }
+        }))));
+        let _ = me.set(prog.clone());
+        // A wake comes at most every tenth of a second from when the progress was made.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let err = copy_file(&d.join("big.bin"), &out.join("big.bin"), &prog).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+        assert!(prog.bytes.load(Ordering::Relaxed) < size, "stopped before the end");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "nothing left behind");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     /// A big file being copied keeps a part name until it's whole: the app or the command line
