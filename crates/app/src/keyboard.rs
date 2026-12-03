@@ -40,6 +40,12 @@ impl Typeahead {
         self.query.push_str(typed);
         Some(&self.query)
     }
+
+    /// Whether letters typed in pane `p` are still making up a name at `now`: Space then types a
+    /// space rather than opening the preview.
+    pub fn typing(&self, p: usize, now: f64) -> bool {
+        self.pane == p && !self.query.is_empty() && now - self.at <= PAUSE
+    }
 }
 
 /// The entry `query` reaches in `entries`, in the order shown, from the cursor at `from`.

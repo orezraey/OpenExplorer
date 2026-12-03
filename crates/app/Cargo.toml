@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-rune = { workspace = true }
+# `avif`: the image preview opens AVIF photos (rav1d, in Rust, on every platform).
+rune = { workspace = true, features = ["avif"] }
 # `markdown`: the release notes in the update window.
 rune-kit = { workspace = true, features = ["markdown"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -37,6 +38,11 @@ ring = "0.17"
 # The resvg Rune draws colour icons with, the version it uses, made to draw raster images inside
 # an SVG too: Koofr's logo comes only as a PNG, which its brand terms say not to redraw.
 resvg = { version = "0.45", default-features = false, features = ["raster-images"] }
+# The one `image` Rune decodes with, the version it uses: Cargo merges a crate's features, so
+# `tiff` here turns TIFF on there too, and the image preview opens TIFF files.
+image = { version = "0.25", default-features = false, features = ["tiff"] }
+# JPEG XL for the image preview, a decoder added to that same `image` (`Previews::start`).
+jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
 # The TMDB and TVDB keys, kept like the accounts' credentials.
 keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
 
