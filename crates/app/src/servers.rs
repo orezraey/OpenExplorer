@@ -2963,7 +2963,7 @@ pub(crate) mod tests {
 
     /// A server's folder changed in its settings: each encrypted folder kept on it below the new
     /// folder is found there again, saved so; one outside it, or that is the new folder itself,
-    /// is left as it was.
+    /// is left as it was, unless one found again lands where it's kept: forgotten then.
     #[test]
     fn a_servers_new_folder_keeps_its_encrypted_folders() {
         let dir = std::env::temp_dir().join(format!("oe-servers-reroot-{}", std::process::id()));
@@ -2975,10 +2975,13 @@ pub(crate) mod tests {
         s.servers.store.save(nas.clone(), None).unwrap();
         let on = |tag: &str, path: &[&str]| Server { id: format!("teste-reroot-{tag}-{}", std::process::id()), ..crate::encrypted::folder_on(&nas, path.iter().map(|p| p.to_string()).collect(), path.last().unwrap().to_string()) };
         let (cofre, fora, topo) = (on("cofre", &["Docs", "Cofre"]), on("fora", &["Outra", "Y"]), on("topo", &["Docs"]));
-        s.servers.list = vec![nas.clone(), cofre.clone(), fora.clone(), topo.clone()];
-        for f in [&cofre, &fora, &topo] {
+        // Outside the new folder, where `cofre` lands once found there: it's forgotten.
+        let velho = on("velho", &["Cofre"]);
+        s.servers.list = vec![nas.clone(), cofre.clone(), fora.clone(), topo.clone(), velho.clone()];
+        for f in [&cofre, &fora, &topo, &velho] {
             s.servers.store_of(f).save(f.clone(), None).unwrap();
         }
+        remote::store::hold(&velho.id, "s3nha");
         let mut form = Form::new();
         form.editing = Some(nas.id.clone());
         form.checking = Some(1);
@@ -2994,6 +2997,7 @@ pub(crate) mod tests {
         assert_eq!(paths(s.servers.list.clone()), want);
         assert_eq!(paths(crypt_store(&s.servers.store).servers()), want);
         assert_eq!(s.servers.list.iter().find(|f| f.id == cofre.id).and_then(|f| f.base.as_ref()).map(|b| b.root.as_str()), Some("/srv/Docs"));
+        assert_eq!(remote::store::secret(&velho.id), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

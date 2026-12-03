@@ -340,6 +340,12 @@ fn other_programs(name: &str) -> bool {
     name.starts_with('.') || name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("thumbs.db")
 }
 
+/// Whether stored item `i` is another program's file (see [`other_programs`]), which a delete
+/// takes with the folder holding it. A folder so named (`.git`) isn't: what it holds stays.
+fn others_file(i: &Item) -> bool {
+    !i.is_dir && other_programs(&i.name)
+}
+
 /// Tries password `secret` on encrypted folder `server`: `true` when the folder holds nothing
 /// to check it against. With `new` (a folder opened as an encrypted folder for the first time),
 /// one holding files that aren't encrypted is refused: it's a plain folder.
@@ -404,10 +410,13 @@ impl Crypt {
         Crypt::plain(i, name)
     }
 
-    /// Whether this password reads everything in the stored folder `stored` and its folders.
-    /// Only lists, one listing per folder.
+    /// Whether this password reads everything in the stored folder `stored` and its folders,
+    /// other programs' files aside (see [`others_file`]). Only lists, one listing per folder.
     fn all_ours(&mut self, stored: &str) -> Result<bool> {
         for i in self.inner.list(stored)? {
+            if others_file(&i) {
+                continue;
+            }
             let at = crate::join(stored, std::slice::from_ref(&i.name));
             match self.ours(i) {
                 // A link goes as a file, never what it points to.
@@ -423,13 +432,18 @@ impl Crypt {
         Ok(true)
     }
 
-    /// Deletes what this password wrote in the stored folder `stored`, then the folder, when
-    /// nothing else is left in it: what it can't read (another password's, another program's)
-    /// stays, and so does the folder holding it. `false` when something stayed.
+    /// Deletes what this password wrote in the stored folder `stored` and other programs' files
+    /// (see [`others_file`]), then the folder, when nothing else is left in it: what it can't
+    /// read (another password's, a plain file) stays, and so does the folder holding it. `false`
+    /// when something stayed.
     fn clear(&mut self, stored: &str) -> Result<bool> {
         let mut whole = true;
         for i in self.inner.list(stored)? {
             let at = crate::join(stored, std::slice::from_ref(&i.name));
+            if others_file(&i) {
+                self.inner.remove_file(&at)?;
+                continue;
+            }
             match self.ours(i) {
                 // A link goes, never what it points to.
                 Some(i) if i.is_dir && !i.link => whole &= self.clear(&at)?,
@@ -507,19 +521,29 @@ impl Conn for Crypt {
 
     /// A folder that looks empty here may hold items this password can't read (sync removes
     /// folders it emptied): it stays then, as [`Crypt::clear`] leaves it, since a cloud's folder
-    /// delete takes everything inside, and the delete says so.
+    /// delete takes everything inside, and the delete says so. Other programs' files alone go
+    /// with it (see [`others_file`]). One still holding items of its own (listed after the
+    /// caller's look) stays as it is: WebDAV's folder delete would take them.
     fn remove_dir(&mut self, path: &str) -> Result<()> {
         let stored = self.inner_path(path);
-        let left = self.inner.list(&stored)?;
-        if left.is_empty() {
-            return self.inner.remove_dir(&stored);
+        let (others, left): (Vec<Item>, Vec<Item>) = self.inner.list(&stored)?.into_iter().partition(others_file);
+        let empty = left.is_empty();
+        if left.into_iter().any(|i| self.ours(i).is_none()) {
+            return Err(items_left());
         }
-        if left.into_iter().any(|i| self.ours(i).is_none()) { Err(items_left()) } else { Ok(()) }
+        if !empty {
+            return Ok(());
+        }
+        for i in others {
+            self.inner.remove_file(&crate::join(&stored, std::slice::from_ref(&i.name)))?;
+        }
+        self.inner.remove_dir(&stored)
     }
 
     /// Progress counts the plain bytes, so it ends at the file's own size. A file cut where a
     /// block ends reads as whole, block by block: when it ends there, its size is asked for, to
-    /// tell (most files end in a shorter block and need no asking).
+    /// tell (most files end in a shorter block and need no asking). A server that gives no size
+    /// (some WebDAV ones) can't tell, and the file is taken as whole.
     fn download(&mut self, path: &str, out: &mut dyn Write, progress: Progress) -> Result<()> {
         let stored = self.inner_path(path);
         let mut opener = Opener::new(out, self.keys.data);
@@ -565,9 +589,9 @@ impl Conn for Crypt {
         self.inner.copy(&self.inner_path(from), &self.inner_path(to))
     }
 
-    /// A folder this password reads all of goes in one go, once read through; one holding items
-    /// it can't read goes item by item, those items left, and so are the folders holding them
-    /// (see [`Crypt::clear`]), and the delete says so.
+    /// A folder this password reads all of (other programs' files aside) goes in one go, once
+    /// read through; one holding items it can't read goes item by item, those items left, and
+    /// so are the folders holding them (see [`Crypt::clear`]), and the delete says so.
     fn remove(&mut self, path: &str, is_dir: bool) -> Result<()> {
         if !is_dir || self.is_link(path)? {
             return self.remove_file(path);
@@ -709,11 +733,13 @@ mod tests {
     }
 
     /// A folder on this computer standing for a server, which notes what it's given. With
-    /// `cut`, a download stops after that many bytes, as a connection dropped there would.
+    /// `cut`, a download stops after that many bytes, as a connection dropped there would;
+    /// `stat_as` changes what `stat` answers (a server that gives no size, say).
     struct Disk {
         dir: PathBuf,
         seen: Arc<Mutex<Seen>>,
         cut: Option<usize>,
+        stat_as: fn(Option<Item>) -> Option<Item>,
     }
 
     impl Disk {
@@ -734,7 +760,7 @@ mod tests {
         }
         fn stat(&mut self, path: &str) -> Result<Option<Item>> {
             let p = self.at(path);
-            Ok(std::fs::metadata(&p).ok().map(|m| item(p.file_name().map(|n| n.to_string_lossy().into()).unwrap_or_default(), &m)))
+            Ok((self.stat_as)(std::fs::metadata(&p).ok().map(|m| item(p.file_name().map(|n| n.to_string_lossy().into()).unwrap_or_default(), &m))))
         }
         fn mkdir(&mut self, path: &str) -> Result<()> {
             std::fs::create_dir(self.at(path)).map_err(|e| e.to_string())
@@ -795,7 +821,7 @@ mod tests {
     /// An encrypted folder at `root` of a disk folder `dir`, and what the disk was given.
     fn crypt(dir: &Path, root: &str, password: &str) -> (Crypt, Arc<Mutex<Seen>>) {
         let seen = Arc::new(Mutex::new(Seen::default()));
-        let disk = Disk { dir: dir.to_path_buf(), seen: seen.clone(), cut: None };
+        let disk = Disk { dir: dir.to_path_buf(), seen: seen.clone(), cut: None, stat_as: |i| i };
         (Crypt::new(Box::new(disk), root.into(), password), seen)
     }
 
@@ -875,12 +901,25 @@ mod tests {
         let (long, whole) = (pattern(200000), pattern(BLOCK));
         c.upload("/long.bin", &mut &long[..], long.len() as u64, &mut |_| true).unwrap();
         c.upload("/whole.bin", &mut &whole[..], whole.len() as u64, &mut |_| true).unwrap();
-        let disk = Disk { dir: dir.clone(), seen: Arc::default(), cut: Some(HEADER + SEALED) };
+        let disk = Disk { dir: dir.clone(), seen: Arc::default(), cut: Some(HEADER + SEALED), stat_as: |i| i };
         let mut cut = Crypt::new(Box::new(disk), "/".into(), PASSWORD);
+        let damaged = Err(t!("remote.crypt_damaged_file").to_string());
         let mut out = Vec::new();
-        assert_eq!(cut.download("/long.bin", &mut out, &mut |_| true), Err(t!("remote.crypt_damaged_file").to_string()));
+        assert_eq!(cut.download("/long.bin", &mut out, &mut |_| true), damaged);
         assert_eq!(get(&mut cut, "/whole.bin"), whole);
         assert_eq!(get(&mut c, "/long.bin"), long);
+
+        // A server that gives no size (some WebDAV ones) can't tell: whole files, the empty one
+        // included, still read, rather than every such file being refused.
+        c.upload("/empty.bin", &mut &b""[..], 0, &mut |_| true).unwrap();
+        c.upload("/short.bin", &mut &long[..100], 100, &mut |_| true).unwrap();
+        let no_size: fn(Option<Item>) -> Option<Item> = |i| i.map(|i| Item { size: None, ..i });
+        for stat_as in [no_size, |_| None] {
+            for (path, want) in [("/whole.bin", &whole[..]), ("/empty.bin", &b""[..]), ("/short.bin", &long[..100])] {
+                let disk = Disk { dir: dir.clone(), seen: Arc::default(), cut: None, stat_as };
+                assert_eq!(get(&mut Crypt::new(Box::new(disk), "/".into(), PASSWORD), path), want, "{path}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -964,6 +1003,80 @@ mod tests {
             assert!(!stored(&["Pasta", "Sub"]).join(keys().encrypt_name("0.txt")).exists());
             std::fs::remove_dir_all(stored(&["Pasta"])).unwrap();
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Other programs' files (`.DS_Store`, `desktop.ini`, `Thumbs.db`) don't hold a delete: a
+    /// folder of its own beside them still goes in one call; item by item, they go with their
+    /// folder, and a folder emptied of the rest goes too. A folder named like one (`.git`) is
+    /// no such file: it's kept, as an item the password can't read.
+    #[test]
+    fn other_programs_files_dont_hold_a_delete() {
+        let dir = temp("others");
+        let (mut c, seen) = crypt(&dir, "/", PASSWORD);
+        let stored = |segs: &[&str]| segs.iter().fold(dir.clone(), |p, s| p.join(keys().encrypt_name(s)));
+        let deletes = || std::mem::take(&mut seen.lock().unwrap().deletes);
+        let fill = |c: &mut Crypt| {
+            for d in ["/Pasta", "/Pasta/Sub", "/Pasta/Outra"] {
+                c.mkdir(d).unwrap();
+            }
+            for f in ["/Pasta/a.txt", "/Pasta/Sub/b.txt", "/Pasta/Outra/c.txt"] {
+                c.upload(f, &mut &b"abc"[..], 3, &mut |_| true).unwrap();
+            }
+        };
+        fill(&mut c);
+        for name in [".DS_Store", "desktop.ini", "Thumbs.db"] {
+            std::fs::write(stored(&["Pasta", "Sub"]).join(name), b"x").unwrap();
+        }
+        deletes();
+        c.remove("/Pasta", true).unwrap();
+        assert_eq!(deletes(), ["remove"]);
+        assert!(!stored(&["Pasta"]).exists());
+
+        // Beside a file it can't read, item by item: the `.DS_Store` goes with its folder.
+        fill(&mut c);
+        std::fs::write(stored(&["Pasta", "Sub"]).join("estranho.txt"), b"x").unwrap();
+        std::fs::write(stored(&["Pasta", "Outra"]).join(".DS_Store"), b"x").unwrap();
+        let left = Err(t!("remote.crypt_items_left").to_string());
+        assert_eq!(c.remove("/Pasta", true), left);
+        assert!(!stored(&["Pasta", "Outra"]).exists(), "a folder of its own and a .DS_Store stayed");
+        assert!(stored(&["Pasta", "Sub"]).join("estranho.txt").exists(), "a file it can't read went");
+
+        // Emptied as far as this password sees (as sync leaves a folder): it goes, them with it.
+        c.mkdir("/Pasta/Vazia").unwrap();
+        std::fs::write(stored(&["Pasta", "Vazia"]).join(".DS_Store"), b"x").unwrap();
+        std::fs::write(stored(&["Pasta", "Vazia"]).join("desktop.ini"), b"x").unwrap();
+        c.remove_dir("/Pasta/Vazia").unwrap();
+        assert!(!stored(&["Pasta", "Vazia"]).exists());
+
+        // A folder named like another program's file is kept, and so is what holds it.
+        std::fs::remove_dir_all(stored(&["Pasta"])).unwrap();
+        fill(&mut c);
+        let git = stored(&["Pasta", "Sub"]).join(".git");
+        std::fs::create_dir(&git).unwrap();
+        std::fs::write(git.join("config"), b"x").unwrap();
+        deletes();
+        assert_eq!(c.remove("/Pasta", true), left);
+        assert!(!deletes().contains(&"remove"));
+        assert!(git.join("config").exists(), "a folder it can't read went");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder deleted on its own that still holds items this password reads (they came after
+    /// the caller looked) stays whole: WebDAV's folder delete would take them.
+    #[test]
+    fn a_folder_not_empty_stays_whole() {
+        let dir = temp("not-empty");
+        let (mut c, seen) = crypt(&dir, "/", PASSWORD);
+        c.mkdir("/Pasta").unwrap();
+        c.upload("/Pasta/a.txt", &mut &b"abc"[..], 3, &mut |_| true).unwrap();
+        let ds_store = dir.join(keys().encrypt_name("Pasta")).join(".DS_Store");
+        std::fs::write(&ds_store, b"x").unwrap();
+        seen.lock().unwrap().deletes.clear();
+        assert_eq!(c.remove_dir("/Pasta"), Ok(()));
+        assert!(seen.lock().unwrap().deletes.is_empty());
+        assert!(ds_store.exists());
+        assert_eq!(get(&mut c, "/Pasta/a.txt"), b"abc");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -446,6 +446,8 @@ fn unlocked(s: &mut State, secret: String) {
 #[derive(Clone, Default)]
 pub struct Gone {
     out: Option<std::sync::mpsc::Sender<Msg>>,
+    /// The window's waker, for the answer to be taken in at once, as `background` does.
+    wake: Option<rune::Waker>,
     folders: Vec<(String, Vec<String>)>,
 }
 
@@ -456,6 +458,9 @@ impl Gone {
         for (at, ids) in &self.folders {
             if at == path {
                 let _ = out.send(Msg::Encrypted(Answer::Deleted(ids.clone())));
+                if let Some(wake) = &self.wake {
+                    wake();
+                }
             }
         }
     }
@@ -474,7 +479,8 @@ pub fn deleting(s: &State, loc: &Location, items: &[Entry]) -> Gone {
             (!ids.is_empty()).then(|| (server.path(&segs), ids))
         })
         .collect();
-    Gone { out: (!folders.is_empty()).then(|| s.outbox.clone()), folders }
+    let any = !folders.is_empty();
+    Gone { out: any.then(|| s.outbox.clone()), wake: s.waker.clone().filter(|_| any), folders }
 }
 
 /// The steps from server `sv`'s folder down to `path`, one of its full paths (the other way of
@@ -525,7 +531,8 @@ pub fn moved(s: &mut State, moves: &[(Server, String, String)]) {
 
 /// Server `old` now starts in another folder (`new`'s root): each encrypted folder kept on it
 /// below that folder is found there again, saved so. One outside it, or that is that folder
-/// itself, is left as it was.
+/// itself, is left as it was, unless one found again lands where it's kept: forgotten then, as
+/// in [`moved`].
 pub fn rerooted(s: &mut State, old: &Server, new: &Server) {
     let mut changed: Vec<Server> = Vec::new();
     for f in s.servers.list.iter_mut().filter(|f| f.protocol == Protocol::Crypt && f.base_id == old.id) {
@@ -533,6 +540,9 @@ pub fn rerooted(s: &mut State, old: &Server, new: &Server) {
             f.base_path = segs;
             changed.push(f.clone());
         }
+    }
+    for f in &changed {
+        forget_others_at(s, f);
     }
     for f in changed {
         if let Err(e) = s.servers.store_of(&f).save(f, None) {
@@ -875,6 +885,25 @@ mod tests {
         assert!(!s.servers.list.iter().any(|f| f.id == made.id));
         assert_eq!(openexplorer_remote::store::secret(&made.id), None);
         assert_eq!(std::fs::read(dir_path.join("servers.json")).unwrap(), servers_json);
+        let _ = std::fs::remove_dir_all(dir_path);
+    }
+
+    /// Told its folder is gone, the window wakes to forget it, as for any background answer:
+    /// asleep, it would only once something else woke it.
+    #[test]
+    fn a_folder_gone_wakes_the_window() {
+        let (mut s, dir_path, nas, _) = kept_scene("gone-wakes");
+        let woken = std::sync::Arc::new(AtomicU64::new(0));
+        let count = woken.clone();
+        s.waker = Some(std::sync::Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        }));
+        let gone = deleting(&s, &folder(&nas, Vec::new()), &[dir("Docs")]);
+        gone.done("/srv/Photos");
+        assert_eq!(woken.load(Ordering::Relaxed), 0);
+        gone.done("/srv/Docs");
+        assert_eq!(woken.load(Ordering::Relaxed), 1);
+        assert!(matches!(s.inbox.try_recv(), Ok(Msg::Encrypted(Answer::Deleted(_)))));
         let _ = std::fs::remove_dir_all(dir_path);
     }
 
