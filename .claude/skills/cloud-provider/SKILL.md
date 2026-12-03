@@ -20,6 +20,19 @@ Keep it simple ([../../shared/keep-it-simple.md](../../shared/keep-it-simple.md)
 3. **Auth**: OAuth with the developer's own registration embedded, so users only click, log in and consent (see the `cloud-app-registrations` memory), with a JSON file or env var to override it. Use per-user credentials (Telegram's api_id) or keys (B2, S3) where the provider works that way. Never ask for secrets in chat.
 4. Ask the user before creating test data in their accounts, unless they already allowed it for that provider.
 
+## What each place does with names and folders
+
+Code that writes, moves or deletes across places (sync, the command line, encryption, undo)
+must hold for every row; reviewers who don't know these suggest fixes that lose files.
+
+| Behaviour | Where |
+|---|---|
+| Names that differ only by case are the same item | Dropbox, OneDrive, Telegram (the app compares its names lowercased); local disks on Windows and macOS (`ops::IGNORES_CASE`); an FTP, SFTP or WebDAV server whose disk is NTFS or APFS. Google Drive and B2 keep case apart. |
+| Two items may share one name | Google Drive (`create_folder` of a taken name makes a second folder), MEGA and Telegram. The app shows such twins as "name (2)", and that shown name moves to the other twin when one goes: address items by id, handle or message, never by the shown name (`mega::Account`, `telegram::tree`). A new folder with a taken name fails everywhere else (OneDrive `conflictBehavior: fail`, WebDAV `405`), and MEGA, Telegram and B2 check before making one. |
+| Deleting a folder takes everything in it, in one call | WebDAV `DELETE`, Dropbox `delete_v2`, OneDrive, MEGA; Google Drive's trash takes a folder's contents with it. Check it is empty first when that matters. |
+| A file's size may be missing | WebDAV servers that leave out `getcontentlength` (`dav.rs` reads it as `None`): never refuse a file for it. |
+| A folder exists only while something is in it | B2: folders are name prefixes, an empty one is a zero-byte `.bzEmpty` file, and it vanishes with its last file. |
+
 ## Building it
 
 Follow the layout of the existing providers; `reference/integration.md` lists every touch point (crate files, `remote::Conn`, the app module, accounts, tree, settings, i18n, READMEs).

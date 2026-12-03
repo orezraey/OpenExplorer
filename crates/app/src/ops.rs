@@ -109,7 +109,8 @@ impl Progress {
     }
 
     /// Asks it to stop: one still waiting is cancelled at once and won't start; one running
-    /// stops within a chunk.
+    /// stops within a chunk. It wakes at once, on this thread: a wake that cancels must check
+    /// `cancelled()` first, or it recurses.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
         let _ = self.stage.compare_exchange(Stage::Waiting as u8, Stage::Cancelled as u8, Ordering::Relaxed, Ordering::Relaxed);

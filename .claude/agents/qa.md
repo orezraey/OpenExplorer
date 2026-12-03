@@ -22,10 +22,14 @@ Read `AGENTS.md` at the root of the worktree your brief names first, above all *
    guard removed, a caller that breaks. And what must never happen: deleting, moving or
    overwriting the wrong file, acting on the wrong account or server, a token in a log, a frozen
    UI, a drag between two places that moves instead of copying.
-5. The screen: headless snapshots (`--scene … --snap`, see `AGENTS.md`). Without one, say "the
-   screen wasn't seen". Never open or drive the app on the maintainer's screen.
-6. Code that isn't Windows-only: Linux in the WSL distro `archlinux`, as `AGENTS.md` explains, or
-   say it wasn't verified. macOS is type-checked only, never run.
+5. The screen: headless snapshots through `tools/snap.ps1` (see `AGENTS.md`). Without one, say
+   "the screen wasn't seen". Never open or drive the app on the maintainer's screen.
+6. Code that isn't Windows-only: Linux with `pwsh tools/wsl-test.ps1`, or say it wasn't
+   verified. macOS: `pwsh tools/mac-check.ps1` type-checks; only the Mac check workflow (see
+   `AGENTS.md`) runs it, and pushing to it needs the maintainer's yes.
+7. Each new test: would it fail on a broken result, not only on the one bug it was written for?
+   An `Option` compared with `<=` (`None <= None` passes), an element found by a key the kit
+   reuses, an end position where a delta was meant: `[medium]` BROKEN TEST.
 
 A bug that was there before this change goes apart, as `[old]`: it doesn't hold the pull request.
 

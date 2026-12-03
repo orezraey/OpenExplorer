@@ -38,8 +38,9 @@ worktree your brief names, and read `AGENTS.md` at its root too.
    for every state you change.
 2. Snapshot it before you edit (build first, `mbx build -p openexplorer` in a worktree, or the
    plain cargo AGENTS.md's *Building* gives when mbx doesn't apply; then
-   `./target/debug/openexplorer.exe [--window ...] --scene NAME --snap before.png --theme light
-   --size 1280x800 --scale 1 --settle`). Never launch the app on the user's screen.
+   `pwsh tools/snap.ps1 -Theme Light [--window ...] --scene NAME --snap before.png
+   --size 1280x800 --scale 1 --settle`; the script keeps the user's own settings and accounts
+   out of the picture). Never launch the app on the user's screen.
 3. Make the change. Every word a catalog key in every language's catalog
    (`crates/i18n/locales/app/`). Sources are CRLF.
 4. Build, run the tests and clippy of `openexplorer` (`mbx test -p openexplorer`,

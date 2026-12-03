@@ -23,7 +23,8 @@ the files under "TOUCH".
   test's full path (loose filters reach the maintainer's real accounts).
 - A performance change: measure before and after, in alternating pairs (old, new, old, new).
 - Done is the brief's DONE WHEN passing. At least: the changed crate's tests and its clippy with
-  no new warning.
+  no new warning. When `Cargo.toml` or `Cargo.lock` changed, the whole crate's tests, never only
+  a filter, after `python tools/third_party_notices.py`.
 
 ## What to return
 
