@@ -189,9 +189,10 @@ pub struct TasksUi {
 }
 
 impl TasksUi {
-    /// The user's tasks; `at_login` when the system opened the app at login (`--autostart`).
-    pub fn load(at_login: bool) -> TasksUi {
-        let mut ui = TasksUi { sched: tasks::Scheduler::new(at_login), ..TasksUi::default() };
+    /// The user's tasks; `autostarted` when the system opened the app at login (`--autostart`),
+    /// `registers` when this copy has the tasks run with it closed (see `tasks::Scheduler::new`).
+    pub fn load(autostarted: bool, registers: bool) -> TasksUi {
+        let mut ui = TasksUi { sched: tasks::Scheduler::new(autostarted, registers), ..TasksUi::default() };
         ui.read_file();
         ui
     }
@@ -212,8 +213,10 @@ impl TasksUi {
         if self.sched.off || !self.sched.runs_here() {
             return;
         }
-        if let Err(e) = self.file.save() {
-            openexplorer_gdrive::log(&format!("tarefas agendadas não gravadas em {}: {e}", tasks::tasks_file().display()));
+        match self.file.save() {
+            // The system's scheduler starts what the tasks as written need with the app closed.
+            Ok(()) => crate::tasks_os::reconcile(self),
+            Err(e) => openexplorer_gdrive::log(&format!("tarefas agendadas não gravadas em {}: {e}", tasks::tasks_file().display())),
         }
     }
 
@@ -550,8 +553,18 @@ pub fn tasks_view(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El
         top = top.child(text(said).key("tasks-unreadable").font(k.ty.text_small).color(k.c.danger.fg).wrap().w_full().min_w(0.0));
     }
 
-    // A second copy of the app open runs nothing: the first one does.
-    let runs = if s.tasks.sched.elsewhere() { t!("tasks_ui.another_window_runs_the_tasks") } else { t!("tasks_ui.tasks_run_while_open") };
+    // A second copy of the app open runs nothing: the first one does, or a run with no window.
+    let runs = if s.tasks.sched.in_background() {
+        t!("tasks_ui.a_task_is_running_in_the_background")
+    } else if s.tasks.sched.elsewhere() {
+        t!("tasks_ui.another_window_runs_the_tasks")
+    } else if crate::tasks_os::refused() {
+        t!("tasks_ui.windows_refused_the_tasks")
+    } else if crate::tasks_os::registers() {
+        t!("tasks_ui.tasks_run_even_with_open_explorer_closed")
+    } else {
+        t!("tasks_ui.tasks_run_while_open")
+    };
     let foot = row()
         .key("tasks-foot")
         .w_full()
@@ -651,6 +664,9 @@ fn task_row(s: &State, k: &Kit, task: &Task, at: NaiveDateTime) -> El {
     let running = s.tasks.sched.running.as_ref().filter(|r| r.id == id);
     let last = if let Some(run) = running {
         pill(k, format!("task-last-{id}"), Tone::Blue, tr!("tasks_ui.running_percent", percent = run.progress.percent), 148.0)
+    } else if s.tasks.sched.background_task() == Some(id.as_str()) {
+        // A run with no window says which task it runs, not how far it got.
+        pill(k, format!("task-last-{id}"), Tone::Blue, t!("tasks_ui.running").into(), 148.0)
     } else if !task.enabled {
         pill(k, format!("task-last-{id}"), Tone::Grey, t!("tasks_ui.off").into(), 148.0)
     } else if let Some(r) = task.history.last() {
@@ -724,13 +740,15 @@ fn task_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             f(s, &id);
         })
     };
-    let running = s.tasks.sched.running.as_ref().is_some_and(|r| r.id == id);
+    // Parar stays for a run with no window, the rest read only: it asks that run to stop.
+    let background = s.tasks.sched.background_task() == Some(id.as_str());
+    let running = background || s.tasks.sched.running.as_ref().is_some_and(|r| r.id == id);
     let run = if running { item(t!("tasks_ui.stop"), &SQUARE, ask_stop) } else { item(t!("tasks_ui.run_now"), &PLAY, ask_run) };
     let read_only = s.tasks.read_only();
     ui::spaced(context_menu("task-menu", anchor, Some(at)))
         .min_width(200.0)
         .item(item(t!("tasks_ui.edit"), &icons::M_RENAME, open_edit).disabled(read_only))
-        .item(run.disabled(read_only))
+        .item(run.disabled(read_only && !background))
         .item(item(t!("tasks_ui.duplicate"), &icons::M_COPY, duplicate).disabled(read_only))
         .separator()
         .item(item(t!("common.delete"), &icons::M_DELETE, ask_delete).disabled(read_only))
@@ -1588,7 +1606,7 @@ fn schedule_page(s: &State, k: &Kit, ed: &Editor, menus: &mut Vec<El>) -> El {
     let start = dropdown(k, ed, "task-trigger", t!("tasks_ui.start"), 190.0, triggers, menus);
     let mut card = ui::opt_card(k, "task-when").child(ui::acct_line(k, "task-start", t!("tasks_ui.start"), start));
     if d.trigger == Trigger::Login {
-        card = card.child(ui::opt_divider(k)).child(row().w_full().px(16.0).py(12.0).child(text(t!("tasks_ui.at_sign_in_desc")).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0)));
+        card = card.child(ui::opt_divider(k)).child(row().w_full().px(16.0).py(12.0).child(text(if crate::tasks_os::registers() && crate::tasks_os::sign_in_refused() != Some(true) { t!("tasks_ui.at_sign_in_desc") } else { t!("tasks_ui.runs_once_each_time_open") }).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0)));
         return ui::opt_page_about(k, "task-page-schedule", Section::Schedule.label(), &about.join(" ")).child(ui::opt_group(k, Some(t!("tasks_ui.when")), card, None));
     }
 
@@ -1935,6 +1953,39 @@ pub fn scene_running_tab(s: &mut State) {
 pub fn scene_elsewhere(s: &mut State) {
     samples(s);
     s.tasks.sched.show_elsewhere();
+}
+
+/// A run with no window runs the sample copy: the foot says so, its row runs, and its
+/// right-click menu offers Parar, the rest read only.
+pub fn scene_background(s: &mut State) {
+    samples(s);
+    s.tasks.sched.show_background("sample-copy");
+    s.tasks.menu = Some(("sample-copy".into(), rune::PointerPress { x: 260.0, y: 190.0 }));
+}
+
+/// The installed copy: the foot says the tasks run even with the app closed.
+pub fn scene_closed(s: &mut State) {
+    samples(s);
+    crate::tasks_os::show_registered();
+}
+
+/// Task Scheduler refused the tasks in this session: the foot says they run only while the app
+/// is open.
+pub fn scene_refused(s: &mut State) {
+    samples(s);
+    crate::tasks_os::show_registered();
+    crate::tasks_os::show_refused();
+}
+
+/// The editor's Agenda on a sample task at sign-in: in the installed copy (`registers`), it runs
+/// at each sign-in; elsewhere, each time the app opens at sign-in.
+pub fn scene_sign_in(s: &mut State, registers: bool) {
+    samples(s);
+    if registers {
+        crate::tasks_os::show_registered();
+    }
+    let Some(task) = s.tasks.file.tasks.iter().find(|t| t.id == "sample-sync").cloned() else { return };
+    open_editor(s, Task { trigger: Trigger::Login, ..task }, false, Section::Schedule);
 }
 
 /// `tasks.json` couldn't be read: the tab is empty, says where the copy was kept, and changes

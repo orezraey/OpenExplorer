@@ -62,6 +62,7 @@ mod sync_ui;
 mod sysicons;
 mod tabs;
 mod tasks;
+mod tasks_os;
 mod tasks_ui;
 mod tips;
 mod telegram;
@@ -1192,7 +1193,11 @@ fn init() -> State {
         accounts_hovered: None,
         accounts_search: rune::TextEdit::new(""),
         sync: sync::SyncState::load(),
-        tasks: Box::new(tasks_ui::TasksUi::load(AUTOSTARTED.load(Ordering::Relaxed))),
+        // Opened at login, the app runs the tasks at login only where no job of the system's
+        // scheduler does (a portable copy, a build, Linux, macOS); where one does, that job hands
+        // them to the app when the app holds the lock. Asked only when opened at login: a scene
+        // sets what `registers` says, once.
+        tasks: Box::new(tasks_ui::TasksUi::load(AUTOSTARTED.load(Ordering::Relaxed), AUTOSTARTED.load(Ordering::Relaxed) && tasks_os::registers())),
         panes,
         tabs: std::array::from_fn(|_| tabs::PaneTabs::initial()),
         show_tree: [true; MAX_PANES],
@@ -4989,6 +4994,17 @@ fn main() {
     // The interface's language before anything is written in it; Rune's own words (a text
     // field's menu, the window buttons' names for screen readers) in it too.
     initial.language.apply();
+    // `openexplorer --run-task due|login`: the system's scheduler runs the tasks with the app
+    // closed (see `tasks_os`). No window, tray nor updater. `--remove-tasks`: the uninstaller
+    // removes the user's jobs.
+    match cli.args.first().map(String::as_str) {
+        Some("--run-task") => std::process::exit(tasks::run_in_background(cli.args.get(1).is_some_and(|a| a == "login"))),
+        Some("--remove-tasks") => {
+            tasks_os::remove();
+            std::process::exit(0);
+        }
+        _ => {}
+    }
     rune::set_labels(rune_labels);
     if !rune::is_headless() {
         // Linux: fontconfig's font list is built on a thread of its own now, not the first
@@ -5129,6 +5145,12 @@ fn main() {
             ("tasks-running-tab", tasks_ui::scene_running_tab),
             // A second copy of the app open: the other one runs the tasks.
             ("tasks-elsewhere", tasks_ui::scene_elsewhere),
+            // A run with no window holds the lock and runs a task: Parar stays, the rest is read only.
+            ("tasks-background", tasks_ui::scene_background),
+            // The installed copy: the tasks run even with the app closed.
+            ("tasks-closed", tasks_ui::scene_closed),
+            // Task Scheduler refused the tasks: they run only while the app is open.
+            ("tasks-refused", tasks_ui::scene_refused),
             // tasks.json couldn't be read: where its copy is, and nothing saved.
             ("tasks-unreadable", tasks_ui::scene_unreadable),
             ("task-what", |s| tasks_ui::scene_editor(s, "sample-copy", tasks_ui::Section::What)),
@@ -5136,6 +5158,9 @@ fn main() {
             ("task-schedule", |s| tasks_ui::scene_editor(s, "sample-sync", tasks_ui::Section::Schedule)),
             ("task-schedule-menu", tasks_ui::scene_start_menu),
             ("task-schedule-monthly", tasks_ui::scene_monthly),
+            // A task at sign-in: as a portable copy runs it, and as the installed copy does.
+            ("task-schedule-sign-in", |s| tasks_ui::scene_sign_in(s, false)),
+            ("task-schedule-sign-in-closed", |s| tasks_ui::scene_sign_in(s, true)),
             ("task-log", |s| tasks_ui::scene_editor(s, "sample-copy", tasks_ui::Section::Log)),
             ("task-status", |s| tasks_ui::scene_editor(s, "sample-copy", tasks_ui::Section::Status)),
             // A folder chosen on the left, and where to browse from open on the right.
@@ -5822,14 +5847,12 @@ fn main() {
             }
         })
         .on_close_request(|s, _| {
-            // Closing leaves the app in the tray, its window hidden, while a scheduled task is
-            // on: the tasks go on running. Before the question about transfers: they go on too.
+            // Closing leaves the app in the tray, its window hidden, when Opções asks for it.
+            // Before the question about transfers: they go on too. A scene closes.
             let ending = actions::restarting() || s.quit_asked || s.quit_app || matches!(s.updater.download, updater::DownloadState::Installing);
-            // A scene's sample tasks don't count: closing it closes it. Nor do they in a second
-            // copy of the app, whose tasks the first one runs.
-            let tasks_on = !s.tasks.sched.off && s.tasks.sched.runs_here() && !in_scene() && s.tasks.file.tasks.iter().any(|t| t.enabled);
             if !s.is_placeholder
-                && tray::close_to_tray(s.settings.close_to_tray, s.tray.is_some(), tasks_on, ending)
+                && !in_scene()
+                && tray::close_to_tray(s.settings.close_to_tray, s.tray.is_some(), ending)
                 && let Some(win) = &s.main_win
             {
                 win.hide();
@@ -6064,7 +6087,7 @@ fn main() {
             s.picker_win = Some(picker_handle);
             s.main_win = Some(main_handle.clone());
             s.tray = tray::start(main_handle.clone());
-            // No tray came (a Linux desktop without one): nothing could bring a hidden window back.
+            // No tray came: nothing could bring a hidden window back.
             if hidden && s.tray.is_none() {
                 main_handle.open();
             }

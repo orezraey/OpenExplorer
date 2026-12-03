@@ -6,7 +6,9 @@
 //!
 //! It also runs them: [`Scheduler::look`] says what is due, [`Job`] does one run (a comparison
 //! and a run of the Sync tab's engine, off the window's thread), and [`tick`] ties both to the
-//! window's `poll`. One run goes at a time across the app, the Sync tab's included.
+//! window's `poll`. One run goes at a time across the app, the Sync tab's included. With the app
+//! closed, the system's scheduler starts [`run_in_background`] (see `tasks_os`), which does the
+//! same with no window.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -39,7 +41,8 @@ pub enum Trigger {
     /// At the schedule's times.
     #[default]
     At,
-    /// Once, after the system started the app at login.
+    /// Once at each sign-in: by the system's job at sign-in where the app registers one, or by
+    /// the app the system opened at login.
     Login,
 }
 
@@ -154,8 +157,11 @@ pub(crate) fn tasks_file() -> PathBuf {
     openexplorer_gdrive::config_dir().join("tasks.json")
 }
 
-/// The lock the copy of the app that runs the tasks holds.
+/// The lock the copy of the app that runs the tasks holds. Tests keep theirs beside their file.
 fn lock_file() -> PathBuf {
+    if cfg!(test) {
+        return tasks_file().with_extension("lock");
+    }
     openexplorer_gdrive::config_dir().join("tasks.lock")
 }
 
@@ -195,13 +201,19 @@ impl TasksFile {
 /// Copies the unreadable tasks file at `path` to `tasks.json.bak`, and says where it is.
 fn keep_unreadable(path: &Path, why: &str) -> PathBuf {
     let bak = beside(path, ".bak");
+    // Not from tests: the app log is the user's own.
+    let log = |line: String| {
+        if !cfg!(test) {
+            openexplorer_gdrive::log(&line);
+        }
+    };
     match std::fs::copy(path, &bak) {
         Ok(_) => {
-            openexplorer_gdrive::log(&format!("tarefas agendadas: {} ilegível ({why}); cópia em {}, nada será gravado", path.display(), bak.display()));
+            log(format!("tarefas agendadas: {} ilegível ({why}); cópia em {}, nada será gravado", path.display(), bak.display()));
             bak
         }
         Err(e) => {
-            openexplorer_gdrive::log(&format!("tarefas agendadas: {} ilegível ({why}), e sem cópia ({e}); nada será gravado", path.display()));
+            log(format!("tarefas agendadas: {} ilegível ({why}), e sem cópia ({e}); nada será gravado", path.display()));
             path.to_path_buf()
         }
     }
@@ -401,11 +413,16 @@ pub struct Scheduler {
     /// Nothing runs and nothing is written: a scene's sample tasks are on screen, in place of the
     /// user's own.
     pub off: bool,
-    /// The app was opened by the system at login (`--autostart`): the first look queues each
-    /// enabled task at login, once.
+    /// The app was opened by the system at login (`--autostart`) and no job of the system's
+    /// scheduler runs the tasks at login: the first look queues each enabled one, once.
     at_login: bool,
+    /// Opened at login, the app left the tasks at login to the system's job at sign-in: they run
+    /// here once should Task Scheduler refuse that job in this session (see [`Scheduler::answered`]).
+    login_held: bool,
     /// Whether this copy of the app runs the tasks (see [`Scheduler::claim`]).
     lock: Lock,
+    /// The system's scheduler was told what to start, as this copy began to run the tasks.
+    reconciled: bool,
 }
 
 /// Whether this copy of the app runs the tasks. Two copies open at once would run each task
@@ -419,8 +436,49 @@ enum Lock {
     /// This copy runs the tasks, holding the file open; None when no lock could be made at all
     /// (a config folder that takes none), which mustn't stop the tasks.
     Held { _file: Option<std::fs::File> },
-    /// Another copy holds it: asked again a minute after `tried`, the window's clock then.
-    Elsewhere { tried: f64 },
+    /// Another copy holds it: asked again [`retry`] after `tried`, the window's clock then.
+    /// `background` when that copy is a run with no window (see [`run_in_background`]), with the
+    /// id of the task it runs ("" between two).
+    Elsewhere { tried: f64, background: Option<String> },
+}
+
+/// How long a copy that found the lock taken waits to ask again, in seconds: a minute, and a
+/// few seconds while a run with no window holds it, so its tab follows which task that run is
+/// at, and takes over soon after it ends.
+fn retry(background: bool) -> f64 {
+    if background { 5.0 } else { 60.0 }
+}
+
+/// The file a run with no window keeps beside the lock at `lock` while it holds it: the lock
+/// itself can't be read by another copy while held. It reads the run's process id, and on a
+/// second line the task it runs.
+fn marker(lock: &Path) -> PathBuf {
+    lock.with_extension("running")
+}
+
+/// The file Parar writes beside the lock at `lock` to stop a run with no window: the id of the
+/// task to stop (see [`run_due`]).
+fn stop_file(lock: &Path) -> PathBuf {
+    lock.with_extension("stop")
+}
+
+/// The file the run at sign-in writes beside the lock at `lock` when another copy holds it: a
+/// request that the holder run the tasks at login. Whoever removes it runs them (see
+/// [`take_request`]); its modified time is its age.
+fn login_file(lock: &Path) -> PathBuf {
+    lock.with_extension("login")
+}
+
+/// Takes the run at sign-in's request beside the lock at `lock`, in the copy that holds the lock:
+/// whether this copy is to run the tasks at login now. Only a removal that succeeds takes it, so
+/// one copy at most runs them; one older than [`LOGIN_WAIT`] (its run gave up, or was cut off)
+/// is removed and ignored.
+fn take_request(lock: &Path) -> bool {
+    let path = login_file(lock);
+    let Ok(meta) = std::fs::metadata(&path) else { return false };
+    // By the real clock, whatever wall time the caller works at.
+    let fresh = meta.modified().ok().and_then(|at| at.elapsed().ok()).is_none_or(|age| age < LOGIN_WAIT);
+    std::fs::remove_file(&path).is_ok() && fresh
 }
 
 /// Takes the lock at `path`, or says another copy of the app holds it.
@@ -437,7 +495,10 @@ fn take_lock(path: &std::path::Path, clock: f64) -> Lock {
     };
     match file.try_lock() {
         Ok(()) => Lock::Held { _file: Some(file) },
-        Err(std::fs::TryLockError::WouldBlock) => Lock::Elsewhere { tried: clock },
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let background = std::fs::read_to_string(marker(path)).ok().map(|text| text.lines().nth(1).unwrap_or_default().trim().to_string());
+            Lock::Elsewhere { tried: clock, background }
+        }
         Err(std::fs::TryLockError::Error(e)) => {
             openexplorer_gdrive::log(&format!("tarefas agendadas: sem trava em {}: {e}", path.display()));
             Lock::Held { _file: None }
@@ -458,22 +519,37 @@ pub struct Running {
 }
 
 impl Scheduler {
-    /// The scheduler of a copy of the app opened by the system at login (`at_login`, from
-    /// `--autostart`), or by the user.
-    pub fn new(at_login: bool) -> Scheduler {
-        Scheduler { at_login, ..Scheduler::default() }
+    /// The scheduler of a copy of the app opened by the system at login (`autostarted`, from
+    /// `--autostart`), or by the user. One producer of a sign-in per copy: in a copy that
+    /// `registers` the tasks with the system's scheduler, its job at sign-in runs the tasks at login
+    /// (handing them to this copy when it holds the lock, see [`take_request`]), never the app
+    /// opened at login.
+    pub fn new(autostarted: bool, registers: bool) -> Scheduler {
+        Scheduler { at_login: autostarted && !registers, login_held: autostarted && registers, ..Scheduler::default() }
+    }
+
+    /// The system's scheduler answered this copy's first ask, `refused` the job at sign-in or
+    /// not: refused, the tasks at login this copy left to that job run here, once.
+    fn answered(&mut self, tasks: &[Task], refused: bool) {
+        if std::mem::take(&mut self.login_held) && refused {
+            self.queue_login(tasks);
+        }
     }
 
     /// Whether this copy of the app runs the tasks: it holds the lock at `path`, or takes it
-    /// now. A copy that found it taken asks again a minute later, so it takes over once the other
-    /// copy closes.
+    /// now. A copy that found it taken asks again later (see [`retry`]), so it takes over once
+    /// the other copy closes.
     fn claim(&mut self, path: &std::path::Path, clock: f64) -> bool {
-        match self.lock {
+        match &self.lock {
             Lock::Held { .. } => return true,
-            Lock::Elsewhere { tried } if clock < tried + 60.0 => return false,
+            Lock::Elsewhere { tried, background } if clock < tried + retry(background.is_some()) => return false,
             _ => {}
         }
         self.lock = take_lock(path, clock);
+        if self.runs_here() {
+            // Left by a run with no window that ended without taking it away.
+            let _ = std::fs::remove_file(marker(path));
+        }
         self.runs_here()
     }
 
@@ -487,9 +563,35 @@ impl Scheduler {
         matches!(self.lock, Lock::Elsewhere { .. })
     }
 
+    /// The copy that runs the tasks is a run with no window, started by the system's scheduler.
+    pub fn in_background(&self) -> bool {
+        matches!(self.lock, Lock::Elsewhere { background: Some(_), .. })
+    }
+
+    /// The task a run with no window runs, when one holds the lock and says which.
+    pub fn background_task(&self) -> Option<&str> {
+        match &self.lock {
+            Lock::Elsewhere { background: Some(id), .. } if !id.is_empty() => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Who holds the lock, as the tab shows it: None when no other copy does.
+    fn holder(&self) -> Option<Option<String>> {
+        match &self.lock {
+            Lock::Elsewhere { background, .. } => Some(background.clone()),
+            _ => None,
+        }
+    }
+
     /// Another copy of the app shown running the tasks, for a scene.
     pub fn show_elsewhere(&mut self) {
-        self.lock = Lock::Elsewhere { tried: f64::INFINITY };
+        self.lock = Lock::Elsewhere { tried: f64::INFINITY, background: None };
+    }
+
+    /// A run with no window shown running task `id`, for a scene.
+    pub fn show_background(&mut self, id: &str) {
+        self.lock = Lock::Elsewhere { tried: f64::INFINITY, background: Some(id.into()) };
     }
 
     /// One look at the schedules at the wall time `now`, with `others_busy` while the Sync tab
@@ -501,36 +603,15 @@ impl Scheduler {
     /// Returns whether a task's runs changed, and the task to start now: the first in the queue,
     /// when nothing else runs.
     pub fn look(&mut self, tasks: &mut [Task], alive: Option<NaiveDateTime>, now: NaiveDateTime, others_busy: bool) -> (bool, Option<String>) {
-        let at_times = |t: &Task| t.enabled && t.trigger == Trigger::At;
         let mut skipped = false;
         match self.checked {
             None => {
-                for task in tasks.iter_mut().filter(|t| at_times(t)) {
-                    let last = task.history.last().and_then(|r| wall_of(r.started));
-                    let Some(since) = alive.max(last) else { continue };
-                    if let Some(when) = missed(&task.schedule, since, now) {
-                        let started = instant(when).map_or_else(|| Local::now().timestamp(), |t| t.timestamp());
-                        task.record(RunRecord { started, result: RunResult::Skipped, ..RunRecord::default() });
-                        skipped = true;
-                    }
-                }
+                skipped = skip_missed(tasks, alive, now);
                 if std::mem::take(&mut self.at_login) {
-                    for task in tasks.iter().filter(|t| t.enabled && t.trigger == Trigger::Login) {
-                        if !self.queue.contains(&task.id) {
-                            self.queue.push(task.id.clone());
-                        }
-                    }
+                    self.queue_login(tasks);
                 }
             }
-            Some(checked) => {
-                let running = self.running.as_ref().map(|r| r.id.as_str());
-                for task in tasks.iter().filter(|t| at_times(t)) {
-                    let due = next_run(&task.schedule, checked).is_some_and(|t| t <= now);
-                    if due && running != Some(task.id.as_str()) && !self.queue.contains(&task.id) {
-                        self.queue.push(task.id.clone());
-                    }
-                }
-            }
+            Some(checked) => self.queue_due(tasks, now, |_| checked),
         }
         // Never backwards: when the clock goes back an hour, the runs of that hour came already.
         // A clock set back further was corrected by hand: start again from it, or no task would
@@ -542,6 +623,81 @@ impl Scheduler {
         let start = (self.running.is_none() && !others_busy && !self.queue.is_empty()).then(|| self.queue.remove(0));
         (skipped, start)
     }
+
+    /// Queues each enabled task at login, once. Each sign-in has one producer (see
+    /// [`Scheduler::new`]), so nothing here tells whether it ran already.
+    fn queue_login(&mut self, tasks: &[Task]) {
+        for task in tasks.iter().filter(|t| t.enabled && t.trigger == Trigger::Login) {
+            if !self.queue.contains(&task.id) {
+                self.queue.push(task.id.clone());
+            }
+        }
+    }
+
+    /// Queues each enabled task at set times with a run in (`from` of it, `now`], once, unless it
+    /// is the one running.
+    fn queue_due(&mut self, tasks: &[Task], now: NaiveDateTime, from: impl Fn(&Task) -> NaiveDateTime) {
+        let running = self.running.as_ref().map(|r| r.id.as_str());
+        for task in tasks.iter().filter(|t| at_times(t)) {
+            let due = next_run(&task.schedule, from(task)).is_some_and(|t| t <= now);
+            if due && running != Some(task.id.as_str()) && !self.queue.contains(&task.id) {
+                self.queue.push(task.id.clone());
+            }
+        }
+    }
+
+    /// The first look of a run with no window, started by the system's scheduler at about the
+    /// time of a run, at `wall`. A time that came more than [`LATE`] ago is recorded as skipped,
+    /// as the app does as it opens; a later one is queued, unless the app or an earlier run saw
+    /// it already (`alive`, the task's last run). With `login`, each enabled task at login is
+    /// queued first. Says whether a task's runs changed.
+    fn look_in_background(&mut self, tasks: &mut [Task], alive: Option<NaiveDateTime>, wall: DateTime<Local>, login: bool) -> bool {
+        // In real time: across a clock change, two minutes are still two.
+        let late = (wall - LATE).naive_local();
+        let skipped = skip_missed(tasks, alive, late);
+        let now = wall.naive_local();
+        if login {
+            self.queue_login(tasks);
+        }
+        self.queue_due(tasks, now, |t| since(t, alive).map_or(late, |s| s.max(late)));
+        self.checked = Some(now);
+        skipped
+    }
+}
+
+/// How late the system's scheduler may start a run with no window for the run to still go.
+const LATE: TimeDelta = TimeDelta::minutes(2);
+
+/// How long the run at sign-in waits, while another copy holds the lock, for that copy to take its
+/// request or let the lock go; and how long a request stays good.
+const LOGIN_WAIT: Duration = Duration::from_secs(10 * 60);
+
+fn at_times(t: &Task) -> bool {
+    t.enabled && t.trigger == Trigger::At
+}
+
+/// Since when `task`'s runs were seen to: the later of the time the app (or a run with no window)
+/// was last seen running, `alive`, and the task's last run.
+fn since(task: &Task, alive: Option<NaiveDateTime>) -> Option<NaiveDateTime> {
+    alive.max(task.history.last().and_then(|r| wall_of(r.started)))
+}
+
+/// Records a skipped run in each enabled task at set times with a time in ([`since`], `to`].
+/// Says whether it recorded any.
+fn skip_missed(tasks: &mut [Task], alive: Option<NaiveDateTime>, to: NaiveDateTime) -> bool {
+    let mut skipped = false;
+    for task in tasks.iter_mut().filter(|t| at_times(t)) {
+        let Some(since) = since(task, alive) else { continue };
+        if let Some(when) = missed(&task.schedule, since, to) {
+            let started = instant(when).map_or_else(|| Local::now().timestamp(), |t| t.timestamp());
+            task.record(RunRecord { started, result: RunResult::Skipped, ..RunRecord::default() });
+            skipped = true;
+        }
+    }
+    skipped
+}
+
+impl Scheduler {
 
     /// Task `id` no longer waits its turn: it was turned off, or Parar took it out.
     pub fn unqueue(&mut self, id: &str) {
@@ -557,9 +713,14 @@ impl Scheduler {
 
 /// How long until the schedules need a look again, in seconds: until the nearest run of an
 /// enabled task at set times, but never more than a minute, so a wake from sleep or a changed
-/// clock is seen soon. None when no such task has a run left.
-fn wait(tasks: &[Task], now: DateTime<Local>) -> Option<f64> {
-    let next = tasks.iter().filter(|t| t.enabled && t.trigger == Trigger::At).filter_map(|t| next_run(&t.schedule, now.naive_local())).min()?;
+/// clock is seen soon. In a copy that `registers` the tasks with the system's scheduler, a minute
+/// at most too while an enabled task at login exists: the run at sign-in's request is taken within
+/// it (see [`take_request`]). None when nothing needs a look.
+fn wait(tasks: &[Task], now: DateTime<Local>, registers: bool) -> Option<f64> {
+    let login = registers && tasks.iter().any(|t| t.enabled && t.trigger == Trigger::Login);
+    let Some(next) = tasks.iter().filter(|t| t.enabled && t.trigger == Trigger::At).filter_map(|t| next_run(&t.schedule, now.naive_local())).min() else {
+        return login.then_some(60.0);
+    };
     // In the hour the clock goes through twice, the earlier of a time's two instants may be
     // behind already: the later one is the one to wait for.
     let at = match Local.from_local_datetime(&next) {
@@ -679,8 +840,13 @@ pub struct Job {
 impl Job {
     /// On the window's thread.
     pub fn of(s: &State, task: &Task) -> Job {
-        let plan = plan(task, &s.sync.saved);
-        let setup = Setup::of(s, plan.as_ref().map_or(&[][..], |p| p.pairs.as_slice()));
+        Job::with(task, &s.sync.saved, |pairs| Setup::of(s, pairs))
+    }
+
+    /// `task`'s run with the saved syncs `saved`, and `setup` making what its pairs need.
+    fn with(task: &Task, saved: &[SavedSync], setup: impl FnOnce(&[FolderPair]) -> Setup) -> Job {
+        let plan = plan(task, saved);
+        let setup = setup(plan.as_ref().map_or(&[][..], |p| p.pairs.as_slice()));
         Job { plan, setup }
     }
 
@@ -819,6 +985,17 @@ fn busy(s: &State) -> bool {
     s.tasks.sched.running.is_some() || s.sync.is_busy()
 }
 
+/// Does `job`, a run of task `name` that started at `started` (Unix seconds), on the calling
+/// thread: its report with its times, written to the logs (see [`write_log`]).
+fn run_job(job: Job, name: &str, log: Option<&str>, started: i64, cancel: &AtomicBool, emit: &dyn Fn(Msg), told: &dyn Fn(Progress)) -> Report {
+    let clock = std::time::Instant::now();
+    let mut report = crate::catch_panic(t!("tasks.run_a_scheduled_task"), || Ok(job.work(cancel, emit, told))).unwrap_or_else(Report::failed);
+    report.record.started = started;
+    report.record.secs = u32::try_from(clock.elapsed().as_secs()).unwrap_or(u32::MAX);
+    write_log(name, log, &report);
+    report
+}
+
 /// Starts a run of task `id`, off the window's thread.
 fn start(s: &mut State, id: &str) {
     let Some(task) = s.tasks.file.tasks.iter().find(|t| t.id == id) else { return };
@@ -830,12 +1007,8 @@ fn start(s: &mut State, id: &str) {
     let (ended, ends) = mpsc::channel();
     sched.running = Some(Running { id: id.to_string(), job: n, cancel: cancel.clone(), started, progress: Progress::default(), ended: Some(ends) });
     crate::background(s, move |emit| {
-        let clock = std::time::Instant::now();
         let told = |progress: Progress| emit(Msg::Task(Answer::Progress { job: n, progress }));
-        let mut report = crate::catch_panic(t!("tasks.run_a_scheduled_task"), || Ok(job.work(&cancel, emit, &told))).unwrap_or_else(Report::failed);
-        report.record.started = started;
-        report.record.secs = u32::try_from(clock.elapsed().as_secs()).unwrap_or(u32::MAX);
-        write_log(&name, log.as_deref(), &report);
+        let report = run_job(job, &name, log.as_deref(), started, &cancel, emit, &told);
         // After the log: the app quitting waits for this, and then ends this thread too.
         let _ = ended.send(report.record.clone());
         emit(Msg::Task(Answer::Ended { job: n, record: report.record, did: report.did }));
@@ -867,11 +1040,18 @@ pub fn run_now(s: &mut State, id: &str) {
     start(s, id);
 }
 
-/// Parar: stops task `id`'s run under way, or takes it out of the queue.
+/// Parar: stops task `id`'s run under way, here or in a run with no window, or takes it out of
+/// the queue.
 pub fn stop(s: &mut State, id: &str) {
     let sched = &mut s.tasks.sched;
     if let Some(run) = sched.running.as_ref().filter(|r| r.id == id) {
         run.cancel.store(true, Ordering::Relaxed);
+    } else if !sched.off && sched.background_task() == Some(id) {
+        // That run reads the file as it goes (see `run_due`).
+        let stop = stop_file(&lock_file());
+        if let Err(e) = std::fs::write(&stop, id) {
+            openexplorer_gdrive::log(&format!("tarefas agendadas: {} não gravado: {e}", stop.display()));
+        }
     }
     sched.unqueue(id);
 }
@@ -921,7 +1101,21 @@ pub fn tick(s: &mut State, tx: &mut Tx, clock: f64) -> bool {
     if cfg!(test) || rune::is_headless() || crate::in_scene() {
         return false;
     }
+    // Opened at login, the tasks at login wait for word of the job at sign-in (asked below, off
+    // this thread): refused, they run here.
+    if s.tasks.sched.login_held
+        && let Some(refused) = crate::tasks_os::sign_in_refused()
+    {
+        let ui = &mut *s.tasks;
+        ui.sched.answered(&ui.file.tasks, refused);
+    }
     let Tick { mut changed, start: start_now, wake } = step(s, clock, Local::now(), &lock_file());
+    // As this copy begins to run the tasks: the system's scheduler starts what they need with the
+    // app closed. With no task at all it isn't asked, to spare a start two calls: a job left from
+    // before (removed as the last task went) would only start a run that finds nothing to do.
+    if s.tasks.sched.runs_here() && !std::mem::replace(&mut s.tasks.sched.reconciled, true) && !s.tasks.file.tasks.is_empty() {
+        crate::tasks_os::reconcile(&s.tasks);
+    }
     if let Some(id) = start_now {
         start(s, &id);
         changed = true;
@@ -945,23 +1139,25 @@ struct Tick {
 
 /// [`tick`]'s work at the window's clock `clock` and the wall time `wall`, the lock of the copy
 /// that runs the tasks at `lock`. In a copy of the app that doesn't hold it, nothing is looked at
-/// nor written.
+/// nor written. The copy that holds it takes the run at sign-in's request at each look.
 fn step(s: &mut State, clock: f64, wall: DateTime<Local>, lock: &std::path::Path) -> Tick {
     let sched = &mut s.tasks.sched;
     if sched.off {
         return Tick { changed: false, start: None, wake: None };
     }
-    let elsewhere = sched.elsewhere();
+    let (held, shown) = (sched.runs_here(), sched.holder());
     if !sched.claim(lock, clock) {
-        // The copy that runs the tasks was open at login already: this one, should it take
-        // over later, runs no task at login then, hours after it.
-        sched.at_login = false;
-        // Asked again in a minute; the tab's foot says why nothing runs.
-        return Tick { changed: !elsewhere, start: None, wake: Some(clock + 60.0) };
+        // The copy that runs the tasks was open at login already: this one, should it take over
+        // later, runs no task at login then, hours after it. (Where the system's job runs them,
+        // it hands them to the holder, see [`take_request`].)
+        (sched.at_login, sched.login_held) = (false, false);
+        // Asked again soon; the tab's foot says why nothing runs, and which copy runs them.
+        return Tick { changed: shown != sched.holder(), start: None, wake: Some(clock + retry(sched.in_background())) };
     }
-    if elsewhere {
-        // Taken over from the copy that ran the tasks: their file is as that copy left it, not
-        // as this one read it when it opened, and this one's list mustn't go over it.
+    if !held {
+        // This copy runs the tasks from now on: their file is as the copy before it left it
+        // (another window, or a run with no window that ended just before this one first
+        // looked), not as this one read it when it opened, and this one's list mustn't go over it.
         s.tasks.read_file();
         if s.tasks.sched.off {
             return Tick { changed: true, start: None, wake: None };
@@ -970,9 +1166,14 @@ fn step(s: &mut State, clock: f64, wall: DateTime<Local>, lock: &std::path::Path
     let sched = &mut s.tasks.sched;
     if let Some(at) = sched.looked.filter(|at| sched.queue.is_empty() && clock < at + 1.0) {
         // A task saved to start within the minute isn't left for the wake asked before it.
-        return Tick { changed: elsewhere, start: None, wake: Some(at + 1.0) };
+        return Tick { changed: !held, start: None, wake: Some(at + 1.0) };
     }
     sched.looked = Some(clock);
+    // The run at sign-in found this copy holding the lock: the tasks at login run here.
+    if take_request(lock) {
+        let ui = &mut *s.tasks;
+        ui.sched.queue_login(&ui.file.tasks);
+    }
     let alive = s.tasks.file.last_alive.and_then(wall_of);
     let others_busy = s.sync.is_busy();
     let (changed, start) = s.tasks.sched.look(&mut s.tasks.file.tasks, alive, wall.naive_local(), others_busy);
@@ -982,8 +1183,8 @@ fn step(s: &mut State, clock: f64, wall: DateTime<Local>, lock: &std::path::Path
     if changed || (timed && unix - s.tasks.sched.alive_written >= 60) {
         stamp(s, unix);
     }
-    let wake = wait(&s.tasks.file.tasks, wall).map(|secs| clock + secs);
-    Tick { changed: changed || elsewhere, start, wake }
+    let wake = wait(&s.tasks.file.tasks, wall, crate::tasks_os::registers()).map(|secs| clock + secs);
+    Tick { changed: changed || !held, start, wake }
 }
 
 /// How long the app, as it quits, waits for a run under way to stop.
@@ -1027,6 +1228,149 @@ pub fn quit(s: &mut State) {
     // After the record is on disk: the log may be on a folder of the network that doesn't answer.
     if let Some((name, log, report)) = stopped {
         write_log(&name, log.as_deref(), &report);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The runner with no window
+
+/// What a run with no window loads from the app's files, once a task is to run.
+struct Loaded {
+    settings: crate::settings::Settings,
+    servers: crate::servers::Servers,
+    saved: Vec<SavedSync>,
+}
+
+impl Loaded {
+    fn load() -> Loaded {
+        crate::accounts::start();
+        Loaded { settings: crate::settings::Settings::load(), servers: crate::servers::Servers::load(), saved: sync::load_saved_syncs() }
+    }
+}
+
+/// `openexplorer --run-task due|login`, started by the system's scheduler with the app closed
+/// (see `tasks_os`): runs the tasks whose time came, and with `login` each enabled task at login
+/// first, one after another, as the app would, then ends. No window, tray nor updater. When the
+/// app or another such run holds the tasks' lock, it does nothing: that copy runs them; at login,
+/// it hands that copy the tasks at login through a request file, and runs them itself should the
+/// lock come free first ([`LOGIN_WAIT`] at most). Returns the exit code.
+pub fn run_in_background(login: bool) -> i32 {
+    let mut loaded: Option<Loaded> = None;
+    let mut work = |task: &Task, cancel: &AtomicBool, told: &dyn Fn(Progress)| {
+        let l = loaded.get_or_insert_with(Loaded::load);
+        let job = Job::with(task, &l.saved, |pairs| Setup::with(&l.settings, l.servers.pool.clone(), l.servers.list.clone(), pairs, |_| None));
+        run_job(job, &task.name, task.log.as_deref(), Local::now().timestamp(), cancel, &|_| {}, told)
+    };
+    let wait = if login { LOGIN_WAIT } else { Duration::ZERO };
+    run_due(&lock_file(), login, wait, &mut Local::now, &mut work);
+    if loaded.is_some() {
+        crate::accounts::save_caches();
+    }
+    0
+}
+
+/// What a run with no window does to run one task: the task, the flag that stops it, and what
+/// hears how far it got.
+type Work<'a> = dyn FnMut(&Task, &AtomicBool, &dyn Fn(Progress)) -> Report + 'a;
+
+/// [`run_in_background`]'s work, the lock at `lock`, the wall time from `clock`, each run done by
+/// `work`. At `login`, while another copy holds the lock, it writes a request beside it
+/// ([`login_file`]) and waits up to `wait`: the holder takes the request and runs the tasks at
+/// login (this run then ends), or the lock comes free and this run takes the request back and
+/// runs them; given up, the request goes. Writes `tasks.json` only when a task's runs changed: as
+/// each run ends, and at the end with the time of the last look as the last time seen running.
+/// The app's Parar stops a run through [`stop_file`], read where the run tells how far it got (not
+/// while it opens the accounts and compares). It takes a request at each look too.
+fn run_due(lock: &Path, login: bool, wait: Duration, clock: &mut dyn FnMut() -> DateTime<Local>, work: &mut Work) {
+    let request = login_file(lock);
+    // Tried again every 1/120 of the wait: every five seconds for ten minutes. Given up after the
+    // wait by either clock: the monotonic one may stand still while the computer sleeps.
+    let (until, since) = (std::time::Instant::now() + wait, std::time::SystemTime::now());
+    let mut asked = false;
+    let (_held, login) = loop {
+        if let held @ Lock::Held { .. } = take_lock(lock, 0.0) {
+            // A request is always taken away: one left behind (a run cut off), or this run's own,
+            // whose removal failing means the holder took it, and ran the tasks at login.
+            let login = login && {
+                let removed = std::fs::remove_file(&request).is_ok();
+                !asked || removed
+            };
+            break (held, login);
+        }
+        if !login {
+            return;
+        }
+        if asked && !request.exists() {
+            // The holder took it: the tasks at login run there.
+            return;
+        }
+        if std::time::Instant::now() >= until || since.elapsed().unwrap_or_default() >= wait {
+            if asked {
+                let _ = std::fs::remove_file(&request);
+            }
+            return;
+        }
+        if !asked {
+            asked = std::fs::write(&request, std::process::id().to_string()).is_ok();
+        }
+        std::thread::sleep(wait / 120);
+    };
+    // For the app opened meanwhile: its tab says a task runs in the background.
+    let (marker, stop) = (marker(lock), stop_file(lock));
+    let _ = std::fs::write(&marker, std::process::id().to_string());
+    // One that can't be read stays as it is, as in the app.
+    let Ok(mut file) = TasksFile::load() else {
+        let _ = std::fs::remove_file(&marker);
+        return;
+    };
+    let alive = file.last_alive.and_then(wall_of);
+    let mut sched = Scheduler::default();
+    let mut seen = clock();
+    let mut changed = sched.look_in_background(&mut file.tasks, alive, seen, login);
+    loop {
+        seen = clock();
+        // The run at sign-in found this run holding the lock: the tasks at login run here.
+        if take_request(lock) {
+            sched.queue_login(&file.tasks);
+        }
+        let Some(id) = sched.look(&mut file.tasks, alive, seen.naive_local(), false).1 else { break };
+        let Some(task) = file.tasks.iter().find(|t| t.id == id).cloned() else { continue };
+        sched.running = Some(Running { id: id.clone(), job: 0, cancel: Arc::default(), started: 0, progress: Progress::default(), ended: None });
+        // A stop asked of an earlier run, or left from before, isn't this run's. Then the app's
+        // tab shows which task runs, and its Parar writes the stop file for it.
+        let _ = std::fs::remove_file(&stop);
+        let _ = std::fs::write(&marker, format!("{}\n{id}", std::process::id()));
+        let cancel = AtomicBool::new(false);
+        // A run tells a few times a second at most (see `sync`'s `TOLD_EVERY`).
+        let told = |_: Progress| {
+            if std::fs::read_to_string(&stop).is_ok_and(|asked| asked.trim() == id) {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        };
+        let report = work(&task, &cancel, &told);
+        let _ = std::fs::remove_file(&stop);
+        // A look as the run ends, while it still counts as under way: as in the app, its own
+        // times that came meanwhile are dropped, and the other tasks' wait their turn.
+        seen = clock();
+        sched.look(&mut file.tasks, alive, seen.naive_local(), true);
+        sched.running = None;
+        if let Some(task) = file.tasks.iter_mut().find(|t| t.id == id) {
+            task.record(report.record);
+        }
+        // On disk as each run ends: a run cut off later (the user signs out) keeps the ones before.
+        save(&file);
+        changed = true;
+    }
+    if changed {
+        file.last_alive = Some(seen.timestamp());
+        save(&file);
+    }
+    let _ = std::fs::remove_file(&marker);
+}
+
+fn save(file: &TasksFile) {
+    if let Err(e) = file.save() {
+        openexplorer_gdrive::log(&format!("tarefas agendadas não gravadas em {}: {e}", tasks_file().display()));
     }
 }
 
@@ -1316,7 +1660,7 @@ mod tests {
     }
 
     /// Opened by the system at login (`--autostart`), each enabled task at login runs once, on
-    /// the first look; opened by the user, never.
+    /// the first look; opened by the user, never; nor in a copy whose job at sign-in runs them.
     #[test]
     fn tasks_at_login_run_once_after_autostart() {
         let (rest, autostart) = crate::take_autostart(vec!["--scene".into(), "x".into(), crate::AUTOSTART.into()]);
@@ -1325,22 +1669,62 @@ mod tests {
 
         let login = |id: &str, enabled: bool| Task { trigger: Trigger::Login, enabled, ..daily(id) };
         let mut tasks = vec![login("login", true), login("off", false), daily("t1")];
-        let mut sched = Scheduler::new(true);
+        let mut sched = Scheduler::new(true, false);
         assert_eq!(sched.look(&mut tasks, None, at_s("2027-01-05 08:00:00"), false), (false, Some("login".into())));
         assert!(sched.queue.is_empty());
         for t in ["2027-01-05 08:00:05", "2027-01-05 08:30:00", "2027-01-05 08:59:00"] {
             assert_eq!(sched.look(&mut tasks, None, at_s(t), false), (false, None), "{t}");
         }
         // Busy as it starts, it waits its turn, still once.
-        let mut sched = Scheduler::new(true);
+        let mut sched = Scheduler::new(true, false);
         assert_eq!(sched.look(&mut tasks, None, at_s("2027-01-05 08:00:00"), true), (false, None));
         assert_eq!(sched.look(&mut tasks, None, at_s("2027-01-05 08:00:02"), false), (false, Some("login".into())));
         assert_eq!(sched.look(&mut tasks, None, at_s("2027-01-05 08:00:04"), false), (false, None));
 
-        let mut sched = Scheduler::new(false);
-        for t in ["2027-01-05 08:00:00", "2027-01-05 08:00:05", "2027-01-05 08:59:00"] {
-            assert_eq!(sched.look(&mut tasks, None, at_s(t), false), (false, None), "{t}");
+        for (autostarted, registers) in [(false, false), (true, true), (false, true)] {
+            let mut sched = Scheduler::new(autostarted, registers);
+            for t in ["2027-01-05 08:00:00", "2027-01-05 08:00:05", "2027-01-05 08:59:00"] {
+                assert_eq!(sched.look(&mut tasks, None, at_s(t), false), (false, None), "{t}, opened at login {autostarted}, registers {registers}");
+            }
         }
+    }
+
+    /// Opened at login in a copy that registers the tasks, the app leaves the tasks at login to
+    /// the system's job; told Task Scheduler refused that job, it runs them, once. Told it took
+    /// it, or opened by the user, it never does.
+    #[test]
+    fn tasks_at_login_run_in_the_app_when_their_job_was_refused() {
+        let mut tasks = vec![at_login("login"), daily("t1")];
+        let mut sched = Scheduler::new(true, true);
+        assert_eq!(sched.look(&mut tasks, None, at_s("2027-01-05 08:00:00"), false), (false, None));
+        sched.answered(&tasks, true);
+        assert_eq!(sched.look(&mut tasks, None, at_s("2027-01-05 08:00:10"), false), (false, Some("login".into())), "the refused job's tasks didn't run");
+        sched.answered(&tasks, true);
+        assert_eq!(sched.look(&mut tasks, None, at_s("2027-01-05 08:00:20"), false), (false, None), "they ran twice");
+
+        for (autostarted, refused) in [(true, false), (false, true)] {
+            let mut sched = Scheduler::new(autostarted, true);
+            sched.look(&mut tasks, None, at_s("2027-01-05 08:00:00"), false);
+            sched.answered(&tasks, refused);
+            assert_eq!(sched.look(&mut tasks, None, at_s("2027-01-05 08:00:10"), false), (false, None), "opened at login {autostarted}, refused {refused}");
+        }
+    }
+
+    /// In a copy that registers the tasks, a task at login alone wakes the window each minute,
+    /// so the run at sign-in's request is taken soon; elsewhere nothing needs a look.
+    #[test]
+    fn a_task_at_login_wakes_the_window_where_its_job_hands_it_over() {
+        let now = instant(at_s("2027-01-05 08:00:00")).unwrap();
+        let mut tasks = vec![at_login("login")];
+        assert_eq!(wait(&tasks, now, true), Some(60.0), "the window never looks for the request");
+        assert_eq!(wait(&tasks, now, false), None);
+        tasks[0].enabled = false;
+        assert_eq!(wait(&tasks, now, true), None);
+        // A run at set times sooner sets the wake, as before.
+        let mut soon = daily("t1");
+        soon.schedule.start = at_s("2027-01-01 08:00:30");
+        tasks.push(soon);
+        assert_eq!(wait(&tasks, now, true), Some(30.0));
     }
 
     /// Two copies of the app open at once: the first holds the lock and runs the tasks; the
@@ -1350,9 +1734,11 @@ mod tests {
         let root = scratch("lock");
         let lock = root.join("tasks.lock");
         let wall = |t: &str| instant(at_s(t)).unwrap();
+        // Both copies read the file as they open.
+        TasksFile { tasks: vec![daily("t1")], last_alive: None }.save().unwrap();
         let (mut first, mut second) = (crate::State::placeholder(), crate::State::placeholder());
-        first.tasks.file.tasks = vec![daily("t1")];
-        second.tasks.file.tasks = vec![daily("t1")];
+        *first.tasks = crate::tasks_ui::TasksUi::load(false, false);
+        *second.tasks = crate::tasks_ui::TasksUi::load(false, false);
 
         assert_eq!(step(&mut first, 0.0, wall("2027-01-05 08:59:30"), &lock).start, None);
         let early = step(&mut second, 0.0, wall("2027-01-05 08:59:30"), &lock);
@@ -1373,19 +1759,19 @@ mod tests {
     }
 
     /// Opened at login while another copy already ran the tasks, a copy that takes over later
-    /// runs no task at login then: login was hours before.
+    /// runs no task at login then: login was hours before, by the wall clock, though the window's
+    /// clock stood still while the computer slept.
     #[test]
     fn a_copy_that_takes_over_late_runs_no_task_at_login() {
         let root = scratch("lock-login");
         let lock = root.join("tasks.lock");
         let wall = |t: &str| instant(at_s(t)).unwrap();
         let login = Task { trigger: Trigger::Login, ..daily("login") };
+        // Both copies read the file as they open, and the second again as it takes over.
+        TasksFile { tasks: vec![login, daily("t1")], last_alive: None }.save().unwrap();
         let (mut first, mut second) = (crate::State::placeholder(), crate::State::placeholder());
-        second.tasks.sched = Scheduler::new(true);
-        // A task at set times too, so the first copy writes the file the second reads as it
-        // takes over.
-        first.tasks.file.tasks = vec![login.clone(), daily("t1")];
-        second.tasks.file.tasks = vec![login, daily("t1")];
+        *first.tasks = crate::tasks_ui::TasksUi::load(false, false);
+        *second.tasks = crate::tasks_ui::TasksUi::load(true, false);
         step(&mut first, 0.0, wall("2027-01-05 08:00:00"), &lock);
         assert!(tasks_file().exists());
         assert_eq!(step(&mut second, 0.0, wall("2027-01-05 08:00:00"), &lock).start, None);
@@ -1393,6 +1779,19 @@ mod tests {
         let tick = step(&mut second, 61.0, wall("2027-01-05 11:00:00"), &lock);
         assert!(second.tasks.sched.runs_here());
         assert_eq!(tick.start, None, "the task at login ran hours after login");
+        drop(second);
+
+        // Nor, in a copy that registers the tasks, when it hears late that their job was refused.
+        let (mut first, mut second) = (crate::State::placeholder(), crate::State::placeholder());
+        *first.tasks = crate::tasks_ui::TasksUi::load(false, false);
+        *second.tasks = crate::tasks_ui::TasksUi::load(true, true);
+        step(&mut first, 0.0, wall("2027-01-05 08:00:00"), &lock);
+        step(&mut second, 0.0, wall("2027-01-05 08:00:00"), &lock);
+        drop(first);
+        step(&mut second, 61.0, wall("2027-01-05 11:00:00"), &lock);
+        let ui = &mut *second.tasks;
+        ui.sched.answered(&ui.file.tasks, true);
+        assert_eq!(step(&mut second, 63.0, wall("2027-01-05 11:00:02"), &lock).start, None, "the refused job's tasks ran hours after login");
         drop(second);
         let _ = std::fs::remove_file(tasks_file());
         let _ = std::fs::remove_dir_all(&root);
@@ -1410,8 +1809,9 @@ mod tests {
         let (lock, file) = (root.join("tasks.lock"), tasks_file());
         let _ = std::fs::remove_file(&file);
         let wall = |t: &str| instant(at_s(t)).unwrap();
+        TasksFile { tasks: vec![daily("t1")], last_alive: None }.save().unwrap();
         let (mut first, mut second) = (crate::State::placeholder(), crate::State::placeholder());
-        first.tasks.file.tasks = vec![daily("t1")];
+        *first.tasks = crate::tasks_ui::TasksUi::load(false, false);
         step(&mut first, 0.0, wall("2027-01-05 08:00:00"), &lock);
         step(&mut second, 0.0, wall("2027-01-05 08:00:00"), &lock);
         assert!(first.tasks.sched.runs_here() && second.tasks.sched.elsewhere());
@@ -1445,7 +1845,7 @@ mod tests {
         std::fs::write(&file, cut).unwrap();
         let _ = std::fs::remove_file(&bak);
         let mut s = crate::State::placeholder();
-        *s.tasks = crate::tasks_ui::TasksUi::load(false);
+        *s.tasks = crate::tasks_ui::TasksUi::load(false, false);
         assert_eq!(s.tasks.unreadable.as_deref(), Some(bak.as_path()));
         assert_eq!(std::fs::read(&bak).unwrap(), cut);
 
@@ -1457,7 +1857,7 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), cut, "the unreadable file was written over");
 
         std::fs::remove_file(&file).unwrap();
-        let ui = crate::tasks_ui::TasksUi::load(false);
+        let ui = crate::tasks_ui::TasksUi::load(false, false);
         assert!(ui.unreadable.is_none() && !ui.sched.off && ui.file.tasks.is_empty());
         let _ = std::fs::remove_file(&bak);
         let _ = std::fs::remove_dir_all(&root);
@@ -1742,5 +2142,486 @@ mod tests {
         // Failed before any row ran: why, once.
         let text = log_text("Fotos", &Report::failed("gone".into()));
         assert_eq!(text.lines().last(), Some("    gone"));
+    }
+
+    // The runner with no window
+
+    /// Runs [`run_due`] over `file` (written to the test's own tasks file, and read back after),
+    /// from the wall time `from`; each look takes a second on the clock, and each run `took` of
+    /// the task's minutes. Says the tasks run, in order.
+    fn run_background(file: &mut TasksFile, login: bool, from: &str, took: impl Fn(&Task) -> i64) -> Vec<String> {
+        let root = scratch("background");
+        file.save().unwrap();
+        let now = std::cell::Cell::new(at_s(from));
+        let mut ran = Vec::new();
+        let mut clock = || {
+            let t = now.get();
+            now.set(t + TimeDelta::seconds(1));
+            instant(t).unwrap()
+        };
+        let mut work = |task: &Task, _: &AtomicBool, _: &dyn Fn(Progress)| {
+            ran.push(task.id.clone());
+            let started = instant(now.get()).unwrap().timestamp();
+            now.set(now.get() + TimeDelta::minutes(took(task)));
+            Report { record: RunRecord { started, ..RunRecord::default() }, failures: Vec::new(), did: true }
+        };
+        run_due(&root.join("tasks.lock"), login, Duration::ZERO, &mut clock, &mut work);
+        *file = TasksFile::load().unwrap();
+        let _ = std::fs::remove_file(tasks_file());
+        let _ = std::fs::remove_dir_all(&root);
+        ran
+    }
+
+    fn results(task: &Task) -> Vec<RunResult> {
+        task.history.iter().map(|r| r.result).collect()
+    }
+
+    /// Started by the system's scheduler half a minute after a task's time, a run with no window
+    /// runs it; five minutes after, it records the run as skipped and runs nothing, as the app
+    /// does as it opens.
+    #[test]
+    fn a_run_with_no_window_runs_what_came_and_skips_what_is_late() {
+        let alive = Some(instant(at("2027-01-04 20:00")).unwrap().timestamp());
+        let mut file = TasksFile { tasks: vec![daily("t1")], last_alive: alive };
+        assert_eq!(run_background(&mut file, false, "2027-01-05 09:00:30", |_| 0), ["t1"]);
+        assert_eq!(results(&file.tasks[0]), [RunResult::Done]);
+        // The last time seen running is the run's last look.
+        assert_eq!(file.last_alive, Some(instant(at_s("2027-01-05 09:00:33")).unwrap().timestamp()));
+
+        let mut file = TasksFile { tasks: vec![daily("t1")], last_alive: alive };
+        assert_eq!(run_background(&mut file, false, "2027-01-05 09:05:00", |_| 0), Vec::<String>::new(), "it ran five minutes late");
+        let run = file.tasks[0].history.last().unwrap();
+        assert_eq!((run.result, run.started), (RunResult::Skipped, instant(at("2027-01-05 09:00")).unwrap().timestamp()));
+    }
+
+    /// Two tasks at the same time both run, one after the other; at sign-in, the tasks at login
+    /// go first.
+    #[test]
+    fn a_run_with_no_window_runs_every_task_that_came() {
+        let login = Task { trigger: Trigger::Login, ..daily("login") };
+        let mut file = TasksFile { tasks: vec![daily("t1"), daily("t2"), login.clone()], last_alive: None };
+        assert_eq!(run_background(&mut file, false, "2027-01-05 09:00:02", |_| 1), ["t1", "t2"]);
+        let mut file = TasksFile { tasks: vec![daily("t1"), daily("t2"), login], last_alive: None };
+        assert_eq!(run_background(&mut file, true, "2027-01-05 09:00:02", |_| 1), ["login", "t1", "t2"]);
+    }
+
+    /// A task whose time comes while another runs runs after it; the times of the one running
+    /// that come while it runs are dropped, as in the app.
+    #[test]
+    fn a_task_due_during_a_run_with_no_window_runs_after_it() {
+        let mut minutely = daily("t1");
+        minutely.schedule.within_day = Some(WithinDay { every_min: 1, for_min: 60 });
+        let later = Task { schedule: Schedule { start: at("2027-01-01 09:10"), ..daily("t2").schedule }, ..daily("t2") };
+        let mut file = TasksFile { tasks: vec![minutely, later], last_alive: None };
+        let took = |t: &Task| if t.id == "t1" { 30 } else { 0 };
+        assert_eq!(run_background(&mut file, false, "2027-01-05 09:00:05", took), ["t1", "t2"]);
+    }
+
+    /// A run at 09:01 (for another task) right after the one at 09:00 doesn't run the 09:00 task
+    /// again: what an earlier run, or the app, saw is not looked at twice.
+    #[test]
+    fn a_run_with_no_window_runs_no_task_twice() {
+        let next = Task { schedule: Schedule { start: at("2027-01-01 09:01"), ..daily("t2").schedule }, ..daily("t2") };
+        let mut file = TasksFile { tasks: vec![daily("t1"), next], last_alive: None };
+        assert_eq!(run_background(&mut file, false, "2027-01-05 09:00:01", |_| 0), ["t1"]);
+        assert_eq!(run_background(&mut file, false, "2027-01-05 09:01:00", |_| 0), ["t2"]);
+        assert_eq!((results(&file.tasks[0]), results(&file.tasks[1])), (vec![RunResult::Done], vec![RunResult::Done]));
+    }
+
+    /// Each run is on disk as it ends: a run with no window cut off later (the user signs out)
+    /// keeps the ones before.
+    #[test]
+    fn each_run_with_no_window_is_written_as_it_ends() {
+        let root = scratch("each");
+        TasksFile { tasks: vec![daily("t1"), daily("t2")], last_alive: None }.save().unwrap();
+        let wall = instant(at_s("2027-01-05 09:00:05")).unwrap();
+        let mut on_disk = Vec::new();
+        run_due(&root.join("tasks.lock"), false, Duration::ZERO, &mut || wall, &mut |task, _, _| {
+            let runs: usize = TasksFile::load().unwrap().tasks.iter().map(|t| t.history.len()).sum();
+            on_disk.push((task.id.clone(), runs));
+            Report { record: RunRecord::default(), failures: Vec::new(), did: true }
+        });
+        assert_eq!(on_disk, [("t1".to_string(), 0), ("t2".to_string(), 1)], "the first run wasn't on disk as the second ran");
+        let _ = std::fs::remove_file(tasks_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// While the app (or another such run) holds the lock, a run with no window runs nothing and
+    /// writes nothing.
+    #[test]
+    fn a_run_with_no_window_does_nothing_while_the_lock_is_held() {
+        let root = scratch("held");
+        let lock = root.join("tasks.lock");
+        let app = take_lock(&lock, 0.0);
+        assert!(matches!(app, Lock::Held { _file: Some(_) }));
+        TasksFile { tasks: vec![daily("t1")], last_alive: None }.save().unwrap();
+        let before = std::fs::read(tasks_file()).unwrap();
+        let mut ran = false;
+        run_due(&lock, true, Duration::ZERO, &mut || instant(at_s("2027-01-05 09:00:10")).unwrap(), &mut |_, _, _| {
+            ran = true;
+            Report::failed(String::new())
+        });
+        assert!(!ran, "it ran a task while the app held the lock");
+        assert_eq!(std::fs::read(tasks_file()).unwrap(), before, "it wrote the tasks file");
+        assert!(!marker(&lock).exists());
+        assert!(!login_file(&lock).exists(), "a request was left");
+        drop(app);
+        let _ = std::fs::remove_file(tasks_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// While a run with no window holds the lock, between two tasks too, the Sync tab compares
+    /// nothing: its run would work on the same folders.
+    #[test]
+    fn the_sync_tab_waits_for_a_run_with_no_window() {
+        for task in ["sample-copy", ""] {
+            let mut s = crate::State::placeholder();
+            s.tasks.sched.show_background(task);
+            crate::sync::start_compare(&mut s);
+            assert_eq!(s.status, t!("sync.a_scheduled_task_is_running"), "{task:?}");
+        }
+    }
+
+    /// The tab says whether the copy that holds the lock is another window or a run with no
+    /// window; once the run ends, the app takes over and its marker goes, even one left behind.
+    #[test]
+    fn the_tab_tells_a_run_with_no_window_from_another_window() {
+        let root = scratch("marker");
+        let lock = root.join("tasks.lock");
+        let wall = instant(at_s("2027-01-05 08:00:00")).unwrap();
+        let mut s = crate::State::placeholder();
+        let window = take_lock(&lock, 0.0);
+        step(&mut s, 0.0, wall, &lock);
+        assert!(s.tasks.sched.elsewhere() && !s.tasks.sched.in_background());
+        drop(window);
+
+        let run = take_lock(&lock, 0.0);
+        std::fs::write(marker(&lock), b"1").unwrap();
+        let tick = step(&mut s, 61.0, wall, &lock);
+        assert!(tick.changed && s.tasks.sched.in_background(), "the tab didn't say a run with no window holds the lock");
+
+        drop(run);
+        step(&mut s, 122.0, wall, &lock);
+        assert!(s.tasks.sched.runs_here() && !marker(&lock).exists());
+        drop(s);
+        let _ = std::fs::remove_file(tasks_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// With a `tasks.json` that can't be read, the list reads empty: the system's scheduler is
+    /// never told so, which would remove every job.
+    #[test]
+    fn an_unreadable_tasks_file_changes_no_job() {
+        let root = scratch("unreadable-jobs");
+        let lock = root.join("tasks.lock");
+        let (file, bak) = (tasks_file(), beside(&tasks_file(), ".bak"));
+        TasksFile { tasks: vec![daily("t1")], last_alive: None }.save().unwrap();
+        let mut ui = crate::tasks_ui::TasksUi::load(false, false);
+        ui.sched.lock = take_lock(&lock, 0.0);
+        assert_eq!(crate::tasks_os::wanted(&ui).map(|jobs| jobs.times.len()), Some(1));
+        drop(ui);
+
+        std::fs::write(&file, b"{\"tasks\": [{\"id\": \"t1\", \"na").unwrap();
+        let mut ui = crate::tasks_ui::TasksUi::load(false, false);
+        ui.sched.lock = take_lock(&lock, 0.0);
+        assert!(ui.sched.runs_here() && ui.unreadable.is_some());
+        assert_eq!(crate::tasks_os::wanted(&ui), None, "an unreadable tasks file would remove the jobs");
+        drop(ui);
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&bak);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn at_login(id: &str) -> Task {
+        Task { trigger: Trigger::Login, ..daily(id) }
+    }
+
+    /// The app reads `tasks.json` as it first takes the lock: the record of a run with no window
+    /// that ended before the app's first look is in the app's list, and the app's writes keep it.
+    #[test]
+    fn the_app_reads_what_a_run_with_no_window_wrote_before_its_first_look() {
+        let root = scratch("first-look");
+        let lock = root.join("tasks.lock");
+        let wall = |t: &str| instant(at_s(t)).unwrap();
+        TasksFile { tasks: vec![daily("t1")], last_alive: None }.save().unwrap();
+        let mut s = crate::State::placeholder();
+        *s.tasks = crate::tasks_ui::TasksUi::load(false, false);
+        let started = wall("2027-01-05 09:00:05");
+        run_due(&lock, false, Duration::ZERO, &mut || started, &mut |_, _, _| {
+            Report { record: RunRecord { started: started.timestamp(), secs: 20, ..RunRecord::default() }, failures: Vec::new(), did: true }
+        });
+        assert_eq!(TasksFile::load().unwrap().tasks[0].history.len(), 1);
+
+        let tick = step(&mut s, 0.0, wall("2027-01-05 09:00:30"), &lock);
+        assert_eq!(tick.start, None);
+        assert_eq!(s.tasks.file.tasks[0].history.len(), 1, "the app kept the list it read as it opened");
+        s.tasks.save();
+        assert_eq!(TasksFile::load().unwrap().tasks[0].history.len(), 1, "the app wrote its older list over the run's record");
+        drop(s);
+        let _ = std::fs::remove_file(tasks_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Saves `tasks` as this thread's tasks file and runs [`run_due`] over them at 08:00:00, the
+    /// lock at `lock`; says the tasks run, in order.
+    fn background_ran(lock: &Path, tasks: Vec<Task>, login: bool, wait: Duration) -> Vec<String> {
+        TasksFile { tasks, last_alive: None }.save().unwrap();
+        let wall = instant(at_s("2027-01-05 08:00:00")).unwrap();
+        let mut ran = Vec::new();
+        run_due(lock, login, wait, &mut || wall, &mut |task, _, _| {
+            ran.push(task.id.clone());
+            Report { record: RunRecord { started: wall.timestamp(), ..RunRecord::default() }, failures: Vec::new(), did: true }
+        });
+        let _ = std::fs::remove_file(tasks_file());
+        ran
+    }
+
+    /// Waits up to five seconds for the run at sign-in's request beside the lock at `lock`.
+    fn wait_for_request(lock: &Path) {
+        let asked = std::time::Instant::now();
+        while !login_file(lock).exists() && asked.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The app, opened at login, holds the lock as the run at sign-in comes: that run leaves a
+    /// request, the app takes it at its next look and runs the tasks at login, and the run ends
+    /// having run nothing. Once, in the app.
+    #[test]
+    fn the_run_at_sign_in_hands_the_tasks_at_login_to_the_app() {
+        let root = scratch("hand-app");
+        let lock = root.join("tasks.lock");
+        let wall = |t: &str| instant(at_s(t)).unwrap();
+        TasksFile { tasks: vec![at_login("login")], last_alive: None }.save().unwrap();
+        let mut s = crate::State::placeholder();
+        *s.tasks = crate::tasks_ui::TasksUi::load(true, true);
+        assert_eq!(step(&mut s, 0.0, wall("2027-01-05 08:00:00"), &lock).start, None);
+        assert!(s.tasks.sched.runs_here());
+
+        // On a thread of its own, with a tasks file of its own.
+        let runner = std::thread::spawn({
+            let lock = lock.clone();
+            move || background_ran(&lock, vec![at_login("login")], true, Duration::from_secs(5))
+        });
+        wait_for_request(&lock);
+        let tick = step(&mut s, 2.0, wall("2027-01-05 08:00:02"), &lock);
+        assert_eq!(tick.start.as_deref(), Some("login"), "the app didn't run the tasks at login");
+        assert_eq!(runner.join().unwrap(), Vec::<String>::new(), "the run at sign-in ran them too");
+        assert!(!login_file(&lock).exists(), "a request was left");
+        drop(s);
+        let _ = std::fs::remove_file(tasks_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The holder took the run at sign-in's request and let the lock go before that run looked
+    /// again: the run takes the lock, finds its request gone, and runs no task at login.
+    #[test]
+    fn a_run_at_sign_in_whose_request_was_taken_runs_no_task_at_login() {
+        let root = scratch("taken");
+        let lock = root.join("tasks.lock");
+        let held = take_lock(&lock, 0.0);
+        let runner = std::thread::spawn({
+            let lock = lock.clone();
+            move || background_ran(&lock, vec![at_login("login")], true, Duration::from_secs(12))
+        });
+        wait_for_request(&lock);
+        assert!(take_request(&lock));
+        drop(held);
+        assert_eq!(runner.join().unwrap(), Vec::<String>::new(), "the tasks at login ran in the holder and in the run at sign-in");
+        assert!(!login_file(&lock).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A run of the times job holds the lock as the run at sign-in comes, and keeps it past that
+    /// run's wait: it takes the request once its task under way ends, and runs the tasks at login
+    /// after the tasks it had waiting. Once, there.
+    #[test]
+    fn the_run_at_sign_in_hands_the_tasks_at_login_to_a_run_with_no_window() {
+        let root = scratch("hand-run");
+        let lock = root.join("tasks.lock");
+        TasksFile { tasks: vec![daily("t1"), daily("t2"), at_login("login")], last_alive: None }.save().unwrap();
+        let wall = instant(at_s("2027-01-05 09:00:05")).unwrap();
+        let wait = Duration::from_millis(1500);
+        let (mut ran, mut runner) = (Vec::new(), None);
+        run_due(&lock, false, Duration::ZERO, &mut || wall, &mut |task, _, _| {
+            ran.push(task.id.clone());
+            match task.id.as_str() {
+                // The run at sign-in comes during the first task.
+                "t1" => {
+                    let theirs = lock.clone();
+                    runner = Some(std::thread::spawn(move || background_ran(&theirs, vec![at_login("login")], true, wait)));
+                    wait_for_request(&lock);
+                }
+                // Past the run at sign-in's wait.
+                "t2" => std::thread::sleep(wait + Duration::from_millis(500)),
+                _ => {}
+            }
+            Report { record: RunRecord { started: wall.timestamp(), ..RunRecord::default() }, failures: Vec::new(), did: true }
+        });
+        assert_eq!(ran, ["t1", "t2", "login"], "the tasks at login didn't run there once");
+        assert_eq!(runner.unwrap().join().unwrap(), Vec::<String>::new(), "the run at sign-in ran them too");
+        assert!(!login_file(&lock).exists(), "a request was left");
+        let _ = std::fs::remove_file(tasks_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The run at sign-in took the lock at once and ran task `a`, then kept it with a long task;
+    /// the app opened at login meanwhile takes over after it, and runs `a` no second time.
+    #[test]
+    fn the_app_that_takes_over_from_the_run_at_sign_in_runs_no_task_at_login_again() {
+        let root = scratch("take-over");
+        let lock = root.join("tasks.lock");
+        let wall = |t: &str| instant(at_s(t)).unwrap();
+        TasksFile { tasks: vec![at_login("a"), at_login("long")], last_alive: None }.save().unwrap();
+        let mut s = crate::State::placeholder();
+        *s.tasks = crate::tasks_ui::TasksUi::load(true, true);
+        let mut ran = Vec::new();
+        run_due(&lock, true, LOGIN_WAIT, &mut || wall("2027-01-05 08:00:00"), &mut |task, _, _| {
+            ran.push(task.id.clone());
+            if task.id == "long" {
+                // The app opens five minutes into it, the run holding the lock.
+                step(&mut s, 0.0, wall("2027-01-05 08:05:00"), &lock);
+                assert!(s.tasks.sched.in_background());
+            }
+            Report { record: RunRecord { started: wall("2027-01-05 08:00:00").timestamp(), ..RunRecord::default() }, failures: Vec::new(), did: true }
+        });
+        assert_eq!(ran, ["a", "long"]);
+        // The long task ended eleven minutes after sign-in.
+        let tick = step(&mut s, 365.0, wall("2027-01-05 08:11:05"), &lock);
+        assert!(s.tasks.sched.runs_here());
+        assert_eq!(tick.start, None, "the app ran a task at login again");
+        drop(s);
+        let _ = std::fs::remove_file(tasks_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A request older than the run at sign-in's wait was left by a run cut off: the holder
+    /// removes it and runs nothing.
+    #[test]
+    fn a_stale_request_runs_nothing() {
+        let root = scratch("stale-request");
+        let lock = root.join("tasks.lock");
+        let wall = |t: &str| instant(at_s(t)).unwrap();
+        TasksFile { tasks: vec![at_login("login")], last_alive: None }.save().unwrap();
+        let mut s = crate::State::placeholder();
+        *s.tasks = crate::tasks_ui::TasksUi::load(false, false);
+        step(&mut s, 0.0, wall("2027-01-05 08:00:00"), &lock);
+        put(&login_file(&lock), b"1", 11 * 60);
+        assert_eq!(step(&mut s, 2.0, wall("2027-01-05 08:00:02"), &lock).start, None, "a stale request ran the tasks at login");
+        assert!(!login_file(&lock).exists(), "the stale request was left");
+        drop(s);
+        let _ = std::fs::remove_file(tasks_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Nobody holds the lock: the run at sign-in runs the tasks at login itself, once, and takes
+    /// away a request a run cut off before left behind.
+    #[test]
+    fn with_the_lock_free_the_run_at_sign_in_runs_the_tasks_at_login() {
+        let root = scratch("free");
+        let lock = root.join("tasks.lock");
+        put(&login_file(&lock), b"1", 60);
+        assert_eq!(background_ran(&lock, vec![at_login("login"), daily("t1")], true, LOGIN_WAIT), ["login"]);
+        assert!(!login_file(&lock).exists(), "the request left behind stayed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The run at sign-in waits for the lock another copy holds without taking its request, and
+    /// runs the tasks at login once it is free; held past the wait, it gives up and runs nothing.
+    /// Either way, its request goes.
+    #[test]
+    fn a_run_at_sign_in_waits_for_the_lock() {
+        let root = scratch("wait");
+        let lock = root.join("tasks.lock");
+        TasksFile { tasks: vec![at_login("login")], last_alive: None }.save().unwrap();
+        let wall = instant(at_s("2027-01-05 08:00:00")).unwrap();
+        let run = |wait: Duration| {
+            let mut ran = Vec::new();
+            run_due(&lock, true, wait, &mut || wall, &mut |task, _, _| {
+                ran.push(task.id.clone());
+                Report { record: RunRecord { started: wall.timestamp(), ..RunRecord::default() }, failures: Vec::new(), did: true }
+            });
+            ran
+        };
+        let held = take_lock(&lock, 0.0);
+        let clock = std::time::Instant::now();
+        assert_eq!(run(Duration::from_millis(300)), Vec::<String>::new());
+        assert!(clock.elapsed() >= Duration::from_millis(300), "it didn't wait: {:?}", clock.elapsed());
+        assert!(!login_file(&lock).exists(), "the request was left as it gave up");
+        let freed = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        assert_eq!(run(Duration::from_secs(10)), ["login"], "it gave up while the lock was held");
+        assert!(!login_file(&lock).exists(), "the request was left");
+        freed.join().unwrap();
+        let _ = std::fs::remove_file(tasks_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Runs a copy of a file under `root` as a run with no window does, at the copy's time,
+    /// `during` acting as the run begins (as Parar would then), on the stop file; the run's record.
+    fn copy_in_background(root: &Path, during: impl Fn(&Path)) -> RunRecord {
+        let (left, right, lock) = (root.join("left"), root.join("right"), root.join("tasks.lock"));
+        put(&left.join("a.txt"), b"a", 0);
+        std::fs::create_dir_all(&right).unwrap();
+        TasksFile { tasks: vec![copy_task(Op::Copy, &left, &right, true)], last_alive: None }.save().unwrap();
+        let s = crate::State::placeholder();
+        let wall = instant(at_s("2027-01-05 09:00:05")).unwrap();
+        run_due(&lock, false, Duration::ZERO, &mut || wall, &mut |task, cancel, told| {
+            during(&stop_file(&lock));
+            Job::with(task, &[], |pairs| Setup::of(&s, pairs)).work(cancel, &|_| {}, told)
+        });
+        let file = TasksFile::load().unwrap();
+        let _ = std::fs::remove_file(tasks_file());
+        file.tasks[0].history.last().cloned().unwrap()
+    }
+
+    /// Parar on a run with no window writes the task's id to the stop file: the run stops, is
+    /// recorded as stopped, copies nothing, and takes the file away.
+    #[test]
+    fn a_stop_file_stops_the_run_with_no_window() {
+        let root = scratch("stop");
+        let record = copy_in_background(&root, |stop| std::fs::write(stop, "copy").unwrap());
+        assert_eq!((record.result, record.message.as_str(), record.copied), (RunResult::Failed, t!("tasks.stopped"), 0));
+        assert!(!root.join("right/a.txt").exists());
+        assert!(!stop_file(&root.join("tasks.lock")).exists(), "the stop file was left");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Parar in the app, on the task a run with no window runs, writes its id to the stop file
+    /// beside the lock; on a scene's sample tasks, nothing.
+    #[test]
+    fn parar_asks_a_run_with_no_window_to_stop() {
+        let stop = stop_file(&lock_file());
+        let _ = std::fs::remove_file(&stop);
+        let mut s = crate::State::placeholder();
+        s.tasks.sched.show_background("t1");
+        assert_eq!(s.tasks.sched.background_task(), Some("t1"));
+        super::stop(&mut s, "other");
+        assert!(!stop.exists(), "Parar on another task asked the run to stop");
+        super::stop(&mut s, "t1");
+        assert_eq!(std::fs::read_to_string(&stop).unwrap(), "t1");
+        std::fs::remove_file(&stop).unwrap();
+
+        crate::tasks_ui::scene_background(&mut s);
+        super::stop(&mut s, "sample-copy");
+        assert!(!stop.exists(), "a scene wrote the stop file");
+    }
+
+    /// A stop file left from before, even for the same task, or one for another task, stops
+    /// nothing.
+    #[test]
+    fn a_stale_stop_file_stops_nothing() {
+        let root = scratch("stale-stop");
+        std::fs::write(stop_file(&root.join("tasks.lock")), "copy").unwrap();
+        let record = copy_in_background(&root, |_| {});
+        assert_eq!((record.result, record.copied), (RunResult::Done, 1), "a stop file left from before stopped the run: {}", record.message);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let root = scratch("other-stop");
+        let record = copy_in_background(&root, |stop| std::fs::write(stop, "other").unwrap());
+        assert_eq!((record.result, record.copied), (RunResult::Done, 1), "a stop for another task stopped the run: {}", record.message);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

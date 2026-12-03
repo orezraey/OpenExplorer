@@ -2199,9 +2199,10 @@ pub fn start_compare(s: &mut State) {
     });
 }
 
-/// Whether a scheduled task runs, which says so: one comparison or run goes at a time.
+/// Whether a scheduled task runs, here or in a run with no window, which says so: one comparison
+/// or run goes at a time.
 fn task_running(s: &mut State) -> bool {
-    let running = s.tasks.sched.running.is_some();
+    let running = s.tasks.sched.running.is_some() || s.tasks.sched.in_background();
     if running {
         s.status = t!("sync.a_scheduled_task_is_running").into();
     }
@@ -2228,21 +2229,27 @@ impl Setup {
     /// What `pairs` (those with both sides set) need from the app, and Opções' settings. On the
     /// window's thread; [`Setup::open`] then opens the Drive accounts off it.
     pub fn of(s: &State, pairs: &[FolderPair]) -> Setup {
+        Setup::with(&s.settings, s.servers.pool.clone(), s.servers.list.clone(), pairs, |email| s.drives.get(email).cloned())
+    }
+
+    /// The same from values, for a run with no window (`tasks::run_in_background`): `kept` gives
+    /// the Drive already open for an account, if any.
+    pub fn with(settings: &crate::settings::Settings, pool: Arc<Pool>, servers: Vec<Server>, pairs: &[FolderPair], kept: impl Fn(&str) -> Option<Arc<Drive>>) -> Setup {
         let mut accounts = HashMap::new();
         for pair in pairs.iter().filter(|p| p.left.is_some() && p.right.is_some()) {
             for loc in [&pair.left, &pair.right].into_iter().flatten() {
                 if let SyncLocation::Drive { email, .. } = loc {
-                    accounts.entry(email.clone()).or_insert_with(|| AccountRef::of(s, email));
+                    accounts.entry(email.clone()).or_insert_with(|| AccountRef { email: email.clone(), kept: kept(email) });
                 }
             }
         }
         Setup {
-            show_hidden: s.settings.show_hidden,
-            skip_recycle_bin: s.settings.skip_recycle_bin,
-            segmented: s.settings.segmented_downloads,
-            at_once: AtOnce { uploads: s.settings.uploads.into(), downloads: s.settings.downloads.into(), disk: DISK_AT_ONCE, bin: BIN_AT_ONCE },
-            pool: s.servers.pool.clone(),
-            servers: s.servers.list.clone(),
+            show_hidden: settings.show_hidden,
+            skip_recycle_bin: settings.skip_recycle_bin,
+            segmented: settings.segmented_downloads,
+            at_once: AtOnce { uploads: settings.uploads.into(), downloads: settings.downloads.into(), disk: DISK_AT_ONCE, bin: BIN_AT_ONCE },
+            pool,
+            servers,
             accounts,
             drives: HashMap::new(),
         }

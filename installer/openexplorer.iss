@@ -82,6 +82,10 @@ Filename: "{app}\openexplorer.exe"; Description: "{cm:LaunchProgram,Open Explore
 ; The search service goes with the app. It may have been installed after the app, so this runs
 ; whatever was there at install time; with no service it only fails quietly.
 Filename: "{app}\openexplorer.exe"; Parameters: "index uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveSearchService"
+; The jobs that run the scheduled tasks with the app closed go too, every user's (all of Task
+; Scheduler's "Open Explorer" folder; the administrator who uninstalls may be another user).
+; With none, it does nothing.
+Filename: "{app}\openexplorer.exe"; Parameters: "--remove-tasks"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveScheduledTasks"
 
 [Code]
 function SearchServiceInstalled: Boolean;

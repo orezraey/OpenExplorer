@@ -1197,8 +1197,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 .child(divider())
                 .child(control_row("row-language", t!("ui.language"), t!("ui.automatic_follows_windows_language"), language));
 
-            // Ao iniciar e fechar: opening at login, and the tray, so scheduled tasks run. macOS
-            // has no tray (see `tray::start`): only the first row there.
+            // Ao iniciar e fechar: opening at login, and the tray. The tray rows show on Windows
+            // only (see `tray::close_to_tray`): only the first row elsewhere.
             let login_desc = if s.login_item_error {
                 t!("ui.couldnt_change_it_the_system")
             } else if s.login_item == Some(rune::LoginItemStatus::RequiresApproval) {
@@ -1217,7 +1217,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                     crate::settings::set_open_at_login(s, on);
                 },
             ));
-            if !cfg!(target_os = "macos") {
+            // The tray rows on Windows only (see `tray::close_to_tray`).
+            if cfg!(windows) {
                 startup_card = startup_card
                     .child(divider())
                     .child(switch_row(
@@ -1232,8 +1233,8 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                     .child(switch_row(
                         "opt-close-to-tray",
                         t!("ui.closing_the_window_keeps_the"),
-                        t!("ui.only_while_scheduled_tasks_are"),
-                        Some((t!("ui.windows_and_linux"), rune_kit::BadgeVariant::Subtle)),
+                        t!("ui.the_tray_icon_brings_the"),
+                        None,
                         st.close_to_tray,
                         |s| change_settings(s, |c| c.close_to_tray = !c.close_to_tray),
                     ));
@@ -4513,7 +4514,7 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     };
 
     // One task runs at a time across the app.
-    let tasks_running = s.tasks.sched.running.is_some().then(|| tn!("ui.n_running", 1));
+    let tasks_running = (s.tasks.sched.running.is_some() || s.tasks.sched.background_task().is_some()).then(|| tn!("ui.n_running", 1));
     let refresh_help = match s.main_tab {
         MainTab::Explore => t!("ui.reload_the_current_folder"),
         MainTab::Accounts => t!("ui.refresh_storage_usage_across_accounts"),

@@ -328,10 +328,10 @@ pub struct Settings {
     /// Opções › Geral › Abrir com o sistema, as last chosen: the system opens the app at login,
     /// with `--autostart`. The switch shows what the system itself says ([`login_shown`]).
     pub open_at_login: bool,
-    /// Opened by the system at login, the app starts hidden in the tray (Windows and Linux).
+    /// Opened by the system at login, the app starts hidden in the tray (Windows only).
     pub start_in_tray: bool,
-    /// Closing the main window leaves the app in the tray while a scheduled task is on, so it
-    /// runs (Windows and Linux; see `tray::close_to_tray`).
+    /// Closing the main window leaves the app in the tray (Windows only; see
+    /// `tray::close_to_tray`).
     pub close_to_tray: bool,
 }
 
