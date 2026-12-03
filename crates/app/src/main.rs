@@ -113,7 +113,7 @@ enum Msg {
     DriveNames(Vec<(PathBuf, String)>),
     /// A file operation finished: reload the panes showing `reload`, and say how it went.
     Done { reload: Vec<Location>, result: Result<String, String> },
-    /// A Drive job moved, copied or replaced one item, as Google just answered: the panes
+    /// A Drive job moved, copied, replaced or renamed one item, as Google just answered: the panes
     /// showing those folders, and the listings kept of them, take it at once (see [`placed`]).
     Placed(Box<actions::Placed>),
     /// A Drive job's folders, every change of which the panes took as it happened (see
@@ -2721,16 +2721,22 @@ fn changed_here(s: &mut State, reload: &[Location]) {
 
 /// [`Msg::Placed`]: an item leaves the folder it was moved out of, or replaced in, and arrives
 /// where Google put it, in the panes showing those folders and in the listings kept of them, as
-/// soon as Google answered, without reading the folders again. A folder moving also changes
+/// soon as Google or the server answered, without reading the folders again. A renamed item's
+/// new row takes the place of its old one: on Drive under the same id, on a server under its
+/// new name, still selected and focused if the old one was. A folder moving also changes
 /// the tree's folders there. A pane still reading that folder may get an answer from before
 /// the change: it's read again at the job's end (see [`State::relist`]).
 fn placed(s: &mut State, what: actions::Placed) {
     let mut folders = Vec::new();
+    // The panes where what left was selected, or had the keyboard: a renamed server item
+    // arrives under another id in the same pane, and keeps both.
+    let mut held: Vec<(usize, bool, bool)> = Vec::new();
     if let Some((loc, id)) = what.left {
         let mut was_dir = false;
         let at = places_showing(s, &loc);
         for &p in &at {
             let pane = &mut s.panes[p];
+            held.push((p, pane.selected.contains(&id), pane.cursor.as_deref() == Some(id.as_str())));
             was_dir |= pane.entry(&id).is_some_and(|e| e.is_dir);
             pane.entries.retain(|e| e.id != id);
             pane.version += 1;
@@ -2747,6 +2753,14 @@ fn placed(s: &mut State, what: actions::Placed) {
             let pane = &mut s.panes[p];
             pane.entries.retain(|e| e.id != entry.id);
             pane.append_entries(vec![entry.clone()]);
+            if let Some(&(_, selected, cursor)) = held.iter().find(|h| h.0 == p) {
+                if selected {
+                    pane.selected.insert(entry.id.clone());
+                }
+                if cursor {
+                    pane.cursor = Some(entry.id.clone());
+                }
+            }
         }
         keep_placed(s, &loc, &at, |entries| {
             entries.retain(|e| e.id != entry.id);
