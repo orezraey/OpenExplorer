@@ -159,7 +159,7 @@ fn relay(c: &mut dyn Conn, from: &str, to: &str, len: u64, p: &Progress) -> Resu
 
 fn child_place(place: &str, name: &str) -> String {
     let s = shown(name);
-    if place.is_empty() { s } else { format!("{place}\\{s}") }
+    if place.is_empty() { s } else { format!("{place}{}{s}", crate::model::SHOWN_SEP) }
 }
 
 /// A file or a folder and all it holds, from `from` to `to`, `depth` folders down.

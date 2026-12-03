@@ -368,7 +368,7 @@ fn send(d: &Drive, path: &Path, name: &str, parent: &str, replace: Option<&str>,
 
 fn child_place(place: &str, name: &str) -> String {
     let s = shown(name);
-    if place.is_empty() { s } else { format!("{place}\\{s}") }
+    if place.is_empty() { s } else { format!("{place}{}{s}", crate::model::SHOWN_SEP) }
 }
 
 enum CWork {
