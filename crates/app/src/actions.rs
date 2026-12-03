@@ -1376,8 +1376,8 @@ fn merge_drive_into(
             continue;
         };
         if child.is_dir && child.target.is_none() && ex.is_dir && ex.target.is_none() {
-            let child_src = if src_place.is_empty() { shown(&child.name) } else { format!("{src_place}\\{}", shown(&child.name)) };
-            let child_dst = if dst_place.is_empty() { shown(&ex.name) } else { format!("{dst_place}\\{}", shown(&ex.name)) };
+            let child_src = if src_place.is_empty() { shown(&child.name) } else { format!("{src_place}{}{}", crate::model::SHOWN_SEP, shown(&child.name)) };
+            let child_dst = if dst_place.is_empty() { shown(&ex.name) } else { format!("{dst_place}{}{}", crate::model::SHOWN_SEP, shown(&ex.name)) };
             let mut sub_kept = false;
             merge_drive_into(d, who, &child.id, &ex.id, move_item, &child_src, &child_dst, resolver, rec, cancelled, &mut sub_kept)?;
             if sub_kept {

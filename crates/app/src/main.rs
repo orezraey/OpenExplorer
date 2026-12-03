@@ -4983,6 +4983,16 @@ fn main() {
             ("server", |s| server_scene(s, None)),
             // The same server searched for "praia".
             ("server-search", |s| server_scene(s, Some("praia"))),
+            // That server in the left pane and, in the right, a scratch folder in %TEMP% holding
+            // one small file: for trying an upload and a download headless.
+            ("transfer", |s| {
+                let dir = std::env::temp_dir().join("openexplorer-transfer-scene");
+                let _ = std::fs::remove_dir_all(&dir);
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(dir.join("enviar.txt"), "Um arquivo pequeno para enviar ao servidor.\n");
+                server_scene(s, None);
+                switch(s, 1, Location::Local(dir));
+            }),
             // Opções open on each sidebar tab.
             ("options", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))))),
             ("options-animations", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Animations, &s.settings))))),

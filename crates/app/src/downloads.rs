@@ -181,7 +181,7 @@ impl Names {
 /// Joins a display subfolder path onto `place`.
 fn child_place(place: &str, name: &str) -> String {
     let s = shown(name);
-    if place.is_empty() { s } else { format!("{place}\\{s}") }
+    if place.is_empty() { s } else { format!("{place}{}{s}", crate::model::SHOWN_SEP) }
 }
 
 /// Downloads each of `items` (a row of `batch` each) into the folder `dst`, with `at_once` files
