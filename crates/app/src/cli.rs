@@ -1558,6 +1558,8 @@ fn resolve_item(s: &mut State, raw: &str) -> Result<(Location, Entry), String> {
                     // one named itself is an item of the folder holding it, as its row in a pane
                     // is, and is deleted or moved with what follows it (`encrypted::deleting`).
                     let (_, _, mut segs) = split_place(server_location(&server, path, raw)?, raw)?;
+                    // Named with other capitals, refused all the same (see `opened_typed`).
+                    opened_typed(s, servers::folder(&server, segs.clone()), raw)?;
                     let Some(last) = segs.pop() else {
                         return Err(tr!("cli.cant_delete_root", path = raw));
                     };
@@ -1770,6 +1772,11 @@ fn ensure_server_folder(s: &mut State, server: &Server, rel_path: &str, raw: &st
     let (loc, server, segs) = server_place(s, server, rel_path, raw)?;
     let server = &server;
     if segs.is_empty() {
+        // An encrypted folder is opened now, for a missing password to be said as such and
+        // not as an interrupted transfer.
+        if crate::ui::is_encrypted(server) {
+            servers::with(&s.servers.pool, server, |c| c.stat(&server.path(&segs)).map(drop))?;
+        }
         return Ok(loc);
     }
     let full = server.path(&segs);
@@ -3309,6 +3316,12 @@ fn run_transfer_locs(
         });
     }
 
+    // As the app does (see `actions::copies_instead`), said here and counted as a copy.
+    let mut opts = opts;
+    if actions::copies_instead(s, opts.mode, &from_loc, &items, &dest_loc) {
+        opts.mode = ClipMode::Copy;
+        let _ = writeln!(err, "{}", t!("encrypted.copying_not_moving_it_holds"));
+    }
     let existed = dest_existing_info(s, &dest_loc, &items, opts.update)?;
     let before = s.transfers.len();
     s.status.clear();
@@ -7379,12 +7392,32 @@ mod tests {
         let (code, _, err) = run_on(&mut s, &["copy", &inside, &down.display().to_string()]);
         assert_eq!(code, EXIT_OK, "{err}");
         assert_eq!(std::fs::read(down.join("secret.txt")).unwrap(), b"plain words");
+        // Moved to another place under a new name, it's copied there as the app copies it (its
+        // stored files, as kept), the original left in place.
+        let got = tmp.path().join("got");
+        let (code, _, err) = run_on(&mut s, &["moveto", &inside, &got.display().to_string()]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(err.contains(&*t!("encrypted.copying_not_moving_it_holds")), "{err}");
+        let copied: Vec<_> = std::fs::read_dir(&got).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(copied, [std::ffi::OsString::from(&stored[0].name)]);
+        assert_eq!(servers::with(&s.servers.pool, &account, |c| c.list("/Docs/Private")).unwrap().len(), 1);
+        // One whose password isn't kept here says so.
+        fake.make_dir("/Docs/Locked");
+        let locked = Server { id: format!("{}-locked", private.id), ..crate::encrypted::folder_on(&account, segs(&["Docs", "Locked"]), "Locked".into()) };
+        s.servers.list.push(locked);
+        let (code, _, err) = run_on(&mut s, &["copy", &src.display().to_string(), &format!("dropbox-{email}:Docs/Locked")]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&*t!("remote.crypt_password_needed")), "{err}");
+        assert!(!fake.has("/Docs/Locked/secret.txt"));
         // Spelled with other capitals, which Dropbox takes for the same folder: refused.
         let (code, _, err) = run_on(&mut s, &["copy", &src.display().to_string(), &format!("dropbox-{email}:docs/private")]);
         assert_eq!(code, EXIT_ERR, "{err}");
         assert!(err.contains(&format!("dropbox-{email}:Docs/Private")), "{err}");
         assert!(!fake.has("/Docs/Private/secret.txt"));
         assert_eq!(servers::with(&s.servers.pool, &account, |c| c.list("/Docs/Private")).unwrap().len(), 1);
+        // The folder itself named so, to move or delete it: refused too.
+        let other_case = tr!("cli.encrypted_folder_spelled_differently", path = format!("dropbox-{email}:docs/private"), kept = inside.clone());
+        assert_eq!(resolve_item(&mut s, &format!("dropbox-{email}:docs/private")).unwrap_err(), other_case);
 
         let (parent, item) = resolve_item(&mut s, &format!("{inside}/secret.txt")).unwrap();
         assert_eq!((parent, item.name.as_str()), (servers::folder(&private, Vec::new()), "secret.txt"));

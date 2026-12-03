@@ -852,6 +852,14 @@ pub fn paste_into(s: &mut State, to: Location) {
     transfer_to(s, mode, from, items, to);
 }
 
+/// Whether moving `items` of `from` into `to` copies them instead: an encrypted folder kept in
+/// what goes to another place is copied there, the original left: its entry and password name
+/// this place, which moved away it couldn't be opened in.
+pub(crate) fn copies_instead(s: &State, mode: ClipMode, from: &Location, items: &[Entry], to: &Location) -> bool {
+    let same_place = matches!((from, to), (Location::Server { server: a, .. }, Location::Server { server: b, .. }) if a.id == b.id);
+    mode == ClipMode::Cut && !same_place && crate::encrypted::holds_kept(s, from, items)
+}
+
 /// Copies or moves `items` of `from` into `to`, or says why it can't.
 pub(crate) fn transfer_to(s: &mut State, mut mode: ClipMode, from: Location, items: Vec<Entry>, to: Location) {
     if (matches!(to, Location::Drive { .. }) && drive_folder(&to).is_none()) || (matches!(to, Location::Server { .. }) && !editable(&to)) {
@@ -865,10 +873,7 @@ pub(crate) fn transfer_to(s: &mut State, mut mode: ClipMode, from: Location, ite
         };
         return;
     }
-    // An encrypted folder kept in what goes to another place is copied there, the original
-    // left: its entry and password name this place, which moved away it couldn't be opened in.
-    let same_place = matches!((&from, &to), (Location::Server { server: a, .. }, Location::Server { server: b, .. }) if a.id == b.id);
-    let kept_here = mode == ClipMode::Cut && !same_place && crate::encrypted::holds_kept(s, &from, &items);
+    let kept_here = copies_instead(s, mode, &from, &items, &to);
     if kept_here {
         mode = ClipMode::Copy;
     }
