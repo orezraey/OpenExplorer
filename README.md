@@ -341,8 +341,9 @@ the PC (one of 100 MiB unless `--size` and `--files` say otherwise; K, M and G c
 uploads them into a new `oe-speedtest-…` folder inside the given folder, downloads them back and
 checks that they came back identical (size and SHA-256); the exit code is 1 when they didn't.
 Then it deletes that folder for good, after checking that it holds only its own files; if it
-holds anything else, it leaves the folder and says where. Stopping it with Ctrl+C also leaves the
-folder behind, and its temporary `oe-speedtest-…` folder on the PC.
+holds anything else, it leaves the folder and says where. Ctrl+C stops it and still deletes both
+folders; a second Ctrl+C, or ending the process, leaves that folder behind and its temporary
+`oe-speedtest-…` folder on the PC.
 
 With `--json`, `copy`, `copyto`, `move` and `moveto` print their totals as one JSON object on
 standard output instead of the closing summary, handy for measuring speed in a script: `bytes`,
@@ -351,7 +352,14 @@ standard output instead of the closing summary, handy for measuring speed in a s
 `speedtest`, `about` and `size` take `--json` too.
 
 Messages are in the system's language. The exit code is 0 when everything worked, 1 on an error
-(a refusal included) and 2 when the command was typed wrong.
+(a refusal included), 2 when the command was typed wrong and 130 when Ctrl+C stopped it (on
+Linux and macOS the command ends by the signal itself, which the shell shows as 130 for Ctrl+C).
+
+Ctrl+C during a copy, move or sync stops it cleanly: the files being copied are taken away and
+nothing else starts, so no half-copied file is left under its real name; a sync deletes nothing
+after it. A second Ctrl+C ends the command at once. Large files (16 MiB or more) copied to the
+PC are written under a temporary name and renamed when whole, so even ending the process
+outright leaves no broken file under the real name.
 
 On Windows, the installer puts `openexplorer-cli.exe` next to the app and adds the app's folder
 to the PATH. Terminals that were already open don't see the new PATH: open a new one.

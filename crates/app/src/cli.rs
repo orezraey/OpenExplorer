@@ -65,15 +65,118 @@ pub fn handles(args: &[String]) -> bool {
     )
 }
 
-/// Runs the CLI command in `args` and returns its exit code (0 ok, 1 error, 2 usage).
+/// Exit code of a command Ctrl+C stopped, as shells give it.
+const EXIT_INTERRUPTED: i32 = 130;
+
+/// Set by Ctrl+C (or the console closing, SIGTERM, SIGHUP) while a copy or a sync can stop
+/// cleanly: they are cancelled through Cancelar's own path, which takes a half-copied file
+/// away, where ending the process at once would leave it under its real name.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a copy or a sync is running that stops cleanly on [`INTERRUPTED`]. Otherwise Ctrl+C
+/// ends the process at once, as it always did, and so does a second one.
+static STOPPABLE: AtomicBool = AtomicBool::new(false);
+
+/// What Ctrl+C does now: `true` when a running copy will stop cleanly, `false` to end at once.
+fn interrupt() -> bool {
+    STOPPABLE.load(Ordering::SeqCst) && !INTERRUPTED.swap(true, Ordering::SeqCst)
+}
+
+/// Hears Ctrl+C, the console closing, SIGTERM and SIGHUP (see [`INTERRUPTED`]).
+#[cfg(windows)]
+fn hear_interrupts() {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, SetConsoleCtrlHandler};
+    unsafe extern "system" fn heard(event: u32) -> windows_sys::core::BOOL {
+        if !matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT) {
+            return 0;
+        }
+        if !interrupt() {
+            // At once, as Ctrl+C always ended it: `exit` from this thread can wait on locks the
+            // command's own threads hold.
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            // SAFETY: ends this process.
+            unsafe { TerminateProcess(GetCurrentProcess(), EXIT_INTERRUPTED as u32) };
+        }
+        if event == CTRL_CLOSE_EVENT {
+            // Windows ends the process when this returns, and gives it five seconds at most.
+            std::thread::sleep(Duration::from_millis(4500));
+        }
+        1
+    }
+    // SAFETY: a handler with the signature Windows calls, for the whole process.
+    unsafe { SetConsoleCtrlHandler(Some(heard), 1) };
+}
+
+/// The signal that stopped a copy, raised again at the end so the shell sees the command
+/// killed by it (a loop around it stops too), as it would without this handler.
+#[cfg(unix)]
+static HEARD_SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(unix)]
+fn hear_interrupts() {
+    extern "C" fn heard(signal: libc::c_int) {
+        if interrupt() {
+            HEARD_SIGNAL.store(signal, Ordering::SeqCst);
+        } else {
+            // At once, by the signal's own default action. SAFETY: all three calls are
+            // async-signal-safe; the signal is blocked while its handler runs, hence the unblock.
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, signal);
+                libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+                libc::raise(signal);
+                libc::_exit(128 + signal);
+            }
+        }
+    }
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: the handler only touches atomics or ends the process. A signal the parent
+        // set to be ignored (`nohup`, a background job) stays ignored.
+        unsafe {
+            if libc::signal(signal, heard as *const () as libc::sighandler_t) == libc::SIG_IGN {
+                libc::signal(signal, libc::SIG_IGN);
+            }
+        }
+    }
+}
+
+/// Ends the process by the signal that stopped it, if one did (see [`HEARD_SIGNAL`]).
+#[cfg(unix)]
+fn raise_heard_signal() {
+    let signal = HEARD_SIGNAL.load(Ordering::SeqCst);
+    if signal != 0 {
+        let _ = std::io::stdout().flush();
+        // SAFETY: restores the default action and raises the signal on this thread.
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
+        }
+    }
+}
+
+/// Runs the CLI command in `args` and returns its exit code (0 ok, 1 error, 2 usage, 130
+/// stopped by Ctrl+C on Windows; on Linux and macOS the process ends by the signal instead).
 pub fn run(args: &[String]) -> i32 {
     #[cfg(windows)]
     openexplorer_index::cli::attach_parent_console();
 
     if !cfg!(test) {
         openexplorer_i18n::set_locale(openexplorer_i18n::system_locale());
+        hear_interrupts();
     }
+    let code = run_command(args);
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        let _ = writeln!(std::io::stderr(), "{}", t!("cli.interrupted"));
+        #[cfg(unix)]
+        raise_heard_signal();
+        return EXIT_INTERRUPTED;
+    }
+    code
+}
 
+fn run_command(args: &[String]) -> i32 {
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
 
@@ -986,6 +1089,7 @@ fn execute(s: &mut State, cmd: Command, out: &mut dyn Write, err: &mut dyn Write
         Command::Speedtest { target, size, files, transfers, json } => match cmd_speedtest(s, &target, size, files, transfers, json, out, err) {
             Ok(true) => EXIT_OK,
             Ok(false) => EXIT_ERR,
+            Err(e) if e.is_empty() => EXIT_ERR,
             Err(e) => {
                 let _ = writeln!(err, "{e}");
                 EXIT_ERR
@@ -2402,12 +2506,17 @@ fn sync_dry_run_to_absent_dest(s: &mut State, src: &SyncLocation, update: bool, 
 fn wait_sync_idle(s: &mut State) {
     let mut tx = rune::Tx::default();
     let started = Instant::now();
+    STOPPABLE.store(true, Ordering::SeqCst);
     while s.sync.phase != SyncPhase::Idle {
         crate::poll(s, started.elapsed().as_secs_f64(), &mut tx);
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            sync::cancel_current(s);
+        }
         if s.sync.phase != SyncPhase::Idle {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+    STOPPABLE.store(false, Ordering::SeqCst);
 }
 
 /// Whether deleting `rel_path` under the destination `dest` is for good, by the rule the app's
@@ -2467,6 +2576,10 @@ fn cmd_sync(s: &mut State, source: &str, dest: &str, opts: SyncOpts, out: &mut d
     s.sync.options = SyncOptions { mode, ..SyncOptions::default() };
     sync::start_compare(s);
     wait_sync_idle(s);
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        // A comparison cut short lists only part of the differences: nothing to act on.
+        return Ok(false);
+    }
     if !s.status_alert.is_empty() {
         return Err(s.status_alert.clone());
     }
@@ -2587,7 +2700,9 @@ fn cmd_sync(s: &mut State, source: &str, dest: &str, opts: SyncOpts, out: &mut d
         sync::start_sync(s);
         wait_sync_idle(s);
     }
-    let copies_ok = copy_ids.iter().all(|&id| s.sync.rows[id].status == RowStatus::Done);
+    // Ctrl+C during the copies stops the deletions too, said by `run` as stopped.
+    let stopped = INTERRUPTED.load(Ordering::SeqCst);
+    let copies_ok = !stopped && copy_ids.iter().all(|&id| s.sync.rows[id].status == RowStatus::Done);
     if !delete_ids.is_empty() {
         if copies_ok {
             if !copy_ids.is_empty() {
@@ -2597,7 +2712,7 @@ fn cmd_sync(s: &mut State, source: &str, dest: &str, opts: SyncOpts, out: &mut d
             }
             sync::start_sync(s);
             wait_sync_idle(s);
-        } else {
+        } else if !stopped {
             let _ = writeln!(err, "{}", tn!("cli.sync_deletes_skipped", delete_ids.len()));
         }
     }
@@ -3143,6 +3258,10 @@ fn run_transfer_locs(
         });
     }
 
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        // Ctrl+C stopped an earlier transfer (speedtest's upload): none after it. Said by `run`.
+        return Err(String::new());
+    }
     let existed = dest_existing_info(s, &dest_loc, &items, opts.update)?;
     let before = s.transfers.len();
     s.status.clear();
@@ -3172,8 +3291,14 @@ fn run_transfer_locs(
     let conflict_choice = if opts.update { Choice::ReplaceNewer } else { Choice::Skip };
     let mut clash_renamed: HashMap<String, String> = HashMap::new();
 
+    STOPPABLE.store(true, Ordering::SeqCst);
     loop {
         crate::poll(s, started.elapsed().as_secs_f64(), &mut tx);
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            for row in &rows {
+                row.progress.cancel();
+            }
+        }
         // Never leave a conflict dialog unanswered (that would hang the worker).
         while let Some(Dialog::Conflict(prompt)) = &mut s.dialog {
             let clash = if opts.update
@@ -3212,6 +3337,7 @@ fn run_transfer_locs(
         progress_line.maybe_draw(&rows, started, false, err);
         std::thread::sleep(Duration::from_millis(10));
     }
+    STOPPABLE.store(false, Ordering::SeqCst);
 
     if !opts.err_tty && progress_line.last_draw.is_none() {
         progress_line.maybe_draw(&rows, started, true, err);
@@ -4041,7 +4167,7 @@ fn cmd_speedtest(
         Ok(pair) => pair,
         Err(run_err) => {
             if let Err(clean_err) = cleanup_speedtest_remote(s, &parent_loc, &test_loc, &folder_name, &expected_names) {
-                return Err(format!("{run_err}\n{clean_err}"));
+                return Err(if run_err.is_empty() { clean_err } else { format!("{run_err}\n{clean_err}") });
             }
             return Err(run_err);
         }

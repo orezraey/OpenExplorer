@@ -349,8 +349,9 @@ aleatórios no PC (um de 100 MiB, a não ser que `--size` e `--files` digam outr
 contam de 1024 em 1024), envia para uma pasta nova `oe-speedtest-…` dentro da pasta dada, baixa
 de volta e confere que voltaram idênticos (tamanho e SHA-256); o código de saída é 1 quando não
 voltaram. Em seguida ele exclui essa pasta de vez, após conferir que ela só tem os arquivos
-dele; se tiver mais alguma coisa, deixa a pasta e diz onde ela está. Parar com Ctrl+C também
-deixa a pasta para trás, e a pasta temporária `oe-speedtest-…` no PC.
+dele; se tiver mais alguma coisa, deixa a pasta e diz onde ela está. O Ctrl+C para o teste e
+ainda exclui as duas pastas; um segundo Ctrl+C, ou encerrar o processo, deixa essa pasta para trás
+e a pasta temporária `oe-speedtest-…` no PC.
 
 Com `--json`, o `copy`, o `copyto`, o `move` e o `moveto` mostram os totais como um objeto JSON
 na saída padrão, no lugar do resumo do fim, o que ajuda a medir velocidade num script: `bytes`,
@@ -359,7 +360,16 @@ e `connections`, e nas movimentações também `partly_moved` e `kept`. O `sync`
 `about` e o `size` também aceitam `--json`.
 
 As mensagens saem no idioma do sistema. O código de saída é 0 quando tudo deu certo, 1 quando
-houve erro (uma recusa também) e 2 quando o comando foi digitado errado.
+houve erro (uma recusa também), 2 quando o comando foi digitado errado e 130 quando o Ctrl+C o
+interrompeu (no Linux e no macOS o comando termina pelo próprio sinal, que o shell mostra como 130
+no caso do Ctrl+C).
+
+O Ctrl+C durante uma cópia, movimentação ou sincronização para o trabalho de forma limpa: os
+arquivos que estavam sendo copiados são retirados e nada mais começa, então nenhum arquivo copiado
+pela metade fica com o nome verdadeiro; a sincronização não exclui nada depois dele. Um segundo
+Ctrl+C encerra o comando na hora. Arquivos grandes (16 MiB ou mais) copiados para o PC são
+gravados com um nome temporário e renomeados quando completos, então nem encerrar o processo à
+força deixa um arquivo quebrado com o nome verdadeiro.
 
 No Windows, o instalador põe o `openexplorer-cli.exe` ao lado do app e acrescenta a pasta do app
 ao PATH. Terminais que já estavam abertos não veem o PATH novo: abra outro. O `openexplorer-cli`

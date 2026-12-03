@@ -18,13 +18,15 @@ pub const ARG: &str = "index";
 #[cfg(windows)]
 pub(crate) const LANGUAGE: &str = "--language";
 
-/// Attaches to the parent terminal in release builds (`windows_subsystem = "windows"`) when
-/// stdout or stderr isn't already redirected, keeping the one that is, so CLI commands like
+/// Attaches to the parent terminal in release builds (`windows_subsystem = "windows"`), keeping
+/// any standard stream that is already redirected, so CLI commands like
 /// `openexplorer index console --walk` and `openexplorer copy -P a b > out.txt` print to
-/// PowerShell / cmd.
+/// PowerShell / cmd. Attached even when every stream is redirected: Ctrl+C reaches only a
+/// program in the console, and the launcher leaves stopping to it.
 #[cfg(windows)]
 pub fn attach_parent_console() {
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
     const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
     const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
     const INVALID_HANDLE: isize = -1;
@@ -34,16 +36,12 @@ pub fn attach_parent_console() {
         fn SetStdHandle(nStdHandle: u32, hHandle: isize) -> i32;
     }
     unsafe {
-        let out = GetStdHandle(STD_OUTPUT_HANDLE);
-        let err = GetStdHandle(STD_ERROR_HANDLE);
-        let has_out = out != 0 && out != INVALID_HANDLE;
-        let has_err = err != 0 && err != INVALID_HANDLE;
-        if (!has_out || !has_err) && AttachConsole(ATTACH_PARENT_PROCESS) != 0 {
-            if has_out {
-                let _ = SetStdHandle(STD_OUTPUT_HANDLE, out);
-            }
-            if has_err {
-                let _ = SetStdHandle(STD_ERROR_HANDLE, err);
+        let streams = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| (which, GetStdHandle(which)));
+        if AttachConsole(ATTACH_PARENT_PROCESS) != 0 {
+            for (which, handle) in streams {
+                if handle != 0 && handle != INVALID_HANDLE {
+                    let _ = SetStdHandle(which, handle);
+                }
             }
         }
     }
