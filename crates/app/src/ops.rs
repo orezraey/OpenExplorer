@@ -245,12 +245,25 @@ pub fn unique_in(dir: &Path, name: &str) -> PathBuf {
     unique_where(dir, name, &|_| false)
 }
 
-/// A temporary path next to `to` for atomic overwrite-safe transfers.
+/// A temporary path next to `to` for atomic overwrite-safe transfers. A name near the disks'
+/// 255-character limit is cut short in it, so the part file can always be made.
 pub fn part_path(to: &Path) -> PathBuf {
     static PARTS: AtomicU64 = AtomicU64::new(0);
     let n = PARTS.fetch_add(1, Ordering::Relaxed);
+    let suffix = format!(".{}-{n}.openexplorer-part", std::process::id());
     let mut name = to.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}-{n}.openexplorer-part", std::process::id()));
+    if name.len() + suffix.len() > 255 {
+        // Counted in bytes, which are never fewer than Windows' UTF-16 characters.
+        let mut short = String::new();
+        for c in name.to_string_lossy().chars() {
+            if short.len() + c.len_utf8() + suffix.len() > 255 {
+                break;
+            }
+            short.push(c);
+        }
+        name = short.into();
+    }
+    name.push(suffix);
     to.with_file_name(name)
 }
 
@@ -482,16 +495,26 @@ pub fn copy_file_to(src: &Path, to: &Path, overwrite: bool, prog: &Progress) -> 
         return copy_bytes(src, to, prog);
     }
     let part = part_path(to);
-    let res = copy_bytes(src, &part, prog).and_then(|()| {
-        if !overwrite && std::fs::symlink_metadata(to).is_ok() {
-            return Err(std::io::ErrorKind::AlreadyExists.into());
-        }
-        std::fs::rename(&part, to)
-    });
+    let res = copy_bytes(src, &part, prog).and_then(|()| if overwrite { std::fs::rename(&part, to) } else { take_free_name(&part, to) });
     if res.is_err() {
         let _ = std::fs::remove_file(&part);
     }
     res
+}
+
+/// Gives `part` the name `to` only while no file has it, in one step: a hard link fails on a
+/// taken name, where a rename would replace whatever took it a moment before. A disk without
+/// hard links (FAT, some network folders) gets a check and a rename.
+fn take_free_name(part: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(part, to) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(part);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) if std::fs::symlink_metadata(to).is_ok() => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => std::fs::rename(part, to),
+    }
 }
 
 /// One file, through Windows' own copy (as Explorer does: attributes and dates come along),
@@ -1042,6 +1065,27 @@ mod tests {
         // A file that took the name meanwhile stays, and so does no part file.
         assert_eq!(copy_file(&d.join("big.bin"), &out.join("big.bin"), &Progress::new(None)).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A big file with a name near the disks' 255-character limit still copies: its part file's
+    /// name is cut short. And a part file never takes a name another file took meanwhile.
+    #[test]
+    fn a_big_copy_with_a_long_name_goes_and_never_replaces() {
+        let d = scratch("longname");
+        let name = format!("{}.bin", "a".repeat(240));
+        std::fs::write(d.join("src.bin"), vec![7u8; PART_FROM as usize]).unwrap();
+        let out = d.join("out");
+        std::fs::create_dir(&out).unwrap();
+        copy_file(&d.join("src.bin"), &out.join(&name), &Progress::new(None)).unwrap();
+        assert_eq!(std::fs::metadata(out.join(&name)).unwrap().len(), PART_FROM);
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "no part file left");
+
+        let part = d.join("x.part");
+        std::fs::write(&part, "new").unwrap();
+        std::fs::write(d.join("x"), "theirs").unwrap();
+        assert_eq!(take_free_name(&part, &d.join("x")).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(d.join("x")).unwrap(), "theirs");
         let _ = std::fs::remove_dir_all(d);
     }
 

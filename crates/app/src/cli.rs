@@ -3258,10 +3258,6 @@ fn run_transfer_locs(
         });
     }
 
-    if INTERRUPTED.load(Ordering::SeqCst) {
-        // Ctrl+C stopped an earlier transfer (speedtest's upload): none after it. Said by `run`.
-        return Err(String::new());
-    }
     let existed = dest_existing_info(s, &dest_loc, &items, opts.update)?;
     let before = s.transfers.len();
     s.status.clear();
@@ -4155,11 +4151,16 @@ fn cmd_speedtest(
 
     let run_io = (|| -> Result<(TransferRunResult, TransferRunResult), String> {
         let up_res = run_transfer_locs(s, Location::Local(up_dir), up_items, test_loc.clone(), quiet_opts, err)?;
+        // Ctrl+C stops the test where it is: an empty error cleans up and prints no result, and
+        // `run` says it was stopped.
+        let stopped = || if INTERRUPTED.load(Ordering::SeqCst) { Err(String::new()) } else { Ok(()) };
+        stopped()?;
         let remote_items: Vec<Entry> = list_pane(s, test_loc.clone())?
             .into_iter()
             .filter(|e| !e.is_dir && expected_names.contains(&e.name))
             .collect();
         let down_res = run_transfer_locs(s, test_loc.clone(), remote_items, Location::Local(down_dir.clone()), quiet_opts, err)?;
+        stopped()?;
         Ok((up_res, down_res))
     })();
 

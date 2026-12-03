@@ -3398,8 +3398,10 @@ fn copy_item(
         let failed = |e| tr!("sync.failed_to_copy_rel_path", rel_path, error = e);
         // A big file through a part file: a run cut short leaves the old file whole, never a
         // short one the next comparison could take for done. A small one is over in a moment,
-        // and written into, as the rename would cost as much as its copy.
-        if std::fs::metadata(&from).is_ok_and(|m| m.len() >= crate::ops::PART_FROM) {
+        // and written into, as the rename would cost as much as its copy. A link is written
+        // through, as before, whatever the size: the rename would put a file in its place.
+        let link = std::fs::symlink_metadata(&to).is_ok_and(|m| m.file_type().is_symlink());
+        if !link && std::fs::metadata(&from).is_ok_and(|m| m.len() >= crate::ops::PART_FROM) {
             crate::ops::copy_file_to(&from, &keep_name(to), true, &crate::ops::Progress::new(None)).map_err(failed)?;
         } else {
             std::fs::copy(&from, &to).map_err(failed)?;
