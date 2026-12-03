@@ -10,7 +10,7 @@ use rune_kit::{Button, ButtonVariant, Kit, MenuItem, Toast, ToastRegion, context
 
 use crate::conflict::{self, Choice};
 use crate::model::{Kind, Location, SortCol, Space, ViewMode, crumbs, format_bytes, format_long, format_size, format_size_exact, format_time, format_time_secs, shown};
-use crate::actions::{self, ClipMode, Dialog};
+use crate::actions::{self, Act, ClipMode, Dialog};
 use crate::{MainTab, State, click, drag_item, dragged_ids, dropped, go_back, go_forward, go_up, key, load, navigate, open, pane_key, paths_for, refresh, row_key, set_sort};
 use crate::icons;
 use crate::ops::Stage;
@@ -2275,7 +2275,8 @@ pub(crate) fn address_field_context(s: &State, k: &Kit, picker: bool, layer: &mu
 
 /// The right-click menu of a node in the navigation tree: Expandir/Recolher, Recortar,
 /// Copiar, Colar, Excluir, Renomear, Nova pasta, and Propriedades. Drawn by the window of its
-/// pane: Procurar pasta's (`picker`) for its own, the main window's for the others.
+/// pane: Procurar pasta's (`picker`) for its own, the main window's for the others. Each item
+/// starts from an [`Act`] (see there before adding one).
 pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> El {
     let anchor = el().key("tree-menu-anchor").size(0.0, 0.0);
     let Some((p, node, open, empty, at)) = s.tree_menu.clone().filter(|m| (m.0 == layout::PICKER_PANE) == picker) else { return anchor };
@@ -2295,15 +2296,16 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     let can_new_folder = loc.as_ref().is_some_and(actions::editable);
     let can_props = parent_entry.is_some();
 
-    let toggle_label = if open { t!("ui.collapse") } else { t!("ui.expand") };
+    let act_item = |act: Act| MenuItem::new(act.label());
+    let toggle = if open { Act::Collapse } else { Act::Expand };
     let n_toggle = node.clone();
-    let expand_item = MenuItem::new(toggle_label).disabled(!can_expand).on_select(move |s: &mut State| {
+    let expand_item = act_item(toggle).disabled(!can_expand).on_select(move |s: &mut State| {
         s.tree_menu = None;
         crate::tree::toggle(s, p, &n_toggle);
     });
 
     let cut_pe = parent_entry.clone();
-    let cut_item = MenuItem::new(t!("ui.cut")).icon(&icons::M_CUT).disabled(!can_cut).on_select(move |s: &mut State| {
+    let cut_item = act_item(Act::Cut).icon(&icons::M_CUT).disabled(!can_cut).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = cut_pe.clone() {
             actions::pick_up_item(s, par, item, ClipMode::Cut);
@@ -2311,7 +2313,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     });
 
     let copy_pe = parent_entry.clone();
-    let copy_item = MenuItem::new(t!("common.copy")).icon(&icons::M_COPY).disabled(!can_copy).on_select(move |s: &mut State| {
+    let copy_item = act_item(Act::Copy).icon(&icons::M_COPY).disabled(!can_copy).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = copy_pe.clone() {
             actions::pick_up_item(s, par, item, ClipMode::Copy);
@@ -2319,7 +2321,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     });
 
     let paste_loc = loc.clone();
-    let paste_item = MenuItem::new(t!("ui.paste")).icon(&icons::M_PASTE).disabled(!can_paste).on_select(move |s: &mut State| {
+    let paste_item = act_item(Act::Paste).icon(&icons::M_PASTE).disabled(!can_paste).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some(to) = paste_loc.clone() {
             actions::paste_into(s, to);
@@ -2327,7 +2329,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     });
 
     let del_pe = parent_entry.clone();
-    let del_item = MenuItem::new(t!("common.delete")).icon(&icons::M_DELETE).disabled(!can_delete).danger(true).on_select(move |s: &mut State| {
+    let del_item = act_item(Act::Delete).icon(&icons::M_DELETE).disabled(!can_delete).danger(true).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = del_pe.clone() {
             actions::ask_delete_item(s, p, par, item);
@@ -2335,7 +2337,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     });
 
     let ren_pe = parent_entry.clone();
-    let ren_item = MenuItem::new(t!("common.rename")).icon(&icons::M_RENAME).disabled(!can_rename).on_select(move |s: &mut State| {
+    let ren_item = act_item(Act::Rename).icon(&icons::M_RENAME).disabled(!can_rename).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = ren_pe.clone() {
             actions::ask_rename_item(s, p, par, item);
@@ -2343,7 +2345,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     });
 
     let nf_loc = loc.clone();
-    let new_folder_item = MenuItem::new(t!("common.new_folder")).key("tree-menu-new-folder").icon(&icons::M_NEW_FOLDER).disabled(!can_new_folder).on_select_tx(move |s: &mut State, tx: &mut Tx| {
+    let new_folder_item = act_item(Act::NewFolder).key("tree-menu-new-folder").icon(&icons::M_NEW_FOLDER).disabled(!can_new_folder).on_select_tx(move |s: &mut State, tx: &mut Tx| {
         s.tree_menu = None;
         if let Some(to) = nf_loc.clone() {
             actions::ask_new_folder_in(s, p, to, tx);
@@ -2351,7 +2353,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     });
 
     let props_pe = parent_entry;
-    let props_item = MenuItem::new(t!("common.properties")).key("tree-menu-properties").icon(&icons::M_PROPERTIES).disabled(!can_props).on_select(move |s: &mut State| {
+    let props_item = act_item(Act::Properties).key("tree-menu-properties").icon(&icons::M_PROPERTIES).disabled(!can_props).on_select(move |s: &mut State| {
         s.tree_menu = None;
         if let Some((par, item)) = props_pe.clone() {
             actions::properties_of(s, p, par, vec![item]);
@@ -2380,14 +2382,14 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
 // Context menu
 
 /// The right-click menu of the pane it was opened in: on the selection, or on the folder
-/// when opened over empty space.
+/// when opened over empty space. Each item starts from an [`Act`] (see there before adding one).
 pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> El {
     let anchor = el().key("menu-anchor").size(0.0, 0.0);
     let Some((p, at)) = s.menu.filter(|m| (m.0 == layout::PICKER_PANE) == picker) else { return anchor };
     let n = s.panes[p].selected.len();
     let editable = actions::editable(&s.panes[p].loc);
-    let item = |label: &str, glyph: &'static Icon, keys: &str, enabled: bool, f: fn(&mut State, usize, &mut Tx)| {
-        MenuItem::new(label).icon(glyph).shortcut(keys).disabled(!enabled).on_select_tx(move |s: &mut State, tx: &mut Tx| {
+    let item = |act: Act, glyph: &'static Icon, keys: &str, enabled: bool, f: fn(&mut State, usize, &mut Tx)| {
+        MenuItem::new(act.label()).icon(glyph).shortcut(keys).disabled(!enabled).on_select_tx(move |s: &mut State, tx: &mut Tx| {
             s.menu = None;
             f(s, p, tx);
         })
@@ -2399,46 +2401,46 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
         menu = menu.min_width(270.0);
         if n > 0 {
             menu = menu
-                .item(item(t!("common.open"), &icons::M_OPEN, "Enter", n == 1, actions::open))
+                .item(item(Act::Open, &icons::M_OPEN, "Enter", n == 1, actions::open))
                 .separator()
-                .item(item(t!("common.restore"), &icons::M_RESTORE, "", true, |s, p, _| actions::restore(s, p)))
-                .item(item(t!("ui.delete_permanently"), &icons::M_DELETE, "Del", true, |s, p, _| actions::ask_purge(s, p)).danger(true))
+                .item(item(Act::Restore, &icons::M_RESTORE, "", true, |s, p, _| actions::restore(s, p)))
+                .item(item(Act::DeletePermanently, &icons::M_DELETE, "Del", true, |s, p, _| actions::ask_purge(s, p)).danger(true))
                 .separator()
-                .item(item(t!("common.properties"), &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)))
+                .item(item(Act::Properties, &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)))
                 .separator();
         }
-        menu = menu.item(item(t!("common.empty_trash"), &icons::M_EMPTY_TRASH, "", true, |s, p, _| actions::ask_empty_trash(s, p)).danger(true));
+        menu = menu.item(item(Act::EmptyTrash, &icons::M_EMPTY_TRASH, "", true, |s, p, _| actions::ask_empty_trash(s, p)).danger(true));
         return menu.on_close(|s: &mut State| s.menu = None).build(&menu_kit(k), layer);
     }
     let changeable = actions::items_editable(&s.panes[p].loc);
     if n > 0 {
-        menu = menu.item(item(t!("common.open"), &icons::M_OPEN, "Enter", n == 1, actions::open));
+        menu = menu.item(item(Act::Open, &icons::M_OPEN, "Enter", n == 1, actions::open));
         if actions::shows_results(&s.panes[p].loc) {
-            menu = menu.item(item(t!("ui.show_in_folder"), &icons::M_SHOW_IN_FOLDER, "", n == 1, actions::show_in_folder));
+            menu = menu.item(item(Act::ShowInFolder, &icons::M_SHOW_IN_FOLDER, "", n == 1, actions::show_in_folder));
         }
         menu = menu
             .separator()
-            .item(item(t!("ui.cut"), &icons::M_CUT, "Ctrl+X", actions::cuttable(&s.panes[p].loc), |s, p, _| actions::pick_up(s, p, ClipMode::Cut)))
-            .item(item(t!("common.copy"), &icons::M_COPY, "Ctrl+C", changeable, |s, p, _| actions::pick_up(s, p, ClipMode::Copy)));
+            .item(item(Act::Cut, &icons::M_CUT, "Ctrl+X", actions::cuttable(&s.panes[p].loc), |s, p, _| actions::pick_up(s, p, ClipMode::Cut)))
+            .item(item(Act::Copy, &icons::M_COPY, "Ctrl+C", changeable, |s, p, _| actions::pick_up(s, p, ClipMode::Copy)));
     }
-    menu = menu.item(item(t!("ui.paste"), &icons::M_PASTE, "Ctrl+V", actions::can_paste(s, p), |s, p, _| actions::paste(s, p)));
+    menu = menu.item(item(Act::Paste, &icons::M_PASTE, "Ctrl+V", actions::can_paste(s, p), |s, p, _| actions::paste(s, p)));
     if n > 0 {
-        let rename_label = if n > 1 { t!("ui.batch_rename") } else { t!("common.rename") };
+        let rename = if n > 1 { Act::BatchRename } else { Act::Rename };
         menu = menu
             .separator()
-            .item(item(t!("common.delete"), &icons::M_DELETE, "Del", changeable, |s, p, _| actions::ask_delete(s, p)).danger(true))
-            .item(item(rename_label, &icons::M_RENAME, "F2", changeable, actions::ask_rename));
+            .item(item(Act::Delete, &icons::M_DELETE, "Del", changeable, |s, p, _| actions::ask_delete(s, p)).danger(true))
+            .item(item(rename, &icons::M_RENAME, "F2", changeable, actions::ask_rename));
         if changeable && matches!(s.panes[p].loc, Location::Drive { .. } | Location::DriveSearch(_)) {
-            let label = if actions::stars_to_add(s, p) { t!("common.add_star") } else { t!("common.remove_star") };
-            menu = menu.item(item(label, &icons::M_STAR, "", true, |s, p, _| actions::star(s, p)));
+            let star = if actions::stars_to_add(s, p) { Act::AddStar } else { Act::RemoveStar };
+            menu = menu.item(item(star, &icons::M_STAR, "", true, |s, p, _| actions::star(s, p)));
         }
     }
     // Sharing, for one Drive item.
     if n == 1 && editable && matches!(s.panes[p].loc, Location::Drive { .. }) {
         menu = menu
             .separator()
-            .item(item(t!("common.copy_link"), &icons::M_LINK, "", true, crate::sharing::copy_link))
-            .item(item(t!("ui.share"), &icons::M_SHARE, "", true, crate::sharing::ask_share));
+            .item(item(Act::CopyLink, &icons::M_LINK, "", true, crate::sharing::copy_link))
+            .item(item(Act::Share, &icons::M_SHARE, "", true, crate::sharing::ask_share));
     }
     // Public or sharing links, for one item of a cloud account that makes them.
     if n == 1
@@ -2447,24 +2449,24 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
     {
         menu = menu
             .separator()
-            .item(item(t!("common.copy_link"), &icons::M_LINK, "", true, copy))
-            .item(item(t!("ui.remove_link"), &icons::M_LINK, "", true, remove));
+            .item(item(Act::CopyLink, &icons::M_LINK, "", true, copy))
+            .item(item(Act::RemoveLink, &icons::M_LINK, "", true, remove));
     }
     // Every version of a B2 item, for good.
     if n > 0 && changeable && crate::b2::at(&s.panes[p].loc).is_some() {
-        menu = menu.min_width(250.0).item(item(t!("ui.delete_every_version"), &icons::M_DELETE, "", true, crate::b2::ask_purge).danger(true));
+        menu = menu.min_width(250.0).item(item(Act::DeleteEveryVersion, &icons::M_DELETE, "", true, crate::b2::ask_purge).danger(true));
     }
     // A B2 bucket's large uploads that stopped midway.
     if crate::b2::menu_bucket(s, p).is_some() {
-        menu = menu.separator().item(item(t!("ui.unfinished_uploads"), &icons::M_PROPERTIES, "", true, crate::b2::ask_unfinished));
+        menu = menu.separator().item(item(Act::UnfinishedUploads, &icons::M_PROPERTIES, "", true, crate::b2::ask_unfinished));
     }
-    menu = menu.separator().item(item(t!("common.new_folder"), &icons::M_NEW_FOLDER, "Ctrl+Shift+N", editable, actions::ask_new_folder));
+    menu = menu.separator().item(item(Act::NewFolder, &icons::M_NEW_FOLDER, "Ctrl+Shift+N", editable, actions::ask_new_folder));
     // What was deleted from a Dropbox folder, to bring back.
     if crate::dropbox::shows_folder(s, p) {
-        menu = menu.item(item(t!("ui.deleted_items"), &icons::M_RESTORE, "", true, crate::dropbox::show_deleted));
+        menu = menu.item(item(Act::DeletedItems, &icons::M_RESTORE, "", true, crate::dropbox::show_deleted));
     }
     if n > 0 {
-        menu = menu.separator().item(item(t!("common.properties"), &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)));
+        menu = menu.separator().item(item(Act::Properties, &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)));
     }
     menu.on_close(|s: &mut State| s.menu = None).build(&menu_kit(k), layer)
 }
