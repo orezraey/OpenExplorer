@@ -2752,6 +2752,20 @@ fn same_content_rows(
     out
 }
 
+/// The file `to` replaces on the computer, under the name it has there: where letter case isn't
+/// told apart the source's spelling may differ, and a replacement written beside it and renamed
+/// over it would take that spelling, where writing into it kept the file's own. A link is left
+/// as named: its target's name is another file's.
+fn keep_name(to: PathBuf) -> PathBuf {
+    if !std::fs::symlink_metadata(&to).is_ok_and(|m| m.is_file()) {
+        return to;
+    }
+    match std::fs::canonicalize(&to).ok().and_then(|real| real.file_name().map(|n| n.to_owned())) {
+        Some(name) => to.with_file_name(name),
+        None => to,
+    }
+}
+
 fn local_join_rel(root: &Path, rel_path: &str) -> PathBuf {
     let mut p = root.to_path_buf();
     for seg in rel_path.split('/') {
@@ -3381,11 +3395,19 @@ fn copy_item(
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        std::fs::copy(&from, &to).map_err(|e| tr!("sync.failed_to_copy_rel_path", rel_path, error = e))?;
-        // Windows copies a file with its date; elsewhere the copy is dated now, and would read
-        // as newer than what it was copied from.
-        #[cfg(not(windows))]
-        keep_date(&to, std::fs::metadata(&from).and_then(|m| m.modified()).ok());
+        let failed = |e| tr!("sync.failed_to_copy_rel_path", rel_path, error = e);
+        // A big file through a part file: a run cut short leaves the old file whole, never a
+        // short one the next comparison could take for done. A small one is over in a moment,
+        // and written into, as the rename would cost as much as its copy.
+        if std::fs::metadata(&from).is_ok_and(|m| m.len() >= crate::ops::PART_FROM) {
+            crate::ops::copy_file_to(&from, &keep_name(to), true, &crate::ops::Progress::new(None)).map_err(failed)?;
+        } else {
+            std::fs::copy(&from, &to).map_err(failed)?;
+            // Windows copies a file with its date; elsewhere the copy is dated now, and would
+            // read as newer than what it was copied from.
+            #[cfg(not(windows))]
+            crate::ops::keep_date(&to, std::fs::metadata(&from).and_then(|m| m.modified()).ok());
+        }
         return Ok(());
     }
 
@@ -3409,7 +3431,7 @@ fn copy_item(
 
     // Fast path: Server -> Local
     if let (SyncLocation::Server { server_id, path, .. }, SyncLocation::Local(dst_base)) = (src_root, dst_root) {
-        let to = local_join_rel(dst_base, rel_path);
+        let to = keep_name(local_join_rel(dst_base, rel_path));
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -3419,13 +3441,22 @@ fn copy_item(
             .ok_or_else(|| t!("sync.server_not_found").to_string())?;
         let src_remote = remote_join_rel(server, path, rel_path);
         return servers::with(pool, server, |conn| {
-            let mut f = std::fs::File::create(&to).map_err(|e| e.to_string())?;
-            conn.download(&src_remote, &mut f, &mut |_| !cancel.load(Ordering::Relaxed))?;
-            // The date the server lists, which is what the next comparison sets it against.
-            if let Some(modified) = src_meta.and_then(|m| m.modified) {
-                let _ = f.set_modified(modified);
+            // Into a part file that takes the name once whole, as a copy on the disk does.
+            let part = crate::ops::part_path(&to);
+            let got = (|| {
+                let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+                conn.download(&src_remote, &mut f, &mut |_| !cancel.load(Ordering::Relaxed))?;
+                // The date the server lists, which is what the next comparison sets it against.
+                if let Some(modified) = src_meta.and_then(|m| m.modified) {
+                    let _ = f.set_modified(modified);
+                }
+                drop(f);
+                std::fs::rename(&part, &to).map_err(|e| e.to_string())
+            })();
+            if got.is_err() {
+                let _ = std::fs::remove_file(&part);
             }
-            Ok(())
+            got
         });
     }
 
@@ -3642,16 +3673,6 @@ struct Known {
     undated: AtomicUsize,
     /// Folders to delete that stayed, for something was still in them (see [`delete_item`]).
     kept: AtomicUsize,
-}
-
-/// Gives the file at `path` the modification time `at`, when there is one.
-#[cfg_attr(windows, allow(dead_code))]
-fn keep_date(path: &Path, at: Option<SystemTime>) {
-    if let Some(at) = at
-        && let Ok(file) = std::fs::File::options().write(true).open(path)
-    {
-        let _ = file.set_modified(at);
-    }
 }
 
 /// The account and folder a Drive side starts at, to tell one side's folders from another's,
@@ -4298,9 +4319,9 @@ mod tests {
         let path = std::env::temp_dir().join(format!("oe-sync-date-{}", std::process::id()));
         std::fs::write(&path, b"x").unwrap();
         let old = UNIX_EPOCH + Duration::from_secs(1_577_934_245);
-        keep_date(&path, None);
+        crate::ops::keep_date(&path, None);
         assert!(std::fs::metadata(&path).unwrap().modified().unwrap() > old + Duration::from_secs(86_400));
-        keep_date(&path, Some(old));
+        crate::ops::keep_date(&path, Some(old));
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
         let _ = std::fs::remove_file(&path);
 
