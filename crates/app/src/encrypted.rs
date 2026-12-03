@@ -257,15 +257,16 @@ pub fn submit_create(s: &mut State) {
 }
 
 /// Keeps encrypted folder `folder` (when `new`) and its password `secret`: in the credential
-/// store when `remember`, else until the app closes.
+/// store when `remember`, else until the app closes, a password stored before forgotten. A new
+/// one takes the place of any other kept at its folder (one deleted to a bin, or outside the
+/// app): that one is forgotten.
 fn keep(s: &mut State, folder: &Server, secret: &str, remember: bool, new: bool) -> Result<(), String> {
-    if new || remember {
-        s.servers.store_of(folder).save(folder.clone(), remember.then_some(secret))?;
-    }
+    s.servers.store_of(folder).save(folder.clone(), Some(if remember { secret } else { "" }))?;
     if !remember {
         openexplorer_remote::store::hold(&folder.id, secret);
     }
     if new {
+        forget_others_at(s, folder);
         s.servers.list.push(folder.clone());
         // The tree's node of the folder holding it becomes the encrypted folder's.
         if let Some((parent, _)) = up(&folder_of(folder)) {
@@ -273,6 +274,17 @@ fn keep(s: &mut State, folder: &Server, secret: &str, remember: bool, new: bool)
         }
     }
     Ok(())
+}
+
+/// Forgets the encrypted folders other than `f` kept at its folder, entry and password (nothing
+/// in the place they're kept), the status line left as it was.
+fn forget_others_at(s: &mut State, f: &Server) {
+    let others: Vec<String> = s.servers.list.iter().filter(|o| o.protocol == Protocol::Crypt && o.id != f.id && o.base_id == f.base_id && o.base_path == f.base_path).map(|o| o.id.clone()).collect();
+    let status = std::mem::take(&mut s.status);
+    for id in others {
+        servers::remove(s, &id);
+    }
+    s.status = status;
 }
 
 /// The top of encrypted folder `f`.
@@ -429,8 +441,8 @@ fn unlocked(s: &mut State, secret: String) {
 /// The encrypted folders kept in folders being deleted for good (Excluir on a server, Excluir
 /// permanentemente; not Excluir to an account's bin, which Desfazer brings back), by the path of
 /// the folder deleted on its server. The job deleting them says when one is gone
-/// ([`Gone::done`], or [`Gone::all`] once all of it is): its encrypted folders are forgotten
-/// then, with their passwords ([`Answer::Deleted`]); a delete that fails forgets none.
+/// ([`Gone::done`]): its encrypted folders are forgotten then, with their passwords
+/// ([`Answer::Deleted`]); a delete that fails forgets none of what it hadn't deleted yet.
 #[derive(Clone, Default)]
 pub struct Gone {
     out: Option<std::sync::mpsc::Sender<Msg>>,
@@ -445,13 +457,6 @@ impl Gone {
             if at == path {
                 let _ = out.send(Msg::Encrypted(Answer::Deleted(ids.clone())));
             }
-        }
-    }
-
-    /// Everything the delete was asked for was deleted.
-    pub fn all(&self) {
-        for (at, _) in &self.folders {
-            self.done(at);
         }
     }
 }
@@ -500,6 +505,11 @@ pub fn moved(s: &mut State, moves: &[(Server, String, String)]) {
         f.base_path = to.iter().chain(&f.base_path[from.len()..]).cloned().collect();
         changed.push(f.clone());
     }
+    // One that lands where another is kept takes its place. All moved first: in a swap, each
+    // lands where the other no longer is.
+    for f in &changed {
+        forget_others_at(s, f);
+    }
     for f in &changed {
         if let Err(e) = s.servers.store_of(f).save(f.clone(), None) {
             crate::fail(s, e);
@@ -510,6 +520,24 @@ pub fn moved(s: &mut State, moves: &[(Server, String, String)]) {
     bases.dedup();
     for id in bases {
         servers::rebase(s, &id);
+    }
+}
+
+/// Server `old` now starts in another folder (`new`'s root): each encrypted folder kept on it
+/// below that folder is found there again, saved so. One outside it, or that is that folder
+/// itself, is left as it was.
+pub fn rerooted(s: &mut State, old: &Server, new: &Server) {
+    let mut changed: Vec<Server> = Vec::new();
+    for f in s.servers.list.iter_mut().filter(|f| f.protocol == Protocol::Crypt && f.base_id == old.id) {
+        if let Some(segs) = segs_in(new, &old.path(&f.base_path)).filter(|segs| !segs.is_empty()) {
+            f.base_path = segs;
+            changed.push(f.clone());
+        }
+    }
+    for f in changed {
+        if let Err(e) = s.servers.store_of(&f).save(f, None) {
+            crate::fail(s, e);
+        }
     }
 }
 
@@ -556,8 +584,11 @@ pub fn arrived(s: &mut State, answer: Answer) {
             }
         }
         Answer::Deleted(ids) => {
+            // One forgotten meanwhile (with its account, say) is left alone.
             for id in ids {
-                servers::remove(s, &id);
+                if s.servers.list.iter().any(|f| f.id == id) {
+                    servers::remove(s, &id);
+                }
             }
         }
     }
@@ -844,6 +875,61 @@ mod tests {
         assert!(!s.servers.list.iter().any(|f| f.id == made.id));
         assert_eq!(openexplorer_remote::store::secret(&made.id), None);
         assert_eq!(std::fs::read(dir_path.join("servers.json")).unwrap(), servers_json);
+        let _ = std::fs::remove_dir_all(dir_path);
+    }
+
+    /// Told gone of an encrypted folder forgotten already (with its account, say), nothing more
+    /// is done: no word of a server removed.
+    #[test]
+    fn told_gone_of_one_forgotten_already_does_nothing() {
+        let (mut s, dir_path, _, made) = kept_scene("deleted-twice");
+        s.status = "before".into();
+        arrived(&mut s, Answer::Deleted(vec![format!("teste-forgotten-{}", std::process::id())]));
+        assert_eq!(s.status, "before");
+        assert!(s.servers.list.iter().any(|f| f.id == made.id));
+        let _ = std::fs::remove_dir_all(dir_path);
+    }
+
+    /// A new encrypted folder kept where an older entry still points (its folder deleted to a
+    /// bin, say, or outside the app) takes its place, made here or opened as one: the old entry
+    /// and its password are forgotten. One moved onto another's place does the same.
+    #[test]
+    fn a_new_folder_at_an_old_ones_place_replaces_it() {
+        let (mut s, dir_path, nas, made) = kept_scene("replaced");
+        let pid = std::process::id();
+        let new_at = |tag: &str, path: &[&str]| Server { id: format!("teste-{tag}-{pid}"), ..folder_on(&nas, segs(path), path.last().unwrap().to_string()) };
+        let at_path = |s: &State, path: &[&str]| s.servers.list.iter().filter(|f| f.protocol == Protocol::Crypt && f.base_path == segs(path)).map(|f| f.id.clone()).collect::<Vec<_>>();
+        let ids = |dir_path: &std::path::Path| kept(dir_path).into_iter().map(|f| f.id).collect::<Vec<_>>();
+        let make = |s: &mut State, f: &Server| {
+            arrived(s, Answer::Made { folder: Box::new(f.clone()), secret: "outra".into(), remember: false, reload: Vec::new(), said: String::new() });
+            assert!(settle(s).is_ok());
+        };
+        // Made again at the same place.
+        let again = new_at("again", &["Docs", "Cofre"]);
+        make(&mut s, &again);
+        assert_eq!(at_path(&s, &["Docs", "Cofre"]), [again.id.as_str()]);
+        assert_eq!(ids(&dir_path), [again.id.as_str()]);
+        assert_eq!(openexplorer_remote::store::secret(&made.id), None);
+        // Another one beside it, in Archive.
+        let other = new_at("other", &["Archive", "Cofre"]);
+        make(&mut s, &other);
+        // Opened as an encrypted folder at the same place.
+        let found = new_at("found", &["Docs", "Cofre"]);
+        ask(&mut s, 0, found.clone(), folder_of(&found), true);
+        if let Some(Dialog::Unlock(u)) = &mut s.dialog {
+            u.remember = false;
+            u.checking = Some(7);
+            u.checked = "s3nha".into();
+        }
+        arrived(&mut s, Answer::Checked { attempt: 7, result: Ok(false) });
+        assert_eq!(at_path(&s, &["Docs", "Cofre"]), [found.id.as_str()]);
+        assert_eq!(openexplorer_remote::store::secret(&again.id), None);
+        assert_ne!(s.status, tr!("servers.server_removed_name", name = "Cofre"));
+        // Moved onto the place of the one in Archive: the one moved stays.
+        crate::undo::arrived(&mut s, did(&nas, &[("/srv/Docs/Cofre", "/srv/Archive/Cofre")]));
+        assert_eq!(at_path(&s, &["Archive", "Cofre"]), [found.id.as_str()]);
+        assert_eq!(ids(&dir_path), [found.id.as_str()]);
+        assert_eq!(openexplorer_remote::store::secret(&other.id), None);
         let _ = std::fs::remove_dir_all(dir_path);
     }
 

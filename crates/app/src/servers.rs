@@ -2448,12 +2448,15 @@ pub fn checked(s: &mut State, attempt: u64, result: Result<Server, Refusal>, sec
     let edited = form.editing.is_some();
     s.close_account_form();
     s.servers.pool.forget(&server.id);
-    let old_root = s.servers.list.iter().find(|sv| sv.id == server.id).map(|sv| sv.root.clone());
+    let before = s.servers.list.iter().find(|sv| sv.id == server.id).cloned();
     match s.servers.list.iter_mut().find(|sv| sv.id == server.id) {
         Some(old) => *old = server.clone(),
         None => s.servers.list.push(server.clone()),
     }
-    let moved = old_root.is_some_and(|r| r != server.root);
+    let moved = before.as_ref().is_some_and(|old| old.root != server.root);
+    if let Some(old) = before.filter(|_| moved) {
+        crate::encrypted::rerooted(s, &old, &server);
+    }
     renew(s, &server, moved);
     rebase(s, &server.id);
     let key = match &server.host_key {
@@ -2955,6 +2958,42 @@ pub(crate) mod tests {
         assert!(crypt_store(&s.servers.store).servers().is_empty());
         assert_eq!(remote::store::secret(&cofre.id), None);
         assert!(!matches!(s.panes[0].loc, Location::Server { .. }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A server's folder changed in its settings: each encrypted folder kept on it below the new
+    /// folder is found there again, saved so; one outside it, or that is the new folder itself,
+    /// is left as it was.
+    #[test]
+    fn a_servers_new_folder_keeps_its_encrypted_folders() {
+        let dir = std::env::temp_dir().join(format!("oe-servers-reroot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        s.servers.store = Store::at(dir.join("servers.json"));
+        let nas = Server { id: format!("teste-reroot-{}", std::process::id()), ..server(Protocol::Sftp, "nas", "/srv") };
+        s.servers.store.save(nas.clone(), None).unwrap();
+        let on = |tag: &str, path: &[&str]| Server { id: format!("teste-reroot-{tag}-{}", std::process::id()), ..crate::encrypted::folder_on(&nas, path.iter().map(|p| p.to_string()).collect(), path.last().unwrap().to_string()) };
+        let (cofre, fora, topo) = (on("cofre", &["Docs", "Cofre"]), on("fora", &["Outra", "Y"]), on("topo", &["Docs"]));
+        s.servers.list = vec![nas.clone(), cofre.clone(), fora.clone(), topo.clone()];
+        for f in [&cofre, &fora, &topo] {
+            s.servers.store_of(f).save(f.clone(), None).unwrap();
+        }
+        let mut form = Form::new();
+        form.editing = Some(nas.id.clone());
+        form.checking = Some(1);
+        s.account_form = Some(Box::new(form));
+        checked(&mut s, 1, Ok(Server { root: "/srv/Docs".into(), ..nas.clone() }), None);
+        let paths = |list: Vec<Server>| {
+            let mut out: Vec<(String, Vec<String>)> = list.into_iter().filter(|f| f.protocol == Protocol::Crypt).map(|f| (f.id, f.base_path)).collect();
+            out.sort();
+            out
+        };
+        let mut want = vec![(cofre.id.clone(), vec!["Cofre".to_string()]), (fora.id.clone(), fora.base_path.clone()), (topo.id.clone(), topo.base_path.clone())];
+        want.sort();
+        assert_eq!(paths(s.servers.list.clone()), want);
+        assert_eq!(paths(crypt_store(&s.servers.store).servers()), want);
+        assert_eq!(s.servers.list.iter().find(|f| f.id == cofre.id).and_then(|f| f.base.as_ref()).map(|b| b.root.as_str()), Some("/srv/Docs"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

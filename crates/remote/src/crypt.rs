@@ -397,36 +397,70 @@ impl Crypt {
         Some(Item { name, size, ..item })
     }
 
-    /// Deletes what this password wrote in the stored folder `stored`, then the folder, when
-    /// nothing else is left in it: what it can't read (another password's, another program's)
-    /// stays, and so does the folder holding it.
-    fn clear(&mut self, stored: &str) -> Result<()> {
+    /// The item of the stored folder listing `i`, in the clear: `None` for one this password
+    /// can't read (its name, or a size no file stored here can have).
+    fn ours(&self, i: Item) -> Option<Item> {
+        let name = self.keys.decrypt_name(&i.name)?;
+        Crypt::plain(i, name)
+    }
+
+    /// Whether this password reads everything in the stored folder `stored` and its folders.
+    /// Only lists, one listing per folder.
+    fn all_ours(&mut self, stored: &str) -> Result<bool> {
         for i in self.inner.list(stored)? {
             let at = crate::join(stored, std::slice::from_ref(&i.name));
-            match self.keys.decrypt_name(&i.name).and_then(|name| Crypt::plain(i, name)) {
-                // A link goes, never what it points to.
-                Some(i) if i.is_dir && !i.link => self.clear(&at)?,
-                Some(_) => self.inner.remove_file(&at)?,
-                None => {}
+            match self.ours(i) {
+                // A link goes as a file, never what it points to.
+                Some(i) if i.is_dir && !i.link => {
+                    if !self.all_ours(&at)? {
+                        return Ok(false);
+                    }
+                }
+                Some(_) => {}
+                None => return Ok(false),
             }
         }
+        Ok(true)
+    }
+
+    /// Deletes what this password wrote in the stored folder `stored`, then the folder, when
+    /// nothing else is left in it: what it can't read (another password's, another program's)
+    /// stays, and so does the folder holding it. `false` when something stayed.
+    fn clear(&mut self, stored: &str) -> Result<bool> {
+        let mut whole = true;
+        for i in self.inner.list(stored)? {
+            let at = crate::join(stored, std::slice::from_ref(&i.name));
+            match self.ours(i) {
+                // A link goes, never what it points to.
+                Some(i) if i.is_dir && !i.link => whole &= self.clear(&at)?,
+                Some(_) => self.inner.remove_file(&at)?,
+                None => whole = false,
+            }
+        }
+        if !whole {
+            return Ok(false);
+        }
         match self.inner.list(stored) {
-            Ok(left) if left.is_empty() => self.inner.remove_dir(stored),
-            Ok(_) => Ok(()),
+            Ok(left) if left.is_empty() => self.inner.remove_dir(stored).map(|()| true),
+            Ok(_) => Ok(false),
             // Gone already, as a folder of B2 goes with its last file.
-            Err(e) => if self.inner.stat(stored)?.is_none() { Ok(()) } else { Err(e) },
+            Err(e) => if self.inner.stat(stored)?.is_none() { Ok(true) } else { Err(e) },
         }
     }
+}
+
+fn items_left() -> String {
+    t!("remote.crypt_items_left").into()
 }
 
 impl Conn for Crypt {
     /// Items this password didn't write (their name doesn't decrypt) aren't shown, as rclone
     /// doesn't show them. A folder where none does, but some look written by rclone, was most
-    /// likely written with another password; one of other files only (`desktop.ini`,
-    /// `.DS_Store`) is empty.
+    /// likely written with another password; one where some are files that aren't encrypted is
+    /// a plain folder; one of other programs' files only (`desktop.ini`, `.DS_Store`) is empty.
     fn list(&mut self, dir: &str) -> Result<Vec<Item>> {
         let stored = self.inner.list(&self.inner_path(dir))?;
-        let (mut ours, mut theirs) = (false, false);
+        let (mut ours, mut theirs, mut plain) = (false, false, false);
         let items: Vec<Item> = stored
             .into_iter()
             .filter_map(|i| match self.keys.decrypt_name(&i.name) {
@@ -435,13 +469,18 @@ impl Conn for Crypt {
                     Crypt::plain(i, name)
                 }
                 None => {
-                    theirs |= looks_encrypted(&i.name);
+                    let encrypted = looks_encrypted(&i.name);
+                    theirs |= encrypted;
+                    plain |= !encrypted && !other_programs(&i.name);
                     None
                 }
             })
             .collect();
         if theirs && !ours {
             return Err(t!("remote.crypt_wrong_password").into());
+        }
+        if plain && !ours {
+            return Err(t!("remote.crypt_holds_plain_files").into());
         }
         Ok(items)
     }
@@ -468,13 +507,14 @@ impl Conn for Crypt {
 
     /// A folder that looks empty here may hold items this password can't read (sync removes
     /// folders it emptied): it stays then, as [`Crypt::clear`] leaves it, since a cloud's folder
-    /// delete takes everything inside.
+    /// delete takes everything inside, and the delete says so.
     fn remove_dir(&mut self, path: &str) -> Result<()> {
         let stored = self.inner_path(path);
-        if !self.inner.list(&stored)?.is_empty() {
-            return Ok(());
+        let left = self.inner.list(&stored)?;
+        if left.is_empty() {
+            return self.inner.remove_dir(&stored);
         }
-        self.inner.remove_dir(&stored)
+        if left.into_iter().any(|i| self.ours(i).is_none()) { Err(items_left()) } else { Ok(()) }
     }
 
     /// Progress counts the plain bytes, so it ends at the file's own size. A file cut where a
@@ -525,14 +565,18 @@ impl Conn for Crypt {
         self.inner.copy(&self.inner_path(from), &self.inner_path(to))
     }
 
-    /// A folder item by item, never in one go: items this password can't read are left, and so
-    /// are the folders holding them (see [`Crypt::clear`]).
+    /// A folder this password reads all of goes in one go, once read through; one holding items
+    /// it can't read goes item by item, those items left, and so are the folders holding them
+    /// (see [`Crypt::clear`]), and the delete says so.
     fn remove(&mut self, path: &str, is_dir: bool) -> Result<()> {
         if !is_dir || self.is_link(path)? {
             return self.remove_file(path);
         }
         let stored = self.inner_path(path);
-        self.clear(&stored)
+        if self.all_ours(&stored)? {
+            return self.inner.remove(&stored, true);
+        }
+        if self.clear(&stored)? { Ok(()) } else { Err(items_left()) }
     }
 
     fn alive(&mut self) -> bool {
@@ -660,6 +704,8 @@ mod tests {
     struct Seen {
         paths: Vec<String>,
         bytes: Vec<u8>,
+        /// Each delete asked: `remove_file`, `remove_dir` or `remove` (a folder in one go).
+        deletes: Vec<&'static str>,
     }
 
     /// A folder on this computer standing for a server, which notes what it's given. With
@@ -697,10 +743,20 @@ mod tests {
             std::fs::rename(self.at(from), self.at(to)).map_err(|e| e.to_string())
         }
         fn remove_file(&mut self, path: &str) -> Result<()> {
+            self.seen.lock().unwrap().deletes.push("remove_file");
             std::fs::remove_file(self.at(path)).map_err(|e| e.to_string())
         }
         fn remove_dir(&mut self, path: &str) -> Result<()> {
+            self.seen.lock().unwrap().deletes.push("remove_dir");
             std::fs::remove_dir(self.at(path)).map_err(|e| e.to_string())
+        }
+        /// A folder in one go, as a cloud deletes one.
+        fn remove(&mut self, path: &str, is_dir: bool) -> Result<()> {
+            if !is_dir {
+                return self.remove_file(path);
+            }
+            self.seen.lock().unwrap().deletes.push("remove");
+            std::fs::remove_dir_all(self.at(path)).map_err(|e| e.to_string())
         }
         fn download(&mut self, path: &str, out: &mut dyn Write, progress: Progress) -> Result<()> {
             let mut f = std::fs::File::open(self.at(path)).map_err(|e| e.to_string())?;
@@ -843,7 +899,8 @@ mod tests {
     }
 
     /// Deleting a folder deletes what this password wrote in it, item by item: a file it can't
-    /// read stays, with the folders that hold it; a folder of its own only goes whole.
+    /// read stays, with the folders that hold it, and the delete says so; a folder of its own
+    /// only goes whole.
     #[test]
     fn a_delete_leaves_what_the_password_cant_read() {
         let dir = temp("remove");
@@ -856,16 +913,73 @@ mod tests {
         }
         let stored = |segs: &[&str]| segs.iter().fold(dir.clone(), |p, s| p.join(keys().encrypt_name(s)));
         std::fs::write(stored(&["Pasta", "Sub"]).join("estranho.txt"), b"x").unwrap();
-        c.remove("/Pasta", true).unwrap();
+        let left = Err(t!("remote.crypt_items_left").to_string());
+        assert_eq!(c.remove("/Pasta", true), left);
         let names = |c: &mut Crypt, d: &str| c.list(d).unwrap().into_iter().map(|i| i.name).collect::<Vec<_>>();
         assert_eq!(names(&mut c, "/Pasta"), ["Sub"]);
-        assert_eq!(names(&mut c, "/Pasta/Sub"), Vec::<String>::new());
+        assert_eq!(c.list("/Pasta/Sub"), Err(t!("remote.crypt_holds_plain_files").to_string()));
         assert!(stored(&["Pasta", "Sub"]).join("estranho.txt").exists(), "a file it can't read went");
-        // Emptied as far as this password sees, as sync leaves a folder: it stays.
-        c.remove_dir("/Pasta/Sub").unwrap();
+        // Emptied as far as this password sees, as sync leaves a folder: it stays, said so.
+        assert_eq!(c.remove_dir("/Pasta/Sub"), left);
         assert!(stored(&["Pasta", "Sub"]).join("estranho.txt").exists(), "a file it can't read went");
         c.remove("/Outra", true).unwrap();
         assert!(!stored(&["Outra"]).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder all of whose items this password wrote (names and sizes) is read first, then
+    /// deleted in one call, no item one by one. One holding an item it can't read, a name or a
+    /// size, is deleted item by item, that item and its folders kept.
+    #[test]
+    fn a_folder_all_its_own_goes_in_one_call() {
+        let dir = temp("one-call");
+        let (mut c, seen) = crypt(&dir, "/", PASSWORD);
+        let fill = |c: &mut Crypt| {
+            for d in ["/Pasta", "/Pasta/Sub", "/Pasta/Sub/Funda"] {
+                c.mkdir(d).unwrap();
+            }
+            for i in 0..20 {
+                c.upload(&format!("/Pasta/Sub/{i}.txt"), &mut &b"abc"[..], 3, &mut |_| true).unwrap();
+            }
+            c.upload("/Pasta/Sub/Funda/x.txt", &mut &b"abc"[..], 3, &mut |_| true).unwrap();
+        };
+        let deletes = || std::mem::take(&mut seen.lock().unwrap().deletes);
+        fill(&mut c);
+        deletes();
+        c.remove("/Pasta", true).unwrap();
+        assert_eq!(deletes(), ["remove"]);
+        assert!(!dir.join(keys().encrypt_name("Pasta")).exists());
+
+        let stored = |segs: &[&str]| segs.iter().fold(dir.clone(), |p, s| p.join(keys().encrypt_name(s)));
+        let left = Err(t!("remote.crypt_items_left").to_string());
+        for (name, bytes) in [("estranho.txt".to_string(), &b"x"[..]), (keys().encrypt_name("tamanho.bin"), &[0u8; 33][..])] {
+            fill(&mut c);
+            let odd = stored(&["Pasta", "Sub", "Funda"]).join(name);
+            std::fs::write(&odd, bytes).unwrap();
+            deletes();
+            assert_eq!(c.remove("/Pasta", true), left);
+            let done = deletes();
+            assert!(!done.contains(&"remove") && done.contains(&"remove_file"), "{done:?}");
+            assert!(odd.exists(), "an item it can't read went");
+            assert!(!stored(&["Pasta", "Sub"]).join(keys().encrypt_name("0.txt")).exists());
+            std::fs::remove_dir_all(stored(&["Pasta"])).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder where no name decrypts but some are of files that aren't encrypted is a plain
+    /// folder, and says so; one of other programs' files only is empty; where some names
+    /// decrypt, those are listed.
+    #[test]
+    fn a_folder_of_plain_files_lists_as_one() {
+        let dir = temp("plain-list");
+        std::fs::write(dir.join("desktop.ini"), b"x").unwrap();
+        let (mut c, _) = crypt(&dir, "/", PASSWORD);
+        assert_eq!(c.list("/"), Ok(Vec::new()));
+        std::fs::write(dir.join("Relatorio.pdf"), b"x").unwrap();
+        assert_eq!(c.list("/"), Err(t!("remote.crypt_holds_plain_files").to_string()));
+        c.upload("/a.txt", &mut &b"abc"[..], 3, &mut |_| true).unwrap();
+        assert_eq!(c.list("/").unwrap().into_iter().map(|i| i.name).collect::<Vec<_>>(), ["a.txt"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -891,7 +1005,8 @@ mod tests {
 
     /// Opened as an encrypted folder for the first time, a folder holding files that aren't
     /// encrypted is refused, beside encrypted ones too; other programs' files alone, or nothing,
-    /// leave it empty (to be asked for twice). A folder already kept isn't asked.
+    /// leave it empty (to be asked for twice). A folder already kept is refused only while none
+    /// of its names decrypt (see [`Crypt::list`]).
     #[test]
     fn a_folder_of_plain_files_isnt_opened_as_encrypted() {
         let dir = temp("plain");
@@ -903,7 +1018,7 @@ mod tests {
         std::fs::write(dir.join("Relatorio.pdf"), b"x").unwrap();
         let refused = Err(t!("remote.crypt_holds_plain_files").to_string());
         assert_eq!(c.try_password(true), refused);
-        assert_eq!(c.try_password(false), Ok(true));
+        assert_eq!(c.try_password(false), refused);
         c.upload("/a.txt", &mut &b"abc"[..], 3, &mut |_| true).unwrap();
         assert_eq!(c.try_password(true), refused);
         assert_eq!(c.try_password(false), Ok(false));

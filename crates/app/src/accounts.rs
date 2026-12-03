@@ -161,13 +161,14 @@ pub fn keeps_deleted(loc: &Location) -> bool {
 }
 
 /// Excluir (asked already) in account location `loc`; the items back where `loc` isn't an
-/// account. `gone` is told once all went (see `encrypted::Gone`).
-pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>, gone: Gone) -> Result<(), Vec<Entry>> {
+/// account. Each keeps what it deletes (see [`keeps_deleted`]): the encrypted folders in it stay
+/// kept, for Desfazer to bring them back whole.
+pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>) -> Result<(), Vec<Entry>> {
     match Account::at(loc) {
-        Some(Account::Mega) => mega::trash(s, loc, items, gone),
-        Some(Account::Dropbox) => dropbox::delete(s, loc, items, gone),
-        Some(Account::B2) => b2::hide(s, loc, items, gone),
-        Some(Account::OneDrive) => onedrive::trash(s, loc, items, gone),
+        Some(Account::Mega) => mega::trash(s, loc, items),
+        Some(Account::Dropbox) => dropbox::delete(s, loc, items),
+        Some(Account::B2) => b2::hide(s, loc, items),
+        Some(Account::OneDrive) => onedrive::trash(s, loc, items),
         Some(Account::Telegram) | None => return Err(items),
     }
     Ok(())
@@ -175,7 +176,8 @@ pub fn delete(s: &mut State, loc: &Location, items: Vec<Entry>, gone: Gone) -> R
 
 /// Excluir permanentemente (asked already) where the account deletes for good its own way; the
 /// items back where the servers' deleting does it (Dropbox, OneDrive outside its recycle bin, a
-/// server). `gone` as in [`delete`]: none is kept in OneDrive's recycle bin.
+/// server). `gone` is told of each folder deleted (see `encrypted::Gone`): none is kept in
+/// OneDrive's recycle bin.
 pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>, gone: Gone) -> Result<(), Vec<Entry>> {
     match Account::at(loc) {
         Some(Account::Mega) => mega::purge(s, loc, items, gone),

@@ -421,13 +421,13 @@ fn is_business(s: &State, server: &Server) -> bool {
 
 /// Excluir: the items go to OneDrive's recycle bin, from where Desfazer brings them back where
 /// they were (on a work or school account, through the Lixeira's SharePoint permission).
-pub fn trash(s: &mut State, loc: &Location, items: Vec<Entry>, gone: crate::encrypted::Gone) {
+pub fn trash(s: &mut State, loc: &Location, items: Vec<Entry>) {
     let Some((server, _)) = at(loc) else { return };
     let server = server.clone();
     let reload = panes_on(s, &server.id);
     let paths: Vec<String> = items.iter().filter_map(|e| path_of(loc, e)).collect();
     let n = paths.len();
-    let (id, all_gone) = (server.user.clone(), gone);
+    let id = server.user.clone();
     undo::local_job(s, reload, move |n| tr!("onedrive.move_items_to_the_onedrive", items = crate::actions::count(n)), move |rec| {
         let a = od::reach(&id)?;
         let (gone, err) = a.trash_many(&paths);
@@ -437,9 +437,6 @@ pub fn trash(s: &mut State, loc: &Location, items: Vec<Entry>, gone: crate::encr
             rec.add([Step::OneDriveRestore { server: server.clone(), id: item.clone(), name: name.clone() }]);
         }
         let stuck = gone.len() - back.len();
-        if err.is_none() {
-            all_gone.all();
-        }
         match err {
             Some(e) if gone.is_empty() => Err(e),
             Some(e) => Err(tr!("onedrive.error_already_in_the_recycle", error = e, gone = gone.len())),

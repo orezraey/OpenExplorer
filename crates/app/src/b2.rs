@@ -621,18 +621,14 @@ pub fn delete_note(loc: &Location) -> String {
 }
 
 /// Excluir: each item is hidden (see `openexplorer_b2`'s docs), to be brought back by Desfazer.
-pub fn hide(s: &mut State, loc: &Location, items: Vec<Entry>, gone: crate::encrypted::Gone) {
+pub fn hide(s: &mut State, loc: &Location, items: Vec<Entry>) {
     let Some((server, _)) = at(loc) else { return };
     let server = server.clone();
     let reload = panes_on(s, &server.id);
     let paths: Vec<(String, bool)> = items.iter().filter_map(|e| path_of(loc, e).map(|p| (p, e.is_dir))).collect();
     let at_server = server.clone();
     job(s, &server, reload, |n| tr!("b2.delete_items_from_b2", items = crate::actions::count(n)), move |a, rec| {
-        let hidden = hide_each(&paths, |path, is_dir| a.hide(path, is_dir), |path, is_dir, since| rec.add([Step::B2Unhide { server: at_server.clone(), path: path.to_string(), is_dir, since }]));
-        if hidden.is_ok() {
-            gone.all();
-        }
-        hidden
+        hide_each(&paths, |path, is_dir| a.hide(path, is_dir), |path, is_dir, since| rec.add([Step::B2Unhide { server: at_server.clone(), path: path.to_string(), is_dir, since }]))
     });
 }
 
@@ -683,8 +679,8 @@ pub fn purge(s: &mut State, loc: &Location, items: Vec<Entry>, gone: crate::encr
             let mut versions = 0;
             for (i, (path, is_dir)) in paths.iter().enumerate() {
                 versions += a.purge(path, *is_dir).map_err(|e| if i == 0 { e } else { tr!("b2.error_already_deleted_for_good", error = e, done = i) })?;
+                gone.done(path);
             }
-            gone.all();
             Ok(tn!("b2.deleted_for_good_versions", versions, items = crate::actions::count(paths.len())))
         });
         emit(Msg::Done { reload, result });

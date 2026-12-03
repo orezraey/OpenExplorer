@@ -2023,11 +2023,10 @@ pub fn delete(s: &mut State) {
             }
         }
         Location::Server { .. } => {
-            // The encrypted folders in folders deleted for good are forgotten once those are
-            // gone; in a bin they're kept, for Desfazer to bring them back whole.
-            let gone = crate::encrypted::deleting(s, &loc, &items);
-            let binned = if accounts::keeps_deleted(&loc) { crate::encrypted::Gone::default() } else { gone.clone() };
-            if let Err(items) = accounts::delete(s, &loc, items, binned) {
+            // In a bin the encrypted folders in folders deleted stay kept, for Desfazer to bring
+            // them back whole; deleted for good, they're forgotten once those are gone.
+            if let Err(items) = accounts::delete(s, &loc, items) {
+                let gone = crate::encrypted::deleting(s, &loc, &items);
                 crate::servers::delete(s, &loc, items, vec![loc.clone()], gone);
             }
         }
