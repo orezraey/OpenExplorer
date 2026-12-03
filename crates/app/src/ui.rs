@@ -6289,22 +6289,21 @@ fn path_bar(s: &State, k: &Kit, p: usize) -> El {
     let mut path = bar.key("crumbs").clip_soft(8.0).on_secondary_press(move |s: &mut State, at: rune::PointerPress, _: &mut Tx| s.address_menu = Some((p, at)));
     let steps = crumbs(&s.panes[p].loc);
     let last = steps.len().saturating_sub(1);
+    // The steps before the folder shown keep their names and, when the bar is short, are cut
+    // from the left, as in Explorer: the nearest folders stay in sight. The folder shown keeps
+    // its name up to a width. Squeezing every step alike left a deep path (macOS' /var/folders/…)
+    // in a narrow bar without a letter, the folder shown too.
+    let mut before = row().key("crumbs-before").min_w(0.0).shrink().justify_end().center_y().clip_soft(8.0);
     for (i, c) in steps.into_iter().enumerate() {
-        if i > 0 {
-            path = path.child(icon(&icons::CHEVRON, 12.0).color(k.c.icon_faint));
-        }
         let to = c.to;
         let step = row().key(format!("crumb-{i}")).role("link").label(c.label.clone());
         // The last step is the folder shown, which screen readers say is the current one.
-        let step = if i == last { step.current(rune::Current::Location) } else { step };
-        path = path.child(
-            step
+        let step = if i == last { step.current(rune::Current::Location).max_w(160.0) } else { step };
+        let step = step
                 .h(22.0)
                 .px(5.0)
                 .center_y()
                 .radius(k.radius.sm)
-                .min_w(0.0)
-                .shrink()
                 .hover(k.c.hover)
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State| navigate(s, p, to.clone()))
@@ -6316,8 +6315,12 @@ fn path_bar(s: &State, k: &Kit, p: usize) -> El {
                         .shrink()
                         .min_w(0.0)
                         .help_when_truncated(c.label),
-                ),
-        );
+                );
+        if i < last {
+            before = before.child(step).child(icon(&icons::CHEVRON, 12.0).color(k.c.icon_faint));
+        } else {
+            path = path.child(std::mem::replace(&mut before, row())).child(step);
+        }
     }
     // The bar's empty part, after the last step: a click there edits the address.
     path.child(el().key("address-edit").grow(1.0).h_full().min_w(16.0).cursor(Cursor::Text).on_press(move |s: &mut State| actions::edit_address(s, p)))
