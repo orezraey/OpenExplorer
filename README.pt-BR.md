@@ -231,13 +231,16 @@ openexplorer-cli listremotes --long
 openexplorer-cli lsjson "gdrive-ana@example.com:Photos/2026"
 openexplorer-cli mkdir "NAS:Backup/2026"
 openexplorer-cli copy "C:\Photos\2026" "dropbox-ana@example.com:Backup/Photos" --transfers 4 -P
+openexplorer-cli move "C:\Photos\2025" "gdrive-ana@example.com:Photos/2025" --dry-run
 ```
 
 Isso é no Windows; no Linux e no macOS, digite `openexplorer` no lugar de `openexplorer-cli`.
 
 Os comandos são `version`, `listremotes [--long]`, `lsf <caminho> [--dirs-only|--files-only]`,
-`lsjson <caminho>`, `mkdir <caminho>`, `copy <origem> <destino> [--transfers N] [-v] [-P]` e
-`help`; `openexplorer-cli <comando> --help` explica cada um. Um caminho é um caminho local ou
+`lsjson <caminho>`, `mkdir <caminho>`, `copy <origem> <destino> [--transfers N] [-v] [-P]`,
+`move <origem> <destino> [--transfers N] [-v] [-P] [--dry-run]`, `deletefile <arquivo>
+[--dry-run]`, `purge <pasta> [--dry-run]` e `help`; `openexplorer-cli <comando> --help` explica
+cada um. Um caminho é um caminho local ou
 `<remoto>:<pastas>`, com as pastas como a barra de endereço mostra. O `listremotes` mostra os
 nomes dos remotos:
 
@@ -256,9 +259,22 @@ tempo em envios e downloads, de 1 a 10 (sem ele, o número escolhido no app); o 
 linha para cada item. O `-P` (`--progress`) mostra uma linha ao vivo enquanto copia: os bytes
 feitos do total, a porcentagem, a velocidade do momento, o tempo restante quando ele é conhecido
 e o tempo até ali. Num terminal a linha é redesenhada no lugar; quando a saída é capturada, vem
-uma linha nova a cada segundo. As mensagens saem no idioma do sistema. O código de saída é 0
-quando tudo deu certo, 1 quando houve erro e 2 quando o comando foi digitado errado. Não há
-excluir, mover nem sincronizar.
+uma linha nova a cada segundo.
+
+O `move` funciona como o `copy`, e cada item só sai da origem depois de chegar. Itens pulados
+porque já existem no destino ficam na origem. O que sai do PC vai para a Lixeira, o que sai do
+Google Drive vai para a lixeira dele, e de outros lugares sai como o Recortar do app faz: de
+servidores FTP, SFTP e WebDAV e do Telegram, que não têm lixeira, cada item é excluído de vez
+assim que chega, como no rclone. O
+`deletefile` manda um arquivo, e o `purge` uma pasta com tudo o que ela tem, para a Lixeira ou a
+lixeira do serviço. Os dois recusam onde excluir seria permanente: servidores FTP, SFTP e
+WebDAV, Telegram, pastas de rede, a Lixeira do MEGA, e o PC quando "Não mover arquivos locais
+para a Lixeira" está ligado no app. Também recusam a raiz de um disco ou de uma conta, uma pasta
+dada ao `deletefile` e um arquivo dado ao `purge`. Com `--dry-run`, o `move`, o `deletefile` e o
+`purge` só mostram o que fariam e não mudam nada.
+
+As mensagens saem no idioma do sistema. O código de saída é 0 quando tudo deu certo, 1 quando
+houve erro (uma recusa também) e 2 quando o comando foi digitado errado. Não há sincronizar.
 
 No Windows, o instalador põe o `openexplorer-cli.exe` ao lado do app e acrescenta a pasta do app
 ao PATH. Terminais que já estavam abertos não veem o PATH novo: abra outro. O `openexplorer-cli`
