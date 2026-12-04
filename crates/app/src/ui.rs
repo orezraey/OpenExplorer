@@ -2234,18 +2234,21 @@ fn queue_totals(s: &State, k: &Kit) -> El {
         .child(small(&sums.speed, 76.0))
 }
 
-/// Right-click menus closed by a press outside them (or Escape) so far: part of each one's key.
-static MENUS_DISMISSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+thread_local! {
+    /// Right-click menus closed by a press outside them (or Escape) so far: part of each one's
+    /// key. One count per UI thread, so the windows of one app share it and tests running side
+    /// by side don't change each other's open menus.
+    static MENUS_DISMISSED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 /// A right-click menu opened at `at`, which `close` closes. Keyed by that point and by how many
 /// were dismissed before it, a right-click while one is open, or still fading out, opens a new
 /// menu where it lands while the last fades where it was, even on the same spot. Keyed alike,
 /// Rune would bring the fading one back: in again on the same spot, sliding across to another.
 pub(crate) fn menu_at(key: &str, anchor: El, at: rune::PointerPress, close: impl Fn(&mut State, &mut Tx) + 'static) -> rune_kit::Menu {
-    use std::sync::atomic::Ordering::Relaxed;
-    let key = format!("{key}-{}-{}-{}", MENUS_DISMISSED.load(Relaxed), at.x.round(), at.y.round());
+    let key = format!("{key}-{}-{}-{}", MENUS_DISMISSED.get(), at.x.round(), at.y.round());
     context_menu(key, anchor, Some(at)).on_close_tx(move |s: &mut State, tx: &mut Tx| {
-        MENUS_DISMISSED.fetch_add(1, Relaxed);
+        MENUS_DISMISSED.set(MENUS_DISMISSED.get() + 1);
         close(s, tx);
     })
 }
@@ -8003,8 +8006,9 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         .on_wheel(move |s: &mut State, e: rune::WheelEvent, tx: &mut Tx| {
             // List's columns run sideways and have nothing to scroll up and down: the wheel
             // scrolls them sideways, as in Windows Explorer. Shift's turn and a sideways swipe
-            // stay Rune's.
-            if s.panes[p].view_mode == ViewMode::List && s.panes[p].entries.len() <= LIST_HORIZ_MAX && !(e.mods.ctrl || e.mods.cmd || e.mods.shift) && e.dx == 0.0 && e.dy != 0.0 {
+            // stay Rune's; a swipe mostly up or down (a trackpad's carries a little sideways
+            // too) is ours.
+            if s.panes[p].view_mode == ViewMode::List && s.panes[p].entries.len() <= LIST_HORIZ_MAX && !(e.mods.ctrl || e.mods.cmd || e.mods.shift) && e.dx.abs() < e.dy.abs() {
                 return wheel_sideways(s, p, e, tx);
             }
             // The zoom is Details': the other views keep their sizes.

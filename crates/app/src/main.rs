@@ -7718,6 +7718,11 @@ mod tests {
             frames(&mut rt, 1);
             let swiped = scroll.get().x - at.x;
             assert!((swiped - 130.0).abs() < 1.0, "{folder} items: a swipe of 30 points down went to {swiped}");
+            // A swipe mostly down, with a little sideways in it, as a trackpad's is.
+            rt.wheel_event(rune::WheelEvent::new(0.3, -12.0).at(x, y).precise(true));
+            frames(&mut rt, 1);
+            let slanted = scroll.get().x - at.x;
+            assert!((slanted - 142.0).abs() < 1.0, "{folder} items: a slanted swipe of 12 points down went to {slanted}");
             assert_eq!(scroll.get().y, 0.0);
             // Another folder, scrolled back to its start as a new one is.
             rt.update(|s, tx| {
