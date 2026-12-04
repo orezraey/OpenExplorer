@@ -8086,16 +8086,17 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
     col().key("list").w(0.0).grow(1.0).h_full().min_w(0.0).child(crate::scrollbars::xy_bars(k, &key, viewport, header_h, pitch, s.waker.clone()).w_full().h_full())
 }
 
-/// The wheel in List's columns, turned sideways: a notch glides as Rune's own do, from where the
-/// last one headed while its glide is still on the way there; a trackpad's points move it at
-/// once. A wheel at an end it can't go past is left to Rune.
+/// The wheel in List's columns, turned sideways: a notch glides as Rune's own do, a trackpad's
+/// points move it at once, each from where the last one headed while the columns are still on
+/// the way there (or haven't moved yet this frame). A wheel at an end it can't go past is left to
+/// Rune.
 fn wheel_sideways(s: &mut State, p: usize, e: rune::WheelEvent, tx: &mut Tx) -> bool {
     let view = &mut s.views[p];
     let at = view.scroll.get();
     let now = std::time::Instant::now();
     // Moved by anything else since (another folder, the scroll bar), it starts from there.
     let from = match view.wheel_x {
-        Some((set_out, aim, when)) if e.notch && now.duration_since(when).as_secs_f32() < 0.3 && at.x >= set_out.min(aim) - 0.5 && at.x <= set_out.max(aim) + 0.5 => aim,
+        Some((set_out, aim, when)) if now.duration_since(when).as_secs_f32() < 0.3 && at.x >= set_out.min(aim) - 0.5 && at.x <= set_out.max(aim) + 0.5 => aim,
         _ => at.x,
     };
     // Positive `dy` moves the content down: here it moves it right, back towards the start.

@@ -7711,6 +7711,13 @@ mod tests {
             frames(&mut rt, 60);
             let back = scroll.get().x - at.x;
             assert!((back - 100.0).abs() < 1.0, "{folder} items: a notch up came back to {back}");
+            // A trackpad's points move it at once, each adding up.
+            for _ in 0..3 {
+                rt.wheel_event(rune::WheelEvent::new(0.0, -10.0).at(x, y).precise(true));
+            }
+            frames(&mut rt, 1);
+            let swiped = scroll.get().x - at.x;
+            assert!((swiped - 130.0).abs() < 1.0, "{folder} items: a swipe of 30 points down went to {swiped}");
             assert_eq!(scroll.get().y, 0.0);
             // Another folder, scrolled back to its start as a new one is.
             rt.update(|s, tx| {
@@ -7776,6 +7783,18 @@ mod tests {
                 frames(&mut rt, 1);
             }
         }
+        // Once the old one is gone, Esc closes the new one, the focus back on the pane.
+        frames(&mut rt, 30);
+        let focus = |rt: &mut rune::Runtime<State>| {
+            let (mut open, mut on) = (false, None);
+            rt.update(|s, tx| (open, on) = (s.menu.is_some(), tx.focused().map(str::to_string)));
+            (open, on)
+        };
+        assert!(focus(&mut rt).0);
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        frames(&mut rt, 2);
+        assert_eq!(focus(&mut rt), (false, Some(pane_key(1))));
+        assert!(menus(&mut rt).iter().all(|m| m.0));
     }
 
     /// A tree's keyboard ring comes on when the tree takes focus, stays while another window is in
