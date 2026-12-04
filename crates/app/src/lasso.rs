@@ -133,9 +133,10 @@ pub struct Viewport {
     /// view, the pointer crossing rows costs a frame and no more.
     pub hover_rect: rune::Live<[f32; 4]>,
     pub hover_alpha: rune::Live<f32>,
-    /// List's columns turned the wheel sideways: where the last notch headed, and when, so
-    /// notches in quick succession add up rather than each starting from where the glide is.
-    pub wheel_x: Option<(f32, std::time::Instant)>,
+    /// List's columns turned the wheel sideways: where the last notch set out from and headed,
+    /// and when, so notches in quick succession add up rather than each starting from where the
+    /// glide has got to.
+    pub wheel_x: Option<(f32, f32, std::time::Instant)>,
 }
 
 impl Default for Viewport {

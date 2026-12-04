@@ -1403,7 +1403,11 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
         it
     };
 
-    crate::ui::menu_at("rules-stack-menu", anchor, at)
+    crate::ui::menu_at("rules-stack-menu", anchor, at, |s, _| {
+        if let Some(b) = &mut s.batch_rename {
+            b.rules.stack_menu = None;
+        }
+    })
         .min_width(245.0)
         .item(act(t!("rules_ui.add_rule"), Some(&icons::PLUS), "Ins", true, Box::new(|s| {
             s.open_rule_editor(None);
@@ -1501,11 +1505,6 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
                 b.rules.open_comment(i);
             }
         })))
-        .on_close(|s: &mut State| {
-            if let Some(b) = &mut s.batch_rename {
-                b.rules.stack_menu = None;
-            }
-        })
         .build(k, layer)
 }
 
