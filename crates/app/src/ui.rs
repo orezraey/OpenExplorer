@@ -2234,6 +2234,25 @@ fn queue_totals(s: &State, k: &Kit) -> El {
         .child(small(&sums.speed, 76.0))
 }
 
+thread_local! {
+    /// Right-click menus closed by a press outside them (or Escape) so far: part of each one's
+    /// key. One count per UI thread, so the windows of one app share it and tests running side
+    /// by side don't change each other's open menus.
+    static MENUS_DISMISSED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A right-click menu opened at `at`, which `close` closes. Keyed by that point and by how many
+/// were dismissed before it, a right-click while one is open, or still fading out, opens a new
+/// menu where it lands while the last fades where it was, even on the same spot. Keyed alike,
+/// Rune would bring the fading one back: in again on the same spot, sliding across to another.
+pub(crate) fn menu_at(key: &str, anchor: El, at: rune::PointerPress, close: impl Fn(&mut State, &mut Tx) + 'static) -> rune_kit::Menu {
+    let key = format!("{key}-{}-{}-{}", MENUS_DISMISSED.get(), at.x.round(), at.y.round());
+    context_menu(key, anchor, Some(at)).on_close_tx(move |s: &mut State, tx: &mut Tx| {
+        MENUS_DISMISSED.set(MENUS_DISMISSED.get() + 1);
+        close(s, tx);
+    })
+}
+
 /// A menu spaced and edged as the app's pop-ups: 5 points around its rows and on each side of
 /// a separator, and a faint line around it.
 pub(crate) fn spaced(menu: rune_kit::Menu) -> rune_kit::Menu {
@@ -2275,7 +2294,7 @@ fn transfer_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             f(s);
         })
     };
-    let mut menu = spaced(context_menu("queue-menu", anchor, Some(at))).min_width(200.0);
+    let mut menu = spaced(menu_at("queue-menu", anchor, at, |s, _| s.transfer_menu = None)).min_width(200.0);
     if let Some(row) = row {
         let (over, other) = (row.over(), row.clone());
         menu = menu
@@ -2286,7 +2305,6 @@ fn transfer_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let (any_live, any_over) = (s.transfers.iter().any(|t| !t.progress.over()), s.transfers.iter().any(|t| t.progress.over()));
     menu.item(item(t!("ui.cancel_all"), any_live, Box::new(actions::cancel_all_transfers)))
         .item(item(t!("ui.clear_finished"), any_over, Box::new(actions::clear_transfers)))
-        .on_close(|s: &mut State| s.transfer_menu = None)
         .build(&menu_kit(k), layer)
 }
 
@@ -2301,14 +2319,13 @@ pub(crate) fn address_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<
             f(s, p, tx);
         })
     };
-    let mut menu = spaced(context_menu("address-menu", anchor, Some(at))).min_width(220.0).item(item(t!("ui.copy_address"), &icons::M_COPY, "", actions::copy_address));
+    let mut menu = spaced(menu_at("address-menu", anchor, at, |s, _| s.address_menu = None)).min_width(220.0).item(item(t!("ui.copy_address"), &icons::M_COPY, "", actions::copy_address));
     if crate::address::drive_link(&s.panes[p].loc).is_some() {
         menu = menu.item(item(t!("ui.copy_drive_link"), &icons::M_LINK, "", actions::copy_drive_link));
     }
     menu.item(item(t!("ui.paste_and_go"), &icons::M_PASTE, "", actions::paste_and_go))
         .separator()
         .item(item(t!("ui.edit_address"), &icons::M_RENAME, "Ctrl+L", |s, p, _| actions::edit_address(s, p)))
-        .on_close(|s: &mut State| s.address_menu = None)
         .build(&menu_kit(k), layer)
 }
 
@@ -2328,7 +2345,10 @@ pub(crate) fn address_field_context(s: &State, k: &Kit, picker: bool, layer: &mu
             f(s, p, tx);
         })
     };
-    spaced(context_menu("address-field-menu", anchor, Some(at)))
+    spaced(menu_at("address-field-menu", anchor, at, move |s, tx| {
+        s.address_field_menu = None;
+        tx.focus(address_key(p), false);
+    }))
         .min_width(220.0)
         .item(item(t!("ui.cut"), &icons::M_CUT, "Ctrl+X", selected, |s, p, tx| {
             if let Some(edit) = s.address[p].as_mut() {
@@ -2355,10 +2375,6 @@ pub(crate) fn address_field_context(s: &State, k: &Kit, picker: bool, layer: &mu
                 edit.set_selection(0, edit.text.len());
             }
         }))
-        .on_close_tx(move |s: &mut State, tx: &mut Tx| {
-            s.address_field_menu = None;
-            tx.focus(address_key(p), false);
-        })
         .build(&menu_kit(k), layer)
 }
 
@@ -2457,7 +2473,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
         }
     });
 
-    let mut menu = spaced(context_menu("tree-menu", anchor, Some(at)))
+    let mut menu = spaced(menu_at("tree-menu", anchor, at, |s, _| s.tree_menu = None))
         .min_width(210.0)
         .item(expand_item)
         .separator()
@@ -2474,7 +2490,6 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
     }
     menu.separator()
         .item(props_item)
-        .on_close(|s: &mut State| s.tree_menu = None)
         .build(&menu_kit(k), layer)
 }
 
@@ -2494,7 +2509,7 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
             f(s, p, tx);
         })
     };
-    let mut menu = spaced(context_menu("menu", anchor, Some(at))).min_width(220.0);
+    let mut menu = spaced(menu_at("menu", anchor, at, |s, _| s.menu = None)).min_width(220.0);
     // Lixeira: what can come back, or go for good.
     if actions::in_trash(&s.panes[p].loc) {
         // Wide enough for "Excluir permanentemente" and its key.
@@ -2510,7 +2525,7 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
                 .separator();
         }
         menu = menu.item(item(Act::EmptyTrash, &icons::M_EMPTY_TRASH, "", true, |s, p, _| actions::ask_empty_trash(s, p)).danger(true));
-        return menu.on_close(|s: &mut State| s.menu = None).build(&menu_kit(k), layer);
+        return menu.build(&menu_kit(k), layer);
     }
     let changeable = actions::items_editable(&s.panes[p].loc);
     if n > 0 {
@@ -2578,7 +2593,7 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
     if n > 0 {
         menu = menu.separator().item(item(Act::Properties, &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)));
     }
-    menu.on_close(|s: &mut State| s.menu = None).build(&menu_kit(k), layer)
+    menu.build(&menu_kit(k), layer)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -7989,6 +8004,13 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         })
         // Ctrl + mouse wheel smoothly zooms row height, icons, and text.
         .on_wheel(move |s: &mut State, e: rune::WheelEvent, tx: &mut Tx| {
+            // List's columns run sideways and have nothing to scroll up and down: the wheel
+            // scrolls them sideways, as in Windows Explorer. Shift's turn and a sideways swipe
+            // stay Rune's; a swipe mostly up or down (a trackpad's carries a little sideways
+            // too) is ours.
+            if s.panes[p].view_mode == ViewMode::List && s.panes[p].entries.len() <= LIST_HORIZ_MAX && !(e.mods.ctrl || e.mods.cmd || e.mods.shift) && e.dx.abs() < e.dy.abs() {
+                return wheel_sideways(s, p, e, tx);
+            }
             // The zoom is Details': the other views keep their sizes.
             if !(e.mods.ctrl || e.mods.cmd) || s.panes[p].view_mode != ViewMode::Details {
                 return false;
@@ -8066,6 +8088,34 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         _ => mode.tile_metrics().1 + GRID_GAP,
     };
     col().key("list").w(0.0).grow(1.0).h_full().min_w(0.0).child(crate::scrollbars::xy_bars(k, &key, viewport, header_h, pitch, s.waker.clone()).w_full().h_full())
+}
+
+/// The wheel in List's columns, turned sideways: a notch glides as Rune's own do, a trackpad's
+/// points move it at once, each from where the last one headed while the columns are still on
+/// the way there (or haven't moved yet this frame). A wheel at an end it can't go past is left to
+/// Rune.
+fn wheel_sideways(s: &mut State, p: usize, e: rune::WheelEvent, tx: &mut Tx) -> bool {
+    let view = &mut s.views[p];
+    let at = view.scroll.get();
+    let now = std::time::Instant::now();
+    // Moved by anything else since (another folder, the scroll bar), it starts from there.
+    let from = match view.wheel_x {
+        Some((set_out, aim, when)) if now.duration_since(when).as_secs_f32() < 0.3 && at.x >= set_out.min(aim) - 0.5 && at.x <= set_out.max(aim) + 0.5 => aim,
+        _ => at.x,
+    };
+    // Positive `dy` moves the content down: here it moves it right, back towards the start.
+    let to = (from - e.dy).clamp(0.0, at.max_x);
+    if to == from {
+        return false;
+    }
+    view.wheel_x = Some((at.x, to, now));
+    if e.notch {
+        tx.scroll_to_with_hand(list_key(p), to, 0.0, rune::WheelCurve::FAST_START_SPRING);
+    } else {
+        tx.scroll_to_instant(list_key(p), to, 0.0);
+    }
+    tx.live_only();
+    true
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -7676,6 +7676,132 @@ mod tests {
         drop(batch);
     }
 
+    /// In List's columns the wheel scrolls sideways: down goes right, notches in quick succession
+    /// add up, and up comes back; switched to List from Details, and in the next folder opened.
+    #[test]
+    fn the_wheel_scrolls_list_columns_sideways() {
+        let mut s = init();
+        s.cache = cache::Cache::memory_only();
+        s.panes[0].set_entries(Ok(entries(0, 1500)));
+        let scroll = s.views[0].scroll.clone();
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        let frames = |rt: &mut rune::Runtime<State>, n: usize| {
+            for _ in 0..n {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        frames(&mut rt, 6);
+        assert!(scroll.get().max_y > 1000.0, "Details scrolls up and down: {:?}", scroll.get());
+        rt.update(|s, _| s.panes[0].view_mode = model::ViewMode::List);
+        frames(&mut rt, 6);
+        let mut rect = [0.0; 4];
+        rt.update(|s, _| rect = s.views[0].rect);
+        let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        let notch = |rt: &mut rune::Runtime<State>, dy: f32| rt.wheel_event(rune::WheelEvent::new(0.0, dy).at(x, y).notch(true));
+        for folder in [1500, 900] {
+            let at = scroll.get();
+            assert!(at.max_x > 1000.0 && at.max_y == 0.0, "the columns run past the pane: {at:?}");
+            notch(&mut rt, -100.0);
+            frames(&mut rt, 1);
+            notch(&mut rt, -100.0);
+            frames(&mut rt, 60);
+            let moved = scroll.get().x - at.x;
+            assert!((moved - 200.0).abs() < 1.0, "{folder} items: two notches down moved {moved} sideways");
+            notch(&mut rt, 100.0);
+            frames(&mut rt, 60);
+            let back = scroll.get().x - at.x;
+            assert!((back - 100.0).abs() < 1.0, "{folder} items: a notch up came back to {back}");
+            // A trackpad's points move it at once, each adding up.
+            for _ in 0..3 {
+                rt.wheel_event(rune::WheelEvent::new(0.0, -10.0).at(x, y).precise(true));
+            }
+            frames(&mut rt, 1);
+            let swiped = scroll.get().x - at.x;
+            assert!((swiped - 130.0).abs() < 1.0, "{folder} items: a swipe of 30 points down went to {swiped}");
+            // A swipe mostly down, with a little sideways in it, as a trackpad's is.
+            rt.wheel_event(rune::WheelEvent::new(0.3, -12.0).at(x, y).precise(true));
+            frames(&mut rt, 1);
+            let slanted = scroll.get().x - at.x;
+            assert!((slanted - 142.0).abs() < 1.0, "{folder} items: a slanted swipe of 12 points down went to {slanted}");
+            assert_eq!(scroll.get().y, 0.0);
+            // Another folder, scrolled back to its start as a new one is.
+            rt.update(|s, tx| {
+                s.panes[0].set_entries(Ok(entries(0, 900)));
+                tx.scroll_to_instant(ui::list_key(0), 0.0, 0.0);
+            });
+            frames(&mut rt, 6);
+        }
+    }
+
+    /// A right-click elsewhere while the context menu is open, or still fading, opens a menu
+    /// right at that spot, while the old one fades where it was: never the same menu brought back
+    /// and slid across, nor, on the same spot, faded out and back in.
+    #[test]
+    fn a_menu_opened_elsewhere_starts_there() {
+        let mut s = init();
+        s.cache = cache::Cache::memory_only();
+        s.panes[1].set_entries(Ok(entries(0, 60)));
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        let frames = |rt: &mut rune::Runtime<State>, n: usize| {
+            for _ in 0..n {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        frames(&mut rt, 4);
+        let mut rect = [0.0; 4];
+        rt.update(|s, _| rect = s.views[1].rect);
+        // Each menu: whether it's fading out, its rect, and how much it shows.
+        let menus = |rt: &mut rune::Runtime<State>| -> Vec<(bool, [f32; 4], f32)> {
+            rt.elements().into_iter().filter(|e| e.role == "menu" && e.key.as_deref().is_some_and(|k| k.starts_with("menu-"))).map(|e| (e.exiting, e.rect, e.opacity)).collect()
+        };
+        // Opened at `p`: its corner there, or its bottom where it turns up for want of room.
+        let opened_at = |r: [f32; 4], p: [f32; 2]| (r[0] - p[0]).abs() < 0.5 && ((r[1] - p[1]).abs() < 0.5 || (r[1] + r[3] - p[1]).abs() < 0.5);
+        // A press held for a tenth of a second, as a hand does. Where a press outside a menu only
+        // closes it (not Windows), a second one opens the next.
+        let click = |rt: &mut rune::Runtime<State>, [x, y]: [f32; 2]| {
+            for _ in 0..2 {
+                rt.pointer_move(x, y);
+                rt.secondary_down(x, y);
+                frames(rt, 6);
+                rt.secondary_up(x, y);
+                frames(rt, 1);
+                if menus(rt).iter().any(|m| !m.0) {
+                    break;
+                }
+            }
+        };
+        // Near the bottom, the menu turns up: its point is outside it, to right-click again.
+        let (a, b, c) = ([rect[0] + 300.0, rect[1] + 400.0], [rect[0] + 100.0, rect[1] + 100.0], [rect[0] + 200.0, rect[1] + rect[3] - 60.0]);
+        click(&mut rt, a);
+        frames(&mut rt, 6);
+        assert!(matches!(menus(&mut rt)[..], [(false, r, 1.0)] if opened_at(r, a)));
+        for (old, new) in [(a, b), (b, c), (c, c)] {
+            click(&mut rt, new);
+            for f in 0..12 {
+                let shown = menus(&mut rt);
+                assert_eq!(shown.iter().filter(|m| !m.0).count(), 1, "{new:?}, frame {f}: {shown:?}");
+                for (exiting, at, opacity) in shown {
+                    let want = if exiting { old } else { new };
+                    assert!(opened_at(at, want), "{new:?}, frame {f}: a menu at {at:?}, exiting {exiting}, belongs at {want:?}");
+                    assert!(exiting || opacity > 0.99, "{new:?}, frame {f}: the new menu shows {opacity}");
+                }
+                frames(&mut rt, 1);
+            }
+        }
+        // Once the old one is gone, Esc closes the new one, the focus back on the pane.
+        frames(&mut rt, 30);
+        let focus = |rt: &mut rune::Runtime<State>| {
+            let (mut open, mut on) = (false, None);
+            rt.update(|s, tx| (open, on) = (s.menu.is_some(), tx.focused().map(str::to_string)));
+            (open, on)
+        };
+        assert!(focus(&mut rt).0);
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        frames(&mut rt, 2);
+        assert_eq!(focus(&mut rt), (false, Some(pane_key(1))));
+        assert!(menus(&mut rt).iter().all(|m| m.0));
+    }
+
     /// A tree's keyboard ring comes on when the tree takes focus, stays while another window is in
     /// front, and goes when focus moves on inside the window.
     #[test]
