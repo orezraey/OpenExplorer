@@ -10,7 +10,7 @@ use openexplorer_i18n::{Key, key, t, tn, tr};
 use rune::{Anim, Color, Cursor, El, Icon, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, DateField, DateFieldState, DateOrder, DateValue, Kit, MenuItem, NumberField, NumberFieldState, Placement,
-    TimeField, TimeFieldState, TimeValue, Weekday, context_menu, popover,
+    TimeField, TimeFieldState, TimeValue, Weekday, popover,
 };
 
 use crate::icons;
@@ -745,7 +745,7 @@ fn task_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let running = background || s.tasks.sched.running.as_ref().is_some_and(|r| r.id == id);
     let run = if running { item(t!("tasks_ui.stop"), &SQUARE, ask_stop) } else { item(t!("tasks_ui.run_now"), &PLAY, ask_run) };
     let read_only = s.tasks.read_only();
-    ui::spaced(context_menu("task-menu", anchor, Some(at)))
+    ui::spaced(ui::menu_at("task-menu", anchor, at))
         .min_width(200.0)
         .item(item(t!("tasks_ui.edit"), &icons::M_RENAME, open_edit).disabled(read_only))
         .item(run.disabled(read_only && !background))

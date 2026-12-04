@@ -7676,6 +7676,89 @@ mod tests {
         drop(batch);
     }
 
+    /// In List's columns the wheel scrolls sideways: down goes right, notches in quick succession
+    /// add up, and up comes back. Ctrl's zoom stays Details' and Shift's turn stays Rune's.
+    #[test]
+    fn the_wheel_scrolls_list_columns_sideways() {
+        let mut s = init();
+        s.cache = cache::Cache::memory_only();
+        s.panes[0].set_entries(Ok(entries(0, 1500)));
+        s.panes[0].view_mode = model::ViewMode::List;
+        let scroll = s.views[0].scroll.clone();
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        let frames = |rt: &mut rune::Runtime<State>, n: usize| {
+            for _ in 0..n {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        frames(&mut rt, 6);
+        let mut rect = [0.0; 4];
+        rt.update(|s, _| rect = s.views[0].rect);
+        let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        let at = scroll.get();
+        assert!(at.max_x > 1000.0 && at.max_y == 0.0, "the columns run past the pane: {at:?}");
+        let notch = |rt: &mut rune::Runtime<State>, dy: f32| rt.wheel_event(rune::WheelEvent::new(0.0, dy).at(x, y).notch(true));
+        notch(&mut rt, -100.0);
+        frames(&mut rt, 1);
+        notch(&mut rt, -100.0);
+        frames(&mut rt, 60);
+        let moved = scroll.get().x - at.x;
+        assert!((moved - 200.0).abs() < 1.0, "two notches down moved {moved} sideways");
+        notch(&mut rt, 100.0);
+        frames(&mut rt, 60);
+        let back = scroll.get().x - at.x;
+        assert!((back - 100.0).abs() < 1.0, "a notch up came back to {back}");
+        assert_eq!(scroll.get().y, 0.0);
+    }
+
+    /// A right-click elsewhere while the context menu is open, or still fading, opens a menu
+    /// right at that spot, while the old one fades where it was: never the same menu brought back
+    /// and slid across.
+    #[test]
+    fn a_menu_opened_elsewhere_starts_there() {
+        let mut s = init();
+        s.cache = cache::Cache::memory_only();
+        s.panes[1].set_entries(Ok(entries(0, 60)));
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        let frames = |rt: &mut rune::Runtime<State>, n: usize| {
+            for _ in 0..n {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        frames(&mut rt, 4);
+        let mut rect = [0.0; 4];
+        rt.update(|s, _| rect = s.views[1].rect);
+        let menus = |rt: &mut rune::Runtime<State>| -> Vec<(bool, [f32; 2])> {
+            rt.elements().into_iter().filter(|e| e.role == "menu" && e.key.as_deref().is_some_and(|k| k.starts_with("menu-"))).map(|e| (e.exiting, [e.rect[0], e.rect[1]])).collect()
+        };
+        // A press held for a tenth of a second, as a hand does.
+        let click = |rt: &mut rune::Runtime<State>, [x, y]: [f32; 2]| {
+            rt.pointer_move(x, y);
+            rt.secondary_down(x, y);
+            frames(rt, 6);
+            rt.secondary_up(x, y);
+            frames(rt, 1);
+        };
+        let (a, b) = ([rect[0] + 300.0, rect[1] + 400.0], [rect[0] + 100.0, rect[1] + 100.0]);
+        click(&mut rt, a);
+        frames(&mut rt, 6);
+        assert_eq!(menus(&mut rt), [(false, a)]);
+        click(&mut rt, b);
+        // Where a press outside a menu only closes it (not Windows), the next one opens it.
+        if menus(&mut rt).iter().all(|m| m.0) {
+            click(&mut rt, b);
+        }
+        for f in 0..12 {
+            let shown = menus(&mut rt);
+            assert_eq!(shown.iter().filter(|m| !m.0).count(), 1, "frame {f}: {shown:?}");
+            for (exiting, at) in shown {
+                let want = if exiting { a } else { b };
+                assert!((at[0] - want[0]).abs() < 0.5 && (at[1] - want[1]).abs() < 0.5, "frame {f}: a menu at {at:?}, exiting {exiting}, belongs at {want:?}");
+            }
+            frames(&mut rt, 1);
+        }
+    }
+
     /// A tree's keyboard ring comes on when the tree takes focus, stays while another window is in
     /// front, and goes when focus moves on inside the window.
     #[test]

@@ -2234,6 +2234,13 @@ fn queue_totals(s: &State, k: &Kit) -> El {
         .child(small(&sums.speed, 76.0))
 }
 
+/// A right-click menu opened at `at`, keyed by that point: one opened somewhere else, even as
+/// the last one closes, is a new menu, which comes in where it opens while the last fades where
+/// it was. Keyed alike, Rune would bring the closing one back and slide it across.
+pub(crate) fn menu_at(key: &str, anchor: El, at: rune::PointerPress) -> rune_kit::Menu {
+    context_menu(format!("{key}-{}-{}", at.x.round(), at.y.round()), anchor, Some(at))
+}
+
 /// A menu spaced and edged as the app's pop-ups: 5 points around its rows and on each side of
 /// a separator, and a faint line around it.
 pub(crate) fn spaced(menu: rune_kit::Menu) -> rune_kit::Menu {
@@ -2275,7 +2282,7 @@ fn transfer_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             f(s);
         })
     };
-    let mut menu = spaced(context_menu("queue-menu", anchor, Some(at))).min_width(200.0);
+    let mut menu = spaced(menu_at("queue-menu", anchor, at)).min_width(200.0);
     if let Some(row) = row {
         let (over, other) = (row.over(), row.clone());
         menu = menu
@@ -2301,7 +2308,7 @@ pub(crate) fn address_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<
             f(s, p, tx);
         })
     };
-    let mut menu = spaced(context_menu("address-menu", anchor, Some(at))).min_width(220.0).item(item(t!("ui.copy_address"), &icons::M_COPY, "", actions::copy_address));
+    let mut menu = spaced(menu_at("address-menu", anchor, at)).min_width(220.0).item(item(t!("ui.copy_address"), &icons::M_COPY, "", actions::copy_address));
     if crate::address::drive_link(&s.panes[p].loc).is_some() {
         menu = menu.item(item(t!("ui.copy_drive_link"), &icons::M_LINK, "", actions::copy_drive_link));
     }
@@ -2328,7 +2335,7 @@ pub(crate) fn address_field_context(s: &State, k: &Kit, picker: bool, layer: &mu
             f(s, p, tx);
         })
     };
-    spaced(context_menu("address-field-menu", anchor, Some(at)))
+    spaced(menu_at("address-field-menu", anchor, at))
         .min_width(220.0)
         .item(item(t!("ui.cut"), &icons::M_CUT, "Ctrl+X", selected, |s, p, tx| {
             if let Some(edit) = s.address[p].as_mut() {
@@ -2457,7 +2464,7 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
         }
     });
 
-    let mut menu = spaced(context_menu("tree-menu", anchor, Some(at)))
+    let mut menu = spaced(menu_at("tree-menu", anchor, at))
         .min_width(210.0)
         .item(expand_item)
         .separator()
@@ -2494,7 +2501,7 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
             f(s, p, tx);
         })
     };
-    let mut menu = spaced(context_menu("menu", anchor, Some(at))).min_width(220.0);
+    let mut menu = spaced(menu_at("menu", anchor, at)).min_width(220.0);
     // Lixeira: what can come back, or go for good.
     if actions::in_trash(&s.panes[p].loc) {
         // Wide enough for "Excluir permanentemente" and its key.
@@ -7989,6 +7996,12 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         })
         // Ctrl + mouse wheel smoothly zooms row height, icons, and text.
         .on_wheel(move |s: &mut State, e: rune::WheelEvent, tx: &mut Tx| {
+            // List's columns run sideways and have nothing to scroll up and down: the wheel
+            // scrolls them sideways, as in Windows Explorer. Shift's turn and a sideways swipe
+            // stay Rune's.
+            if s.panes[p].view_mode == ViewMode::List && s.panes[p].entries.len() <= LIST_HORIZ_MAX && !(e.mods.ctrl || e.mods.cmd || e.mods.shift) && e.dx == 0.0 && e.dy != 0.0 {
+                return wheel_sideways(s, p, e, tx);
+            }
             // The zoom is Details': the other views keep their sizes.
             if !(e.mods.ctrl || e.mods.cmd) || s.panes[p].view_mode != ViewMode::Details {
                 return false;
@@ -8066,6 +8079,32 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         _ => mode.tile_metrics().1 + GRID_GAP,
     };
     col().key("list").w(0.0).grow(1.0).h_full().min_w(0.0).child(crate::scrollbars::xy_bars(k, &key, viewport, header_h, pitch, s.waker.clone()).w_full().h_full())
+}
+
+/// The wheel in List's columns, turned sideways: a notch glides as Rune's own do, from where the
+/// last one headed while it is still recent; a trackpad's points move it at once. A wheel at an
+/// end it can't go past is left to Rune.
+fn wheel_sideways(s: &mut State, p: usize, e: rune::WheelEvent, tx: &mut Tx) -> bool {
+    let view = &mut s.views[p];
+    let at = view.scroll.get();
+    let now = std::time::Instant::now();
+    let from = match view.wheel_x {
+        Some((aim, when)) if e.notch && now.duration_since(when).as_secs_f32() < 0.3 => aim,
+        _ => at.x,
+    };
+    // Positive `dy` moves the content down: here it moves it right, back towards the start.
+    let to = (from - e.dy).clamp(0.0, at.max_x);
+    if to == from {
+        return false;
+    }
+    view.wheel_x = Some((to, now));
+    if e.notch {
+        tx.scroll_to_with_hand(list_key(p), to, 0.0, rune::WheelCurve::FAST_START_SPRING);
+    } else {
+        tx.scroll_to_instant(list_key(p), to, 0.0);
+    }
+    tx.live_only();
+    true
 }
 
 // ---------------------------------------------------------------------------------------------

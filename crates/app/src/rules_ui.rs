@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use openexplorer_i18n::{t, tn, tr};
 use rune::{Anim, Color, Cursor, El, GrowthSpec, ScrollSpec, Spring, TextEdit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, MenuItem, ScrollBar, TextInput, context_menu};
+use rune_kit::{Button, ButtonVariant, MenuItem, ScrollBar, TextInput};
 
 use crate::batch_rename::{self, BatchRename, Preview, RowPreview};
 use crate::icons;
@@ -1403,7 +1403,7 @@ fn render_stack_context_menu(k: &rune_kit::Kit, br: &BatchRename, layer: &mut Ve
         it
     };
 
-    context_menu("rules-stack-menu", anchor, Some(at))
+    crate::ui::menu_at("rules-stack-menu", anchor, at)
         .min_width(245.0)
         .item(act(t!("rules_ui.add_rule"), Some(&icons::PLUS), "Ins", true, Box::new(|s| {
             s.open_rule_editor(None);
