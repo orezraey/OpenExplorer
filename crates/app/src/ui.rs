@@ -97,14 +97,23 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let backdrop = active && s.settings.mica;
     // The acrylic background (Experimental, off Windows) shows through the same parts.
     let see_through = backdrop || s.acrylic;
-    let titlebar = rune_kit::WindowTitlebar::from_insets(cx.chrome_insets())
-        .key("main-titlebar")
-        .leading_padding(12.0)
-        .fill(if see_through { Color::TRANSPARENT } else { k.c.bg_base })
-        .leading(title_leading)
-        .build(&k);
+    let insets = cx.chrome_insets();
     // Menus and dialogs draw in a layer above everything.
     let mut layer = Vec::new();
+    // File explorer mode (Opções, Experimental): the panes' tabs are the title bar, as in
+    // Windows' File Explorer, and the row of Explorar, Contas, Sincronizar and Agendar goes.
+    let explorer = s.settings.explorer_mode;
+    let (titlebar, toolbar_el) = if explorer {
+        (explorer_titlebar(s, &k, insets, &mut layer), el())
+    } else {
+        let titlebar = rune_kit::WindowTitlebar::from_insets(insets)
+            .key("main-titlebar")
+            .leading_padding(12.0)
+            .fill(if see_through { Color::TRANSPARENT } else { k.c.bg_base })
+            .leading(title_leading)
+            .build(&k);
+        (titlebar, toolbar(s, &k, &mut layer))
+    };
     // Those of Procurar pasta's pane, and a dialog opened there, draw in its own window.
     let menu = context(s, &k, false, &mut layer);
     let tree_menu = tree_context(s, &k, false, &mut layer);
@@ -131,7 +140,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         MainTab::Sync => crate::sync_ui::sync_view(s, &k, backdrop, &mut layer),
         MainTab::Tasks => crate::tasks_ui::tasks_view(s, &k, backdrop, &mut layer),
     };
-    let toolbar_el = toolbar(s, &k, &mut layer);
     let page = if see_through { Color::TRANSPARENT } else { k.c.page };
     let body = col()
         .key("window")
@@ -153,8 +161,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Fluid 80 ms hover transition when hover animations are on; instant otherwise.
         .hover_motion_within(hover_motion(s), hover_motion(s))
         .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            if ev.key == rune::Key::Escape && (s.view_menu_open || s.view_mode_menu.is_some() || s.search_scope_menu.is_some()) {
+            if ev.key == rune::Key::Escape && (s.view_menu_open || s.more_menu_open || s.view_mode_menu.is_some() || s.search_scope_menu.is_some()) {
                 s.view_menu_open = false;
+                s.more_menu_open = false;
                 s.view_mode_menu = None;
                 s.search_scope_menu = None;
                 return true;
@@ -1518,6 +1527,15 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                     None,
                     st.search_marker,
                     |s| change_settings(s, |c| c.search_marker = !c.search_marker),
+                ))
+                .child(divider())
+                .child(switch_row(
+                    "opt-explorer-mode",
+                    t!("ui.file_explorer_mode"),
+                    t!("ui.tabs_sit_in_the_title_bar"),
+                    None,
+                    st.explorer_mode,
+                    |s| change_settings(s, |c| c.explorer_mode = !c.explorer_mode),
                 ));
             // Off Windows, where the translucent background above is Windows 11's: the system's
             // own material behind the window. On Windows that background's Acrylic effect is it.
@@ -1871,6 +1889,7 @@ fn tab_terms(tab: crate::settings::OptionsTab) -> Vec<&'static str> {
             t!("ui.windows_11_translucent_background"),
             t!("ui.effect"),
             t!("ui.highlighter_on_search_results"),
+            t!("ui.file_explorer_mode"),
             t!("ui.acrylic_background"),
             t!("ui.resize_without_lag"),
         ],
@@ -4506,6 +4525,257 @@ fn tool<F: Fn(&mut State, &mut Tx) + 'static>(k: &Kit, key: &str, glyph: &'stati
     b
 }
 
+/// Visualizar: one, two or four panes, from its menu. `compact` draws the icon alone, as in the
+/// title bar of file explorer mode.
+fn view_button(s: &State, k: &Kit, layer: &mut Vec<El>, compact: bool) -> El {
+    let view_label = t!("ui.view");
+    let view_anchor = "toolbar-view";
+    let view_open = s.view_menu_open;
+    let view_btn = row()
+        .key(view_anchor)
+        .role("button")
+        .label(view_label)
+        .help(t!("ui.choose_the_pane_layout"))
+        .h(30.0)
+        .px(if compact { 7.0 } else { 8.0 })
+        .gap(if compact { 4.0 } else { 6.0 })
+        .center_y()
+        .radius(k.radius.sm)
+        .fill(if view_open { k.c.hover } else { Color::TRANSPARENT })
+        .hover(k.c.hover)
+        .press(k.c.pressed)
+        .cursor(Cursor::Pointer)
+        .on_press(|s: &mut State| {
+            let next = !s.view_menu_open;
+            crate::tabs::close_picker_filter(s);
+            s.menu = None;
+            s.tree_menu = None;
+            s.address_menu = None;
+            s.view_mode_menu = None;
+            s.search_scope_menu = None;
+            s.more_menu_open = false;
+            s.view_menu_open = next;
+        })
+        .child(icon(&icons::VIEW_MONITOR, 16.0).color(k.c.text_base))
+        .children((!compact).then(|| text(view_label).font(k.ty.text_small).color(k.c.text_base)))
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(k.c.icon_muted));
+
+    if view_open {
+        layer.push(rune_kit::scrim("view-menu-scrim", |s: &mut State| s.view_menu_open = false));
+        let dropdown_bg = if k.dark { rune::oklch(0.22, 0.008, 255.0) } else { k.c.bg_base };
+        let mut menu = col().key("view-menu").w(196.0).padding(4.0).gap(2.0);
+        for layout in crate::settings::PaneLayout::ALL {
+            let selected = s.settings.pane_layout == layout;
+            let item = row()
+                .key(format!("view-opt-{layout:?}"))
+                .role("menuitem")
+                .label(layout.label())
+                .checked(selected)
+                .w_full()
+                .h(32.0)
+                .px(10.0)
+                .gap(10.0)
+                .center_y()
+                .radius(k.radius.sm)
+                .fill(if selected { k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.10 }) } else { Color::TRANSPARENT })
+                .hover(k.c.hover)
+                .cursor(Cursor::Pointer)
+                // The panes take their new places at once, without sliding there.
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    tx.instant();
+                    crate::set_pane_layout(s, layout);
+                })
+                .child(icon(layout.icon(), 16.0).color(if selected { k.c.text_accent } else { k.c.icon_muted }))
+                .child(text(layout.label()).font(if selected { k.ty.text_small_medium } else { k.ty.text_small }).color(k.c.text_base).grow(1.0));
+            menu = menu.child(item);
+        }
+        let surface = menu
+            .radius(k.radius.md)
+            .fill(dropdown_bg)
+            .border(1.0, k.c.border_weak)
+            .box_shadow(rune::Shadow { y: 6.0, blur: 18.0, color: k.dark_a(0.32), ..Default::default() });
+        layer.push(rune_kit::popover::anchored(k, surface, view_anchor, if compact { rune_kit::Placement::BottomEnd } else { rune_kit::Placement::BottomStart }, 4.0));
+    }
+    view_btn
+}
+
+/// Atualizar, for what the window shows: the active pane's folder, the accounts' storage, the
+/// folders to sync, the scheduled tasks.
+fn reload_tool(s: &State, k: &Kit) -> El {
+    let refresh_help = match s.main_tab {
+        MainTab::Explore => t!("ui.reload_the_current_folder"),
+        MainTab::Accounts => t!("ui.refresh_storage_usage_across_accounts"),
+        MainTab::Sync => t!("ui.compare_configured_folders"),
+        MainTab::Tasks => t!("ui.reload_the_scheduled_tasks"),
+    };
+    tool(k, "reload-all", &icons::REFRESH, t!("common.refresh"), true, |s: &mut State, _| match s.main_tab {
+        MainTab::Explore => {
+            if !s.tabs[s.active].is_picker() {
+                refresh(s, s.active);
+            }
+        }
+        MainTab::Accounts => crate::refresh_all_quotas(s),
+        MainTab::Sync => crate::sync::start_compare(s),
+        MainTab::Tasks => crate::tasks_ui::reload(s),
+    })
+    .help(refresh_help)
+    .help_keys(["F5"])
+}
+
+/// The title bar of file explorer mode (Opções, Experimental). In Explorar it is the top panes'
+/// tabs, each strip right over its pane, the last one ending in Visualizar and the ⋯ menu before
+/// the window's own buttons; the empty stretches move the window. In Contas, Sincronizar and
+/// Agendar it leads back to Explorar beside the screen's name.
+fn explorer_titlebar(s: &State, k: &Kit, insets: rune::ChromeInsets, layer: &mut Vec<El>) -> El {
+    if s.main_tab != MainTab::Explore {
+        let (glyph, title): (&'static Icon, &str) = match s.main_tab {
+            MainTab::Accounts => (&icons::TAB_ACCOUNTS, t!("common.accounts")),
+            MainTab::Sync => (&icons::TAB_SYNC, t!("ui.sync")),
+            _ => (&crate::tasks_ui::TAB_ICON, t!("ui.scheduled_tasks")),
+        };
+        let back_label = t!("ui.back_to_explore");
+        let back = k
+            .interactive(
+                row()
+                    .key("title-back")
+                    .role("button")
+                    .label(back_label)
+                    .help(back_label)
+                    .focusable(true)
+                    .focus_ring(2.0, 1.0, k.c.border_focus)
+                    .size(32.0, 30.0)
+                    .center()
+                    .radius(k.radius.sm)
+                    .hover(k.c.hover)
+                    .press(k.c.pressed)
+                    .cursor(Cursor::Pointer),
+            )
+            .on_press(|s: &mut State| crate::set_main_tab(s, MainTab::Explore))
+            .child(icon(&icons::BACK, 16.0).color(k.c.text_base));
+        let lead = row()
+            .gap(8.0)
+            .center_y()
+            .child(back)
+            .child(icon(glyph, 16.0).color(k.c.icon_muted))
+            .child(text(title).font(k.ty.text_small_medium).color(k.c.text_base));
+        return rune_kit::WindowTitlebar::from_insets(insets)
+            .key("main-titlebar")
+            .leading_padding(6.0)
+            .fill(Color::TRANSPARENT)
+            .leading(lead)
+            .trailing(update_toolbar_pill(s, k))
+            .trailing(reload_tool(s, k))
+            .trailing(more_button(s, k, layer))
+            .build(k);
+    }
+    let height = if insets.height > 0.0 { insets.height } else { 40.0 };
+    let panes = title_panes(s);
+    // Laid out as the panes are (`panes`): 6 points at the sides and the 40 point gutter
+    // between two, so each strip and what ends it sit right over its pane.
+    let mut band = row().key("main-titlebar").role("toolbar").w_full().h(height).px(6.0).items_end().window_drag();
+    for (i, &p) in panes.iter().enumerate() {
+        if i > 0 {
+            band = band.child(el().w(40.0).h_full());
+        }
+        let border = pane_border(s, k, p);
+        let slot = TitleSlot { height, lead: if i == 0 { insets.leading } else { 0.0 } };
+        // Tabs past the strip's width are cut off rather than pushing on what follows them.
+        let strip = row().w(0.0).grow(1.0).min_w(0.0).h_full().clip_rounded(0.0).child(tab_strip(s, k, p, border, Some(slot)));
+        let mut over_pane = row().key(format!("title-pane-{p}")).w(0.0).grow(1.0).min_w(0.0).h_full().child(strip);
+        if i + 1 == panes.len() {
+            // The last strip ends in the window's buttons, which never shrink: Visualizar and ⋯
+            // stay whole however many tabs are open, ⋯ being the only way to Contas and Opções.
+            over_pane = over_pane.child(
+                row()
+                    .key("title-controls")
+                    .h_full()
+                    .gap(2.0)
+                    .center_y()
+                    .border_sides([0.0, 0.0, 1.0, 0.0], border)
+                    .child(update_toolbar_pill(s, k))
+                    .child(view_button(s, k, layer, true))
+                    .child(more_button(s, k, layer))
+                    // Room for the window's own buttons, which Rune draws over this corner.
+                    .child(el().w(insets.trailing + 4.0)),
+            );
+        }
+        band = band.child(over_pane);
+    }
+    band
+}
+
+/// The ⋯ of file explorer mode's title bar: Contas, Sincronizar, Agendar and Opções, which the
+/// row of buttons holds otherwise. A dot on it while one of them is busy, as their buttons show.
+fn more_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let anchor = "title-more";
+    let open = s.more_menu_open;
+    let waiting_oauth = s.login.is_some() || s.servers.onedrive.login.is_some() || s.servers.dropbox_login.is_some();
+    let tasks_running = s.tasks.sched.running.is_some() || s.tasks.sched.background_task().is_some();
+    let label = t!("ui.more");
+    let mut button = k
+        .interactive(
+            row()
+                .key(anchor)
+                .role("button")
+                .label(label)
+                .help(label)
+                .focusable(true)
+                .focus_ring(2.0, 1.0, k.c.border_focus)
+                .size(32.0, 30.0)
+                .center()
+                .radius(k.radius.sm)
+                .fill(if open { k.c.hover } else { Color::TRANSPARENT })
+                .hover(k.c.hover)
+                .press(k.c.pressed)
+                .cursor(Cursor::Pointer),
+        )
+        .on_press(|s: &mut State| {
+            let next = !s.more_menu_open;
+            crate::tabs::close_picker_filter(s);
+            s.menu = None;
+            s.tree_menu = None;
+            s.address_menu = None;
+            s.view_mode_menu = None;
+            s.search_scope_menu = None;
+            s.view_menu_open = false;
+            s.more_menu_open = next;
+        })
+        .child(icon(&icons::MORE, 18.0).color(k.c.text_base));
+    if waiting_oauth || s.sync.is_busy() || tasks_running {
+        button = button.child(el().pin(None, Some(5.0), Some(5.0), None).size(6.0, 6.0).radius(3.0).fill(k.c.text_accent));
+    }
+    if open {
+        let total_accounts = s.accounts.len() + s.servers.list.iter().filter(|sv| !is_encrypted(sv)).count();
+        let item = |key: &str, glyph: &'static Icon, name: &str, hint: Option<String>, tab: MainTab| {
+            crate::rules_ui::rename_menu_row(k, key.to_string(), Some(icon(glyph, 15.0).color(k.c.icon_muted)), name.to_string(), hint, false, move |s: &mut State| {
+                crate::set_main_tab(s, tab)
+            })
+        };
+        let rows = col()
+            .w_full()
+            .padding(5.0)
+            .child(item("more-accounts", &icons::TAB_ACCOUNTS, t!("common.accounts"), (total_accounts > 0).then(|| total_accounts.to_string()), MainTab::Accounts))
+            .child(item("more-sync", &icons::TAB_SYNC, t!("ui.sync"), None, MainTab::Sync))
+            .child(item("more-tasks", &crate::tasks_ui::TAB_ICON, t!("ui.scheduled_tasks"), tasks_running.then(|| tn!("ui.n_running", 1)), MainTab::Tasks))
+            .child(crate::rules_ui::rename_menu_line(k))
+            .child(crate::rules_ui::rename_menu_row(
+                k,
+                "more-options".to_string(),
+                Some(icon(&icons::SETTINGS, 15.0).color(k.c.icon_muted)),
+                t!("common.options").to_string(),
+                None,
+                false,
+                |s: &mut State| {
+                    s.more_menu_open = false;
+                    s.dialog = Some(Dialog::Options(Box::new(crate::settings::OptionsView::open(crate::settings::OptionsTab::General, &s.settings))));
+                },
+            ));
+        let surface = popup_surface(k, col().key("more-menu").role("menu").w(220.0)).child(rows).modal(true, |s: &mut State| s.more_menu_open = false);
+        layer.push(rune_kit::popover::anchored(k, surface, anchor, rune_kit::Placement::BottomEnd, 4.0));
+    }
+    button
+}
+
 fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let sep = || el().w(1.0).h(20.0).mx(6.0).fill(k.c.border_weak);
     let waiting_oauth = s.login.is_some() || s.servers.onedrive.login.is_some() || s.servers.dropbox_login.is_some();
@@ -4585,80 +4855,8 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 
     // One task runs at a time across the app.
     let tasks_running = (s.tasks.sched.running.is_some() || s.tasks.sched.background_task().is_some()).then(|| tn!("ui.n_running", 1));
-    let refresh_help = match s.main_tab {
-        MainTab::Explore => t!("ui.reload_the_current_folder"),
-        MainTab::Accounts => t!("ui.refresh_storage_usage_across_accounts"),
-        MainTab::Sync => t!("ui.compare_configured_folders"),
-        MainTab::Tasks => t!("ui.reload_the_scheduled_tasks"),
-    };
 
-    let view_label = t!("ui.view");
-    let view_anchor = "toolbar-view";
-    let view_open = s.view_menu_open;
-    let view_btn = row()
-        .key(view_anchor)
-        .role("button")
-        .label(view_label)
-        .help(t!("ui.choose_the_pane_layout"))
-        .h(30.0)
-        .px(8.0)
-        .gap(6.0)
-        .center_y()
-        .radius(k.radius.sm)
-        .fill(if view_open { k.c.hover } else { Color::TRANSPARENT })
-        .hover(k.c.hover)
-        .press(k.c.pressed)
-        .cursor(Cursor::Pointer)
-        .on_press(|s: &mut State| {
-            let next = !s.view_menu_open;
-            crate::tabs::close_picker_filter(s);
-            s.menu = None;
-            s.tree_menu = None;
-            s.address_menu = None;
-            s.view_mode_menu = None;
-            s.search_scope_menu = None;
-            s.view_menu_open = next;
-        })
-        .child(icon(&icons::VIEW_MONITOR, 16.0).color(k.c.text_base))
-        .child(text(view_label).font(k.ty.text_small).color(k.c.text_base))
-        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(k.c.icon_muted));
-
-    if view_open {
-        layer.push(rune_kit::scrim("view-menu-scrim", |s: &mut State| s.view_menu_open = false));
-        let dropdown_bg = if k.dark { rune::oklch(0.22, 0.008, 255.0) } else { k.c.bg_base };
-        let mut menu = col().key("view-menu").w(196.0).padding(4.0).gap(2.0);
-        for layout in crate::settings::PaneLayout::ALL {
-            let selected = s.settings.pane_layout == layout;
-            let item = row()
-                .key(format!("view-opt-{layout:?}"))
-                .role("menuitem")
-                .label(layout.label())
-                .checked(selected)
-                .w_full()
-                .h(32.0)
-                .px(10.0)
-                .gap(10.0)
-                .center_y()
-                .radius(k.radius.sm)
-                .fill(if selected { k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.10 }) } else { Color::TRANSPARENT })
-                .hover(k.c.hover)
-                .cursor(Cursor::Pointer)
-                // The panes take their new places at once, without sliding there.
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                    tx.instant();
-                    crate::set_pane_layout(s, layout);
-                })
-                .child(icon(layout.icon(), 16.0).color(if selected { k.c.text_accent } else { k.c.icon_muted }))
-                .child(text(layout.label()).font(if selected { k.ty.text_small_medium } else { k.ty.text_small }).color(k.c.text_base).grow(1.0));
-            menu = menu.child(item);
-        }
-        let surface = menu
-            .radius(k.radius.md)
-            .fill(dropdown_bg)
-            .border(1.0, k.c.border_weak)
-            .box_shadow(rune::Shadow { y: 6.0, blur: 18.0, color: k.dark_a(0.32), ..Default::default() });
-        layer.push(rune_kit::popover::anchored(k, surface, view_anchor, rune_kit::Placement::BottomStart, 4.0));
-    }
+    let view_btn = view_button(s, k, layer, false);
 
     row()
         .key("toolbar")
@@ -4674,20 +4872,7 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(nav_tab("tab-sync", MainTab::Sync, &icons::TAB_SYNC, t!("ui.sync"), None, s.sync.is_busy(), None))
         .child(nav_tab("tab-tasks", MainTab::Tasks, &crate::tasks_ui::TAB_ICON, t!("ui.scheduled_tasks"), None, false, tasks_running))
         .child(sep())
-        .child(
-            tool(k, "reload-all", &icons::REFRESH, t!("common.refresh"), true, |s: &mut State, _| match s.main_tab {
-                MainTab::Explore => {
-                    if !s.tabs[s.active].is_picker() {
-                        refresh(s, s.active);
-                    }
-                }
-                MainTab::Accounts => crate::refresh_all_quotas(s),
-                MainTab::Sync => crate::sync::start_compare(s),
-                MainTab::Tasks => crate::tasks_ui::reload(s),
-            })
-            .help(refresh_help)
-            .help_keys(["F5"]),
-        )
+        .child(reload_tool(s, k))
         .child(view_btn)
         .child(el().grow(1.0))
         .child(update_toolbar_pill(s, k))
@@ -5473,6 +5658,8 @@ fn splitter(k: &Kit, key: &str, thick: f32, way: Split, size: impl Fn(&mut State
 /// The explore panes: one full-width pane, two side by side (default), or four in a 2×2 grid.
 /// `backdrop`: Mica shows behind the window (Opções, Experimental).
 fn panes(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El {
+    // In file explorer mode the top panes' tabs are in the title bar, right above them.
+    let top = if s.settings.explorer_mode { 0.0 } else { 6.0 };
     match s.settings.pane_layout {
         crate::settings::PaneLayout::One => row()
             .key("panes")
@@ -5480,6 +5667,7 @@ fn panes(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El {
             .grow(1.0)
             .min_h(160.0)
             .padding(6.0)
+            .pt(top)
             .child(pane(s, k, 0, backdrop, layer)),
         crate::settings::PaneLayout::Two => row()
             .key("panes")
@@ -5487,6 +5675,7 @@ fn panes(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El {
             .grow(1.0)
             .min_h(160.0)
             .padding(6.0)
+            .pt(top)
             .child(pane(s, k, 0, backdrop, layer))
             .child(gutter(s, k, 0, 1, false))
             .child(pane(s, k, 1, backdrop, layer)),
@@ -5508,6 +5697,7 @@ fn panes(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El {
                 .grow(1.0)
                 .min_h(260.0)
                 .padding(6.0)
+                .pt(top)
                 .gap(6.0)
                 .child(pair("panes-top", 0, 1, layer))
                 .child(pair("panes-bottom", 2, 3, layer))
@@ -5574,17 +5764,23 @@ fn gutter(s: &State, k: &Kit, left: usize, right: usize, centered: bool) -> El {
 /// The active tab merges seamlessly into the pane body below (no bottom line); inactive tabs
 /// and the inactive "+" button draw only the continuous top border of the pane and highlight
 /// on hover.
-fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
+fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<TitleSlot>) -> El {
     let tabs = &s.tabs[p];
     let hover_bg = if k.dark { k.alpha(k.c.white, 0.065) } else { k.alpha(k.c.black, 0.055) };
     let top_corners = [6.0, 6.0, 0.0, 0.0];
+    let height = title.as_ref().map_or(30.0, |t| t.height);
 
     let mut strip = row()
         .key(format!("pane-tabs-{p}"))
         .w_full()
-        .h(30.0)
+        .h(height)
         .items_end()
         .min_w(0.0);
+    // In the title bar, clear of the window's own controls on the leading side (macOS), the
+    // pane's top line running under them.
+    if let Some(t) = title.as_ref().filter(|t| t.lead > 0.0) {
+        strip = strip.child(el().w(t.lead).h(height).border_sides([0.0, 0.0, 1.0, 0.0], pane_border));
+    }
 
     for (idx, slot) in tabs.items.iter().enumerate() {
         let is_active = tabs.active == Some(idx);
@@ -5693,10 +5889,17 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
     let trailing = el()
         .key(format!("tab-trail-{p}"))
         .grow(1.0)
-        .h(30.0)
+        .h(height)
         .border_sides([0.0, 0.0, 1.0, 0.0], pane_border);
 
     strip.child(plus).child(trailing)
+}
+
+/// What a tab strip in the title bar needs (file explorer mode): the bar's height and the room
+/// the window's controls take before it.
+struct TitleSlot {
+    height: f32,
+    lead: f32,
 }
 
 /// The "+" new-tab view inside pane `p`: provider filter, search box, "Registrar conta",
@@ -6083,18 +6286,37 @@ fn new_tab_picker(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
     content
 }
 
-pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec<El>) -> El {
-    let pane = &s.panes[p];
-    let is_picker = s.tabs[p].is_picker();
-    let drop_over = !is_picker && pane.drop_over;
-    let border = if drop_over {
+/// The line around pane `p` and its tabs: the accent while a drop would land there, a hint of
+/// it on the active pane.
+fn pane_border(s: &State, k: &Kit, p: usize) -> Color {
+    if !s.tabs[p].is_picker() && s.panes[p].drop_over {
         k.c.text_accent
     } else if s.active == p {
         // Just a hint of the accent: the active pane shouldn't shout.
         k.alpha(k.c.border_focus, 0.3)
     } else {
         k.c.border_weak
-    };
+    }
+}
+
+/// The panes whose tabs sit in the title bar in file explorer mode: the top row's.
+fn title_panes(s: &State) -> &'static [usize] {
+    match s.settings.pane_layout {
+        crate::settings::PaneLayout::One => &[0],
+        _ => &[0, 1],
+    }
+}
+
+/// Whether pane `p`'s tabs are drawn in the title bar rather than over the pane.
+fn tabs_in_title(s: &State, p: usize) -> bool {
+    s.settings.explorer_mode && title_panes(s).contains(&p)
+}
+
+pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec<El>) -> El {
+    let pane = &s.panes[p];
+    let is_picker = s.tabs[p].is_picker();
+    let drop_over = !is_picker && pane.drop_over;
+    let border = pane_border(s, k, p);
     // Under Mica the card lets it through, and with it the folder tree and the status bar; the
     // bars on top, the file list and the "+" picker keep the pane's own background.
     let card_fill = if drop_over {
@@ -6182,8 +6404,8 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
         .grow(1.0)
         .h_full()
         .min_w(0.0)
-        // Where a drag of Drive or server items is let go, tabs included (see
-        // `drive_drag_ended`). Only that handler reads it, so the view needn't run again.
+        // Where a drag of Drive or server items is let go, tabs included, except those file
+        // explorer mode puts in the title bar (see `drive_drag_ended`). Only that handler reads it, so the view needn't run again.
         .on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
             s.pane_rects[p] = r;
             tx.live_only();
@@ -6192,7 +6414,10 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
     if p == layout::PICKER_PANE {
         return wrap.child(card.border_sides([1.0, 1.0, 1.0, 1.0], border).corners([k.radius.sm; 4]));
     }
-    wrap.child(tab_strip(s, k, p, border)).child(card)
+    if tabs_in_title(s, p) {
+        return wrap.child(card);
+    }
+    wrap.child(tab_strip(s, k, p, border, None)).child(card)
 }
 
 /// A file drag came over (`over`) or left pane `p`'s folder: lit only where the drop would do

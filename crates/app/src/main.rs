@@ -228,6 +228,8 @@ pub enum MainTab {
 struct State {
     main_tab: MainTab,
     view_menu_open: bool,
+    /// The title bar's ⋯ menu (Opções › Experimental › File explorer mode) is open.
+    more_menu_open: bool,
     /// Which pane's view-mode dropdown menu is currently open, if any.
     view_mode_menu: Option<usize>,
     /// Which pane's Drive search scope dropdown is currently open, if any.
@@ -663,6 +665,7 @@ impl State {
         State {
             main_tab: MainTab::Explore,
             view_menu_open: false,
+            more_menu_open: false,
             view_mode_menu: None,
             search_scope_menu: None,
             search_scope: [model::DriveSearchScope::Here; MAX_PANES],
@@ -1190,6 +1193,7 @@ fn init() -> State {
     let mut state = State {
         main_tab: MainTab::Explore,
         view_menu_open: false,
+        more_menu_open: false,
         view_mode_menu: None,
         search_scope_menu: None,
         search_scope: [model::DriveSearchScope::Here; MAX_PANES],
@@ -2705,6 +2709,7 @@ pub(crate) fn refresh_all_quotas(s: &mut State) {
 pub(crate) fn set_main_tab(s: &mut State, tab: MainTab) {
     s.main_tab = tab;
     s.view_menu_open = false;
+    s.more_menu_open = false;
     s.view_mode_menu = None;
     s.search_scope_menu = None;
     if tab == MainTab::Accounts {
@@ -4079,7 +4084,8 @@ pub(crate) struct DropMap {
 #[cfg_attr(not(windows), allow(dead_code))]
 struct PaneSpots {
     p: usize,
-    /// The pane, tabs included, in main window points.
+    /// The pane, its tabs included unless file explorer mode puts them in the title bar, in main
+    /// window points.
     rect: [f32; 4],
     folder: Spot,
     /// The tree's viewport and each line's spot (`Refused(None)` for headings and notes).
@@ -4710,6 +4716,17 @@ fn cache_scene(s: &mut State, then: fn(&mut caches::Page)) {
     s.dialog = Some(actions::Dialog::Options(Box::new(v)));
 }
 
+/// The scenes of file explorer mode: `layout`'s panes on mock folders, the first with a second
+/// tab, so no real folder shows.
+fn explorer_mode_scene(s: &mut State, layout: settings::PaneLayout) {
+    s.settings.explorer_mode = true;
+    s.settings.pane_layout = layout;
+    for p in 0..layout.count() {
+        switch(s, p, Location::Mock(vec!["Teste 50.000 arquivos".into()]));
+    }
+    tabs::open_new_tab(s, 0, Location::Mock(vec!["Projetos".into()]));
+}
+
 /// The scenes' server: `rclone serve webdav <folder> --addr 127.0.0.1:28095`.
 fn server_scene(s: &mut State, find: Option<&str>) {
     let server = openexplorer_remote::Server {
@@ -5139,6 +5156,21 @@ fn main() {
             ("stress-one", |s| {
                 s.settings.pane_layout = settings::PaneLayout::One;
                 switch(s, 0, Location::Mock(vec!["Teste 50.000 arquivos".into()]));
+            }),
+            // File explorer mode (Opções, Experimental): the panes' tabs in the title bar, two
+            // panes and two tabs on the left one, all on mock folders.
+            ("explorer-mode", |s| explorer_mode_scene(s, settings::PaneLayout::Two)),
+            ("explorer-mode-one", |s| explorer_mode_scene(s, settings::PaneLayout::One)),
+            ("explorer-mode-four", |s| explorer_mode_scene(s, settings::PaneLayout::Four)),
+            // Its ⋯ menu open.
+            ("explorer-mode-more", |s| {
+                explorer_mode_scene(s, settings::PaneLayout::Two);
+                s.more_menu_open = true;
+            }),
+            // Contas reached from that menu: the title bar leads back to Explorar.
+            ("explorer-mode-accounts", |s| {
+                explorer_mode_scene(s, settings::PaneLayout::Two);
+                set_main_tab(s, MainTab::Accounts);
             }),
             // How a connected account looks, without a network: a fake account and a listing.
             ("account", |s| {
@@ -8143,6 +8175,108 @@ mod tests {
         }
         let moved = scroll.get().y - before;
         assert!((moved - page(visible)).abs() < 0.5, "paged {moved}, the rows in view make {} (with the header {})", page(visible), page(viewport[3]));
+    }
+
+    /// File explorer mode (Opções, Experimental): the row of Explorar, Contas, Sincronizar and
+    /// Agendar goes, and each top pane's tabs sit in the title bar, at the window's top, right
+    /// over the pane (same left edge and width, the pane starting where the strip ends); the
+    /// bottom panes of four keep theirs. Off, the row is back and the tabs sit under it.
+    #[test]
+    fn explorer_mode_puts_the_top_panes_tabs_in_the_title_bar() {
+        for layout in [settings::PaneLayout::One, settings::PaneLayout::Two, settings::PaneLayout::Four] {
+            for on in [false, true] {
+                let mut s = init();
+                s.settings.explorer_mode = on;
+                s.settings.pane_layout = layout;
+                let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+                for _ in 0..10 {
+                    rt.frame(1.0 / 60.0);
+                }
+                assert_eq!(rt.presented("toolbar").is_some(), !on, "{layout:?}: the row of buttons shows only with the mode off");
+                assert_eq!(rt.presented("tab-accounts").is_some(), !on);
+                let top = if layout == settings::PaneLayout::One { 1 } else { 2 };
+                for p in 0..layout.count() {
+                    let pane = rt.presented(&format!("pane-wrap-{p}")).expect("the pane").0;
+                    let strip = rt.presented(&format!("pane-tabs-{p}")).expect("the pane's tabs").0;
+                    if on && p < top {
+                        // The tabs themselves, and the band over the pane that holds them (and, on
+                        // the last, the window's buttons).
+                        let band = rt.presented(&format!("title-pane-{p}")).expect("the pane's part of the title bar").0;
+                        for (what, r) in [("tabs", strip), ("band", band)] {
+                            assert_eq!(r[1], 0.0, "{layout:?}: pane {p}'s {what} {r:?} start at the window's top");
+                            assert!((r[0] - pane[0]).abs() < 0.5, "{layout:?}: pane {p}'s {what} {r:?} start at the pane's left edge {pane:?}");
+                            assert!((r[1] + r[3] - pane[1]).abs() < 0.5, "{layout:?}: pane {p} {pane:?} starts where its {what} {r:?} end");
+                        }
+                        assert!((band[2] - pane[2]).abs() < 0.5, "{layout:?}: pane {p}'s band {band:?} as wide as the pane {pane:?}");
+                        assert!(strip[0] + strip[2] <= band[0] + band[2] + 0.5, "{layout:?}: pane {p}'s tabs {strip:?} inside its band {band:?}");
+                    } else {
+                        assert!(rt.presented(&format!("title-pane-{p}")).is_none());
+                        assert!(strip[1] >= pane[1] && strip[0] >= pane[0], "{layout:?}: pane {p}'s tabs {strip:?} inside the pane {pane:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// However many tabs the last top pane holds, Visualizar and the ⋯ menu stay whole inside
+    /// the window and over their pane: ⋯ is the only way to Contas and Opções there. (A headless
+    /// window has no buttons of its own; the room kept for them is `ChromeInsets::trailing`.)
+    #[test]
+    fn explorer_modes_buttons_stay_in_view_with_many_tabs() {
+        for layout in [settings::PaneLayout::One, settings::PaneLayout::Two] {
+            let mut s = init();
+            s.settings.explorer_mode = true;
+            s.settings.pane_layout = layout;
+            let last = layout.count() - 1;
+            for i in 0..12 {
+                tabs::open_new_tab(&mut s, last, Location::Mock(vec![format!("Uma pasta de nome comprido {i}")]));
+            }
+            let (w, h) = (900.0, 700.0);
+            let mut rt = rune::Runtime::new(s, ui::view, (w, h), rune::Env::new(false, 1.0));
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+            for key in ["toolbar-view", "title-more"] {
+                let r = rt.presented(key).unwrap_or_else(|| panic!("{key} shows")).0;
+                assert!(r[0] >= 0.0 && r[0] + r[2] <= w - 6.0 + 0.5 && r[2] >= 30.0, "{layout:?}: {key} at {r:?} in a {w} point window");
+            }
+            let pane = rt.presented(&format!("pane-wrap-{last}")).expect("the pane").0;
+            let more = rt.presented("title-more").expect("⋯").0;
+            assert!(more[0] >= pane[0] && more[0] + more[2] <= pane[0] + pane[2] + 0.5, "{layout:?}: ⋯ {more:?} over its pane {pane:?}");
+        }
+    }
+
+    /// In file explorer mode the title bar's ⋯ reaches Contas, whose title bar leads back to
+    /// Explorar and its tabs.
+    #[test]
+    fn explorer_modes_more_menu_reaches_accounts_and_back() {
+        let mut s = init();
+        s.settings.explorer_mode = true;
+        let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        let press = |rt: &mut rune::Runtime<State>, key: &str| {
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+            let r = rt.presented(key).unwrap_or_else(|| panic!("{key} shows")).0;
+            let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+            rt.pointer_move(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_down(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x, y);
+            // Long enough for what leaves to fade out.
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        press(&mut rt, "title-more");
+        assert!(rt.presented("more-menu").is_some(), "the ⋯ menu opens");
+        press(&mut rt, "more-accounts");
+        assert!(rt.presented("pane-tabs-0").is_none(), "Contas shows in place of the panes");
+        assert!(rt.presented("more-menu").is_none(), "the menu closes");
+        press(&mut rt, "title-back");
+        assert!(rt.presented("pane-tabs-0").is_some(), "back in Explorar, with its tabs");
+        assert!(rt.presented("title-back").is_none());
     }
 
     /// A pick of one, two or four panes in Visualizar's menu lands at once: the panes don't
