@@ -5134,6 +5134,12 @@ fn main() {
         poll: Some(poll),
         scenes: &[
             ("stress", |s| switch(s, 1, Location::Mock(vec!["Teste 50.000 arquivos".into()]))),
+            // One pane on the same folder: its columns end short of the right edge, and the header's
+            // rule runs on to it.
+            ("stress-one", |s| {
+                s.settings.pane_layout = settings::PaneLayout::One;
+                switch(s, 0, Location::Mock(vec!["Teste 50.000 arquivos".into()]));
+            }),
             // How a connected account looks, without a network: a fake account and a listing.
             ("account", |s| {
                 s.accounts.push(StoredAccount { email: "voce@gmail.com".into(), name: "Você".into(), client_id: String::new() });
@@ -8137,6 +8143,60 @@ mod tests {
         }
         let moved = scroll.get().y - before;
         assert!((moved - page(visible)).abs() < 0.5, "paged {moved}, the rows in view make {} (with the header {})", page(visible), page(viewport[3]));
+    }
+
+    /// A pick of one, two or four panes in Visualizar's menu lands at once: the panes don't
+    /// slide to their new size.
+    #[test]
+    fn a_pane_layout_lands_at_once() {
+        for (from, to) in [(settings::PaneLayout::Two, settings::PaneLayout::One), (settings::PaneLayout::One, settings::PaneLayout::Two)] {
+            let mut s = init();
+            s.settings.pane_layout = from;
+            s.view_menu_open = true;
+            let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            let before = rt.presented("pane-wrap-0").expect("the first pane").0;
+            let item = rt.presented(&format!("view-opt-{to:?}")).expect("the menu's item").0;
+            let (x, y) = (item[0] + item[2] / 2.0, item[1] + item[3] / 2.0);
+            rt.pointer_move(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_down(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            let first = rt.presented("pane-wrap-0").expect("the first pane").0;
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+            }
+            let end = rt.presented("pane-wrap-0").expect("the first pane").0;
+            assert!((end[2] - before[2]).abs() > 100.0, "{from:?} to {to:?}: the pane's width changes, {before:?} to {end:?}");
+            assert!((first[2] - end[2]).abs() < 0.5, "{from:?} to {to:?}: {} wide on the first frame, {} at rest", first[2], end[2]);
+        }
+    }
+
+    /// One pane whose Details columns end short of its right edge: the header's rule runs on to
+    /// the edge, over the bar's gutter, with no empty piece of header there.
+    #[test]
+    fn the_header_runs_to_the_right_edge_past_the_columns() {
+        let mut s = init();
+        s.settings.pane_layout = settings::PaneLayout::One;
+        s.panes[0].set_entries(Ok(entries(0, 2272)));
+        s.panes[0].view_mode = model::ViewMode::Details;
+        let total: f32 = s.layout.columns[0].iter().sum();
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        let all = rt.elements();
+        let in_list = |key: &str| all.iter().find(|e| !e.exiting && e.path.contains("/list/") && e.key.as_deref() == Some(key)).map(|e| e.rect);
+        let viewport = in_list("viewport-0").expect("the viewport");
+        let head = in_list("v-head").expect("the header's gutter");
+        let rest = in_list("header-rest").expect("the header's rule past the columns");
+        assert!(total + 100.0 < viewport[2], "the columns ({total}) end short of the viewport: {viewport:?}");
+        assert!((rest[1] - viewport[1]).abs() < 0.5 && (rest[3] - ui::HEADER_H).abs() < 0.5, "as tall as the header, at its top: {rest:?} {viewport:?}");
+        assert!(rest[0] <= viewport[0] + total && rest[0] + rest[2] >= head[0] - 0.5, "from the columns to the gutter: {rest:?}, columns end at {}, gutter at {head:?}", viewport[0] + total);
     }
 
     /// What scrolling Details costs on the frames that bring new rows in: Rune mounts them

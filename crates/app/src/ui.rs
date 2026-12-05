@@ -4643,7 +4643,11 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 .fill(if selected { k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.10 }) } else { Color::TRANSPARENT })
                 .hover(k.c.hover)
                 .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut State| crate::set_pane_layout(s, layout))
+                // The panes take their new places at once, without sliding there.
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    tx.instant();
+                    crate::set_pane_layout(s, layout);
+                })
                 .child(icon(layout.icon(), 16.0).color(if selected { k.c.text_accent } else { k.c.icon_muted }))
                 .child(text(layout.label()).font(if selected { k.ty.text_small_medium } else { k.ty.text_small }).color(k.c.text_base).grow(1.0));
             menu = menu.child(item);
@@ -8087,7 +8091,16 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         ViewMode::List => 0.0,
         _ => mode.tile_metrics().1 + GRID_GAP,
     };
-    col().key("list").w(0.0).grow(1.0).h_full().min_w(0.0).child(crate::scrollbars::xy_bars(k, &key, viewport, header_h, pitch, s.waker.clone()).w_full().h_full())
+    // Behind the list, the header's rule runs on to the right edge: where the columns end short
+    // of it, the header doesn't stop at the last one, and the bar's gutter sits under it.
+    let header_rest = show_header.then(|| el().key("header-rest").pin(Some(0.0), Some(0.0), Some(0.0), None).h(HEADER_H).border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak));
+    col().key("list")
+        .w(0.0)
+        .grow(1.0)
+        .h_full()
+        .min_w(0.0)
+        .children(header_rest)
+        .child(crate::scrollbars::xy_bars(k, &key, viewport, header_h, pitch, s.waker.clone()).w_full().h_full())
 }
 
 /// The wheel in List's columns, turned sideways: a notch glides as Rune's own do, a trackpad's
