@@ -1857,10 +1857,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             tree::learn(s, p);
         }
     }
-    // The 256 px icons only while a pane in view draws its icons past 64 pt: Grid from its
-    // middle size up, or a smaller one zoomed by the system's text size.
+    // The 256 px icons only while a pane in view draws its icons past the 48 pt of the large
+    // ones: Grid past its smallest size, Cards' two largest, or a smaller one zoomed by the
+    // system's text size.
     let picker = s.picker_shown.then(|| &s.panes[PICKER_PANE]);
-    let big = s.panes[..s.settings.pane_layout.count()].iter().chain(picker).any(|p| p.view_mode.tile_metrics().2 * ui::text_zoom() > 64.0);
+    let big = s.panes[..s.settings.pane_layout.count()].iter().chain(picker).any(|p| sysicons::wants_jumbo(p.view_mode.tile_metrics().2, ui::text_zoom()));
     s.icons.set_big(big);
     let icons_came = s.icons.settle();
     let mut changed = std::mem::take(&mut s.main_dirty) | icons_came;
@@ -2759,12 +2760,13 @@ pub(crate) fn set_view_mode(s: &mut State, p: usize, mode: model::ViewMode) {
     }
 }
 
-/// Sets pane `p` to stop `stop` of the view popover's Size slider: Grid's tile size, or Details'
-/// row height (its zoom, gliding there when zoom animations are on). List has no sizes.
+/// Sets pane `p` to stop `stop` of the view popover's Size slider: Grid's or Cards' tile size, or
+/// Details' row height (its zoom, gliding there when zoom animations are on). List has no sizes.
 pub(crate) fn set_view_size(s: &mut State, p: usize, stop: usize, tx: &mut Tx) {
     let stop = stop.min(model::ViewMode::GRID_STOPS - 1);
-    match s.panes[p].view_mode {
-        model::ViewMode::Grid(now) if usize::from(now) != stop => set_view_mode(s, p, model::ViewMode::Grid(stop as u8)),
+    let mode = s.panes[p].view_mode;
+    match mode {
+        model::ViewMode::Grid(now) | model::ViewMode::Cards(now) if usize::from(now) != stop => set_view_mode(s, p, mode.at_stop(stop as u8)),
         model::ViewMode::Details => {
             let moved = s.zoom[p].set_row_height(anim::DETAILS_STOPS[stop], s.now, s.settings.zoom_animated());
             if moved && s.zoom[p].is_animating() {
@@ -5296,6 +5298,14 @@ fn main() {
             // Grid's in-between sizes, closed.
             ("view-grid-1", |s| view_scene(s, model::ViewMode::Grid(1))),
             ("view-grid-3", |s| view_scene(s, model::ViewMode::Grid(3))),
+            // Cards at their smallest, middle and largest sizes, and the popover open on them.
+            ("view-cards-0", |s| view_scene(s, model::ViewMode::Cards(0))),
+            ("view-cards-2", |s| view_scene(s, model::ViewMode::Cards(2))),
+            ("view-cards-4", |s| view_scene(s, model::ViewMode::Cards(4))),
+            ("view-menu-cards", |s| {
+                view_scene(s, model::ViewMode::Cards(2));
+                s.view_mode_menu = Some(0);
+            }),
             // The largest, Windows Explorer's Extra large icons, to compare the icons' art with.
             ("view-grid-4", |s| view_scene(s, model::ViewMode::Grid(4))),
             // Four panes, the popover open on a lower one: it has to fit under or over its button.
@@ -7218,7 +7228,7 @@ mod tests {
     #[test]
     fn files_dragged_onto_a_folder_of_the_list_go_into_it() {
         use rune::DragOperation as Op;
-        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::Grid(0)] {
+        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::Cards(2), model::ViewMode::Grid(0)] {
             let mut scene = DropScene::new(&format!("list-drop-{mode:?}"), 0);
             let a = scene.a.clone();
             scene.rt.update(|s, _| set_view_mode(s, 0, mode));
@@ -7258,7 +7268,7 @@ mod tests {
     /// Computador or below the rows, nowhere. On Windows the drop goes there, as the pointer said.
     #[test]
     fn a_drive_drag_lands_where_the_map_says() {
-        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::Grid(0)] {
+        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::Cards(2), model::ViewMode::Grid(0)] {
             let mut scene = DropScene::new(&format!("drive-map-{mode:?}"), 0);
             let (a, b) = (scene.a.clone(), scene.b.clone());
             scene.rt.update(|s, _| set_view_mode(s, 0, mode));
@@ -8231,6 +8241,87 @@ mod tests {
         rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
         rt.frame(1.0 / 60.0);
         assert_eq!(read(&mut rt).1, None, "Esc closes it");
+    }
+
+    /// The Cards tile of the view popover: picked from Details it opens at the middle size, laid
+    /// out in rows of 280-point cards; the Size slider then gives the cards each stop's size.
+    #[test]
+    fn the_cards_tile_lays_out_cards_and_the_slider_sizes_them() {
+        let mut rt = view_popover_runtime(model::ViewMode::Details);
+        let laid = |rt: &mut rune::Runtime<State>| {
+            let mut out = (model::ViewMode::Details, [0.0; 2], 0, None);
+            rt.update(|s, _| {
+                let flow = s.views[0].flow.get();
+                out = (s.panes[0].view_mode, flow.item, flow.per_line, s.view_mode_menu);
+            });
+            out
+        };
+        let (x, y) = rt.find("vm-tile-0-Cards").expect("the Cards tile");
+        press_at(&mut rt, x, y);
+        let (mode, item, per_line, menu) = laid(&mut rt);
+        assert_eq!((mode, item, menu), (model::ViewMode::Cards(2), [280.0, 74.0], Some(0)));
+        assert!(per_line >= 1, "{per_line}");
+        // A card holds its three lines: the name, the type, and a file's size.
+        let card = rt.presented(&row_key("f0")).expect("the first card").0;
+        assert_eq!((card[2], card[3]), (280.0, 74.0));
+        let (x, y) = size_stop_at(&rt, 4);
+        press_at(&mut rt, x, y);
+        assert_eq!(laid(&mut rt).0, model::ViewMode::Cards(4));
+        assert_eq!(laid(&mut rt).1, [340.0, 112.0]);
+        // Page Up and Page Down move by the cards in view.
+        let mut paged = (0, 0, [0.0; 4]);
+        rt.update(|s, _| paged = (s.grid_cols[0], s.page_rows[0], s.views[0].rect));
+        let cols = ((paged.2[2] - 8.0) / (340.0 + 8.0)).floor().max(1.0) as usize;
+        let rows = (paged.2[3] / (112.0 + 8.0)).floor().max(1.0) as usize;
+        assert_eq!((paged.0, paged.1), (cols, cols * rows), "{paged:?}");
+        let (x, y) = size_stop_at(&rt, 0);
+        press_at(&mut rt, x, y);
+        assert_eq!(laid(&mut rt).1, [240.0, 74.0]);
+        // Picked again, the Cards tile keeps the size; Grid opens at its own middle one.
+        let (x, y) = rt.find("vm-tile-0-Cards").unwrap();
+        press_at(&mut rt, x, y);
+        assert_eq!(laid(&mut rt).0, model::ViewMode::Cards(0));
+        let (x, y) = rt.find("vm-tile-0-Grid").unwrap();
+        press_at(&mut rt, x, y);
+        assert_eq!(laid(&mut rt).0, model::ViewMode::Grid(2));
+    }
+
+    /// The keyboard walks Cards as Grid's tiles: → to the next card, ↓ a row of cards down.
+    #[test]
+    fn the_keyboard_walks_the_cards_row_by_row() {
+        // The smallest cards, two or more to a row of the two panes' 1600-point window.
+        let mut rt = view_popover_runtime(model::ViewMode::Cards(0));
+        rt.update(|s, _| s.view_mode_menu = None);
+        rt.frame(1.0 / 60.0);
+        let (x, y) = rt.find(&row_key("f0")).expect("the first card");
+        press_at(&mut rt, x, y);
+        let state = |rt: &mut rune::Runtime<State>| {
+            let mut out = (None, 0);
+            rt.update(|s, _| out = (s.panes[0].cursor.clone(), s.views[0].flow.get().per_line));
+            out
+        };
+        let (cursor, cols) = state(&mut rt);
+        assert_eq!(cursor.as_deref(), Some("f0"));
+        assert!(cols >= 2, "{cols} cards a row");
+        rt.key(KeyEvent { key: Key::Right, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(state(&mut rt).0.as_deref(), Some("f1"));
+        rt.key(KeyEvent { key: Key::Down, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        let id = format!("f{}", 1 + cols);
+        assert_eq!(state(&mut rt).0, Some(id.clone()));
+        // F2 renames it in place: the field takes the card's line of the name.
+        rt.key(KeyEvent { key: Key::Function(2), mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        let mut renaming = None;
+        rt.update(|s, _| renaming = s.renaming.as_ref().map(|(p, e)| (*p, e.id.clone())));
+        assert_eq!(renaming, Some((0, id.clone())));
+        let card = rt.presented(&row_key(&id)).expect("the card").0;
+        let field = rt.presented("rename-input").expect("the rename field").0;
+        assert!(field[0] > card[0] + 40.0 && field[0] + field[2] <= card[0] + card[2] + 0.5 && field[1] >= card[1] && field[1] + field[3] <= card[1] + card[3] + 0.5, "{field:?} in {card:?}");
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
     }
 
     /// The list's thumb dragged: a nudge after a rest moves the list exactly as far as a pixel of

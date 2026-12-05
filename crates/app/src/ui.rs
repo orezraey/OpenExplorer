@@ -6217,7 +6217,7 @@ const SLIDER_KNOB: f32 = 18.0;
 pub(crate) fn fit_view(s: &mut State, p: usize) -> bool {
     let r = s.views[p].rect;
     let mode = s.panes[p].view_mode;
-    if mode.is_grid() {
+    if mode.is_tiled() {
         let (tile_w, tile_h, _) = mode.tile_metrics();
         let new_cols = grid_columns_for(r[2], tile_w);
         let visible_rows = (r[3] / (tile_h + GRID_GAP)).floor().max(1.0) as usize;
@@ -6247,7 +6247,7 @@ pub(crate) fn fit_view(s: &mut State, p: usize) -> bool {
     }
 }
 
-/// Pane `p`'s view popover, hanging from its view button: the layout (Details, List, Grid) as a
+/// Pane `p`'s view popover, hanging from its view button: the layout (Details, List, Cards, Grid) as a
 /// row of tiles, the size of that layout on a slider of five stops (not in List, which has no
 /// sizes), and switches for what the panes show.
 fn view_popover(s: &State, k: &Kit, p: usize) -> El {
@@ -6256,10 +6256,12 @@ fn view_popover(s: &State, k: &Kit, p: usize) -> El {
     let title = |words: &str| text(words.to_string()).font(k.ty.text_small_medium).color(k.c.text_base);
     let line = || el().w_full().h(1.0).fill(k.c.border_weak);
 
-    // Grid picked from another layout opens at its middle size; picked again it keeps its own.
+    // Cards and Grid picked from another layout open at their middle size; picked again they
+    // keep their own.
+    let cards = if matches!(mode, ViewMode::Cards(_)) { mode } else { ViewMode::Cards(ViewMode::GRID_DEFAULT) };
     let grid = if mode.is_grid() { mode } else { ViewMode::Grid(ViewMode::GRID_DEFAULT) };
     let mut tiles = row().w_full().gap(8.0);
-    for (name, choice) in [("Details", ViewMode::Details), ("List", ViewMode::List), ("Grid", grid)] {
+    for (name, choice) in [("Details", ViewMode::Details), ("List", ViewMode::List), ("Cards", cards), ("Grid", grid)] {
         let chosen = std::mem::discriminant(&mode) == std::mem::discriminant(&choice);
         let pick = move |s: &mut State| crate::set_view_mode(s, p, choice);
         tiles = tiles.child(choice_tile(k, format!("vm-tile-{p}-{name}"), choice.icon(), choice.label(), chosen, pick));
@@ -6284,9 +6286,9 @@ fn view_popover(s: &State, k: &Kit, p: usize) -> El {
         .child(col().w_full().gap(8.0).child(title(t!("ui.view_layout"))).child(tiles));
 
     if mode != ViewMode::List {
-        let stop = match mode {
-            ViewMode::Grid(i) => usize::from(i),
-            _ => crate::anim::details_stop(s.zoom[p].target),
+        let stop = match mode.stop() {
+            Some(i) => usize::from(i),
+            None => crate::anim::details_stop(s.zoom[p].target),
         }
         .min(ViewMode::GRID_STOPS - 1);
         let words = [
@@ -7733,7 +7735,10 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                     .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
             }
         }
-        ViewMode::Grid(_) => {
+        // Grid's tiles hold the icon over the name; Cards' the icon left of three lines. Both run
+        // in rows, as many to a row as fit, and behave alike.
+        ViewMode::Grid(_) | ViewMode::Cards(_) => {
+            let cards = matches!(mode, ViewMode::Cards(_));
             let (tile_w, tile_h, icon_size) = mode.tile_metrics();
             let vp_w = s.views[p].rect[2];
             let cols = if vp_w > 0.0 { grid_columns_for(vp_w, tile_w) } else { s.grid_cols[p].max(1) };
@@ -7757,16 +7762,14 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                 for i in start..end {
                     let e = &pane.entries[i];
                     let is_sel = pane.selected.contains(&e.id);
-                    let mut tile = col()
+                    let tile = if cards { row().px(10.0).py(8.0).gap(10.0).center_y() } else { col().padding(6.0).gap(5.0).items_center() };
+                    let mut tile = tile
                         .key(row_key(&e.id))
                         .role("row")
                         .label(shown(&e.name))
                         .focus_selected(is_sel)
                         .w(tile_w)
                         .h(tile_h)
-                        .padding(6.0)
-                        .gap(5.0)
-                        .items_center()
                         .radius(radius)
                         .clip_soft(radius);
                     tile = if is_sel { tile.fill(selected) } else { tile.hover(hover) };
@@ -7778,19 +7781,31 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                         _ => {
                             let name = shown(&e.name);
                             let ranges = crate::finder::match_ranges(&words, &name);
+                            // A card's name is on one line in the rows' size; a grid tile's wraps
+                            // under its icon.
+                            let name_font = if cards { font } else { tile_font };
                             let t_el = if s.settings.search_marker {
                                 let marks = ranges.into_iter().map(|r| rune::TextHighlight::new(r, marker));
-                                text(name).font(tile_font).color(text_c).text_highlights(marks)
+                                text(name).font(name_font).color(text_c).text_highlights(marks)
                             } else {
                                 let spans: Vec<Span> = ranges.into_iter().map(|r| Span::new(r.start, r.end).color(accent)).collect();
-                                text(name).font(tile_font).color(text_c).spans(spans)
+                                text(name).font(name_font).color(text_c).spans(spans)
                             };
-                            t_el.wrap().align(Align::Center).w_full().min_w(0.0)
+                            if cards { t_el.truncate().w_full().min_w(0.0) } else { t_el.wrap().align(Align::Center).w_full().min_w(0.0) }
                         }
                     };
-                    let tile = tile
-                        .child(entry_icon(s, &pane.loc, e, icon_size))
-                        .child(col().w_full().grow(1.0).min_h(0.0).clip_soft(0.0).child(label_el));
+                    let tile = if cards {
+                        // The type, then the size of a file or the date of a folder.
+                        let muted = |t: String| text(t).font(tile_font).color(muted_c).truncate().w_full().min_w(0.0);
+                        let last = if e.is_dir { e.modified.map(format_time) } else { e.size.map(format_size) };
+                        let mut lines = col().w(0.0).grow(1.0).min_w(0.0).gap(1.0).child(label_el).child(muted(e.kind_label()));
+                        if let Some(last) = last {
+                            lines = lines.child(muted(last));
+                        }
+                        tile.child(entry_icon(s, &pane.loc, e, icon_size)).child(lines)
+                    } else {
+                        tile.child(entry_icon(s, &pane.loc, e, icon_size)).child(col().w_full().grow(1.0).min_h(0.0).clip_soft(0.0).child(label_el))
+                    };
                     line = line.child(wire_entry_interactions(folder_drop(tile, s, p, e, drop_lit), p, &e.id));
                 }
                 line

@@ -40,7 +40,7 @@ muted for descriptions.
   (`.danger()` for one that removes). Field 28 pt high, radius 7, white (light) with a faint
   border, chevron at the right; its menu has a check on the chosen one.
   The one exception is a **tile row**, for a choice the user makes often and recognises by its
-  picture (the pane's layout: Details, List, Grid): tiles side by side sharing the row's
+  picture (the pane's layout: Details, List, Cards, Grid): tiles side by side sharing the row's
   width, 8 pt apart, 64 pt high, radius 7, a 20 pt icon over its `text_xsmall` name; faint grey
   at rest (`k.alpha(k.c.text_base, 0.05)`), a step stronger under the pointer, the chosen one
   in the Submit button's accent with white icon and words. `ui::choice_tile(k, key, glyph,

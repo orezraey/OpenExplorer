@@ -1005,6 +1005,7 @@
   "mega.unexpected_answer_from_mega_error": "Resposta inesperada do MEGA: {{error}}",
   "mega.used_used_of_total_in": "Usado: {{used}} de {{total}}\nNa Lixeira: {{in_rubbish}}",
   "mega.wrong_e_mail_or_password": "E-mail ou senha incorretos.",
+  "model.cards": "Cartões",
   "model.drive_letter": "Unidade ({{letter}})",
   "model.dvd_drive_letter": "Unidade de DVD ({{letter}})",
   "model.ext_file": "Arquivo {{ext}}",

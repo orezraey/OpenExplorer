@@ -1005,6 +1005,7 @@
   "mega.unexpected_answer_from_mega_error": "Unexpected answer from MEGA: {{error}}",
   "mega.used_used_of_total_in": "Used: {{used}} of {{total}}\nIn the Rubbish Bin: {{in_rubbish}}",
   "mega.wrong_e_mail_or_password": "Wrong e-mail or password.",
+  "model.cards": "Cards",
   "model.drive_letter": "Drive ({{letter}})",
   "model.dvd_drive_letter": "DVD Drive ({{letter}})",
   "model.ext_file": "{{ext}} File",

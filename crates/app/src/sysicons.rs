@@ -63,8 +63,8 @@ pub fn key_for(e: &Entry, loc: &Location) -> Option<IconKey> {
 pub type Rgba = (u32, u32, Vec<u8>);
 
 /// Windows Explorer icon sizes: `small` from `SHIL_SMALL` (16 px / DPI-scaled, Details & tree),
-/// `large` from `SHIL_EXTRALARGE` (48 px, Medium icons & Propriedades), and `jumbo` from
-/// `SHIL_JUMBO` (256 px, Large & Extra large icons) when the icon actually has artwork larger
+/// `large` from `SHIL_EXTRALARGE` (48 px, Grid's smallest tiles, Cards & Propriedades), and `jumbo`
+/// from `SHIL_JUMBO` (256 px, icons drawn past 48 pt) when the icon actually has artwork larger
 /// than 48 px.
 pub struct IconBitmaps {
     pub small: Rgba,
@@ -103,8 +103,8 @@ pub struct SysIcons {
     fixed: HashSet<IconKey>,
     /// Icons handed to the image cache and still decoding.
     decoding: Vec<IconKey>,
-    /// Some pane shows Large or Extra large icons: lookups bring the 256 px icon too. It costs
-    /// 256 KB a key, so the other views go without it.
+    /// Some pane draws its icons past 48 pt (`wants_jumbo`): lookups bring the 256 px icon too.
+    /// It costs 256 KB a key, so the other views go without it.
     big: bool,
     /// The keys asked for with the 256 px icon.
     asked_big: HashSet<IconKey>,
@@ -236,7 +236,7 @@ impl SysIcons {
 
     /// The best-resolution Windows shell icon for a display `size` in points, in a window
     /// zoomed by `zoom` (the system's text size, `ui::text_zoom`): `SHIL_JUMBO` (256 px) above
-    /// 64 pt as drawn, `SHIL_EXTRALARGE` (48 px) above 24 pt, and `SHIL_SMALL` otherwise. Zoomed,
+    /// 48 pt as drawn, `SHIL_EXTRALARGE` (48 px) above 24 pt, and `SHIL_SMALL` otherwise. Zoomed,
     /// anything drawn past `SHIL_SMALL`'s own 16 pt takes the 48 px one, which shrinks sharp
     /// where the small one would be stretched.
     pub fn get_sized(&self, key: &IconKey, size: f32, zoom: f32) -> Option<&Image> {
@@ -257,9 +257,16 @@ enum Resolution {
     Jumbo,
 }
 
+/// Whether an icon of `size` points in a window zoomed by `zoom` is drawn past the 48 pt of the
+/// large icons, so it takes the 256 px one instead of a stretched 48 px one; the panes ask for
+/// the 256 px icons (`SysIcons::set_big`) only while one of them draws its icons that large.
+pub fn wants_jumbo(size: f32, zoom: f32) -> bool {
+    size * zoom > 48.0
+}
+
 fn resolution(size: f32, zoom: f32) -> Resolution {
     let drawn = size * zoom;
-    if drawn > 64.0 {
+    if wants_jumbo(size, zoom) {
         Resolution::Jumbo
     } else if drawn > 24.0 || (zoom > 1.0 && drawn > 16.0) {
         Resolution::Large
@@ -552,12 +559,16 @@ mod tests {
     }
 
     /// Unzoomed, the sizes keep their icons. Zoomed by the text size, a 16 pt icon drawn bigger
-    /// takes the 48 px one instead of a stretched small one, and Medium icons the 256 px one.
+    /// takes the 48 px one instead of a stretched small one, and Grid's smallest the 256 px one.
     #[test]
     fn a_zoomed_icon_takes_a_bigger_bitmap() {
         assert_eq!(resolution(16.0, 1.0), Resolution::Small);
         assert_eq!(resolution(20.0, 1.0), Resolution::Small);
         assert_eq!(resolution(48.0, 1.0), Resolution::Large);
+        // Past 48 pt the 48 px icon would be stretched: Grid's 64 pt and Cards' 64 pt take the
+        // 256 px one, as the panes ask for it.
+        assert_eq!(resolution(64.0, 1.0), Resolution::Jumbo);
+        assert!(wants_jumbo(64.0, 1.0) && !wants_jumbo(48.0, 1.0) && wants_jumbo(40.0, 1.25));
         assert_eq!(resolution(96.0, 1.0), Resolution::Jumbo);
         assert_eq!(resolution(16.0, 1.25), Resolution::Large);
         assert_eq!(resolution(16.0, 2.25), Resolution::Large);
