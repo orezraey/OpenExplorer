@@ -831,6 +831,7 @@
   "main.connect_at_least_one_google": "Conecte pelo menos uma conta do Google Drive para pesquisar.",
   "main.couldnt_delete_path_the_process": "Não foi possível apagar {{path}}: O arquivo já está sendo usado por outro processo. (os error 32). Feche o que estiver usando o arquivo e tente de novo.",
   "main.couldnt_finish_the_listing_showing": "Não consegui terminar a listagem, mostrando o que chegou: {{error}}",
+  "main.couldnt_open_a_new_window": "Não consegui abrir uma nova janela: {{error}}",
   "main.downloading_to_where_the_items": "Baixando para onde os itens foram soltos: o Windows mostra o andamento.",
   "main.drop_copy_to": "Copiar para %1",
   "main.drop_in_a_folder_on": "Solte numa pasta de um dos discos",

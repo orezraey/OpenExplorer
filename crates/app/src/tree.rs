@@ -1254,12 +1254,12 @@ pub fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.focus(crate::pane_key(p), true);
             return true;
         }
-        // Voltar and Avançar work from anywhere in the pane.
-        Key::Left | Key::Right if mods.alt => return false,
+        // Voltar, Avançar and up a folder work from anywhere in the pane.
+        Key::Left | Key::Right | Key::Up if mods.alt => return false,
         // With modifiers these would move or open the files beside it.
         Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Enter => return true,
         Key::Delete | Key::Function(2) => return true,
-        _ if ['a', 'c', 'n', 'v', 'x'].iter().any(|&c| ev.is_command(c)) => return true,
+        _ if ['a', 'c', 'd', 'n', 'v', 'x'].iter().any(|&c| ev.is_command(c)) => return true,
         _ => return false,
     };
     s.active = p;
