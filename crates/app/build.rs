@@ -1,6 +1,11 @@
-//! Embeds `assets/icon.ico` as the Windows executable's application icon resource (ID 1).
+//! Embeds `assets/icon.ico` as the Windows executable's application icon resource (ID 1), and
+//! gives the Windows executable's main thread the stack Linux and macOS give theirs.
 
 use std::path::PathBuf;
+
+/// The main thread's stack on Windows. Windows' default is 1 MB, where Linux and macOS give 8: a
+/// debug build runs just past 1 MB on its first frames (a headless `--snap` overflowed it).
+const MAIN_STACK: u32 = 8 * 1024 * 1024;
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
@@ -24,6 +29,7 @@ fn main() {
             .expect("failed to run windres");
         assert!(status.success(), "windres failed with {status}");
         println!("cargo:rustc-link-arg-bin=openexplorer={}", obj_path.display());
+        println!("cargo:rustc-link-arg-bin=openexplorer=-Wl,--stack,{MAIN_STACK}");
         return;
     }
 
@@ -31,6 +37,7 @@ fn main() {
     let res = build_win32_res(&ico);
     std::fs::write(&res_path, res).expect("failed to write openexplorer.res");
     println!("cargo:rustc-link-arg-bin=openexplorer={}", res_path.display());
+    println!("cargo:rustc-link-arg-bin=openexplorer=/STACK:{MAIN_STACK}");
 }
 
 fn push_res_entry(out: &mut Vec<u8>, res_type: u16, res_id: u16, memory_flags: u16, language_id: u16, data: &[u8]) {
