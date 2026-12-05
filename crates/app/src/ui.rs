@@ -256,6 +256,11 @@ fn toggle_show_hidden(s: &mut State) {
     reload_hidden_views(s);
 }
 
+/// File extensions on or off: the lists draw their names again, nothing is read again.
+fn toggle_show_extensions(s: &mut State) {
+    change_settings(s, |c| c.show_extensions = !c.show_extensions);
+}
+
 fn toggle_clear_completed(s: &mut State) {
     change_settings(s, |c| c.clear_completed = !c.clear_completed);
     if s.settings.clear_completed {
@@ -6316,19 +6321,41 @@ fn view_popover(s: &State, k: &Kit, p: usize) -> El {
         body = body.child(line()).child(col().w_full().gap(8.0).child(title(t!("ui.size"))).child(col().w_full().gap(4.0).child(slider).child(marks)));
     }
 
-    let hidden = t!("ui.view_hidden_items");
-    let hidden_row = row()
-        .key(format!("vm-hidden-{p}"))
+    // A switch row: its words left and the switch right, a press anywhere on it flips it.
+    let switch_row = |key: &str, words: &'static str, on: bool, toggle: fn(&mut State)| {
+        row()
+            .key(format!("vm-{key}-{p}"))
+            .w_full()
+            .py(2.0)
+            .gap(12.0)
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .on_press(toggle)
+            .child(text(words).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0).grow(1.0))
+            .child(opt_switch(k, format!("sw-vm-{key}-{p}"), words, on, toggle))
+    };
+    let switches = col()
         .w_full()
-        .py(2.0)
-        .gap(12.0)
-        .center_y()
-        .cursor(Cursor::Pointer)
-        .on_press(toggle_show_hidden)
-        .child(text(hidden).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0).grow(1.0))
-        .child(opt_switch(k, format!("sw-vm-hidden-{p}"), hidden, s.settings.show_hidden, toggle_show_hidden));
-    body = body.child(line()).child(col().w_full().gap(6.0).child(hidden_row));
+        .gap(6.0)
+        .child(switch_row("hidden", t!("ui.view_hidden_items"), s.settings.show_hidden, toggle_show_hidden))
+        .child(switch_row("extensions", t!("ui.view_file_extensions"), s.settings.show_extensions, toggle_show_extensions));
+    body = body.child(line()).child(switches);
     popup_surface(k, body)
+}
+
+/// The name a pane's list draws for `e`: as shown, less a file's extension while File extensions
+/// is off ("report" for "report.pdf"). Folders, and a name its extension is all of (".gitignore"),
+/// keep it whole. Only where the lists draw a name: a row's accessible label, the rename field,
+/// the address bar, the tree, dialogs and the transfers keep the whole name.
+pub(crate) fn listed_name(s: &State, e: &crate::model::Entry) -> String {
+    let name = shown(&e.name);
+    if s.settings.show_extensions || e.is_dir || e.ext().is_none() {
+        return name;
+    }
+    match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
+        _ => name,
+    }
 }
 
 /// A tile of a row of big choices (the view popover's layouts): an icon over its name, a faint
@@ -7593,7 +7620,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                             .child(match &s.renaming {
                                 Some((rp, item)) if *rp == p && item.id == e.id => rename_field(s, rename_look),
                                 _ => {
-                                    let name = shown(&e.name);
+                                    let name = listed_name(s, e);
                                     let ranges = crate::finder::match_ranges(&words, &name);
                                     if s.settings.search_marker {
                                         // Experimental: as a highlighter marks them, painted under the
@@ -7626,7 +7653,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                 .pb(2.0 * row_h)
                 .growth(GrowthSpec::default())
                 .virtual_rows(n, row_h, move |s: &State, i| Cow::Owned(row_key(&s.panes[p].entries[i].id)), build)
-                .virtual_rows_version((pane.version, mode, w.map(f32::to_bits), order, row_h.to_bits(), s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
+                .virtual_rows_version((pane.version, mode, w.map(f32::to_bits), order, row_h.to_bits(), s.settings.show_extensions, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
         }
         ViewMode::List => {
             let radius = k.radius.sm;
@@ -7653,7 +7680,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                 let r = r.child(entry_icon(s, &pane.loc, e, 16.0)).child(match &s.renaming {
                     Some((rp, item)) if *rp == p && item.id == e.id => rename_field(s, rename_look),
                     _ => {
-                        let name = shown(&e.name);
+                        let name = listed_name(s, e);
                         let ranges = crate::finder::match_ranges(&words, &name);
                         if s.settings.search_marker {
                             let marks = ranges.into_iter().map(|r| rune::TextHighlight::new(r, marker));
@@ -7732,7 +7759,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                         .pb(2.0 * ROW_H)
                     .growth(GrowthSpec::default())
                     .virtual_rows(vrows, ROW_H, move |_, row_idx| Cow::Owned(format!("lr-{row_idx}")), build)
-                    .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
+                    .virtual_rows_version((pane.version, mode, cols, s.settings.show_extensions, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
             }
         }
         // Grid's tiles hold the icon over the name; Cards' the icon left of three lines. Both run
@@ -7779,7 +7806,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                     let label_el = match &s.renaming {
                         Some((rp, item)) if *rp == p && item.id == e.id => rename_field(s, rename_look),
                         _ => {
-                            let name = shown(&e.name);
+                            let name = listed_name(s, e);
                             let ranges = crate::finder::match_ranges(&words, &name);
                             // A card's name is on one line in the rows' size; a grid tile's wraps
                             // under its icon.
@@ -7817,7 +7844,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                 .pb(2.0 * GRID_PAD)
                 .growth(GrowthSpec::default())
                 .virtual_rows(grid_rows, row_h, move |_, row_idx| Cow::Owned(format!("gr-{row_idx}")), build)
-                .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
+                .virtual_rows_version((pane.version, mode, cols, s.settings.show_extensions, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
         }
     };
 

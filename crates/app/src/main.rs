@@ -5306,6 +5306,16 @@ fn main() {
                 view_scene(s, model::ViewMode::Cards(2));
                 s.view_mode_menu = Some(0);
             }),
+            // File extensions off: the popover open over Details, and Cards closed.
+            ("view-menu-no-ext", |s| {
+                view_scene(s, model::ViewMode::Details);
+                s.settings.show_extensions = false;
+                s.view_mode_menu = Some(0);
+            }),
+            ("view-cards-no-ext", |s| {
+                view_scene(s, model::ViewMode::Cards(2));
+                s.settings.show_extensions = false;
+            }),
             // The largest, Windows Explorer's Extra large icons, to compare the icons' art with.
             ("view-grid-4", |s| view_scene(s, model::ViewMode::Grid(4))),
             // Four panes, the popover open on a lower one: it has to fit under or over its button.
@@ -8284,6 +8294,61 @@ mod tests {
         let (x, y) = rt.find("vm-tile-0-Grid").unwrap();
         press_at(&mut rt, x, y);
         assert_eq!(laid(&mut rt).0, model::ViewMode::Grid(2));
+    }
+
+    /// File extensions off: Details draws a file's name without its extension, while a folder
+    /// with a dot and a dotfile keep theirs; F2 still renames the whole name. The popover's
+    /// switch brings the extensions back without reading the folder again.
+    #[test]
+    fn file_extensions_off_hide_them_in_the_list_only() {
+        let mut s = init();
+        let item = |name: &str, is_dir: bool| Entry { id: name.into(), name: name.into(), is_dir, size: Some(1), modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        s.panes[0].set_entries(Ok(vec![item("Leia-me.txt", false), item("Fotos.2024", true), item(".gitignore", false), item("Planilha 2026.xlsx", false)]));
+        s.settings.show_extensions = false;
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        // The words drawn in an item's row of pane 0's list.
+        let drawn = |rt: &rune::Runtime<State>, id: &str| -> Vec<String> {
+            let key = row_key(id);
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.path.contains(&ui::list_key(0)) && e.path.split('/').any(|seg| seg == key))
+                .filter_map(|e| e.text)
+                .collect()
+        };
+        let leia = drawn(&rt, "Leia-me.txt");
+        assert!(leia.iter().any(|t| t == "Leia-me") && !leia.iter().any(|t| t.contains(".txt")), "{leia:?}");
+        assert!(drawn(&rt, "Planilha 2026.xlsx").iter().any(|t| t == "Planilha 2026"));
+        assert!(drawn(&rt, "Fotos.2024").iter().any(|t| t == "Fotos.2024"), "a folder keeps its name");
+        assert!(drawn(&rt, ".gitignore").iter().any(|t| t == ".gitignore"), "a dotfile keeps its name");
+        // The row's accessible name stays whole.
+        assert_eq!(rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&row_key("Leia-me.txt"))).and_then(|e| e.label).as_deref(), Some("Leia-me.txt"));
+
+        // F2 renames the whole name.
+        let (x, y) = rt.find(&row_key("Leia-me.txt")).unwrap();
+        press_at(&mut rt, x, y);
+        rt.key(KeyEvent { key: Key::Function(2), mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        let mut field = String::new();
+        rt.update(|s, _| field = s.name_edit.text.clone());
+        assert_eq!(field, "Leia-me.txt");
+        assert!(rt.find("rename-input").is_some());
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+
+        // The switch in the popover: on again, the extension shows at once, the folder not read again.
+        let mut version = 0;
+        rt.update(|s, _| version = s.panes[0].version);
+        let (x, y) = rt.find("view-mode-0").unwrap();
+        press_at(&mut rt, x, y);
+        let (x, y) = rt.find("sw-vm-extensions-0").expect("the File extensions switch");
+        press_at(&mut rt, x, y);
+        let mut after = (false, 0);
+        rt.update(|s, _| after = (s.settings.show_extensions, s.panes[0].version));
+        assert_eq!(after, (true, version));
+        assert!(drawn(&rt, "Leia-me.txt").iter().any(|t| t == "Leia-me.txt"), "{:?}", drawn(&rt, "Leia-me.txt"));
     }
 
     /// The keyboard walks Cards as Grid's tiles: → to the next card, ↓ a row of cards down.
