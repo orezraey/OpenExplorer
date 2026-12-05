@@ -62,12 +62,6 @@ pub struct Previews {
 
 impl Previews {
     pub fn start(&mut self, images: ImageCache) {
-        // JPEG XL, for every decoder: `image` keeps its decoders for the whole process, and a
-        // second call adds nothing (its signatures, a list, are added only the first time).
-        if image::hooks::register_decoding_hook("jxl".into(), Box::new(|r| Ok(Box::new(Jxl(jxl_oxide::integration::JxlDecoder::new(r)?))))) {
-            image::hooks::register_format_detection_hook("jxl".into(), &[0xff, 0x0a], None);
-            image::hooks::register_format_detection_hook("jxl".into(), b"\0\0\0\x0cJXL \r\n\x87\n", None);
-        }
         self.images = Some(images);
     }
 
@@ -75,49 +69,6 @@ impl Previews {
     /// [`crate::licenses`]): a read on its way for a file stops.
     pub fn number(&self) -> u64 {
         self.latest.fetch_add(1, Ordering::Relaxed) + 1
-    }
-}
-
-/// jxl-oxide's JPEG XL decoder, saying its pixels need no turning: it hands them upright
-/// already, by the orientation in the file's header. Rune reads the orientation from the Exif,
-/// and a file whose Exif says it again would be turned twice.
-struct Jxl<R>(jxl_oxide::integration::JxlDecoder<R>);
-
-/// The memory jxl-oxide may take a pixel, when that's more than Rune's budget. Rune's is for the
-/// decoded picture alone (256 MiB, less the picture), and jxl-oxide counts its working planes in
-/// it too: a 12 MP photo needs about 26 bytes a pixel, 30 with transparency, so with Rune's it
-/// fails. Never past [`JXL_MOST`]: a photo of up to about 44 MP decodes, a larger one (or a
-/// file claiming to be) says it couldn't be read instead of taking gigabytes.
-const JXL_BYTES_PER_PIXEL: u64 = 36;
-/// The most memory jxl-oxide may take for one image: 1.5 GiB.
-const JXL_MOST: u64 = 3 << 29;
-
-impl<R: Read> image::ImageDecoder for Jxl<R> {
-    fn dimensions(&self) -> (u32, u32) {
-        self.0.dimensions()
-    }
-    fn color_type(&self) -> image::ColorType {
-        self.0.color_type()
-    }
-    fn icc_profile(&mut self) -> image::ImageResult<Option<Vec<u8>>> {
-        self.0.icc_profile()
-    }
-    fn orientation(&mut self) -> image::ImageResult<image::metadata::Orientation> {
-        Ok(image::metadata::Orientation::NoTransforms)
-    }
-    fn set_limits(&mut self, mut limits: image::Limits) -> image::ImageResult<()> {
-        let (w, h) = self.0.dimensions();
-        if let Some(most) = &mut limits.max_alloc {
-            let need = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(JXL_BYTES_PER_PIXEL);
-            *most = (*most).max(need.min(JXL_MOST));
-        }
-        self.0.set_limits(limits)
-    }
-    fn read_image(self, buf: &mut [u8]) -> image::ImageResult<()> {
-        self.0.read_image(buf)
-    }
-    fn read_image_boxed(self: Box<Self>, buf: &mut [u8]) -> image::ImageResult<()> {
-        self.0.read_image(buf)
     }
 }
 

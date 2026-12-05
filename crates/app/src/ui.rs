@@ -7352,7 +7352,9 @@ fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
             return;
         }
         s.status = match outcome {
-            DragOutcome::Cancelled => t!("ui.drag_canceled").into(),
+            // Rune tells Escape and a drop nobody took apart where the system does; both read
+            // as before, a canceled drag.
+            DragOutcome::Cancelled | DragOutcome::Escaped | DragOutcome::NotAccepted => t!("ui.drag_canceled").into(),
             DragOutcome::Copied => t!("ui.drag_ended_copied").into(),
             DragOutcome::Moved => t!("common.drag_ended_moved").into(),
             o => tr!("ui.drag_ended_outcome", outcome = format!("{:?}", o)),
