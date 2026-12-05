@@ -3500,7 +3500,21 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.is_command('t') {
-        tabs::open_picker(s, p);
+        // File explorer mode opens the new tab on the folder in view, as the system's file
+        // manager does; a search, or the "+" picker, still asks where to go. A folder opened
+        // from a Drive search's results is a folder like any other.
+        let here = &s.panes[p].loc;
+        let search = match here {
+            Location::Found(_) | Location::DriveSearch(_) | Location::Server { find: Some(_), .. } => true,
+            Location::Drive { space: Space::Search(_), path, .. } => path.is_empty(),
+            _ => false,
+        };
+        let folder = !s.tabs[p].is_picker() && !search;
+        if s.settings.explorer_mode && folder {
+            tabs::open_new_tab(s, p, here.clone());
+        } else {
+            tabs::open_picker(s, p);
+        }
         return true;
     }
     if ev.is_command('w') && !s.tabs[p].is_picker() {
@@ -7562,6 +7576,62 @@ mod tests {
         assert!(!browser_key_in_window(&mut s, &Key::Escape, &tx));
     }
 
+    /// Ctrl+T in file explorer mode opens a new tab on the folder in view, the old tab kept on
+    /// it too; in the standard mode, and from a search, it opens the "+" picker.
+    #[test]
+    fn ctrl_t_in_explorer_mode_opens_the_folder_in_view() {
+        let mut s = init();
+        let ctrl_t = KeyEvent { key: Key::Command('t'), mods: Mods { ctrl: true, ..Mods::default() } };
+        let mut tx = Tx::default();
+        let downloads = Location::Mock(vec!["Downloads".into()]);
+        navigate(&mut s, 0, downloads.clone());
+        let (before, was) = (s.tabs[0].items.len(), s.tabs[0].active.expect("a tab"));
+        assert!(key(&mut s, 0, &ctrl_t, &mut tx));
+        assert!(s.tabs[0].is_picker(), "the standard mode asks where to go");
+        tabs::cancel_picker(&mut s, 0);
+        assert_eq!(s.panes[0].loc, downloads);
+
+        s.settings.explorer_mode = true;
+        assert!(key(&mut s, 0, &ctrl_t, &mut tx));
+        assert!(!s.tabs[0].is_picker());
+        assert_eq!((s.tabs[0].items.len(), s.tabs[0].active), (before + 1, Some(before)));
+        assert_eq!(s.panes[0].loc, downloads);
+        assert_eq!(s.tabs[0].items[was].pane.as_ref().map(|p| &p.loc), Some(&downloads));
+
+        // A search's results are no folder to open again: the picker asks.
+        s.panes[0].loc = Location::Found(Box::new(model::Found { text: "x".into(), within: None, place: String::new() }));
+        assert!(key(&mut s, 0, &ctrl_t, &mut tx));
+        assert!(s.tabs[0].is_picker());
+        assert_eq!(s.tabs[0].items.len(), before + 1);
+        // On the picker it stays the picker, adding no tab.
+        assert!(key(&mut s, 0, &ctrl_t, &mut tx));
+        assert!(s.tabs[0].is_picker());
+        assert_eq!(s.tabs[0].items.len(), before + 1);
+
+        // A search across every Drive account asks too.
+        tabs::cancel_picker(&mut s, 0);
+        s.panes[0].loc = Location::DriveSearch(Box::new(model::DriveSearch { text: "fotos".into() }));
+        assert!(key(&mut s, 0, &ctrl_t, &mut tx));
+        assert!(s.tabs[0].is_picker());
+
+        // A Drive search asks too, but a folder opened from its results opens again.
+        let found = |path: Vec<(String, String)>| Location::Drive {
+            email: "a@b.c".into(),
+            space: Space::Search(Box::new(model::Search { text: "fotos".into(), within: openexplorer_gdrive::search::Within::Everything, place: actions::all_of_drive() })),
+            path,
+        };
+        tabs::cancel_picker(&mut s, 0);
+        s.panes[0].loc = found(Vec::new());
+        assert!(key(&mut s, 0, &ctrl_t, &mut tx));
+        assert!(s.tabs[0].is_picker());
+        tabs::cancel_picker(&mut s, 0);
+        let folder = found(vec![("id1".into(), "Fotos 2024".into())]);
+        s.panes[0].loc = folder.clone();
+        assert!(key(&mut s, 0, &ctrl_t, &mut tx));
+        assert!(!s.tabs[0].is_picker());
+        assert_eq!((s.tabs[0].items.len(), &s.panes[0].loc), (before + 2, &folder));
+    }
+
     #[test]
     fn accounts_hub_lists_filters_opens_panes_and_removes() {
         let mut s = init();
@@ -8753,6 +8823,36 @@ mod tests {
         assert_eq!(ui::found_tabs("Ctrl+C"), vec![Animations]);
         assert!(ui::found_tabs("xyzzy").is_empty());
         assert_eq!(ui::fold("Ação Rápida Ç"), "acao rapida c");
+    }
+
+    /// Opções grows with the window, 62 % of its width and 80 % of its height, never under the
+    /// old 840 × 608 points, and stays whole inside a window too small for that.
+    #[test]
+    fn options_grow_with_the_window() {
+        for (w, h, want_w, want_h) in [
+            (2560.0_f32, 1440.0_f32, 2560.0 * 0.62, 1440.0_f32 * 0.8),
+            (1920.0, 1080.0, 1920.0 * 0.62, 1080.0 * 0.8),
+            (1280.0, 800.0, 840.0, 800.0 * 0.8),
+            (1000.0, 700.0, 840.0, 608.0),
+            (900.0, 600.0, 840.0, 600.0 - 32.0),
+            (860.0, 600.0, 860.0 - 32.0, 600.0 - 32.0),
+        ] {
+            let mut s = init();
+            s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))));
+            let mut rt = rune::Runtime::new(s, ui::view, (w, h), rune::Env::new(false, 1.0));
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+            }
+            let d = rt.presented("options-dialog").expect("Opções").0;
+            // The dialog's edge pads its body by a point on each side; the layer around it pads 16.
+            let want_h = (want_h + 2.0).min(h - 32.0);
+            assert!((d[2] - want_w).abs() < 1.0, "{w}×{h}: Opções {d:?} is {want_w} wide");
+            assert!((d[3] - want_h).abs() < 1.0, "{w}×{h}: Opções {d:?} is {want_h} tall");
+            assert!(d[0] >= 0.0 && d[1] >= 0.0 && d[0] + d[2] <= w && d[1] + d[3] <= h, "{w}×{h}: Opções {d:?} inside the window");
+            // Concluído's footer whole, inside the dialog's edge.
+            let f = rt.presented("opt-footer").expect("the footer").0;
+            assert!(f[1] + f[3] <= d[1] + d[3] - 1.0 + 0.01, "{w}×{h}: the footer {f:?} inside Opções {d:?}");
+        }
     }
 
     /// Opções' choices among a few open in a menu under their field: choosing one takes it and
