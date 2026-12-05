@@ -1143,6 +1143,12 @@ fn note_dialog_host(s: &mut State, picker: bool) {
         s.dialog_in_picker = false;
     } else if !DIALOG_BEFORE_TURN.with(std::cell::Cell::get) {
         s.dialog_in_picker = picker;
+        // Rune runs a press's handler and draws the window in the same turn, so Procurar pasta
+        // drew this turn's frame before the dialog was known to be its own: it draws again now,
+        // not at whatever next wakes it.
+        if picker {
+            s.notify_picker();
+        }
     }
 }
 
@@ -8967,6 +8973,64 @@ mod tests {
             assert!(s.sync.browse.is_none() && s.active == 1);
             assert_eq!(s.sync.pairs[0].left, Some(sync::SyncLocation::Local(dados.join("2024"))));
         });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Nova pasta pressed in Procurar pasta shows its box at the next frame. Rune runs the press
+    /// and draws the window in one turn, and only the turn's end says the dialog is that
+    /// window's: the window must draw again then, not wait for something else to wake it.
+    #[test]
+    fn nova_pasta_in_procurar_pasta_shows_at_once() {
+        let root = std::env::temp_dir().join("openexplorer-picker-new-folder");
+        let _ = std::fs::remove_dir_all(&root);
+        let dados = root.join("Disco").join("Dados");
+        std::fs::create_dir_all(dados.join("2024")).unwrap();
+        let mut s = init();
+        s.cache = cache::Cache::memory_only();
+        s.places = places::Places { desktop: None, desktop_also: Vec::new(), documents: None, pictures: None, user: Vec::new(), wsl: Vec::new() };
+        s.local_drives = vec![(root.join("Disco"), model::DriveKind::Fixed)];
+        s.main_tab = MainTab::Sync;
+        let pair = s.sync.pairs[0].id;
+        sync::open_browse_at(&mut s, pair, sync::Side::Left, Location::Local(dados.clone()));
+        let mut rt = rune::Runtime::new(s, sync_ui::picker_window_view, (900.0, 640.0), rune::Env::new(false, 1.0));
+        let mut now = 0.0;
+        for _ in 0..300 {
+            now += 1.0 / 60.0;
+            let at = now;
+            rt.update_if(|s, tx| poll(s, at, tx) | poll_picker_window(s, at, tx));
+            rt.frame(1.0 / 60.0);
+            if rt.find(&row_key("2024")).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(rt.find(&row_key("2024")).is_some(), "the folder never listed");
+        // The picker's turn starts with no dialog open.
+        rt.update_if(|s, _| {
+            DIALOG_BEFORE_TURN.with(|c| c.set(s.dialog.is_some()));
+            false
+        });
+        let (x, y) = rt.find(&format!("pane-new-folder-{PICKER_PANE}")).expect("Nova pasta's button");
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        // The frame of the press drew no box: the dialog wasn't the picker's yet.
+        assert!(rt.find("name-input").is_none(), "the press's own frame already shows the box");
+        // The turn ends (`leave_picker_turn`), without itself drawing.
+        rt.update_if(|s, _| {
+            assert!(matches!(s.dialog, Some(actions::Dialog::NewFolder { .. })));
+            note_dialog_host(s, true);
+            false
+        });
+        // The very next frame draws the box: only the picker's own poll runs, nothing else.
+        now += 1.0 / 60.0;
+        let at = now;
+        rt.update_if(|s, tx| poll_picker_window(s, at, tx));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("name-input").is_some(), "Nova pasta's box waits for something else to wake the window");
         let _ = std::fs::remove_dir_all(&root);
     }
 
