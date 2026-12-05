@@ -2,6 +2,54 @@
 
 [English](CHANGELOG.md)
 
+## 0.9.0 - 2026-12-04
+
+O Open Explorer 0.9.0 mostra a prévia dos arquivos no Espaço, guarda pastas criptografadas em servidores e nuvens, roda tarefas agendadas mesmo com o aplicativo fechado e traz uma linha de comando no estilo do rclone.
+
+### Prévia rápida
+
+- O Espaço sobre um arquivo mostra ele por cima da janela, do seu computador, das nuvens e dos servidores. Os botões dela vão para o arquivo anterior e o próximo.
+- As imagens abrem nos formatos de sempre e também em TIFF, AVIF e JPEG XL. No Windows, HEIC, RAW de câmera e imagens muito grandes aparecem pela miniatura do próprio Windows.
+- Arquivos de texto, código e Markdown aparecem numa folha, e PDFs página por página. Texto em chinês, japonês e coreano num PDF que não traz as próprias fontes é desenhado com as fontes do sistema.
+
+### Pastas criptografadas
+
+- Nova pasta criptografada cria uma pasta cujos arquivos são criptografados neste computador antes de irem para um servidor ou nuvem. Com a senha, o painel mostra os arquivos como em qualquer pasta.
+- Abrir como pasta criptografada abre uma criada pelo rclone, que usa o mesmo formato.
+- A senha pode ficar guardada no cofre de credenciais deste computador, nunca num arquivo. Reconectar uma conta também reconecta as pastas criptografadas dela.
+
+### Tarefas agendadas
+
+- Tarefas agendadas copiam, movem ou sincronizam pastas uma vez num horário marcado, a cada tantos dias, semanas ou meses, ou cada vez que você entra no computador.
+- As tarefas rodam mesmo com o Open Explorer fechado, no Windows (a cópia portátil também), no Linux e no macOS. Uma tarefa que não pôde rodar na hora dela aparece como Pulada.
+
+### Linha de comando
+
+- Uma linha de comando no estilo do rclone chega a todos os lugares que os painéis alcançam: listar, criar pastas, copiar, mover, sincronizar, comparar, excluir, mostrar o espaço usado e medir a velocidade, com `--dry-run` e `--json` onde fazem sentido.
+- No Windows, o `openexplorer-cli` fica no PATH depois da instalação, e o `copy -P` mostra o andamento enquanto copia.
+
+### Outras melhorias
+
+- Renomear no Google Drive, OneDrive, Dropbox, MEGA e servidores aparece no painel conforme cada item é confirmado.
+- O campo de endereço tem o menu do botão direito do próprio aplicativo: Recortar, Copiar, Colar, Colar e ir e Selecionar tudo, com ícones e atalhos.
+- Um menu do botão direito abre na hora onde você clica, mesmo enquanto outro está fechando.
+- A rolagem da roda do mouse começa na hora, sem arrancada lenta, em todas as janelas.
+- Um clique na trilha da barra de rolagem de uma lista anda exatamente as linhas que estão à vista.
+- Leitores de tela contam uma pasta da árvore entre as irmãs dela.
+- Opções › Geral › Sobre lista as licenças de terceiros.
+
+### Correções
+
+- No modo Lista, em que os itens ficam em colunas da esquerda para a direita, a roda do mouse não fazia nada. Agora ela rola as colunas para o lado, como no Explorador do Windows.
+- A sincronização podia perder um arquivo cujo nome muda só em maiúsculas e minúsculas entre os dois lados, como Docs\a.txt e docs\a.txt: ela achava que eram dois arquivos, copiava um e apagava o outro. Agora entende que são o mesmo arquivo.
+- Uma cópia no computador interrompida no meio (a janela fechada, o aplicativo encerrado) podia deixar um arquivo incompleto com o nome verdadeiro. Arquivos grandes agora só recebem o nome quando estão inteiros.
+- No Linux e no macOS, Cancelar esperava o arquivo que estava sendo copiado terminar, mesmo um arquivo de vários gigabytes. Agora para no meio do arquivo e apaga a parte copiada.
+- No Linux e no macOS, um arquivo copiado ficava com a data de hoje, e uma sincronização logo depois copiava tudo de novo. Agora as cópias mantêm a data do original.
+- No Linux, as contas de nuvem precisavam entrar de novo depois de cada reinício. Agora os logins ficam guardados no chaveiro do sistema (GNOME Keyring, KWallet).
+- No Linux e no macOS, Transferências e as mensagens de cópia escreviam os caminhos com barra invertida, como "Servidor\arquivo.txt". Agora usam "/".
+- Num caminho profundo numa janela estreita, a barra de endereço encolhia cada passo até sobrarem só as setas. Agora a pasta aberta mantém o nome.
+- Com o tema claro num Windows configurado para apps escuros, alguns menus e dicas desenhados pelo Windows saíam escuros. Agora seguem o tema escolhido em Opções.
+
 ## 0.8.0 - 2026-12-01
 
 O Open Explorer 0.8.0 dá um visual novo e único ao aplicativo inteiro, solta arquivos nas pastas da árvore e da lista, e continua de onde parou depois que o computador dorme.

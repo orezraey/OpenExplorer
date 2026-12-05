@@ -2,6 +2,54 @@
 
 [Português](CHANGELOG.pt-BR.md)
 
+## 0.9.0 - 2026-12-04
+
+Open Explorer 0.9.0 previews files on Space, keeps encrypted folders on servers and clouds, runs scheduled tasks even with the app closed, and brings a command line modeled on rclone.
+
+### Quick preview
+
+- Space on a file shows it over the window, from your computer, the clouds and servers. Its buttons go to the previous and next file.
+- Images open in their usual formats and also in TIFF, AVIF and JPEG XL. On Windows, HEIC, camera RAW and very large images show through Windows' own thumbnail.
+- Text, code and Markdown files show on a sheet, and PDFs page by page. Chinese, Japanese and Korean text in a PDF that doesn't carry its fonts is drawn in the system's fonts.
+
+### Encrypted folders
+
+- New encrypted folder makes a folder whose files are encrypted on this computer before they go to a server or cloud. With its password, the pane shows its files as in any folder.
+- Open as encrypted folder opens one made by rclone, which uses the same format.
+- The password can be kept in this computer's credential store, never in a file. Reconnecting an account also reconnects the encrypted folders on it.
+
+### Scheduled tasks
+
+- Scheduled tasks copy, move or sync folders once at a set time, every few days, weeks or months, or each time you sign in to the computer.
+- Tasks run even with Open Explorer closed, on Windows (the portable copy too), Linux and macOS. A task that couldn't run at its time shows as Skipped.
+
+### Command line
+
+- A command line modeled on rclone reaches every place the panes do: list, create folders, copy, move, sync, check, delete, show the space used and measure the speed, with `--dry-run` and `--json` where they apply.
+- On Windows, `openexplorer-cli` is on the PATH after installing, and `copy -P` shows the progress as it goes.
+
+### Other improvements
+
+- Renames on Google Drive, OneDrive, Dropbox, MEGA and servers show in the pane as each item is confirmed.
+- The address field has the app's own right-click menu: Cut, Copy, Paste, Paste and go and Select all, with icons and shortcuts.
+- A right-click menu opens at once where you click, even while another one is closing.
+- The mouse wheel's scroll starts at once instead of easing in, in every window.
+- A click on a list's scroll bar track moves exactly by the rows in view.
+- Screen readers count a folder of the tree among its siblings.
+- Options › General › About lists the third-party licenses.
+
+### Fixes
+
+- In List view, where the items run in columns from left to right, the mouse wheel did nothing. It now scrolls the columns sideways, as in Windows Explorer.
+- Sync could lose a file whose name differs only in letter case between the two sides, such as Docs\a.txt and docs\a.txt: it took them for two files, copying one and deleting the other. It now takes them for the same file.
+- A copy on the computer stopped half-way (the window closed, the app ended) could leave a short file under the real name. Big files now take their name only once whole.
+- On Linux and macOS, Cancel waited for the file being copied to finish, even a file of several gigabytes. It now stops mid-file and takes the half-copied file away.
+- On Linux and macOS, a copied file got today's date, so a sync right after copied everything again. Copies now keep the original's date.
+- On Linux, cloud accounts had to sign in again after every restart. Sign-ins are now kept in the system's keyring (GNOME Keyring, KWallet).
+- On Linux and macOS, Transfers and the copy messages wrote paths with a backslash, as in "Server\file.txt". They now use "/".
+- On a deep path in a narrow window, the address bar shrank every step until only the arrows were left. The open folder now keeps its name.
+- With the light theme on a Windows set to dark apps, some menus and tooltips drawn by Windows came out dark. They now follow the theme chosen in Options.
+
 ## 0.8.0 - 2026-12-01
 
 Open Explorer 0.8.0 gives the whole app one new look, drops files into the folders of the tree and the list, and picks up where it left off after the computer sleeps.
