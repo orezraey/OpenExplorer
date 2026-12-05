@@ -54,8 +54,6 @@ Follow the style of the newest entries (0.7.x):
 
 Open Explorer X.Y.Z <one sentence: the two or three things this version brings>.
 
-### Before you update        (only while a note still applies; copy it from the last entry
-                              and update its version number)
 ### <Area>                   (one section per area the user sees: Drag and drop, Sync,
                               Google Drive between accounts, Languages, …)
 ### Other improvements       (small things that fit no area)
@@ -71,8 +69,10 @@ Open Explorer X.Y.Z <one sentence: the two or three things this version brings>.
   it is in the last tag (`git merge-base --is-ancestor <commit that broke it> <last tag>`). A
   fix of something that came after the tag, or a change that only undoes a workaround, is left
   out.
-- **Before you update** stays only while what it warns about can still happen to someone
-  updating from a version still in use; say in step 4 whether you kept it and why.
+- Each fix says what went wrong, where, and what happens now ("In List view, the mouse wheel
+  did nothing. It now scrolls the columns sideways."), never just the place it was in.
+- No **Before you update** section: the maintainer dropped it (2026-12-04). Don't copy it
+  from older entries.
 - Every translation has the same `## X.Y.Z - YYYY-MM-DD` heading, byte for byte, and the same
   sections and bullets. No `## ` line inside an entry: the release workflow cuts each entry at
   the next one.
@@ -111,8 +111,7 @@ with a message written to a file (`git commit -F`), in English, with no attribut
 Version X.Y.Z: <the same two or three things, short>
 
 The changelog says what X.Y.Z brings over <previous>, for the people who use the app: <one
-paragraph naming each section's points in plain words>. <Whether it keeps the Before you
-update note.>
+paragraph naming each section's points in plain words>.
 ```
 
 ## 7. Report and ask
