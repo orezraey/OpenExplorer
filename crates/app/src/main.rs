@@ -1857,8 +1857,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             tree::learn(s, p);
         }
     }
-    // The 256 px icons only while a pane in view draws its icons past 64 pt: Large or Extra
-    // large icons, or Medium ones zoomed by the system's text size.
+    // The 256 px icons only while a pane in view draws its icons past 64 pt: Grid from its
+    // middle size up, or a smaller one zoomed by the system's text size.
     let picker = s.picker_shown.then(|| &s.panes[PICKER_PANE]);
     let big = s.panes[..s.settings.pane_layout.count()].iter().chain(picker).any(|p| p.view_mode.tile_metrics().2 * ui::text_zoom() > 64.0);
     s.icons.set_big(big);
@@ -2743,20 +2743,36 @@ pub(crate) fn set_pane_layout(s: &mut State, layout: settings::PaneLayout) {
     s.main_tab = MainTab::Explore;
 }
 
-/// Sets the file display mode (Extra large / Large / Medium icons, List, Details) for pane `p`.
+/// Sets how pane `p` shows its items (Details, List, or Grid at a size). The view popover
+/// stays open: its slider and switches are used on the layout just picked.
 pub(crate) fn set_view_mode(s: &mut State, p: usize, mode: model::ViewMode) {
     s.active = p;
     s.panes[p].view_mode = mode;
-    s.view_mode_menu = None;
+    // Page Up and Page Down move by the new layout's page at once, not the old one's until the
+    // window is resized (a laid-out viewport only reports a change of its own size).
+    let [_, _, w, h] = s.views[p].rect;
+    if w > 0.0 && h > 0.0 {
+        ui::fit_view(s, p);
+    }
     if s.lasso.as_ref().is_some_and(|l| l.pane == p) {
         s.lasso = None;
     }
 }
 
-/// Cycles pane `p` directly to the next file display mode.
-pub(crate) fn cycle_view_mode(s: &mut State, p: usize) {
-    let next = s.panes[p].view_mode.next();
-    set_view_mode(s, p, next);
+/// Sets pane `p` to stop `stop` of the view popover's Size slider: Grid's tile size, or Details'
+/// row height (its zoom, gliding there when zoom animations are on). List has no sizes.
+pub(crate) fn set_view_size(s: &mut State, p: usize, stop: usize, tx: &mut Tx) {
+    let stop = stop.min(model::ViewMode::GRID_STOPS - 1);
+    match s.panes[p].view_mode {
+        model::ViewMode::Grid(now) if usize::from(now) != stop => set_view_mode(s, p, model::ViewMode::Grid(stop as u8)),
+        model::ViewMode::Details => {
+            let moved = s.zoom[p].set_row_height(anim::DETAILS_STOPS[stop], s.now, s.settings.zoom_animated());
+            if moved && s.zoom[p].is_animating() {
+                tx.wake_at(s.now + 1.0 / 60.0);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Opens `loc` in pane `p` (0 = left, 1 = right) and switches to `Explorar`.
@@ -4710,6 +4726,15 @@ fn cache_scene(s: &mut State, then: fn(&mut caches::Page)) {
     s.dialog = Some(actions::Dialog::Options(Box::new(v)));
 }
 
+/// The view popover's scenes: the left pane on the simulated drive's top folder (a long name to
+/// wrap), the right one on its photos, both in `mode`; never the user's Desktop.
+fn view_scene(s: &mut State, mode: model::ViewMode) {
+    switch(s, 1, Location::Mock(vec!["Fotos".into()]));
+    switch(s, 0, Location::Mock(Vec::new()));
+    set_view_mode(s, 1, mode);
+    set_view_mode(s, 0, mode);
+}
+
 /// The scenes' server: `rclone serve webdav <folder> --addr 127.0.0.1:28095`.
 fn server_scene(s: &mut State, find: Option<&str>) {
     let server = openexplorer_remote::Server {
@@ -5256,6 +5281,31 @@ fn main() {
                 let _ = std::fs::write(dir.join("enviar.txt"), "Um arquivo pequeno para enviar ao servidor.\n");
                 server_scene(s, None);
                 switch(s, 1, Location::Local(dir));
+            }),
+            // The view popover of the first pane, open on Details, both panes on the simulated
+            // drive (never the user's Desktop).
+            ("view-menu", |s| {
+                view_scene(s, model::ViewMode::Details);
+                s.view_mode_menu = Some(0);
+            }),
+            // The same on Grid at its middle size.
+            ("view-menu-grid", |s| {
+                view_scene(s, model::ViewMode::Grid(2));
+                s.view_mode_menu = Some(0);
+            }),
+            // Grid's in-between sizes, closed.
+            ("view-grid-1", |s| view_scene(s, model::ViewMode::Grid(1))),
+            ("view-grid-3", |s| view_scene(s, model::ViewMode::Grid(3))),
+            // The largest, Windows Explorer's Extra large icons, to compare the icons' art with.
+            ("view-grid-4", |s| view_scene(s, model::ViewMode::Grid(4))),
+            // Four panes, the popover open on a lower one: it has to fit under or over its button.
+            ("view-menu-four", |s| {
+                s.settings.pane_layout = settings::PaneLayout::Four;
+                for p in 0..4 {
+                    switch(s, p, Location::Mock(vec!["Fotos".into()]));
+                }
+                switch(s, 2, Location::Mock(Vec::new()));
+                s.view_mode_menu = Some(2);
             }),
             // Opções open on each sidebar tab.
             ("options", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))))),
@@ -7168,7 +7218,7 @@ mod tests {
     #[test]
     fn files_dragged_onto_a_folder_of_the_list_go_into_it() {
         use rune::DragOperation as Op;
-        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::MediumIcons] {
+        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::Grid(0)] {
             let mut scene = DropScene::new(&format!("list-drop-{mode:?}"), 0);
             let a = scene.a.clone();
             scene.rt.update(|s, _| set_view_mode(s, 0, mode));
@@ -7208,7 +7258,7 @@ mod tests {
     /// Computador or below the rows, nowhere. On Windows the drop goes there, as the pointer said.
     #[test]
     fn a_drive_drag_lands_where_the_map_says() {
-        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::MediumIcons] {
+        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::Grid(0)] {
             let mut scene = DropScene::new(&format!("drive-map-{mode:?}"), 0);
             let (a, b) = (scene.a.clone(), scene.b.clone());
             scene.rt.update(|s, _| set_view_mode(s, 0, mode));
@@ -8066,6 +8116,123 @@ mod tests {
         assert!(strip_x[1] >= h[1] - 0.5 && strip_x[1] + strip_x[3] <= h[1] + h[3] + 0.5, "the horizontal bar {strip_x:?} outside its gutter {h:?}");
     }
 
+    /// A runtime on pane 0 holding 40 items in `mode`, its view popover open.
+    fn view_popover_runtime(mode: model::ViewMode) -> rune::Runtime<State> {
+        let mut s = init();
+        s.panes[0].set_entries(Ok(entries(0, 40)));
+        s.panes[0].view_mode = mode;
+        s.panes[0].cursor = Some(s.panes[0].entries[0].id.clone());
+        s.view_mode_menu = Some(0);
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt
+    }
+
+    /// A press at `(x, y)` as a hand gives it, a frame between each step.
+    fn press_at(rt: &mut rune::Runtime<State>, x: f32, y: f32) {
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// Where pane 0's Size slider puts stop `i`'s centre: its knob's centre runs from half a
+    /// knob in from one end to half a knob in from the other.
+    fn size_stop_at(rt: &rune::Runtime<State>, i: usize) -> (f32, f32) {
+        let [x, y, w, h] = rt.presented("vm-size-0").expect("the Size slider").0;
+        (x + 9.0 + i as f32 * (w - 18.0) / 4.0, y + h / 2.0)
+    }
+
+    /// The view popover's Size slider on Grid: the arrow keys on it and a press on its track
+    /// give the tiles that stop's size, as the list lays them out, while the popover stays open
+    /// and the pane's cursor stays where it was.
+    #[test]
+    fn the_size_slider_resizes_the_grid_tiles() {
+        let mut rt = view_popover_runtime(model::ViewMode::Grid(2));
+        let laid = |rt: &mut rune::Runtime<State>| {
+            let mut out = (model::ViewMode::Details, [0.0; 2], [0.0; 2], None, None);
+            rt.update(|s, _| {
+                let flow = s.views[0].flow.get();
+                out = (s.panes[0].view_mode, flow.item, flow.step, s.panes[0].cursor.clone(), s.view_mode_menu);
+            });
+            out
+        };
+        let first = laid(&mut rt).3;
+        assert_eq!(laid(&mut rt).1, [128.0, 152.0]);
+        // A press on the knob takes the focus and leaves the size; → then goes a stop up.
+        let (x, y) = size_stop_at(&rt, 2);
+        press_at(&mut rt, x, y);
+        assert_eq!(laid(&mut rt).0, model::ViewMode::Grid(2));
+        rt.key(KeyEvent { key: Key::Right, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        let (mode, item, step, cursor, menu) = laid(&mut rt);
+        assert_eq!((mode, item, step), (model::ViewMode::Grid(3), [184.0, 206.0], [192.0, 214.0]));
+        assert_eq!((cursor, menu), (first.clone(), Some(0)), "the arrow moved the slider, not the pane");
+        // The keyboard's columns and page follow the new tiles too.
+        let mut paged = (0, 0, [0.0; 4]);
+        rt.update(|s, _| paged = (s.grid_cols[0], s.page_rows[0], s.views[0].rect));
+        let cols = ((paged.2[2] - 8.0) / (184.0 + 8.0)).floor().max(1.0) as usize;
+        let rows = (paged.2[3] / (206.0 + 8.0)).floor().max(1.0) as usize;
+        assert_eq!((paged.0, paged.1), (cols, cols * rows), "{paged:?}");
+        let mut per_line = 0;
+        rt.update(|s, _| per_line = s.views[0].flow.get().per_line);
+        assert_eq!(per_line, cols);
+        // A press on the track at the first stop.
+        let (x, y) = size_stop_at(&rt, 0);
+        press_at(&mut rt, x, y);
+        rt.frame(1.0 / 60.0);
+        let (mode, item, _, cursor, menu) = laid(&mut rt);
+        assert_eq!((mode, item, cursor, menu), (model::ViewMode::Grid(0), [96.0, 102.0], first, Some(0)));
+    }
+
+    /// The Size slider on Details moves its zoom: stop 2 is 30-point rows. A press inside the
+    /// popover away from its controls leaves it open; Esc closes it.
+    #[test]
+    fn the_size_slider_zooms_details() {
+        let mut rt = view_popover_runtime(model::ViewMode::Details);
+        let read = |rt: &mut rune::Runtime<State>| {
+            let mut out = (0.0, None, None);
+            rt.update(|s, _| out = (s.zoom[0].target, s.view_mode_menu, s.panes[0].cursor.clone()));
+            out
+        };
+        let (start, _, first) = read(&mut rt);
+        assert_eq!(start, crate::ROW_H);
+        let (x, y) = size_stop_at(&rt, 1);
+        press_at(&mut rt, x, y);
+        assert_eq!(read(&mut rt).0, crate::ROW_H, "a press on the knob leaves the size");
+        rt.key(KeyEvent { key: Key::Right, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(read(&mut rt), (30.0, Some(0), first.clone()), "→ zooms to stop 2, the pane's cursor stays");
+        let (x, y) = size_stop_at(&rt, 4);
+        press_at(&mut rt, x, y);
+        assert_eq!(read(&mut rt).0, anim::ROW_H_MAX);
+
+        let [px, py, _, _] = rt.presented("view-popover-0").expect("the popover").0;
+        press_at(&mut rt, px + 4.0, py + 4.0);
+        assert_eq!(read(&mut rt).1, Some(0), "a press on its padding keeps it open");
+        // Hidden items: a press on the row's words or on its switch flips it once, and it stays open.
+        let hidden = |rt: &mut rune::Runtime<State>| {
+            let mut out = (false, None);
+            rt.update(|s, _| out = (s.settings.show_hidden, s.view_mode_menu));
+            out
+        };
+        let was = hidden(&mut rt).0;
+        let [rx, ry, _, rh] = rt.presented("vm-hidden-0").expect("the Hidden items row").0;
+        press_at(&mut rt, rx + 10.0, ry + rh / 2.0);
+        assert_eq!(hidden(&mut rt), (!was, Some(0)));
+        let (sx, sy) = rt.find("sw-vm-hidden-0").expect("its switch");
+        press_at(&mut rt, sx, sy);
+        assert_eq!(hidden(&mut rt), (was, Some(0)));
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(read(&mut rt).1, None, "Esc closes it");
+    }
+
     /// The list's thumb dragged: a nudge after a rest moves the list exactly as far as a pixel of
     /// thumb is worth; in a running drag every step reads as a quarter of a row the way the thumb
     /// went, and the list stays within half a row of where the thumb puts it.
@@ -8073,7 +8240,7 @@ mod tests {
     fn a_thumb_drag_steps_the_way_the_thumb_goes() {
         let mut s = init();
         s.panes[0].set_entries(Ok(entries(0, 2272)));
-        s.panes[0].view_mode = model::ViewMode::ExtraLargeIcons;
+        s.panes[0].view_mode = model::ViewMode::Grid(4);
         let scroll = s.views[0].scroll.clone();
         let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
         for _ in 0..6 {
@@ -8987,11 +9154,19 @@ mod tests {
             rt.update(|s, _| m = s.panes[PICKER_PANE].view_mode);
             m
         };
-        let before = mode(&mut rt);
-        click(&mut rt, "view-mode-cycle-4");
+        // The view popover opens under its button; its tiles change the layout and it stays open.
+        click(&mut rt, "view-mode-4");
         frames(&mut rt);
-        assert_ne!(mode(&mut rt), before, "the view mode changes");
-        click(&mut rt, "view-mode-cycle-4");
+        read(&mut rt, &mut |s| assert_eq!(s.view_mode_menu, Some(PICKER_PANE)));
+        click(&mut rt, "vm-tile-4-Grid");
+        frames(&mut rt);
+        assert!(mode(&mut rt).is_grid(), "Grid chosen: {:?}", mode(&mut rt));
+        click(&mut rt, "vm-tile-4-Details");
+        frames(&mut rt);
+        assert_eq!(mode(&mut rt), model::ViewMode::Details);
+        click(&mut rt, "view-mode-4");
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert_eq!(s.view_mode_menu, None, "its button closes it again"));
         click(&mut rt, "toggle-tree-4");
         frames(&mut rt);
         click(&mut rt, "toggle-tree-4");

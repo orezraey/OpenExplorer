@@ -6204,46 +6204,190 @@ fn pane_drop_hover(s: &mut State, p: usize, over: bool, tx: &Tx) {
     crate::drop_note(s, plan);
 }
 
-/// Action strip directly beneath the navigation bar: split view-mode button (click icon to cycle,
-/// click chevron to pick exact mode), toggle folder tree visibility, and create a new folder.
+/// How wide the view popover is, and its sides.
+const VIEW_POPOVER_W: f32 = 360.0;
+const VIEW_POPOVER_PAD: f32 = 12.0;
+/// The diameter of the knob of a Regular `rune_kit::Slider`: its centre runs from half of it in
+/// from the left end to half of it in from the right, which is where the stops' icons sit.
+const SLIDER_KNOB: f32 = 18.0;
+
+/// Pane `p`'s columns and page (what Page Up and Page Down move by) for its layout in its
+/// viewport, `s.views[p].rect`: when the viewport changes, and when the layout or its size does.
+/// True when the list has to be laid out again.
+pub(crate) fn fit_view(s: &mut State, p: usize) -> bool {
+    let r = s.views[p].rect;
+    let mode = s.panes[p].view_mode;
+    if mode.is_grid() {
+        let (tile_w, tile_h, _) = mode.tile_metrics();
+        let new_cols = grid_columns_for(r[2], tile_w);
+        let visible_rows = (r[3] / (tile_h + GRID_GAP)).floor().max(1.0) as usize;
+        s.page_rows[p] = (visible_rows * new_cols).max(1);
+        let changed = s.grid_cols[p] != new_cols;
+        s.grid_cols[p] = new_cols;
+        changed
+    } else if mode == ViewMode::List {
+        let new_rows = list_rows_for(r[3]);
+        let new_cols = grid_columns_for(r[2], LIST_COL_W);
+        // A page: a column's items, or past LIST_HORIZ_MAX, where the items run in rows,
+        // the rows in view.
+        s.page_rows[p] = if s.panes[p].entries.len() > LIST_HORIZ_MAX { new_rows * new_cols } else { new_rows };
+        let n = s.panes[p].entries.len();
+        let shown = n <= LIST_HORIZ_MAX
+            && !crate::lasso::columns_cover(s.views[p].columns.get(), s.views[p].scroll.get().x, r[2], 4.0, LIST_COL_W + LIST_COL_GAP, n.div_ceil(new_rows.max(1)));
+        let needs_relayout = s.list_rows[p] != new_rows || shown || (n > LIST_HORIZ_MAX && s.grid_cols[p] != new_cols);
+        s.list_rows[p] = new_rows;
+        if s.panes[p].entries.len() > LIST_HORIZ_MAX {
+            s.grid_cols[p] = new_cols;
+        }
+        needs_relayout
+    } else {
+        let rh = s.zoom[p].row_height().max(1.0);
+        s.page_rows[p] = ((r[3] - HEADER_H) / rh).floor().max(1.0) as usize;
+        false
+    }
+}
+
+/// Pane `p`'s view popover, hanging from its view button: the layout (Details, List, Grid) as a
+/// row of tiles, the size of that layout on a slider of five stops (not in List, which has no
+/// sizes), and switches for what the panes show.
+fn view_popover(s: &State, k: &Kit, p: usize) -> El {
+    let mode = s.panes[p].view_mode;
+    let inner = VIEW_POPOVER_W - 2.0 * VIEW_POPOVER_PAD;
+    let title = |words: &str| text(words.to_string()).font(k.ty.text_small_medium).color(k.c.text_base);
+    let line = || el().w_full().h(1.0).fill(k.c.border_weak);
+
+    // Grid picked from another layout opens at its middle size; picked again it keeps its own.
+    let grid = if mode.is_grid() { mode } else { ViewMode::Grid(ViewMode::GRID_DEFAULT) };
+    let mut tiles = row().w_full().gap(8.0);
+    for (name, choice) in [("Details", ViewMode::Details), ("List", ViewMode::List), ("Grid", grid)] {
+        let chosen = std::mem::discriminant(&mode) == std::mem::discriminant(&choice);
+        let pick = move |s: &mut State| crate::set_view_mode(s, p, choice);
+        tiles = tiles.child(choice_tile(k, format!("vm-tile-{p}-{name}"), choice.icon(), choice.label(), chosen, pick));
+    }
+    let mut body = col()
+        .key(format!("view-popover-{p}"))
+        .w(VIEW_POPOVER_W)
+        .padding(VIEW_POPOVER_PAD)
+        .gap(12.0)
+        // A press between its controls stays in it, not on the scrim under it that closes it.
+        .on_press(|_: &mut State| {})
+        // Esc with its slider, a tile or a switch focused: the window's own Esc doesn't hear the
+        // keys of the layer above it. The keys go back to the pane.
+        .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            if ev.key != rune::Key::Escape {
+                return false;
+            }
+            s.view_mode_menu = None;
+            tx.focus(pane_key(p), false);
+            true
+        })
+        .child(col().w_full().gap(8.0).child(title(t!("ui.view_layout"))).child(tiles));
+
+    if mode != ViewMode::List {
+        let stop = match mode {
+            ViewMode::Grid(i) => usize::from(i),
+            _ => crate::anim::details_stop(s.zoom[p].target),
+        }
+        .min(ViewMode::GRID_STOPS - 1);
+        let words = [
+            t!("ui.view_size_extra_small"),
+            t!("ui.view_size_small"),
+            t!("ui.view_size_medium"),
+            t!("ui.view_size_large"),
+            t!("ui.view_size_extra_large"),
+        ];
+        let slider = rune_kit::Slider::new(format!("vm-size-{p}"), stop as f32)
+            .range(0.0..=(ViewMode::GRID_STOPS - 1) as f32)
+            .step(1.0)
+            .width(inner)
+            .label(t!("ui.size"))
+            .hide_label()
+            .value_text(words[stop])
+            .on_change_tx(move |s: &mut State, v: f32, _, tx: &mut Tx| crate::set_view_size(s, p, v.round().max(0.0) as usize, tx))
+            .build(k);
+        // Each stop's icon centred under it: the row runs from the knob's centre at one end to its
+        // centre at the other, less half an icon.
+        let mut marks = row().w(inner).px(SLIDER_KNOB / 2.0 - 7.0).justify_between().a11y_hidden();
+        for (i, glyph) in icons::VM_SIZE_STOPS.iter().enumerate() {
+            marks = marks.child(icon(glyph, 14.0).color(if i == stop { k.c.text_accent } else { k.c.icon_muted }));
+        }
+        body = body.child(line()).child(col().w_full().gap(8.0).child(title(t!("ui.size"))).child(col().w_full().gap(4.0).child(slider).child(marks)));
+    }
+
+    let hidden = t!("ui.view_hidden_items");
+    let hidden_row = row()
+        .key(format!("vm-hidden-{p}"))
+        .w_full()
+        .py(2.0)
+        .gap(12.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .on_press(toggle_show_hidden)
+        .child(text(hidden).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0).grow(1.0))
+        .child(opt_switch(k, format!("sw-vm-hidden-{p}"), hidden, s.settings.show_hidden, toggle_show_hidden));
+    body = body.child(line()).child(col().w_full().gap(6.0).child(hidden_row));
+    popup_surface(k, body)
+}
+
+/// A tile of a row of big choices (the view popover's layouts): an icon over its name, a faint
+/// grey at rest and a step stronger under the pointer, the accent of a Submit button with white
+/// words when it's the one chosen. The tiles of a row share its width.
+pub(crate) fn choice_tile(k: &Kit, key: String, glyph: &'static rune::Icon, words: &str, chosen: bool, pick: impl Fn(&mut State) + 'static) -> El {
+    let (fill, ink) = if chosen { (k.c.bg_icon_button_contrast, k.c.submit_fg) } else { (k.alpha(k.c.text_base, 0.05), k.c.text_base) };
+    let mut tile = col()
+        .key(key)
+        .role("button")
+        .label(words.to_string())
+        .checked(chosen)
+        .focusable(true)
+        .focus_ring(2.0, 1.0, k.c.border_focus)
+        .w(0.0)
+        .grow(1.0)
+        .h(64.0)
+        .px(6.0)
+        .gap(6.0)
+        .center()
+        .radius(7.0)
+        .fill(fill)
+        .cursor(Cursor::Pointer)
+        .on_press(pick)
+        .child(icon(glyph, 20.0).color(ink))
+        .child(text(words.to_string()).font(k.ty.text_xsmall).color(ink).truncate().min_w(0.0));
+    if !chosen {
+        tile = tile.hover(k.alpha(k.c.text_base, if k.dark { 0.10 } else { 0.09 })).press(k.alpha(k.c.text_base, 0.14));
+    }
+    tile
+}
+
+/// Action strip directly beneath the navigation bar: the view button (its popover picks the
+/// layout, its size and what shows), toggle folder tree visibility, and create a new folder.
 fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
     let cur_mode = s.panes[p].view_mode;
     let menu_open = s.view_mode_menu == Some(p);
-    let split_anchor = format!("view-mode-split-{p}");
-    let cycle_help = tr!("ui.switch_view_mode_current_label", label = cur_mode.label());
-    let pick_help = t!("ui.choose_view_mode");
+    let anchor = format!("view-mode-{p}");
+    let help = t!("ui.view_options");
 
-    let split_bg = if menu_open {
+    let view_bg = if menu_open {
         k.c.hover
     } else if k.dark {
         k.alpha(k.c.white, 0.04)
     } else {
         k.alpha(k.c.black, 0.03)
     };
-    let view_cycle_btn = row()
-        .key(format!("view-mode-cycle-{p}"))
+    let view_button = row()
+        .key(anchor.clone())
         .role("button")
-        .label(cycle_help.clone())
-        .help(cycle_help)
-        .w(24.0)
-        .h_full()
-        .center()
-        .corners([k.radius.sm, 0.0, 0.0, k.radius.sm])
-        .hover(k.c.hover)
-        .press(k.c.pressed)
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut State| crate::cycle_view_mode(s, p))
-        .child(icon(cur_mode.icon(), 15.0).color(k.c.text_base));
-
-    let view_drop_btn = row()
-        .key(format!("view-mode-drop-{p}"))
-        .role("button")
-        .label(pick_help.to_string())
-        .help(pick_help.to_string())
-        .w(16.0)
-        .h_full()
-        .center()
-        .corners([0.0, k.radius.sm, k.radius.sm, 0.0])
+        .label(help)
+        .help(help)
+        .expanded(menu_open)
+        .h(24.0)
+        .pl(5.0)
+        .pr(4.0)
+        .gap(3.0)
+        .center_y()
+        .radius(k.radius.sm)
+        .fill(view_bg)
+        .border(1.0, k.c.border_weak)
         .hover(k.c.hover)
         .press(k.c.pressed)
         .cursor(Cursor::Pointer)
@@ -6258,52 +6402,12 @@ fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
             s.search_scope_menu = None;
             s.view_mode_menu = next;
         })
+        .child(icon(cur_mode.icon(), 15.0).color(k.c.text_base))
         .child(icon(&icons::CHEVRON_DOWN, 10.0).color(k.c.icon_muted));
-
-    let view_split = row()
-        .key(split_anchor.clone())
-        .h(24.0)
-        .radius(k.radius.sm)
-        .fill(split_bg)
-        .border(1.0, k.c.border_weak)
-        .child(view_cycle_btn)
-        .child(el().w(1.0).h(14.0).fill(k.c.border_weak))
-        .child(view_drop_btn);
 
     if menu_open {
         layer.push(rune_kit::scrim("view-mode-scrim", |s: &mut State| s.view_mode_menu = None));
-        let dropdown_bg = if k.dark { rune::oklch(0.22, 0.008, 255.0) } else { k.c.bg_base };
-        let mut menu = col().key(format!("view-mode-menu-{p}")).w(210.0).padding(4.0).gap(2.0);
-        for mode in ViewMode::ALL {
-            if mode == ViewMode::List {
-                menu = menu.child(el().w_full().h(1.0).my(3.0).fill(k.c.border_weak));
-            }
-            let selected = cur_mode == mode;
-            let item = row()
-                .key(format!("vm-opt-{p}-{mode:?}"))
-                .role("menuitem")
-                .label(mode.label())
-                .checked(selected)
-                .w_full()
-                .h(30.0)
-                .px(10.0)
-                .gap(10.0)
-                .center_y()
-                .radius(k.radius.sm)
-                .fill(if selected { k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.10 }) } else { Color::TRANSPARENT })
-                .hover(k.c.hover)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut State| crate::set_view_mode(s, p, mode))
-                .child(icon(mode.icon(), 16.0).color(if selected { k.c.text_accent } else { k.c.icon_muted }))
-                .child(text(mode.label()).font(if selected { k.ty.text_small_medium } else { k.ty.text_small }).color(k.c.text_base).grow(1.0));
-            menu = menu.child(item);
-        }
-        let surface = menu
-            .radius(k.radius.md)
-            .fill(dropdown_bg)
-            .border(1.0, k.c.border_weak)
-            .box_shadow(rune::Shadow { y: 6.0, blur: 18.0, color: k.dark_a(0.32), ..Default::default() });
-        layer.push(rune_kit::popover::anchored(k, surface, &split_anchor, rune_kit::Placement::BottomEnd, 4.0));
+        layer.push(rune_kit::popover::anchored(k, view_popover(s, k, p), &anchor, rune_kit::Placement::BottomEnd, 4.0));
     }
 
     let tree_on = s.show_tree[p];
@@ -6375,7 +6479,7 @@ fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
         .child(tree_btn)
         .child(new_btn)
         .child(el().grow(1.0))
-        .child(view_split)
+        .child(view_button)
 }
 
 /// A square icon button for the navigation bar.
@@ -7629,7 +7733,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                     .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
             }
         }
-        ViewMode::ExtraLargeIcons | ViewMode::LargeIcons | ViewMode::MediumIcons => {
+        ViewMode::Grid(_) => {
             let (tile_w, tile_h, icon_size) = mode.tile_metrics();
             let vp_w = s.views[p].rect[2];
             let cols = if vp_w > 0.0 { grid_columns_for(vp_w, tile_w) } else { s.grid_cols[p].max(1) };
@@ -8039,37 +8143,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         // Page Up and Page Down move by. Only handlers read them, so the view needn't run again.
         .on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
             s.views[p].rect = r;
-            let mode = s.panes[p].view_mode;
-            if mode.is_grid() {
-                let (tile_w, tile_h, _) = mode.tile_metrics();
-                let new_cols = grid_columns_for(r[2], tile_w);
-                let visible_rows = (r[3] / (tile_h + GRID_GAP)).floor().max(1.0) as usize;
-                s.page_rows[p] = (visible_rows * new_cols).max(1);
-                if s.grid_cols[p] != new_cols {
-                    s.grid_cols[p] = new_cols;
-                } else {
-                    tx.live_only();
-                }
-            } else if mode == ViewMode::List {
-                let new_rows = list_rows_for(r[3]);
-                let new_cols = grid_columns_for(r[2], LIST_COL_W);
-                // A page: a column's items, or past LIST_HORIZ_MAX, where the items run in rows,
-                // the rows in view.
-                s.page_rows[p] = if s.panes[p].entries.len() > LIST_HORIZ_MAX { new_rows * new_cols } else { new_rows };
-                let n = s.panes[p].entries.len();
-                let shown = n <= LIST_HORIZ_MAX
-                    && !crate::lasso::columns_cover(s.views[p].columns.get(), s.views[p].scroll.get().x, r[2], 4.0, LIST_COL_W + LIST_COL_GAP, n.div_ceil(new_rows.max(1)));
-                let needs_relayout = s.list_rows[p] != new_rows || shown || (n > LIST_HORIZ_MAX && s.grid_cols[p] != new_cols);
-                s.list_rows[p] = new_rows;
-                if s.panes[p].entries.len() > LIST_HORIZ_MAX {
-                    s.grid_cols[p] = new_cols;
-                }
-                if !needs_relayout {
-                    tx.live_only();
-                }
-            } else {
-                let rh = s.zoom[p].row_height().max(1.0);
-                s.page_rows[p] = ((r[3] - HEADER_H) / rh).floor().max(1.0) as usize;
+            if !fit_view(s, p) {
                 tx.live_only();
             }
         })

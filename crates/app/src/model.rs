@@ -287,68 +287,57 @@ pub enum SortCol {
     Kind,
 }
 
-/// How a pane displays its folder's entries, as in Windows Explorer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+/// How a pane displays its folder's entries: the rows of Details, the columns of List, or
+/// tiles in a grid at one of [`ViewMode::GRID_STOPS`] sizes (0 the smallest).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ViewMode {
-    ExtraLargeIcons,
-    LargeIcons,
-    MediumIcons,
-    List,
     #[default]
-    #[serde(other)]
     Details,
+    List,
+    Grid(u8),
 }
 
-impl ViewMode {
-    pub const ALL: [ViewMode; 5] = [
-        ViewMode::ExtraLargeIcons,
-        ViewMode::LargeIcons,
-        ViewMode::MediumIcons,
-        ViewMode::List,
-        ViewMode::Details,
-    ];
+/// `(tile_w, tile_h, icon_size)` of each Grid size. Stops 0, 2 and 4 are Windows Explorer's
+/// Medium, Large and Extra large icons; 1 and 3 sit between them, with room for a name of two
+/// lines under the icon.
+const GRID_TILES: [(f32, f32, f32); ViewMode::GRID_STOPS] = [
+    (96.0, 102.0, 48.0),
+    (112.0, 122.0, 64.0),
+    (128.0, 152.0, 96.0),
+    (184.0, 206.0, 144.0),
+    (236.0, 268.0, 200.0),
+];
 
-    /// Advances directly to the next view mode (clicking the main icon half of the split button).
-    pub fn next(self) -> ViewMode {
-        match self {
-            ViewMode::ExtraLargeIcons => ViewMode::LargeIcons,
-            ViewMode::LargeIcons => ViewMode::MediumIcons,
-            ViewMode::MediumIcons => ViewMode::List,
-            ViewMode::List => ViewMode::Details,
-            ViewMode::Details => ViewMode::ExtraLargeIcons,
-        }
-    }
+impl ViewMode {
+    /// How many sizes Grid has (Details has as many: `anim::DETAILS_STOPS`).
+    pub const GRID_STOPS: usize = 5;
+    /// The size Grid takes when it's chosen from another layout.
+    pub const GRID_DEFAULT: u8 = 2;
 
     pub fn label(self) -> &'static str {
         match self {
-            ViewMode::ExtraLargeIcons => t!("model.extra_large_icons"),
-            ViewMode::LargeIcons => t!("model.large_icons"),
-            ViewMode::MediumIcons => t!("model.medium_icons"),
-            ViewMode::List => t!("model.list"),
             ViewMode::Details => t!("common.details"),
+            ViewMode::List => t!("model.list"),
+            ViewMode::Grid(_) => t!("model.grid"),
         }
     }
 
     pub fn icon(self) -> &'static rune::Icon {
         match self {
-            ViewMode::ExtraLargeIcons => &crate::icons::VM_EXTRA_LARGE,
-            ViewMode::LargeIcons => &crate::icons::VM_LARGE,
-            ViewMode::MediumIcons => &crate::icons::VM_MEDIUM,
-            ViewMode::List => &crate::icons::VM_LIST,
             ViewMode::Details => &crate::icons::VM_DETAILS,
+            ViewMode::List => &crate::icons::VM_LIST,
+            ViewMode::Grid(_) => &crate::icons::VM_GRID,
         }
     }
 
     pub fn is_grid(self) -> bool {
-        matches!(self, ViewMode::ExtraLargeIcons | ViewMode::LargeIcons | ViewMode::MediumIcons)
+        matches!(self, ViewMode::Grid(_))
     }
 
-    /// `(tile_w, tile_h, icon_size)` for grid modes, sized to match Windows Explorer.
+    /// `(tile_w, tile_h, icon_size)` for Grid at its size, sized to match Windows Explorer.
     pub fn tile_metrics(self) -> (f32, f32, f32) {
         match self {
-            ViewMode::ExtraLargeIcons => (236.0, 268.0, 200.0),
-            ViewMode::LargeIcons => (128.0, 152.0, 96.0),
-            ViewMode::MediumIcons => (96.0, 102.0, 48.0),
+            ViewMode::Grid(stop) => GRID_TILES[usize::from(stop).min(Self::GRID_STOPS - 1)],
             ViewMode::List | ViewMode::Details => (0.0, 0.0, 16.0),
         }
     }
@@ -1262,18 +1251,15 @@ mod tests {
     }
 
     #[test]
-    fn view_mode_cycles_through_all_five_modes() {
-        let mut m = ViewMode::default();
-        assert_eq!(m, ViewMode::Details);
-        let mut seen = Vec::new();
-        for _ in 0..5 {
-            m = m.next();
-            seen.push(m);
-        }
-        assert_eq!(seen, ViewMode::ALL);
-        assert!(ViewMode::ExtraLargeIcons.is_grid());
-        assert!(ViewMode::LargeIcons.is_grid());
-        assert!(ViewMode::MediumIcons.is_grid());
+    fn grid_sizes_grow_stop_by_stop_and_only_grid_is_a_grid() {
+        assert_eq!(ViewMode::default(), ViewMode::Details);
+        let tiles: Vec<(f32, f32, f32)> = (0..ViewMode::GRID_STOPS as u8).map(|i| ViewMode::Grid(i).tile_metrics()).collect();
+        assert_eq!(tiles[0], (96.0, 102.0, 48.0));
+        assert_eq!(tiles[2], (128.0, 152.0, 96.0));
+        assert_eq!(tiles[4], (236.0, 268.0, 200.0));
+        assert_eq!(tiles.iter().map(|t| t.2).collect::<Vec<_>>(), [48.0, 64.0, 96.0, 144.0, 200.0]);
+        assert!(tiles.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1), "{tiles:?}");
+        assert!(ViewMode::Grid(0).is_grid() && ViewMode::Grid(4).is_grid());
         assert!(!ViewMode::List.is_grid());
         assert!(!ViewMode::Details.is_grid());
     }
