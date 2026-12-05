@@ -194,8 +194,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 /// A window's root: `base` with `layer` above it (see [`rune_kit::root`]), on the window's own
 /// background `fill`. Rune draws the system's menus (a text field's Recortar, Copiar, Colar on
-/// Windows) and its tooltips as light or dark as that fill. Unfilled, they follow Windows' app
-/// mode instead: dark menus over the light theme.
+/// Windows) and its tooltips as light or dark as that fill; a see-through one (Mica, Acrylic)
+/// leaves them to the app's theme, which `Tx::set_color_scheme` keeps current.
 pub(crate) fn window_root(base: El, layer: Vec<El>, fill: Color) -> El {
     rune_kit::root(base, layer).fill(fill)
 }
