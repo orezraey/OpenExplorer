@@ -415,6 +415,9 @@ pub struct Pane {
     /// goes to the item now there rather than pointing at nothing. Kept across a listing's
     /// pages, since the item may be on one still to come.
     pub cursor_was: Option<(usize, bool)>,
+    /// The visit (`moves`) whose layout Adaptive layout already chose: a folder is decided once
+    /// as it opens, and its reloads, or the pages after a cached listing, never change it again.
+    pub adapted: Option<u64>,
 }
 
 /// How a pane orders entries: folders first, as in Explorer, then by the column (`by`), ties
@@ -467,6 +470,7 @@ impl Pane {
             reveal: None,
             moves: 0,
             cursor_was: None,
+            adapted: None,
         }
     }
 

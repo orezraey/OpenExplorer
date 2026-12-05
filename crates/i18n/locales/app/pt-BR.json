@@ -2985,6 +2985,7 @@
   "ui.version_count.other": "{{count}} versões",
   "ui.version_version_downloaded_and_ready": "Versão {{version}} baixada e pronta para instalar.",
   "ui.view": "Visualizar",
+  "ui.view_adaptive_layout": "Layout adaptável",
   "ui.view_file_extensions": "Extensões de arquivo",
   "ui.view_hidden_items": "Itens ocultos",
   "ui.view_layout": "Layout",

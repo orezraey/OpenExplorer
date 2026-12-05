@@ -288,6 +288,10 @@ pub struct Settings {
     /// settings file from before the switch existed; off, a file shows as "report". Only the
     /// lists: the address bar, the tree, dialogs and the transfers keep the whole name.
     pub show_extensions: bool,
+    /// Adaptive layout: each folder opens in the layout last given to it by hand, and one never
+    /// given any in Grid when it holds mostly pictures and videos, Details otherwise. Off by
+    /// default: a pane keeps one layout everywhere.
+    pub adaptive_layout: bool,
     /// Remove finished transfers from the queue automatically once done. Off by default; kept
     /// under `auto_clear_completed` in JSON so older settings files with `clear_completed: true`
     /// adopt the new default instead of keeping finished rows hidden.
@@ -369,6 +373,7 @@ impl Default for Settings {
             segmented_downloads: true,
             show_hidden: false,
             show_extensions: true,
+            adaptive_layout: false,
             clear_completed: false,
             skip_recycle_bin: false,
             window: None,
@@ -656,6 +661,8 @@ mod tests {
         assert_eq!((legacy.theme, legacy.uploads, legacy.downloads, legacy.show_hidden, legacy.clear_completed, legacy.skip_recycle_bin), (Theme::Dark, 7, 4, true, false, false));
         // Extensions show for a file from before their switch.
         assert!(legacy.show_extensions);
+        // Adaptive layout stays off until turned on.
+        assert!(!legacy.adaptive_layout);
         // Enabling auto-clear under the current key persists across save/load round-trips.
         let auto_clear: Settings = serde_json::from_str(r#"{"auto_clear_completed":true}"#).unwrap();
         assert!(auto_clear.clear_completed);

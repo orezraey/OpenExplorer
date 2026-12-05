@@ -261,6 +261,15 @@ fn toggle_show_extensions(s: &mut State) {
     change_settings(s, |c| c.show_extensions = !c.show_extensions);
 }
 
+/// Adaptive layout on or off. Turned on, the folders in view take their layouts at once; off,
+/// each pane keeps the layout it has.
+fn toggle_adaptive_layout(s: &mut State) {
+    change_settings(s, |c| c.adaptive_layout = !c.adaptive_layout);
+    if s.settings.adaptive_layout {
+        crate::adapt_shown(s);
+    }
+}
+
 fn toggle_clear_completed(s: &mut State) {
     change_settings(s, |c| c.clear_completed = !c.clear_completed);
     if s.settings.clear_completed {
@@ -6310,7 +6319,7 @@ fn view_popover(s: &State, k: &Kit, p: usize) -> El {
             .label(t!("ui.size"))
             .hide_label()
             .value_text(words[stop])
-            .on_change_tx(move |s: &mut State, v: f32, _, tx: &mut Tx| crate::set_view_size(s, p, v.round().max(0.0) as usize, tx))
+            .on_change_tx(move |s: &mut State, v: f32, done, tx: &mut Tx| crate::set_view_size(s, p, v.round().max(0.0) as usize, done, tx))
             .build(k);
         // Each stop's icon centred under it: the row runs from the knob's centre at one end to its
         // centre at the other, less half an icon.
@@ -6338,7 +6347,8 @@ fn view_popover(s: &State, k: &Kit, p: usize) -> El {
         .w_full()
         .gap(6.0)
         .child(switch_row("hidden", t!("ui.view_hidden_items"), s.settings.show_hidden, toggle_show_hidden))
-        .child(switch_row("extensions", t!("ui.view_file_extensions"), s.settings.show_extensions, toggle_show_extensions));
+        .child(switch_row("extensions", t!("ui.view_file_extensions"), s.settings.show_extensions, toggle_show_extensions))
+        .child(switch_row("adaptive", t!("ui.view_adaptive_layout"), s.settings.adaptive_layout, toggle_adaptive_layout));
     body = body.child(line()).child(switches);
     popup_surface(k, body)
 }
@@ -6349,7 +6359,9 @@ fn view_popover(s: &State, k: &Kit, p: usize) -> El {
 /// the address bar, the tree, dialogs and the transfers keep the whole name.
 pub(crate) fn listed_name(s: &State, e: &crate::model::Entry) -> String {
     let name = shown(&e.name);
-    if s.settings.show_extensions || e.is_dir || e.ext().is_none() {
+    // Google's own documents have no extension: "Notes v1.2" is all name.
+    let google = e.mime.as_deref().is_some_and(|m| m.starts_with("application/vnd.google-apps"));
+    if s.settings.show_extensions || e.is_dir || google || e.ext().is_none() {
         return name;
     }
     match name.rsplit_once('.') {
@@ -7653,7 +7665,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                 .pb(2.0 * row_h)
                 .growth(GrowthSpec::default())
                 .virtual_rows(n, row_h, move |s: &State, i| Cow::Owned(row_key(&s.panes[p].entries[i].id)), build)
-                .virtual_rows_version((pane.version, mode, w.map(f32::to_bits), order, row_h.to_bits(), s.settings.show_extensions, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
+                .virtual_rows_version((pane.version, mode, w.map(f32::to_bits), order, row_h.to_bits(), s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
         }
         ViewMode::List => {
             let radius = k.radius.sm;
@@ -7759,7 +7771,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                         .pb(2.0 * ROW_H)
                     .growth(GrowthSpec::default())
                     .virtual_rows(vrows, ROW_H, move |_, row_idx| Cow::Owned(format!("lr-{row_idx}")), build)
-                    .virtual_rows_version((pane.version, mode, cols, s.settings.show_extensions, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
+                    .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
             }
         }
         // Grid's tiles hold the icon over the name; Cards' the icon left of three lines. Both run
@@ -7844,7 +7856,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                 .pb(2.0 * GRID_PAD)
                 .growth(GrowthSpec::default())
                 .virtual_rows(grid_rows, row_h, move |_, row_idx| Cow::Owned(format!("gr-{row_idx}")), build)
-                .virtual_rows_version((pane.version, mode, cols, s.settings.show_extensions, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
+                .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
         }
     };
 
