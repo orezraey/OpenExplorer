@@ -120,11 +120,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let queue_menu = transfer_context(s, &k, &mut layer);
     let address_menu = address_context(s, &k, false, &mut layer);
     let address_field_menu = address_field_context(s, &k, false, &mut layer);
-    // The window's height, so Opções, Registrar conta and the task editor always fit inside
-    // short windows from the very first frame they open.
-    let window_h = (s.dialog.is_some() || s.tasks.editor.is_some()).then(|| cx.layout_with("window", |r| r[3])).flatten();
+    // The window's size, so Opções, Registrar conta and the task editor always fit inside
+    // short windows from the very first frame they open, and Opções grows with a large one.
+    let window = (s.dialog.is_some() || s.tasks.editor.is_some()).then(|| cx.layout_with("window", |r| [r[2], r[3]])).flatten();
+    let window_h = window.map(|w| w[1]);
     if !s.dialog_in_picker {
-        dialog(s, &k, window_h, backdrop, &mut layer);
+        dialog(s, &k, window, backdrop, &mut layer);
     }
     crate::tasks_ui::dialogs(s, &k, window_h, &mut layer);
     quit_question(s, &k, &mut layer);
@@ -319,12 +320,15 @@ fn set_options_tab(s: &mut State, tab: crate::settings::OptionsTab) {
     }
 }
 
-/// The Opções dialog's height: 608 points, or less in a window too short for that (the dialog
-/// doesn't scroll as a whole), keeping the footer's Concluído in view. `window_h` is the
-/// window's height once known; the layer around the dialog pads 16 points. It has no header:
-/// its sections' panel runs from top to bottom, as in the reference.
-fn options_height(window_h: Option<f32>) -> f32 {
-    window_h.map_or(608.0, |h| (h - 2.0 * 16.0).clamp(240.0, 608.0))
+/// The Opções dialog's width and height: 62 % and 80 % of the window's (1190 × 864 in a
+/// 1920 × 1080 window), never under 840 × 608 points unless the window is smaller than that.
+/// The dialog doesn't scroll as a whole, so its height never passes the window's, keeping the
+/// footer's Concluído in view; [`bare_modal`] narrows it the same way. `window` is the window's
+/// size once known; the layer around the dialog pads 16 points and the dialog's edge 1. It has
+/// no header: its sections' panel runs from top to bottom, as in the reference.
+fn options_size(window: Option<[f32; 2]>) -> [f32; 2] {
+    let Some([w, h]) = window else { return [840.0, 608.0] };
+    [(w * 0.62).max(840.0), (h * 0.8).max(608.0).min(h - 2.0 * 16.0 - 2.0).max(240.0)]
 }
 
 /// A dialog without the kit's header, its body edge to edge: Opções, whose sections' panel
@@ -435,7 +439,7 @@ pub(crate) fn danger_button_tx(k: &Kit, key: &'static str, label: &str, on_press
         .child(text(label.to_string()).font(k.ty.text_small_medium).color(Color::WHITE))
 }
 
-/// A dialog body's height: `most`, or less in a window too short for it, as [`options_height`]
+/// A dialog body's height: `most`, or less in a window too short for it, as [`options_size`]
 /// works it out. Sincronizar › Opções takes it too.
 pub(crate) fn dialog_body_height(window_h: Option<f32>, most: f32) -> f32 {
     window_h.map_or(most, |h| (h - 2.0 * 16.0 - 48.0).clamp(240.0, most))
@@ -1055,7 +1059,9 @@ fn language_pick(current: crate::settings::Language, open: bool, window_h: Optio
         .build(k, layer)
 }
 
-fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window_h: Option<f32>, backdrop: bool, layer: &mut Vec<El>) {
+fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window: Option<[f32; 2]>, backdrop: bool, layer: &mut Vec<El>) {
+    let window_h = window.map(|w| w[1]);
+    let [width, height] = options_size(window);
     use crate::settings::{OptionsTab, Settings, TextFont, TextRender, Theme, at_once};
     let st = s.settings;
 
@@ -1779,7 +1785,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
     let right_col = col().key("opt-right").grow(1.0).w(0.0).h_full().min_w(0.0).child(main_scroll).child(footer);
     let right_col = opt_page_fill(k, right_col);
 
-    let mut body = row().key("opt-split").w_full().h(options_height(window_h)).child(nav).child(right_col);
+    let mut body = row().key("opt-split").w_full().h(height).child(nav).child(right_col);
     // With a menu open, a press anywhere else in the dialog closes it and does nothing more.
     // The scrim lies inside the dialog: put among the menus, after the dialog, a press on it
     // went on to what lay under it (a section down the left).
@@ -1793,7 +1799,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
         k,
         "options",
         t!("common.options"),
-        840.0,
+        width,
         body,
         |s: &mut State| match &mut s.dialog {
             Some(Dialog::Options(opt)) if opt.menu.is_some() => opt.menu = None,
@@ -2685,8 +2691,10 @@ fn confirm_delete(k: &Kit, key: &str, title: &str, note: &str, items: Option<El>
     small_dialog(k, key, title, note, &icons::M_DELETE, k.c.danger.fg, items.into_iter().collect(), el(), vec![cancel, go], 380.0, close, layer);
 }
 
-/// `backdrop`: Windows shows Mica behind the main window now.
-pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, layer: &mut Vec<El>) {
+/// `window`: the window's width and height once known. `backdrop`: Windows shows Mica behind
+/// the main window now.
+pub(crate) fn dialog(s: &State, k: &Kit, window: Option<[f32; 2]>, backdrop: bool, layer: &mut Vec<El>) {
+    let window_h = window.map(|w| w[1]);
     let Some(d) = &s.dialog else { return };
     match d {
         Dialog::Delete { loc, items, .. } => {
@@ -2798,7 +2806,7 @@ pub(crate) fn dialog(s: &State, k: &Kit, window_h: Option<f32>, backdrop: bool, 
         Dialog::NewEncrypted(c) => crate::encrypted::create_dialog(k, c, layer),
         Dialog::Unlock(u) => crate::encrypted::unlock_dialog(k, u, layer),
         Dialog::Properties(p) => props_dialog(s, k, p, layer),
-        Dialog::Options(opt) => options_dialog(s, k, opt, window_h, backdrop, layer),
+        Dialog::Options(opt) => options_dialog(s, k, opt, window, backdrop, layer),
         Dialog::Conflict(prompt) => conflict_dialog(k, prompt, layer),
         Dialog::Share(sh) => crate::sharing::share_dialog(s, k, sh, layer),
         Dialog::MakePublic(m) => crate::sharing::public_dialog(k, m, layer),
