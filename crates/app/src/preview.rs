@@ -2650,6 +2650,66 @@ mod tests {
         assert!(spinners(&rt).is_empty(), "drawn");
     }
 
+    /// Pages of mixed sizes: from the start, with only the first pages laid out, the pages' list
+    /// is as tall as all of them, so the scroll bar's thumb is already its right size.
+    #[test]
+    fn a_pdf_of_mixed_pages_is_as_tall_as_its_pages_from_the_start() {
+        let mut rt = mixed_window("mixed-height");
+        let total: f32 = pdf_of(&mut rt, |d, z| d.total_height(z).to_string()).parse().unwrap();
+        let shown = pages_in_view(&mut rt);
+        assert!(shown.iter().all(|&(i, _)| i < 10), "only the first pages are laid out: {shown:?}");
+        let list = rect(&rt, "preview-pdf-pages");
+        assert!((list[3] - total).abs() < 1.0, "the list is {} tall, the pages {total}", list[3]);
+    }
+
+    /// Fitted to the width, a window made narrower keeps the same page at the top of the view,
+    /// though every page grows shorter, near the same place on it: Rune keeps the scroll's share
+    /// of the way down, within 5 % of a page here (without it, the next page came up).
+    #[test]
+    fn a_pdf_keeps_its_place_when_the_window_narrows() {
+        let mut rt = pdf_window("narrows");
+        let (x, y) = rt.find("image-preview-width").expect("the width button");
+        click_at(&mut rt, x, y);
+        rt.update(|s, tx| {
+            crate::poll(s, 0.0, tx);
+        });
+        pdf_settled(&mut rt);
+        for _ in 0..9 {
+            hit(&mut rt, Key::PageDown);
+        }
+        settle(&mut rt);
+        pdf_settled(&mut rt);
+        let (page, into) = page_at_top(&mut rt);
+        assert!(page > 3 && into > 0.05, "Page Down went down into a page: page {page} {into:.3}");
+        let wide = rect(&rt, &format!("pdf-page-{}", page - 1))[2];
+        rt.set_viewport((1000.0, 800.0), 1.0);
+        frames(&mut rt);
+        pdf_settled(&mut rt);
+        assert!(rect(&rt, &format!("pdf-page-{}", page - 1))[2] < wide - 100.0, "the pages narrowed with the window");
+        let (now, now_into) = page_at_top(&mut rt);
+        assert!(now == page && (now_into - into).abs() < 0.05, "page {page} {into:.3} at the top before, page {now} {now_into:.3} after");
+    }
+
+    /// At a set zoom, a window made shorter leaves the pages where they were: the place at the
+    /// top of the view doesn't move.
+    #[test]
+    fn a_pdf_at_a_set_zoom_stays_put_when_the_window_shortens() {
+        let mut rt = pdf_window("shortens");
+        for _ in 0..9 {
+            hit(&mut rt, Key::PageDown);
+        }
+        settle(&mut rt);
+        pdf_settled(&mut rt);
+        let (page, into) = page_at_top(&mut rt);
+        assert!(page > 3, "Page Down went down: page {page}");
+        rt.set_viewport((1280.0, 640.0), 1.0);
+        frames(&mut rt);
+        pdf_settled(&mut rt);
+        assert_eq!(pdf_of(&mut rt, |d, z| format!("{}", d.percent(z).round())), "91");
+        let (now, now_into) = page_at_top(&mut rt);
+        assert!(now == page && (now_into - into).abs() < 0.005, "page {page} {into:.3} at the top before, page {now} {now_into:.3} after");
+    }
+
     /// Pages of mixed sizes: + keeps the page at the top of the view there, the same way down
     /// it, and the chip names the page the view shows most of.
     #[test]
