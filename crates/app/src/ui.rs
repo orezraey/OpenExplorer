@@ -5655,6 +5655,8 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
                 .child(select_area)
                 .child(close_btn)
         };
+        // A middle click closes the tab, as in Explorer and browsers.
+        let tab = tab.on_middle_press(move |s: &mut State, _: &mut Tx| crate::tabs::close_tab(s, p, idx));
 
         strip = strip.child(tab);
     }
@@ -7057,7 +7059,7 @@ fn tree_line(s: &State, k: &Kit, p: usize, line: &crate::tree::Line) -> El {
     let keyboard = s.tree.focused[p] && crate::tree::cursor(s, p) == Some(here.as_str());
     // A file drag over the row lands in its folder, lit as a pane is (see `crate::drop_plan`).
     let drop_on = crate::drop_row_of(s, p, false) == Some(here.as_str());
-    let (drop_to, feedback_to, hover_to, move_to) = (node.to.clone(), node.to.clone(), node.to.clone(), node.to.clone());
+    let (drop_to, feedback_to, hover_to, move_to, middle_to) = (node.to.clone(), node.to.clone(), node.to.clone(), node.to.clone(), node.to.clone());
     let (name, hover_key, move_key) = (node.label.clone(), here.clone(), here.clone());
     let mut item = row()
         .key(format!("t:{}", line.key()))
@@ -7112,6 +7114,15 @@ fn tree_line(s: &State, k: &Kit, p: usize, line: &crate::tree::Line) -> El {
             }
         })
         .on_double_press(move |s: &mut State| crate::tree::toggle(s, p, &flip))
+        // A middle click opens the folder in a new tab behind the one in view, as in Explorer.
+        .on_middle_press(move |s: &mut State, _: &mut Tx| {
+            if let Some(to) = &middle_to
+                && p != crate::layout::PICKER_PANE
+            {
+                let to = crate::encrypted::opened(s, to.clone());
+                crate::tabs::open_tab_behind(s, p, to);
+            }
+        })
         .on_secondary_press(move |s: &mut State, at: rune::PointerPress, _: &mut Tx| {
             s.active = p;
             crate::tree::set_cursor(s, p, ctx_here.clone());
@@ -7348,7 +7359,7 @@ fn folder_drop(el: El, s: &State, p: usize, e: &crate::model::Entry, lit: (Color
 }
 
 fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
-    let (id_press, id_open, id_drag, id_start, id_menu) = (id.to_string(), id.to_string(), id.to_string(), id.to_string(), id.to_string());
+    let (id_press, id_open, id_drag, id_start, id_menu, id_middle) = (id.to_string(), id.to_string(), id.to_string(), id.to_string(), id.to_string(), id.to_string());
     el.on_press_tx(move |s: &mut State, tx: &mut Tx| {
         click(s, p, &id_press, tx.mods());
         tx.focus(pane_key(p), false);
@@ -7365,6 +7376,7 @@ fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
         s.menu = Some((p, at));
     })
     .on_double_press(move |s: &mut State| open(s, p, &id_open))
+    .on_middle_press(move |s: &mut State, _: &mut Tx| crate::open_behind(s, p, &id_middle))
     .drag_out(move |s: &State| drag_item(s, p, &id_drag))
     .on_drag_start(move |s: &mut State, _| {
         s.active = p;

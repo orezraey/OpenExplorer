@@ -831,6 +831,7 @@
   "main.connect_at_least_one_google": "Connect at least one Google Drive account to search.",
   "main.couldnt_delete_path_the_process": "Couldn't delete {{path}}: The process cannot access the file because it is being used by another process. (os error 32). Close whatever is using the file and try again.",
   "main.couldnt_finish_the_listing_showing": "Couldn't finish the listing, showing what arrived: {{error}}",
+  "main.couldnt_open_a_new_window": "Couldn't open a new window: {{error}}",
   "main.downloading_to_where_the_items": "Downloading to where the items were dropped: Windows shows the progress.",
   "main.drop_copy_to": "Copy to %1",
   "main.drop_in_a_folder_on": "Drop in a folder on one of the disks",

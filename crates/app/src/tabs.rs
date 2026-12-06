@@ -303,6 +303,30 @@ pub fn open_new_tab(s: &mut State, p: usize, loc: Location) {
     crate::tree::follow(s, p);
 }
 
+/// Opens `loc` in a new tab after pane `p`'s others, staying on the tab in view: a folder's
+/// middle click, as in Explorer. It lists once brought in, as a tab left loading does.
+pub fn open_tab_behind(s: &mut State, p: usize, loc: Location) {
+    let id = s.tabs[p].alloc_id();
+    let mut pane = Pane::new(loc);
+    pane.loading = true;
+    s.tabs[p].items.push(TabSlot { id, pane: Some(pane), search: String::new(), searched: String::new(), search_scope: crate::model::DriveSearchScope::Here });
+}
+
+/// Goes `by` tabs along pane `p`'s, round from the last to the first (Ctrl+Tab, Ctrl+Shift+Tab).
+/// From the "+" picker, forward goes to the first tab and back to the last.
+pub fn step_tab(s: &mut State, p: usize, by: isize) {
+    let n = s.tabs[p].items.len();
+    if n == 0 {
+        return;
+    }
+    let to = match s.tabs[p].active {
+        Some(i) => (i as isize + by).rem_euclid(n as isize) as usize,
+        None if by > 0 => 0,
+        None => n - 1,
+    };
+    select_tab(s, p, to);
+}
+
 /// Closes tab `idx` on pane `p`.
 /// If it was the last tab, the pane switches to the "+" new-tab picker.
 pub fn close_tab(s: &mut State, p: usize, idx: usize) {

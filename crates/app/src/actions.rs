@@ -2214,6 +2214,29 @@ pub fn restore(s: &mut State, p: usize) {
     s.status = tr!("common.restoring_items", items = count(n));
 }
 
+/// Shift+Del: the selection deleted for good after asking, not sent to Lixeira, as in Explorer:
+/// on this computer and on Google Drive. Elsewhere it is Del, which asks the same where Del
+/// already deletes for good (a server, a bin): a cloud account's own bin can't be skipped the
+/// same way on every service, nor a search across every Drive account.
+pub fn ask_delete_forever(s: &mut State, p: usize) {
+    let loc = &s.panes[p].loc;
+    if !(loc.is_local() || matches!(loc, Location::Drive { .. })) || in_trash(loc) {
+        return ask_delete(s, p);
+    }
+    let items = selected(s, p);
+    if items.is_empty() {
+        return;
+    }
+    if !items_editable(&s.panes[p].loc) {
+        return not_here(s, p);
+    }
+    if holds_a_share(&s.panes[p].loc, &items) {
+        s.status = share_stays().into();
+        return;
+    }
+    s.dialog = Some(Dialog::Purge { loc: s.panes[p].loc.clone(), items });
+}
+
 /// Excluir permanentemente: asks first, as it can't be undone.
 pub fn ask_purge(s: &mut State, p: usize) {
     let items = selected(s, p);
