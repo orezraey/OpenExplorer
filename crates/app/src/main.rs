@@ -6324,8 +6324,9 @@ fn accounts_hub_scene(s: &mut State) {
 const WHEEL: rune::WheelCurve = rune::WheelCurve::FastStart;
 
 /// Rune's flags: what the command line says, with scroll bars always shown on Windows unless
-/// it says otherwise. Rune reads the "Show scroll bars" preference only on macOS and elsewhere
-/// fades bars out at rest; on Windows, as in Explorer, a list shows where it stands.
+/// it says otherwise. Rune follows the system's scroll bar setting on macOS and Windows (where
+/// Windows' "Always show scrollbars" is off by default) and fades bars out at rest elsewhere; on
+/// Windows, as in Explorer, a list shows where it stands, whatever that setting says.
 fn rune_args(given: impl Iterator<Item = String>) -> Vec<String> {
     let mut args: Vec<String> = given.collect();
     if cfg!(windows) && !args.iter().any(|a| a == "--scroll-bars") {
