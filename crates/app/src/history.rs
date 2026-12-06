@@ -166,7 +166,7 @@ pub fn address_key(s: &mut State, p: usize, ev: &KeyEvent) -> bool {
         return false;
     }
     let Some(text) = history.address[p].step(&history.saved.address, &edit.text, back) else { return false };
-    edit.replace_text(text);
+    edit.replace_text_recorded(text);
     true
 }
 
@@ -178,7 +178,7 @@ pub fn search_key(s: &mut State, p: usize, ev: &KeyEvent) -> bool {
         return false;
     }
     let Some(text) = history.search[p].step(&history.saved.search, &edit.text, back) else { return false };
-    edit.replace_text(text);
+    edit.replace_text_recorded(text);
     true
 }
 
@@ -284,5 +284,22 @@ mod tests {
         assert!(field.focused, "the field keeps the keyboard");
         assert!(address_key(&mut s, 1, &down));
         assert_eq!(s.address[1].as_ref().unwrap().text, typed);
+    }
+
+    /// Ctrl+Z after ↑ brings back what was typed: an entry brought back is one step of the field's
+    /// Undo, and the typing before it stays.
+    #[test]
+    fn undo_after_an_entry_brings_back_what_was_typed() {
+        let mut s = crate::init();
+        s.history.add_search("praia");
+        s.search[0] = rune::TextEdit::new("fé");
+        s.search[0].insert("r");
+        let up = KeyEvent { key: Key::Up, mods: Default::default() };
+        assert!(search_key(&mut s, 0, &up));
+        assert_eq!(s.search[0].text, "praia");
+        s.search[0].undo();
+        assert_eq!(s.search[0].text, "fér", "Undo goes back to what was typed");
+        s.search[0].undo();
+        assert_eq!(s.search[0].text, "fé", "and on through the typing before it");
     }
 }
