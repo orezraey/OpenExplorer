@@ -730,11 +730,14 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         // A file here that didn't decode: its header says whether it's too large or unreadable
         // (just read by the decoder, so this read comes from the system's cache). Too large, Rune
         // scales it down; failing that, on Windows, it shows Windows' thumbnail when there's one.
+        // A thumbnail asked for first (a file over CAP, a format Rune doesn't read) isn't followed
+        // by Rune reading the file.
         if image.error().is_some()
             && let Some(path) = lb.loc.local_path(&lb.items[lb.at])
         {
             let size = imagesize::size(&path);
             if !lb.scaled
+                && !lb.asked_shell
                 && too_wide(&size)
                 && let Some(images) = &s.previews.images
             {
@@ -1070,8 +1073,11 @@ mod tests {
         pump(&mut s);
         let too_many: String = t!("preview.too_many_pixels").into();
         assert!(matches!(&s.preview.as_ref().unwrap().shown, Shown::Failed(why) if *why == too_many));
+        // Opened again, one within the limit is decoded whole.
+        start(&mut s);
+        let seq = s.preview.as_ref().unwrap().seq;
         arrived(&mut s, seq, Ok(png_head(4000, 3000)));
-        assert!(matches!(&s.preview.as_ref().unwrap().shown, Shown::Image(_)));
+        assert!(matches!(s.preview.as_ref().unwrap(), Lightbox { shown: Shown::Image(_), scaled: false, .. }));
         assert_eq!(undecoded(imagesize::blob_size(b"not an image")), t!("preview.couldnt_read_this_image"));
     }
 
@@ -1185,6 +1191,26 @@ mod tests {
         let mut s = opened_here(dir, "huge.png");
         pump(&mut s);
         shows_huge_png_scaled(&s);
+    }
+
+    /// A file here that Windows' thumbnail was asked for first (over CAP, or a format Rune doesn't
+    /// read): a thumbnail Rune refuses says why, and Rune doesn't read the file after it.
+    #[test]
+    fn a_refused_thumbnail_isnt_followed_by_reading_the_file() {
+        let dir = std::env::temp_dir().join("openexplorer-preview-test-refused-thumbnail");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("huge.png"), huge_png()).unwrap();
+        let mut s = opened_here(dir, "huge.png");
+        let images = s.previews.images.as_ref().unwrap();
+        let lb = s.preview.as_mut().unwrap();
+        lb.asked_shell = true;
+        lb.landed = false;
+        lb.shown = Shown::Image(images.load(b"not an image".to_vec()));
+        pump(&mut s);
+        let too_many: String = t!("preview.too_many_pixels").into();
+        let lb = s.preview.as_ref().unwrap();
+        assert!(!lb.scaled, "Rune read the file after the thumbnail");
+        assert!(matches!(&lb.shown, Shown::Failed(why) if *why == too_many));
     }
 
     /// A 9000×6000 PNG read from a cloud or a server shows, scaled down.
