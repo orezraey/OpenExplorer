@@ -2192,10 +2192,10 @@ fn transfers(s: &State, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .radius(k.radius.md)
-        .clip_rounded(k.radius.md)
+        .clip_rounded(0.0)
         .fill(k.c.bg_base)
-        .border(1.0, k.c.border_weak)
+        // It runs to the window's left, right and bottom edges, which draw its line there.
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_weak)
         .on_secondary_press(|s: &mut State, at: rune::PointerPress, _: &mut Tx| s.transfer_menu = Some((None, at)))
         .child(top)
         // As in the file list: the bar runs below the header, beside the rows.
@@ -2203,7 +2203,7 @@ fn transfers(s: &State, k: &Kit) -> El {
     // The strip above the queue drags up and down to change its height. On a window too
     // short for it, the queue gives way rather than the panes.
     let edge = splitter(k, "queue-edge", 6.0, Split::Up, |s: &mut State| &mut s.layout.queue_h, layout::QUEUE_H, layout::clamp_queue_h);
-    col().key("queue-wrap").w_full().h(s.layout.queue_h + 6.0).shrink().min_h(layout::QUEUE_H_MIN).px(6.0).child(edge).child(queue)
+    col().key("queue-wrap").w_full().h(s.layout.queue_h + 6.0).shrink().min_h(layout::QUEUE_H_MIN).child(edge).child(queue)
 }
 
 /// The queue's top while something is under way: "0,25 / 4,41 GB", a thin bar, and the speed
@@ -5471,7 +5471,9 @@ fn splitter(k: &Kit, key: &str, thick: f32, way: Split, size: impl Fn(&mut State
 }
 
 /// The explore panes: one full-width pane, two side by side (default), or four in a 2×2 grid.
-/// `backdrop`: Mica shows behind the window (Opções, Experimental).
+/// `backdrop`: Mica shows behind the window (Opções, Experimental). They run to the window's
+/// left, right and bottom edges, as Contas, Sincronizar and Agendar do; only the top keeps a
+/// strip, under the toolbar (see [`window_edges`]).
 fn panes(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El {
     match s.settings.pane_layout {
         crate::settings::PaneLayout::One => row()
@@ -5479,14 +5481,14 @@ fn panes(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El {
             .w_full()
             .grow(1.0)
             .min_h(160.0)
-            .padding(6.0)
+            .pt(6.0)
             .child(pane(s, k, 0, backdrop, layer)),
         crate::settings::PaneLayout::Two => row()
             .key("panes")
             .w_full()
             .grow(1.0)
             .min_h(160.0)
-            .padding(6.0)
+            .pt(6.0)
             .child(pane(s, k, 0, backdrop, layer))
             .child(gutter(s, k, 0, 1, false))
             .child(pane(s, k, 1, backdrop, layer)),
@@ -5507,7 +5509,7 @@ fn panes(s: &State, k: &Kit, backdrop: bool, layer: &mut Vec<El>) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(260.0)
-                .padding(6.0)
+                .pt(6.0)
                 .gap(6.0)
                 .child(pair("panes-top", 0, 1, layer))
                 .child(pair("panes-bottom", 2, 3, layer))
@@ -5578,6 +5580,13 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
     let tabs = &s.tabs[p];
     let hover_bg = if k.dark { k.alpha(k.c.white, 0.065) } else { k.alpha(k.c.black, 0.055) };
     let top_corners = [6.0, 6.0, 0.0, 0.0];
+    // An open tab first in a pane against the window's left edge leaves its left line and
+    // corner to that edge, as the card below does.
+    let at_left = window_edges(s, p).2;
+    let open_look = |first: bool| {
+        let edge = first && at_left;
+        ([if edge { 0.0 } else { 6.0 }, 6.0, 0.0, 0.0], [1.0, 1.0, 0.0, if edge { 0.0 } else { 1.0 }])
+    };
 
     let mut strip = row()
         .key(format!("pane-tabs-{p}"))
@@ -5624,13 +5633,14 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
             .child(icon(k.glyph.close, 10.0).color(if is_active { k.c.icon_muted } else { k.c.icon_faint }));
 
         let tab = if is_active {
+            let (corners, sides) = open_look(idx == 0);
             row()
                 .key(format!("tab-{p}-{}", slot.id))
                 .h(30.0)
                 .center_y()
-                .corners(top_corners)
+                .corners(corners)
                 .fill(k.c.bg_base)
-                .border_sides([1.0, 1.0, 0.0, 1.0], pane_border)
+                .border_sides(sides, pane_border)
                 .child(select_area)
                 .child(close_btn)
         } else {
@@ -5663,9 +5673,9 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
             .w(48.0)
             .h(30.0)
             .center()
-            .corners(top_corners)
+            .corners(open_look(tabs.items.is_empty()).0)
             .fill(k.c.bg_base)
-            .border_sides([1.0, 1.0, 0.0, 1.0], pane_border)
+            .border_sides(open_look(tabs.items.is_empty()).1, pane_border)
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut State| crate::tabs::open_picker(s, p))
             .child(icon(&icons::PLUS, 13.0).color(k.c.text_base))
@@ -6107,6 +6117,11 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
     // Over a drop, those parts carry the card's highlight, which they cover.
     let solid_fill = if drop_over { k.c.bg_base.mix(k.c.text_accent, 0.06) } else { k.c.bg_base };
     let solid = |e: El| if backdrop { e.fill(solid_fill) } else { e };
+    // On a side where the card meets the window's edge, that edge is its line: the card draws
+    // none there, and its corners on that side are square, as the window rounds its own.
+    let (right, bottom, left) = window_edges(s, p);
+    let line = |at_edge: bool| if at_edge { 0.0 } else { 1.0 };
+    let round = |at_edge: bool| if at_edge { 0.0 } else { k.radius.sm };
 
     let mut card = col()
         .key(pane_key(p))
@@ -6116,9 +6131,9 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
         .grow(1.0)
         .min_h(0.0)
         .min_w(0.0)
-        .corners([0.0, 0.0, k.radius.sm, k.radius.sm])
+        .corners([0.0, 0.0, round(right || bottom), round(left || bottom)])
         .fill(card_fill)
-        .border_sides(if drop_over { [2.0, 2.0, 2.0, 2.0] } else { [0.0, 1.0, 1.0, 1.0] }, border)
+        .border_sides(if drop_over { [2.0, 2.0, 2.0, 2.0] } else { [0.0, line(right), line(bottom), line(left)] }, border)
         .clip_rounded(0.0)
         .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| key(s, p, ev, tx))
         .on_press(move |s: &mut State| s.active = p)
@@ -6193,6 +6208,25 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
         return wrap.child(card.border_sides([1.0, 1.0, 1.0, 1.0], border).corners([k.radius.sm; 4]));
     }
     wrap.child(tab_strip(s, k, p, border)).child(card)
+}
+
+/// Which of the window's edges pane `p` of Explorar runs to, as (right, bottom, left). The
+/// bottom row reaches the bottom edge unless the transfer queue is open below it. Procurar
+/// pasta's pane meets none.
+pub(crate) fn window_edges(s: &State, p: usize) -> (bool, bool, bool) {
+    use crate::settings::PaneLayout;
+    if p == layout::PICKER_PANE {
+        return (false, false, false);
+    }
+    let bottom_row = match s.settings.pane_layout {
+        PaneLayout::One | PaneLayout::Two => true,
+        PaneLayout::Four => p >= 2,
+    };
+    let (right, left) = match s.settings.pane_layout {
+        PaneLayout::One => (true, true),
+        PaneLayout::Two | PaneLayout::Four => (!p.is_multiple_of(2), p.is_multiple_of(2)),
+    };
+    (right, bottom_row && s.transfers.is_empty(), left)
 }
 
 /// A file drag came over (`over`) or left pane `p`'s folder: lit only where the drop would do
