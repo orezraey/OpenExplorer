@@ -46,6 +46,8 @@ pub struct Recall {
     draft: String,
     /// Entries changed while shown, by `at`, kept for coming back to them.
     edits: HashMap<usize, String>,
+    /// The text the last step put in the field.
+    shown: String,
 }
 
 impl Recall {
@@ -57,11 +59,16 @@ impl Recall {
     /// ↑ (`back`) or ↓ in `entries` (oldest first), the field holding `current`: the text the field
     /// takes, or `None` when there's nothing further that way.
     pub fn step(&mut self, entries: &[String], current: &str, back: bool) -> Option<String> {
-        // Undone back to what was typed (Ctrl+Z after ↑): the field is at the typed text again.
-        if self.at.is_some() && current == self.draft {
-            self.at = None;
-        }
         let n = entries.len();
+        // The field changed since the last step, not by typing over the entry but by Undo going
+        // back through what ↑ and ↓ showed: back at one of those, the list is there again.
+        if self.at.is_some() && current != self.shown {
+            if current == self.draft {
+                self.at = None;
+            } else if let Some(k) = (0..n).find(|&k| self.edits.get(&k).map_or(&entries[n - 1 - k], |e| e) == current) {
+                self.at = Some(k);
+            }
+        }
         let next = match (self.at, back) {
             (None, true) if n > 0 => Some(0),
             (Some(i), true) if i + 1 < n => Some(i + 1),
@@ -76,10 +83,12 @@ impl Recall {
             }
         }
         self.at = next;
-        Some(match next {
+        let text = match next {
             None => self.draft.clone(),
             Some(i) => self.edits.get(&i).cloned().unwrap_or_else(|| entries[n - 1 - i].clone()),
-        })
+        };
+        self.shown = text.clone();
+        Some(text)
     }
 }
 
@@ -232,6 +241,44 @@ mod tests {
         // Nothing kept: ↑ does nothing.
         let mut r = Recall::default();
         assert_eq!(r.step(&[], "x", true), None);
+    }
+
+    /// The field already holding the newest entry (after a search, or the address field opened
+    /// on the place just reached), or any entry: ↑ goes on through the older ones.
+    #[test]
+    fn up_goes_on_from_a_field_holding_an_entry() {
+        let entries = list(&["um", "dois", "três"]);
+        let mut r = Recall::default();
+        assert_eq!(r.step(&entries, "três", true).as_deref(), Some("três"));
+        assert_eq!(r.step(&entries, "três", true).as_deref(), Some("dois"));
+        assert_eq!(r.step(&entries, "dois", true).as_deref(), Some("um"));
+        let mut r = Recall::default();
+        assert_eq!(r.step(&entries, "dois", true).as_deref(), Some("três"));
+        assert_eq!(r.step(&entries, "três", true).as_deref(), Some("dois"));
+        assert_eq!(r.step(&entries, "dois", true).as_deref(), Some("um"));
+        assert_eq!(r.step(&entries, "um", false).as_deref(), Some("dois"));
+    }
+
+    /// Undo after ↑ goes back through what was shown (the field's own Undo): ↑ and ↓ go on from
+    /// where it got to, and no entry takes another's text.
+    #[test]
+    fn up_and_down_go_on_from_where_undo_got_to() {
+        let entries = list(&["um", "dois", "três"]);
+        let mut r = Recall::default();
+        assert_eq!(r.step(&entries, "x", true).as_deref(), Some("três"));
+        assert_eq!(r.step(&entries, "três", true).as_deref(), Some("dois"));
+        // Undo: the field is back at "três".
+        assert_eq!(r.step(&entries, "três", true).as_deref(), Some("dois"));
+        assert_eq!(r.step(&entries, "dois", false).as_deref(), Some("três"));
+        // Undo twice more: back at what was typed.
+        assert_eq!(r.step(&entries, "x", true).as_deref(), Some("três"));
+        assert_eq!(r.step(&entries, "três", false).as_deref(), Some("x"));
+        // One entry, undone back to the typing: ↑ shows it again.
+        let one = list(&["praia"]);
+        let mut r = Recall::default();
+        assert_eq!(r.step(&one, "fér", true).as_deref(), Some("praia"));
+        assert_eq!(r.step(&one, "fér", true).as_deref(), Some("praia"));
+        assert_eq!(r.step(&one, "praia", false).as_deref(), Some("fér"));
     }
 
     /// An address joins the list once its pane got there, not when the look-up failed or the
