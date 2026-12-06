@@ -1332,27 +1332,32 @@ pub fn local_transfer(s: &mut State, op: Op, sources: Vec<PathBuf>, dst: PathBuf
         }
         let move_item = op == Op::Move;
         let n = ops::copy_threads(move_item, &sources, &dst);
-        let each = |i: usize, p: &ops::Progress| -> Result<(), String> {
-            let src = &sources[i];
-            match ops::transfer_local(src, &dst, move_item, p, Some(&resolver))? {
-                ops::TransferOutcome::Copied { made, replaced: false } if recyclable => {
-                    rec.add([Step::Recycle { path: made }]);
-                }
-                ops::TransferOutcome::Moved { from, to, replaced: false } if to != from => {
-                    rec.add([Step::Move { from: to, to: from }]);
-                }
-                _ => {}
+        // What Desfazer keeps of a row that went.
+        let record = |outcome: ops::TransferOutcome| match outcome {
+            ops::TransferOutcome::Copied { made, replaced: false } if recyclable => {
+                rec.add([Step::Recycle { path: made }]);
             }
-            Ok(())
+            ops::TransferOutcome::Moved { from, to, replaced: false } if to != from => {
+                rec.add([Step::Move { from: to, to: from }]);
+            }
+            _ => {}
         };
+        let each = |i: usize, p: &ops::Progress| -> Result<(), String> { ops::transfer_local(&sources[i], &dst, move_item, p, Some(&resolver)).map(record) };
         if n <= 1 {
             return batch.run(each);
         }
-        // Files whose name is free go `n` at once; folders (which copy their own files `n` at
-        // once) and names that may clash go after, one at a time, in selection order.
+        // Files and folders whose name is free share one pool of `n` copies; names that may
+        // clash go after, one at a time, in selection order.
         let (together, in_turn) = ops::split_rows(&sources, &dst);
-        batch.run_rows(n, &together, each);
-        batch.run_rows(1, &in_turn, each);
+        let rows: Vec<(&std::path::Path, &ops::Progress)> = together.iter().map(|&i| (sources[i].as_path(), &*batch.rows()[i])).collect();
+        ops::transfer_fresh(&rows, &dst, move_item, n, &|k, result| {
+            let p = &batch.rows()[together[k]];
+            let result = result.map(record);
+            if p.stage() != ops::Stage::Skipped {
+                p.end(result);
+            }
+        });
+        batch.run_rows(&in_turn, each);
         batch.summary()
     });
 }

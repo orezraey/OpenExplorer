@@ -320,35 +320,20 @@ impl Batch {
         self.summary()
     }
 
-    /// The rows `rows` of this batch, up to `at_once` going at the same time, each as
-    /// [`Batch::run`] runs it. It doesn't sum them up: the caller asks [`Batch::summary`] once
-    /// every row is over.
-    pub fn run_rows(&self, at_once: usize, rows: &[usize], each: impl Fn(usize, &Progress) -> Result<(), String> + Sync) {
-        let one = |i: usize| {
+    /// The rows `rows` of this batch, in turn, in that order, each as [`Batch::run`] runs it. It
+    /// doesn't sum them up: the caller asks [`Batch::summary`] once every row is over.
+    pub fn run_rows(&self, rows: &[usize], mut each: impl FnMut(usize, &Progress) -> Result<(), String>) {
+        for &i in rows {
             let p = &self.rows[i];
             if p.cancelled() || !p.begin() {
                 p.end(Err(CANCELLED.into()));
-                return;
+                continue;
             }
             let result = each(i, p);
             if p.stage() != Stage::Skipped {
                 p.end(result);
             }
-        };
-        if at_once <= 1 || rows.len() <= 1 {
-            rows.iter().for_each(|&i| one(i));
-            return;
         }
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..at_once.min(rows.len()) {
-                scope.spawn(|| {
-                    while let Some(&i) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        one(i);
-                    }
-                });
-            }
-        });
     }
 
     /// For jobs that run several rows at once: the next row, by the counter `at` they share,
@@ -502,22 +487,17 @@ mod tests {
         assert_eq!(list[0].progress.stage(), Stage::Failed);
     }
 
-    /// Rows run several at once end as they would in turn: done, a cancelled one never run, a
-    /// skipped one left skipped, a failure kept; and the summary counts them all.
+    /// Rows run in the order given end as [`Batch::run`] ends them: done, a cancelled one never
+    /// run, a skipped one left skipped, a failure kept; and the summary counts them all.
     #[test]
-    fn rows_run_several_at_once_end_as_in_turn() {
-        use std::sync::Mutex;
-        use std::sync::atomic::AtomicUsize;
+    fn rows_given_run_in_turn_in_their_order() {
         let mut list = Vec::new();
         let end = || End::local(&crate::test_path("x"));
         let batch = queue(&mut list, None, Op::Copy, (0..23).map(|_| (end(), end())));
         list[5].progress.cancel();
-        let (ran, together, most) = (Mutex::new(Vec::new()), AtomicUsize::new(0), AtomicUsize::new(0));
-        let each = |i: usize, p: &Progress| -> Result<(), String> {
-            ran.lock().unwrap().push(i);
-            most.fetch_max(together.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            together.fetch_sub(1, Ordering::SeqCst);
+        let mut ran = Vec::new();
+        let mut each = |i: usize, p: &Progress| -> Result<(), String> {
+            ran.push(i);
             match i {
                 7 => p.skip(),
                 9 => return Err("disco cheio".into()),
@@ -525,14 +505,11 @@ mod tests {
             }
             Ok(())
         };
-        batch.run_rows(4, &(0..20).collect::<Vec<_>>(), each);
-        let at_once = most.load(Ordering::SeqCst);
-        assert!(at_once > 1 && at_once <= 4, "{at_once} at once");
-        batch.run_rows(1, &[20, 21, 22], each);
-        let mut ran = ran.into_inner().unwrap();
-        assert_eq!(ran[ran.len() - 3..], [20, 21, 22], "in turn, in order");
-        ran.sort();
-        assert_eq!(ran, (0..23).filter(|&i| i != 5).collect::<Vec<_>>(), "each row once, the cancelled one never");
+        let order: Vec<usize> = [12, 3, 7, 0].into_iter().chain((0..23).filter(|i| ![12, 3, 7, 0].contains(i)).rev()).collect();
+        batch.run_rows(&order[..10], &mut each);
+        batch.run_rows(&order[10..], &mut each);
+        let want: Vec<usize> = order.iter().copied().filter(|&i| i != 5).collect();
+        assert_eq!(ran, want, "in the order given, each row once, the cancelled one never");
         for (i, t) in list.iter().enumerate() {
             let want = match i {
                 5 => Stage::Cancelled,

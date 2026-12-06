@@ -8387,7 +8387,10 @@ mod tests {
         let (src, dst) = (root.join("src"), root.join("dst"));
         std::fs::create_dir_all(src.join("pasta")).unwrap();
         std::fs::create_dir_all(&dst).unwrap();
-        let mut sources = Vec::new();
+        // The clash first: the rows that go together are then not the first ones in the queue.
+        std::fs::write(src.join("ja.txt"), "novo").unwrap();
+        std::fs::write(dst.join("ja.txt"), "velho").unwrap();
+        let mut sources = vec![src.join("ja.txt")];
         for i in 0..300 {
             let file = src.join(format!("f{i:03}.txt"));
             std::fs::write(&file, format!("arquivo {i}")).unwrap();
@@ -8397,9 +8400,6 @@ mod tests {
             std::fs::write(src.join("pasta").join(format!("p{i:02}.txt")), format!("pasta {i}")).unwrap();
         }
         sources.push(src.join("pasta"));
-        std::fs::write(src.join("ja.txt"), "novo").unwrap();
-        std::fs::write(dst.join("ja.txt"), "velho").unwrap();
-        sources.push(src.join("ja.txt"));
         println!("{} files at once into {}", ops::copy_threads(false, &sources, &dst), dst.display());
 
         actions::local_transfer(&mut s, transfers::Op::Copy, sources, dst.clone(), vec![]);
@@ -8430,6 +8430,10 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 302, "nothing else, no part file");
         assert_eq!(record.steps.len(), 301);
         assert_eq!(record.what, tr!("actions.copy_items", items = actions::count(301)));
+        // Each row of the queue ended as its own item did: the clash skipped, every other done.
+        let rows = &s.transfers[s.transfers.len() - 302..];
+        assert_eq!(rows[0].progress.stage(), ops::Stage::Skipped);
+        assert!(rows[1..].iter().all(|r| r.progress.stage() == ops::Stage::Done));
         let _ = std::fs::remove_dir_all(&root);
     }
 

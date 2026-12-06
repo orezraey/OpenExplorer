@@ -503,73 +503,193 @@ fn copy_tree_in_turn(src: &Path, to: &Path, prog: &Progress) -> std::io::Result<
     }
 }
 
-/// [`copy_tree`] with `n` files going at once. The folders are made first, here, in the order
-/// [`copy_tree_in_turn`] makes them, and any error reading or making one stops it before a file
-/// goes. Then `n` threads take the files in turn, each as [`copy_file`] copies it; the first
-/// error stops the others once their file is done. A Cancelar wins over any error, so the caller
-/// takes the half-made folder away.
-pub(crate) fn copy_tree_at_once(src: &Path, to: &Path, prog: &Progress, n: usize) -> std::io::Result<()> {
-    use std::sync::atomic::AtomicUsize;
-    fn gather(src: &Path, to: &Path, prog: &Progress, files: &mut Vec<(PathBuf, PathBuf)>) -> std::io::Result<()> {
-        if prog.cancelled() {
-            return Err(std::io::ErrorKind::Interrupted.into());
-        }
-        if src.is_dir() {
-            std::fs::create_dir(to)?;
-            for item in std::fs::read_dir(src)? {
-                let item = item?;
-                gather(&item.path(), &to.join(item.file_name()), prog, files)?;
-            }
-        } else {
-            files.push((src.to_path_buf(), to.to_path_buf()));
-        }
-        Ok(())
-    }
-    let mut found = Vec::new();
-    gather(src, to, prog, &mut found)?;
-    // Taken from each folder in turn: threads writing into one folder wait on each other there
-    // (RustyFiles measured 20,000 small files at ~3,400 a second in folder order, ~6,500 spread).
-    let mut folders: Vec<std::collections::VecDeque<(PathBuf, PathBuf)>> = Vec::new();
-    let mut at: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
-    for (from, into) in found {
-        let folder = into.parent().map(Path::to_path_buf).unwrap_or_default();
-        let i = *at.entry(folder).or_insert_with(|| {
-            folders.push(Default::default());
-            folders.len() - 1
-        });
-        folders[i].push_back((from, into));
-    }
-    let mut files = Vec::new();
-    while folders.iter().any(|q| !q.is_empty()) {
-        files.extend(folders.iter_mut().filter_map(|q| q.pop_front()));
-    }
-    if files.len() <= 1 {
-        return files.iter().try_for_each(|(from, into)| copy_file(from, into, prog));
-    }
-    let (next, stop, first) = (AtomicUsize::new(0), AtomicBool::new(false), Mutex::new(None::<std::io::Error>));
-    std::thread::scope(|scope| {
-        for _ in 0..n.min(files.len()) {
-            scope.spawn(|| {
-                while !stop.load(Ordering::Relaxed) && !prog.cancelled() {
-                    let Some((from, into)) = files.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                    if let Err(e) = copy_file(from, into, prog) {
-                        let mut first = first.lock().unwrap_or_else(|e| e.into_inner());
-                        if first.is_none() {
-                            *first = Some(e);
-                        }
-                        stop.store(true, Ordering::Relaxed);
-                    }
-                }
-            });
-        }
-    });
+/// Makes the folders of `src`, copied to `to`, in the order [`copy_tree_in_turn`] makes them, and
+/// lists its files, with where each goes, in `files`: `src` itself when it's a file. An error
+/// reading or making a folder stops it.
+fn gather(src: &Path, to: &Path, prog: &Progress, files: &mut Vec<(PathBuf, PathBuf)>) -> std::io::Result<()> {
     if prog.cancelled() {
         return Err(std::io::ErrorKind::Interrupted.into());
     }
-    match first.into_inner().unwrap_or_else(|e| e.into_inner()) {
-        Some(e) => Err(e),
-        None => Ok(()),
+    if src.is_dir() {
+        std::fs::create_dir(to)?;
+        for item in std::fs::read_dir(src)? {
+            let item = item?;
+            gather(&item.path(), &to.join(item.file_name()), prog, files)?;
+        }
+    } else {
+        files.push((src.to_path_buf(), to.to_path_buf()));
     }
+    Ok(())
+}
+
+/// [`copy_tree`] with `n` files going at once. The folders are made first, here (see
+/// [`gather`]), and any error reading or making one stops it before a file goes. Then the files
+/// go as [`copy_files`] copies them; the first error stops the others once their file is done. A
+/// Cancelar wins over any error, so the caller takes the half-made folder away.
+pub(crate) fn copy_tree_at_once(src: &Path, to: &Path, prog: &Progress, n: usize) -> std::io::Result<()> {
+    let mut files = Vec::new();
+    gather(src, to, prog, &mut files)?;
+    if files.is_empty() {
+        return Ok(());
+    }
+    let result = Mutex::new(Err(std::io::ErrorKind::Interrupted.into()));
+    copy_files(&[(prog, files)], n, &|_| {}, &|_, res| *result.lock().unwrap_or_else(|e| e.into_inner()) = res);
+    result.into_inner().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Copies each row's files (where each comes from and goes to, through [`copy_file`]) on `n`
+/// threads, taken from each destination folder in turn, across rows: threads writing into one
+/// folder wait on each other there (RustyFiles measured 20,000 small files at ~3,400 a second in
+/// folder order, ~6,500 spread). `start(r)` comes when row `r`'s first file is taken, and
+/// `end(r, result)` once its last is over, on that thread. A row's first error stops its other
+/// files, which are passed over, and is its result; a Cancelar of its progress wins over any
+/// error, so the caller takes the half-made folder away. Every row has at least one file.
+fn copy_files(
+    rows: &[(&Progress, Vec<(PathBuf, PathBuf)>)],
+    n: usize,
+    start: &(dyn Fn(usize) + Sync),
+    end: &(dyn Fn(usize, std::io::Result<()>) + Sync),
+) {
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::atomic::AtomicUsize;
+    struct Row {
+        started: AtomicBool,
+        left: AtomicUsize,
+        copied: AtomicUsize,
+        stop: AtomicBool,
+        first: Mutex<Option<std::io::Error>>,
+    }
+    let mut folders: Vec<VecDeque<(usize, &Path, &Path)>> = Vec::new();
+    let mut at: HashMap<&Path, usize> = HashMap::new();
+    for (r, (_, files)) in rows.iter().enumerate() {
+        for (from, into) in files {
+            let i = *at.entry(into.parent().unwrap_or(Path::new(""))).or_insert_with(|| {
+                folders.push(VecDeque::new());
+                folders.len() - 1
+            });
+            folders[i].push_back((r, from, into));
+        }
+    }
+    let mut order = Vec::new();
+    while folders.iter().any(|q| !q.is_empty()) {
+        order.extend(folders.iter_mut().filter_map(|q| q.pop_front()));
+    }
+    let state: Vec<Row> = rows
+        .iter()
+        .map(|(_, files)| Row {
+            started: AtomicBool::new(false),
+            left: AtomicUsize::new(files.len()),
+            copied: AtomicUsize::new(0),
+            stop: AtomicBool::new(false),
+            first: Mutex::new(None),
+        })
+        .collect();
+    let next = AtomicUsize::new(0);
+    // Every file is taken, a stopped row's passed over, so each row's count reaches its end.
+    let work = || {
+        while let Some(&(r, from, into)) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let (prog, row) = (rows[r].0, &state[r]);
+            if !row.started.swap(true, Ordering::SeqCst) {
+                start(r);
+            }
+            if !row.stop.load(Ordering::SeqCst) && !prog.cancelled() {
+                match copy_file(from, into, prog) {
+                    Ok(()) => {
+                        row.copied.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(e) => {
+                        let mut first = row.first.lock().unwrap_or_else(|e| e.into_inner());
+                        if first.is_none() {
+                            *first = Some(e);
+                        }
+                        row.stop.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+            if row.left.fetch_sub(1, Ordering::SeqCst) == 1 {
+                let first = row.first.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let result = match first {
+                    // Every file arrived: whole, even if Cancelar came as the last one ended.
+                    None if row.copied.load(Ordering::SeqCst) == rows[r].1.len() => Ok(()),
+                    _ if prog.cancelled() => Err(std::io::ErrorKind::Interrupted.into()),
+                    Some(e) => Err(e),
+                    // Never whole with a file missing.
+                    None => Err(std::io::ErrorKind::Interrupted.into()),
+                };
+                end(r, result);
+            }
+        }
+    };
+    let threads = n.min(order.len());
+    if threads <= 1 {
+        work();
+    } else {
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(work);
+            }
+        });
+    }
+}
+
+/// Copies or moves each of `rows` (a source and its row's progress) into `dst`, where its name is
+/// free, `n` files at once across all of them: what [`transfer_local`] does when nothing has the
+/// name, for the rows [`split_rows`] puts together. Each row's folders are made first, here, in
+/// turn; then [`copy_files`] copies every row's files, and a row begins when its first file is
+/// taken. A move copies, then deletes the source; no rename is tried, as [`copy_threads`] gives a
+/// move several at once only when no source is on `dst`'s volume. `done(i, outcome)` once per
+/// row, from whichever thread finished it.
+pub fn transfer_fresh(rows: &[(&Path, &Progress)], dst: &Path, move_item: bool, n: usize, done: &(dyn Fn(usize, Result<TransferOutcome, String>) + Sync)) {
+    let what = |name: &str| if move_item { tr!("ops.couldnt_move_name", name) } else { tr!("ops.couldnt_copy_name", name) };
+    // How row `i` ends, its files copied or not.
+    let finish = |i: usize, res: std::io::Result<()>| {
+        let src = rows[i].0;
+        let name = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let to = dst.join(&name);
+        let outcome = match res {
+            Err(e) => Err(failed(e, &to, &what(&name))),
+            Ok(()) if !move_item => Ok(TransferOutcome::Copied { made: to, replaced: false }),
+            Ok(()) => {
+                let removed = if src.is_dir() { std::fs::remove_dir_all(src) } else { std::fs::remove_file(src) };
+                removed
+                    .map(|_| TransferOutcome::Moved { from: src.to_path_buf(), to, replaced: false })
+                    .map_err(|e| tr!("ops.name_was_copied_but_the", name, error = e))
+            }
+        };
+        done(i, outcome);
+    };
+    let (mut pool, mut of_pool) = (Vec::new(), Vec::new());
+    for (i, &(src, prog)) in rows.iter().enumerate() {
+        let Some(name) = src.file_name() else {
+            done(i, Err(t!("ops.item_has_no_name").into()));
+            continue;
+        };
+        if prog.cancelled() {
+            done(i, Err(CANCELLED.into()));
+            continue;
+        }
+        let to = dst.join(name);
+        let mut files = Vec::new();
+        if let Err(e) = gather(src, &to, prog, &mut files) {
+            done(i, Err(failed(e, &to, &what(&name.to_string_lossy()))));
+            continue;
+        }
+        if files.is_empty() {
+            let began = prog.begin() && !prog.cancelled();
+            finish(i, if began { Ok(()) } else { Err(std::io::ErrorKind::Interrupted.into()) });
+            continue;
+        }
+        pool.push((prog, files));
+        of_pool.push(i);
+    }
+    copy_files(
+        &pool,
+        n,
+        &|r| {
+            pool[r].0.begin();
+        },
+        &|r, res| finish(of_pool[r], res),
+    );
 }
 
 /// How many files a local copy or move of `sources` into `dst` copies at once: as many as the
@@ -707,10 +827,11 @@ fn threads_for(seek_penalty: Option<bool>, bus: Option<u32>, cores: usize) -> us
     }
 }
 
-/// The rows of a local copy or move of `sources` into `dst` that can go several at once, and
-/// those that go after, one at a time, both in selection order. A row goes at once only when
-/// it's a file, isn't already in `dst`, its name is free there, and no other row has its name:
-/// a folder copies its own files several at once, and a clash asks one question at a time.
+/// The rows of a local copy or move of `sources` into `dst` that can share one pool of copies
+/// ([`transfer_fresh`]), and those that go after, one at a time, both in selection order. A row,
+/// file or folder, joins the pool only when it isn't already in `dst`, its name is free there, no
+/// other row has its name, and, a folder, it doesn't hold `dst`: a clash asks one question at a
+/// time, and [`transfer_local`] refuses a folder into itself.
 pub fn split_rows(sources: &[PathBuf], dst: &Path) -> (Vec<usize>, Vec<usize>) {
     let names: Vec<Option<String>> = sources.iter().map(|p| p.file_name().map(|n| path_key(Path::new(n)))).collect();
     let mut count: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -720,7 +841,7 @@ pub fn split_rows(sources: &[PathBuf], dst: &Path) -> (Vec<usize>, Vec<usize>) {
     (0..sources.len()).partition(|&i| {
         let src = &sources[i];
         names[i].as_deref().is_some_and(|n| count[n] == 1)
-            && !src.is_dir()
+            && !(src.is_dir() && dst.starts_with(src))
             && src.parent() != Some(dst)
             && src.file_name().is_some_and(|n| !dst.join(n).exists())
     })
@@ -1689,8 +1810,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
-    /// Files whose name is free go at once; folders, names taken in the destination or by
-    /// another row, and items already there go after, in selection order.
+    /// Rows whose name is free go together, folders too; names taken in the destination or by
+    /// another row, items already there and a folder holding the destination go after, in
+    /// selection order.
     #[test]
     fn rows_that_can_go_at_once_are_picked_apart() {
         let d = scratch("split");
@@ -1708,7 +1830,7 @@ mod tests {
         std::fs::write(dst.join("aqui.txt"), "z").unwrap();
         let sources = vec![
             a.join("um.txt"),     // 0: goes at once
-            a.join("pasta"),      // 1: a folder
+            a.join("pasta"),      // 1: a folder, goes at once
             a.join("ja.txt"),     // 2: taken in dst
             a.join("mesmo.txt"),  // 3: same name as 5
             a.join("dois.txt"),   // 4: goes at once
@@ -1717,14 +1839,195 @@ mod tests {
             a.join("Caso.txt"),   // 7: same name as 8 where case doesn't count
             b.join("caso.txt"),   // 8
             a.join("tres.txt"),   // 9: goes at once
+            d.clone(),            // 10: holds dst
         ];
         let (together, in_turn) = split_rows(&sources, &dst);
         if IGNORES_CASE {
-            assert_eq!(together, [0, 4, 9]);
-            assert_eq!(in_turn, [1, 2, 3, 5, 6, 7, 8]);
+            assert_eq!(together, [0, 1, 4, 9]);
+            assert_eq!(in_turn, [2, 3, 5, 6, 7, 8, 10]);
         } else {
-            assert_eq!(together, [0, 4, 7, 8, 9]);
-            assert_eq!(in_turn, [1, 2, 3, 5, 6]);
+            assert_eq!(together, [0, 1, 4, 7, 8, 9]);
+            assert_eq!(in_turn, [2, 3, 5, 6, 10]);
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A selection made in `src` for [`transfer_fresh`]: a folder of 30 files, one of 30 nested
+    /// three deep, an empty one, and 20 loose files.
+    fn selection(src: &Path) -> Vec<PathBuf> {
+        std::fs::create_dir_all(src.join("plana")).unwrap();
+        std::fs::create_dir_all(src.join("funda/a/b")).unwrap();
+        std::fs::create_dir_all(src.join("vazia")).unwrap();
+        for i in 0..30 {
+            std::fs::write(src.join("plana").join(format!("p{i}.txt")), format!("plana {i} ").repeat(i + 1)).unwrap();
+            let dir = ["funda", "funda/a", "funda/a/b"][i % 3];
+            std::fs::write(src.join(dir).join(format!("f{i}.txt")), format!("funda {i} ").repeat(i + 1)).unwrap();
+        }
+        let mut rows = vec![src.join("plana"), src.join("funda"), src.join("vazia")];
+        for i in 0..20 {
+            let file = src.join(format!("solto{i:02}.txt"));
+            std::fs::write(&file, format!("solto {i} ").repeat(i * 7 + 1)).unwrap();
+            rows.push(file);
+        }
+        rows
+    }
+
+    /// Every file and folder at `root`, by its path inside it, with a file's bytes; a file alone
+    /// when `root` is one.
+    fn tree_of(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        fn walk(root: &Path, at: &Path, out: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
+            for item in std::fs::read_dir(at).unwrap() {
+                let path = item.unwrap().path();
+                let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                if path.is_dir() {
+                    out.push((rel, None));
+                    walk(root, &path, out);
+                } else {
+                    out.push((rel, Some(std::fs::read(&path).unwrap())));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if root.is_dir() {
+            walk(root, root, &mut out);
+        } else {
+            out.push((PathBuf::new(), Some(std::fs::read(root).unwrap())));
+        }
+        out.sort();
+        out
+    }
+
+    /// [`transfer_fresh`] of `sources` into `dst`, four files at once: each row's outcome, in
+    /// row order, checked to come once per row.
+    fn fresh(sources: &[PathBuf], progs: &[&Progress], dst: &Path, move_item: bool) -> Vec<Result<TransferOutcome, String>> {
+        let rows: Vec<(&Path, &Progress)> = sources.iter().map(PathBuf::as_path).zip(progs.iter().copied()).collect();
+        let got: Mutex<Vec<(usize, Result<TransferOutcome, String>)>> = Mutex::default();
+        transfer_fresh(&rows, dst, move_item, 4, &|i, r| got.lock().unwrap().push((i, r)));
+        let mut got = got.into_inner().unwrap();
+        got.sort_by_key(|(i, _)| *i);
+        assert_eq!(got.iter().map(|(i, _)| *i).collect::<Vec<_>>(), (0..sources.len()).collect::<Vec<_>>(), "each row ends once");
+        got.into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// Folders (nested, empty) and loose files copy whole together, four files at once: each row
+    /// begun, its bytes counted, and nothing else in the destination.
+    #[test]
+    fn a_selection_copies_whole_in_one_pool() {
+        let d = scratch("fresh-copy");
+        let (src, dst) = (d.join("src"), d.join("dst"));
+        std::fs::create_dir_all(&dst).unwrap();
+        let sources = selection(&src);
+        let progs: Vec<Progress> = sources.iter().map(|_| Progress::new(None)).collect();
+        let got = fresh(&sources, &progs.iter().collect::<Vec<_>>(), &dst, false);
+        for (i, src) in sources.iter().enumerate() {
+            let made = dst.join(src.file_name().unwrap());
+            assert_eq!(got[i], Ok(TransferOutcome::Copied { made: made.clone(), replaced: false }), "row {i}");
+            assert!(tree_of(&made) == tree_of(src), "row {i} arrived whole");
+            assert_eq!(progs[i].stage(), Stage::Running, "row {i} begun");
+            assert_eq!(progs[i].bytes.load(Ordering::Relaxed), measure(src, &|| false), "row {i}'s bytes");
+        }
+        assert_eq!(std::fs::read_dir(&dst).unwrap().count(), sources.len(), "nothing else, no part file");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The same selection moved: each row arrives whole and its source goes.
+    #[test]
+    fn a_selection_moves_whole_in_one_pool() {
+        let d = scratch("fresh-move");
+        let (src, dst) = (d.join("src"), d.join("dst"));
+        std::fs::create_dir_all(&dst).unwrap();
+        let sources = selection(&src);
+        let want: Vec<_> = sources.iter().map(|s| tree_of(s)).collect();
+        let progs: Vec<Progress> = sources.iter().map(|_| Progress::new(None)).collect();
+        let got = fresh(&sources, &progs.iter().collect::<Vec<_>>(), &dst, true);
+        for (i, src) in sources.iter().enumerate() {
+            let to = dst.join(src.file_name().unwrap());
+            assert_eq!(got[i], Ok(TransferOutcome::Moved { from: src.clone(), to: to.clone(), replaced: false }), "row {i}");
+            assert!(tree_of(&to) == want[i], "row {i} arrived whole");
+        }
+        assert_eq!(std::fs::read_dir(&src).unwrap().count(), 0, "every source gone");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A move where one folder holds a file that can't be copied (see
+    /// `a_file_that_cant_be_copied_fails_a_copy_at_once`): that row fails with the file's error
+    /// and its source stays whole; every other row moves.
+    #[test]
+    fn a_move_in_one_pool_keeps_the_source_of_a_row_that_failed() {
+        // A short name: a socket's path must fit 104 bytes on macOS.
+        let d = scratch("fsock");
+        let (src, dst) = (d.join("s"), d.join("t"));
+        std::fs::create_dir_all(&dst).unwrap();
+        let mut sources = selection(&src);
+        let stuck_dir = src.join("p");
+        std::fs::create_dir(&stuck_dir).unwrap();
+        for i in 0..10 {
+            std::fs::write(stuck_dir.join(format!("g{i}.txt")), format!("g {i}")).unwrap();
+        }
+        let stuck = stuck_dir.join("f.txt");
+        std::fs::write(&stuck, "x").unwrap();
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().read(true).share_mode(0).open(&stuck).unwrap()
+        };
+        #[cfg(unix)]
+        let held = {
+            std::fs::remove_file(&stuck).unwrap();
+            std::os::unix::net::UnixListener::bind(&stuck).unwrap()
+        };
+        sources.push(stuck_dir.clone());
+        let want: Vec<_> = sources[..sources.len() - 1].iter().map(|s| tree_of(s)).collect();
+        let progs: Vec<Progress> = sources.iter().map(|_| Progress::new(None)).collect();
+        let got = fresh(&sources, &progs.iter().collect::<Vec<_>>(), &dst, true);
+        let last = sources.len() - 1;
+        let err = got[last].as_ref().unwrap_err();
+        assert_ne!(err, CANCELLED);
+        assert!(err.starts_with(&tr!("ops.couldnt_move_name", name = "p")), "{err}");
+        assert!(std::fs::symlink_metadata(&stuck).is_ok(), "the stuck file stays");
+        for i in 0..10 {
+            assert_eq!(std::fs::read_to_string(stuck_dir.join(format!("g{i}.txt"))).unwrap(), format!("g {i}"), "its source stays whole");
+        }
+        for (i, src) in sources[..last].iter().enumerate() {
+            let to = dst.join(src.file_name().unwrap());
+            assert_eq!(got[i], Ok(TransferOutcome::Moved { from: src.clone(), to: to.clone(), replaced: false }), "row {i}");
+            assert!(tree_of(&to) == want[i], "row {i} arrived whole");
+        }
+        drop(held);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A row cancelled before the call never makes its folder; one cancelled in the pool, as it
+    /// begins (its folders made, no file yet), ends cancelled with its folder gone. The others
+    /// copy whole.
+    #[test]
+    fn cancelled_rows_in_one_pool_leave_nothing() {
+        let d = scratch("fresh-cancel");
+        let (src, dst) = (d.join("src"), d.join("dst"));
+        std::fs::create_dir_all(&dst).unwrap();
+        let sources = selection(&src);
+        // Row 0 cancels itself when it begins: a wake comes at once on `begin`.
+        let me: Arc<std::sync::OnceLock<Arc<Progress>>> = Arc::default();
+        let seen = me.clone();
+        let quits = Arc::new(Progress::new(Some(Arc::new(move || {
+            if let Some(p) = seen.get().filter(|p| !p.cancelled()) {
+                p.cancel();
+            }
+        }))));
+        let _ = me.set(quits.clone());
+        let rest: Vec<Progress> = sources[1..].iter().map(|_| Progress::new(None)).collect();
+        rest[0].cancel();
+        let progs: Vec<&Progress> = std::iter::once(&*quits).chain(&rest).collect();
+        let got = fresh(&sources, &progs, &dst, false);
+        assert!(quits.cancelled(), "row 0 began and cancelled itself");
+        for i in [0, 1] {
+            assert_eq!(got[i], Err(CANCELLED.into()), "row {i}");
+            assert!(!dst.join(sources[i].file_name().unwrap()).exists(), "row {i}'s folder isn't there");
+        }
+        for (i, src) in sources.iter().enumerate().skip(2) {
+            let made = dst.join(src.file_name().unwrap());
+            assert_eq!(got[i], Ok(TransferOutcome::Copied { made: made.clone(), replaced: false }), "row {i}");
+            assert!(tree_of(&made) == tree_of(src), "row {i} arrived whole");
         }
         let _ = std::fs::remove_dir_all(d);
     }
