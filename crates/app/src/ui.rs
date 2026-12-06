@@ -4000,14 +4000,14 @@ fn item_list(s: &State, k: &Kit, loc: &Location, items: &[crate::model::Entry]) 
 }
 
 /// A name field for an item of `loc`, kept to the longest name the place takes: on Windows' own
-/// disks 255 characters, so typing stops there and a paste is cut to fit. Clouds and servers
-/// keep their own limits, which their answers report; Linux and macOS count bytes, not
-/// characters, so they keep the check the system does.
-fn name_limit(field: El, loc: &Location) -> El {
-    if cfg!(windows) && loc.is_local() { field.max_len(WINDOWS_NAME_MAX) } else { field }
+/// disks 255 UTF-16 units, as Windows counts them (an emoji takes two), so typing stops there and
+/// a paste is cut to fit. Clouds and servers keep their own limits, which their answers report;
+/// Linux and macOS count bytes, not characters, so they keep the check the system does.
+pub(crate) fn name_limit(field: El, loc: &Location) -> El {
+    if cfg!(windows) && loc.is_local() { field.input_budget(rune::InputBudget::utf16(WINDOWS_NAME_MAX)) } else { field }
 }
 
-/// The characters a file or folder name holds on Windows' own disks.
+/// The UTF-16 units a file or folder name holds on Windows' own disks.
 const WINDOWS_NAME_MAX: usize = 255;
 
 /// The colours and font of the in-place rename field, copied out of the kit so the row builder

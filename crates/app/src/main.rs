@@ -7624,6 +7624,35 @@ mod tests {
         assert!(rename_focused("rename-input") && !rename_focused("pane-0"));
     }
 
+    /// A name on Windows' own disks holds 255 UTF-16 units, as Windows counts: a pasted name of
+    /// emoji is cut to fit at a whole emoji, and typing past it adds nothing.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_here_holds_what_windows_takes() {
+        struct Field {
+            edit: rune::TextEdit,
+        }
+        fn view(s: &Field, _: &mut rune::Cx<Field>) -> rune::El {
+            let field = rune::text_input(&s.edit, rune_kit::Kit::neutral(false).ty.ui_compact);
+            ui::name_limit(field, &Location::Local(PathBuf::from("C:\\"))).single_line().key("name").on_edit(|s: &mut Field| &mut s.edit).autofocus()
+        }
+        let mut edit = rune::TextEdit::new("");
+        edit.focused = true;
+        let mut rt = rune::Runtime::new(Field { edit }, view, (400.0, 60.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.paste("\u{1F600}".repeat(130));
+        rt.frame(0.0);
+        let name = rt.state.edit.text.clone();
+        assert_eq!(name.encode_utf16().count(), 254, "127 whole emoji, the 128th doesn't fit: {} chars", name.chars().count());
+        assert!(name.chars().all(|c| c == '\u{1F600}'));
+        rt.key(KeyEvent::from(Key::Text("a".into())));
+        rt.frame(0.0);
+        assert_eq!(rt.state.edit.text.encode_utf16().count(), 255, "one unit is still free");
+        rt.key(KeyEvent::from(Key::Text("b".into())));
+        rt.frame(0.0);
+        assert!(rt.state.edit.text.ends_with('a') && rt.state.edit.text.encode_utf16().count() == 255);
+    }
+
     /// Rune gets the command line as given (so --snap and --script still work), and on Windows
     /// always-shown scroll bars unless the command line picks its own.
     #[test]
