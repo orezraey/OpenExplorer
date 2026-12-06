@@ -355,8 +355,9 @@ pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     }
 }
 
-/// The screen was locked or unlocked. Unlocked with the window in front, a folder whose turn
-/// came meanwhile is read at once.
+/// The screen was locked or unlocked, or another user's session came in front or left
+/// (`locked` is either). Once it's over, with the window in front, a folder whose turn came
+/// meanwhile is read at once.
 pub fn screen_lock(s: &mut State, locked: bool, tx: &mut Tx) {
     s.servers.b2_watch.locked = locked;
     if !s.servers.b2_watch.paused() {

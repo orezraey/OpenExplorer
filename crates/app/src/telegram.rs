@@ -338,8 +338,9 @@ pub fn window_focus(s: &mut State, focused: bool) {
     }
 }
 
-/// The screen was locked or unlocked. Unlocked, each account asks at once (once the window is
-/// in front, if it isn't).
+/// The screen was locked or unlocked, or another user's session came in front or left
+/// (`locked` is either). Once it's over, each account asks at once (once the window is in
+/// front, if it isn't).
 pub fn screen_lock(s: &mut State, locked: bool) {
     let w = &mut s.servers.telegram_watch;
     w.locked = locked;

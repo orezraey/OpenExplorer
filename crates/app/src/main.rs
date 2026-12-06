@@ -589,7 +589,7 @@ static RULE_EDITOR_WAKER: std::sync::LazyLock<std::sync::Mutex<Option<Waker>>> =
 thread_local! {
     static SHARED_STATE: std::cell::RefCell<Option<State>> = const { std::cell::RefCell::new(None) };
     static PENDING_MAIN_FOCUS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-    /// Sleep, wake and lock events that came before the window's state was made.
+    /// Sleep, wake, lock and user switch events that came before the window's state was made.
     static PENDING_POWER: std::cell::RefCell<Vec<rune::PowerEvent>> = const { std::cell::RefCell::new(Vec::new()) };
     static RULE_EDITOR_NATIVE: std::cell::RefCell<Option<rune::WindowHandle>> = const { std::cell::RefCell::new(None) };
     static RULE_EDITOR_LAST_SIZE: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
@@ -1797,7 +1797,7 @@ fn main_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     }
 }
 
-/// The system slept, woke, or locked or unlocked the screen (`App::on_power`). Before the
+/// The system slept, woke, locked or unlocked the screen, or switched user (`App::on_power`). Before the
 /// window's state is made, it waits for the first frame.
 fn main_power(s: &mut State, event: rune::PowerEvent, tx: &mut Tx) {
     if s.is_placeholder {
@@ -7775,7 +7775,23 @@ mod tests {
             rt.wheel_event(page);
             frames(&mut rt, 60);
             let paged = scroll.get().x - before.x;
+            // The width the notch is measured against is the pane's, not the list's height.
+            assert!(before.w <= rect[2] && before.w > rect[2] - 40.0 && (before.w - before.h).abs() > 100.0, "the view {before:?}, the pane {rect:?}");
             assert!((paged - 0.875 * before.w).abs() < 1.0, "{folder} items: a page notch went {paged}, the view {before:?}");
+            // Up comes back by as much, and two pages' notches at once go twice as far.
+            let page_notch = |rt: &mut rune::Runtime<State>, ticks: f32| {
+                let mut e = rune::WheelEvent::new(0.0, ticks * 0.875 * before.h).at(x, y).notch(true);
+                e.page = true;
+                e.ticks = Some(ticks);
+                rt.wheel_event(e);
+            };
+            page_notch(&mut rt, 1.0);
+            frames(&mut rt, 60);
+            assert!((scroll.get().x - before.x).abs() < 1.0, "{folder} items: a page notch up came back to {}", scroll.get().x);
+            page_notch(&mut rt, -2.0);
+            frames(&mut rt, 60);
+            let twice = scroll.get().x - before.x;
+            assert!((twice - 2.0 * 0.875 * before.w).abs() < 1.0, "{folder} items: two pages went {twice}");
             // Another folder, scrolled back to its start as a new one is.
             rt.update(|s, tx| {
                 s.panes[0].set_entries(Ok(entries(0, 900)));
