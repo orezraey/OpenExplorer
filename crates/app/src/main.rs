@@ -5140,6 +5140,27 @@ fn main() {
                 s.settings.pane_layout = settings::PaneLayout::One;
                 switch(s, 0, Location::Mock(vec!["Teste 50.000 arquivos".into()]));
             }),
+            // The panes against the window's left, right and bottom edges, all on mock folders
+            // (no real disk in the picture): two, four, and two over a queued copy.
+            ("edges", |s| {
+                for p in 0..2 {
+                    switch(s, p, Location::Mock(vec!["Teste 50.000 arquivos".into()]));
+                }
+            }),
+            ("edges-four", |s| {
+                s.settings.pane_layout = settings::PaneLayout::Four;
+                for p in 0..4 {
+                    switch(s, p, Location::Mock(vec!["Teste 50.000 arquivos".into()]));
+                }
+            }),
+            ("edges-queue", |s| {
+                for p in 0..2 {
+                    switch(s, p, Location::Mock(vec!["Teste 50.000 arquivos".into()]));
+                }
+                let (from, to) = (std::path::Path::new(r"C:\Photos\beach.jpg"), std::path::Path::new(r"D:\Backup"));
+                // Held for good, as a running job would: dropped, the row would read Interrompido.
+                std::mem::forget(transfers::queue(&mut s.transfers, None, transfers::Op::Copy, [(transfers::End::local(from), transfers::End::local(to))]));
+            }),
             // How a connected account looks, without a network: a fake account and a listing.
             ("account", |s| {
                 s.accounts.push(StoredAccount { email: "voce@gmail.com".into(), name: "Você".into(), client_id: String::new() });
@@ -8277,6 +8298,55 @@ mod tests {
             let end = rt.presented("pane-wrap-0").expect("the first pane").0;
             assert!((end[2] - before[2]).abs() > 100.0, "{from:?} to {to:?}: the pane's width changes, {before:?} to {end:?}");
             assert!((first[2] - end[2]).abs() < 0.5, "{from:?} to {to:?}: {} wide on the first frame, {} at rest", first[2], end[2]);
+        }
+    }
+
+    /// Explorar's panes run to the window's left, right and bottom edges in every layout, with
+    /// no strip of the page around them; the transfer queue, when open, takes the bottom edge
+    /// and runs to both sides.
+    #[test]
+    fn the_panes_and_the_queue_run_to_the_window_edges() {
+        let (w, h) = (1280.0, 800.0);
+        for layout in [settings::PaneLayout::One, settings::PaneLayout::Two, settings::PaneLayout::Four] {
+            for queued in [false, true] {
+                let mut s = init();
+                s.settings.pane_layout = layout;
+                if queued {
+                    let (from, to) = (PathBuf::from("a.txt"), PathBuf::from("b"));
+                    std::mem::forget(transfers::queue(&mut s.transfers, None, transfers::Op::Copy, [(transfers::End::local(&from), transfers::End::local(&to))]));
+                }
+                let mut rt = rune::Runtime::new(s, ui::view, (w, h), rune::Env::new(false, 1.0));
+                for _ in 0..6 {
+                    rt.frame(1.0 / 60.0);
+                }
+                let mut drawn = Vec::new();
+                rt.update(|s, _| drawn = (0..4).map(|p| ui::window_edges(s, p)).collect());
+                let rect = |key: &str| rt.presented(key).unwrap_or_else(|| panic!("{layout:?}, queued {queued}: no {key}")).0;
+                let panes = match layout {
+                    settings::PaneLayout::One => 1,
+                    settings::PaneLayout::Two => 2,
+                    settings::PaneLayout::Four => 4,
+                };
+                let at = |a: f32, b: f32| (a - b).abs() < 0.5;
+                let (mut left, mut right, mut bottom) = (f32::MAX, f32::MIN, f32::MIN);
+                for (p, &edges) in drawn.iter().enumerate().take(panes) {
+                    let r = rect(&format!("pane-wrap-{p}"));
+                    left = left.min(r[0]);
+                    right = right.max(r[0] + r[2]);
+                    bottom = bottom.max(r[1] + r[3]);
+                    // The card leaves its line out exactly on the sides where it meets the edge.
+                    let meets = (at(r[0] + r[2], w), at(r[1] + r[3], h), at(r[0], 0.0));
+                    assert_eq!(edges, meets, "{layout:?}, queued {queued}: pane {p} at {r:?} meets (right, bottom, left) {meets:?}, drawn as {edges:?}");
+                }
+                assert!(at(left, 0.0) && at(right, w), "{layout:?}, queued {queued}: the panes span {left} to {right}, not 0 to {w}");
+                if queued {
+                    let q = rect("queue");
+                    assert!(at(q[0], 0.0) && at(q[0] + q[2], w) && at(q[1] + q[3], h), "{layout:?}: the queue {q:?} meets the window's sides and bottom");
+                    assert!(bottom < q[1], "{layout:?}: the panes end at {bottom}, above the queue at {}", q[1]);
+                } else {
+                    assert!(at(bottom, h), "{layout:?}: the panes end at {bottom}, not at the window's bottom {h}");
+                }
+            }
         }
     }
 
