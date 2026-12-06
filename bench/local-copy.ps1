@@ -13,6 +13,7 @@ screen.
 
 The sets are made once under -Work: 10,000 files of 4 KB in 100 folders (`small`), the same
 100 folders inside one folder (`tree`), one folder of 5,000 files among 50 of 100 (`uneven`),
+2,000 files of 4 KB side by side, each its own item (`flat`),
 150 files of 4 KB to 64 MB (the same sizes every time), and one file of 4 GB (`big`). Each set is copied from -Work into -Work (the same disk) and into
 -Other (another disk), old and new in alternating pairs (old, new, then new, old), after one
 untimed copy each so neither side pays for reading the set cold. It prints each set's median and
@@ -25,7 +26,7 @@ param(
     [Parameter(Mandatory)] [string] $Old,
     [Parameter(Mandatory)] [string] $New,
     [int] $Rounds = 5,
-    [string[]] $Sets = @('small', 'tree', 'uneven', 'mixed', 'big'),
+    [string[]] $Sets = @('small', 'tree', 'uneven', 'flat', 'mixed', 'big'),
     [string] $Work = 'C:\oe-bench-local',
     [string] $Other = 'D:\oe-bench-local',
     [switch] $Robocopy
@@ -85,6 +86,10 @@ function New-Data([string] $set) {
                 $count = if ($d -eq 0) { 5000 } else { 100 }
                 for ($i = 0; $i -lt $count; $i++) { & $write (Join-Path $sub ('f{0:d4}.bin' -f $i)) 4KB }
             }
+        }
+        'flat' {
+            # 2,000 items in one copy: what each selected item costs beyond its file shows here.
+            for ($i = 0; $i -lt 2000; $i++) { & $write (Join-Path $dir ('f{0:d4}.bin' -f $i)) 4KB }
         }
         'mixed' {
             # From 4 KB to 64 MB, evenly over the powers of two: as many small files as big ones.

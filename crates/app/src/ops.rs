@@ -701,14 +701,19 @@ pub fn copy_threads(move_item: bool, sources: &[PathBuf], dst: &Path) -> usize {
     #[cfg(windows)]
     {
         use crate::model::{DriveKind, drive_kind};
+        // Each folder the items are in is asked once, not each item: a selection of 2,000 files
+        // took 0.23 ms each to ask, twice the time of the copy of its 2,000 files. An item that
+        // is itself where another disk is mounted counts as its folder's disk.
+        let mut seen = std::collections::HashSet::new();
+        let folders: Vec<&Path> = sources.iter().map(|s| s.parent().unwrap_or(s)).filter(|f| seen.insert(*f)).collect();
         // Asked first, from Windows' own records, so a network share is never asked anything.
         let local = |p: &Path| !crate::network::is_remote(p) && drive_kind(p) == DriveKind::Fixed;
-        if !local(dst) || !sources.iter().all(|s| local(s)) {
+        if !local(dst) || !folders.iter().all(|f| local(f)) {
             return 1;
         }
         let Some(into) = volume_path(dst) else { return 1 };
         let mut roots = vec![into.clone()];
-        for src in sources {
+        for src in folders {
             let Some(root) = volume_path(src) else { return 1 };
             if move_item && root == into {
                 return 1;
@@ -841,7 +846,7 @@ pub fn split_rows(sources: &[PathBuf], dst: &Path) -> (Vec<usize>, Vec<usize>) {
     (0..sources.len()).partition(|&i| {
         let src = &sources[i];
         names[i].as_deref().is_some_and(|n| count[n] == 1)
-            && !(src.is_dir() && dst.starts_with(src))
+            && !(dst.starts_with(src) && src.is_dir())
             && src.parent() != Some(dst)
             && src.file_name().is_some_and(|n| !dst.join(n).exists())
     })
