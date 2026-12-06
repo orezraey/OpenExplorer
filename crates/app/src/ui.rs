@@ -8118,8 +8118,11 @@ fn wheel_sideways(s: &mut State, p: usize, e: rune::WheelEvent, tx: &mut Tx) -> 
         Some((set_out, aim, when)) if now.duration_since(when).as_secs_f32() < 0.3 && at.x >= set_out.min(aim) - 0.5 && at.x <= set_out.max(aim) + 0.5 => aim,
         _ => at.x,
     };
+    // Windows set to scroll a screen at a time: a notch moves the columns by their own width, as
+    // a page down the rows would by their height (Rune's 87.5 %), not by the list's height.
+    let dy = if e.page { e.dy.signum() * e.ticks.map_or(1.0, f32::abs) * 0.875 * at.w } else { e.dy };
     // Positive `dy` moves the content down: here it moves it right, back towards the start.
-    let to = (from - e.dy).clamp(0.0, at.max_x);
+    let to = (from - dy).clamp(0.0, at.max_x);
     if to == from {
         return false;
     }

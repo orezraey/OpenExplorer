@@ -7766,6 +7766,16 @@ mod tests {
             let slanted = scroll.get().x - at.x;
             assert!((slanted - 142.0).abs() < 1.0, "{folder} items: a slanted swipe of 12 points down went to {slanted}");
             assert_eq!(scroll.get().y, 0.0);
+            // Windows set to scroll a screen at a time: a notch is a page of the columns, not
+            // the list's height turned sideways.
+            let before = scroll.get();
+            let mut page = rune::WheelEvent::new(0.0, -0.875 * before.h).at(x, y).notch(true);
+            page.page = true;
+            page.ticks = Some(-1.0);
+            rt.wheel_event(page);
+            frames(&mut rt, 60);
+            let paged = scroll.get().x - before.x;
+            assert!((paged - 0.875 * before.w).abs() < 1.0, "{folder} items: a page notch went {paged}, the view {before:?}");
             // Another folder, scrolled back to its start as a new one is.
             rt.update(|s, tx| {
                 s.panes[0].set_entries(Ok(entries(0, 900)));
@@ -8596,7 +8606,7 @@ mod tests {
         s.panes[1].selected.clear();
         let h = lasso::HEADER_H + 10.0 * ROW_H;
         s.views[1].rect = [400.0, 100.0, 600.0, h];
-        s.views[1].scroll.set(lasso::Scroll { x: 0.0, y: 0.0, max_x: 0.0, max_y: 40.0 * ROW_H + 2.0 * ROW_H, h });
+        s.views[1].scroll.set(lasso::Scroll { x: 0.0, y: 0.0, max_x: 0.0, max_y: 40.0 * ROW_H + 2.0 * ROW_H, h, w: 400.0 });
         let mut tx = Tx::default();
         let ev = |key, mods| KeyEvent { key, mods };
         let shift = Mods { shift: true, ..Mods::default() };
