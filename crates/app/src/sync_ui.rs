@@ -1412,6 +1412,7 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
     let exclude_area = TextArea::new(&f.exclude_edit)
         .width(None)
         .rows(5)
+        .return_inserts_newline(true)
         .placeholder("*.ini\n*/thumbs.db\n/subfolder/*.txt")
         .on_edit(|s: &mut State| match &mut s.dialog {
             Some(Dialog::SyncFilter(fd)) => &mut fd.exclude_edit,
@@ -1422,6 +1423,7 @@ pub fn filter_dialog(_s: &State, k: &Kit, f: &FilterDialog, window_h: Option<f32
     let include_area = TextArea::new(&f.include_edit)
         .width(None)
         .rows(5)
+        .return_inserts_newline(true)
         .placeholder("*.jpg\n*.pdf")
         .on_edit(|s: &mut State| match &mut s.dialog {
             Some(Dialog::SyncFilter(fd)) => &mut fd.include_edit,
@@ -2011,6 +2013,52 @@ mod tests {
             assert_eq!((f.older_mode, f.newer_mode), (crate::sync::DateFilterMode::ALL[1], crate::sync::DateFilterMode::ALL[1]));
             assert_eq!((f.smaller_unit, f.larger_unit), (crate::sync::SizeUnit::ALL[1], crate::sync::SizeUnit::ALL[1]));
         });
+    }
+
+    /// In Filtro's one-pattern-a-line fields, Enter starts a new line and the dialog stays open;
+    /// Ctrl+Enter presses OK.
+    #[test]
+    fn enter_adds_a_line_to_a_filter() {
+        use crate::actions::Dialog;
+        use rune::{Key, KeyEvent, Mods};
+        let mut s = crate::init();
+        s.main_tab = MainTab::Sync;
+        s.layout = crate::layout::Layout::default();
+        crate::sync::open_filter(&mut s);
+        let mut rt = rune::Runtime::new(s, crate::ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        // The fields of the name card, Excluir's on the left.
+        let all = rt.elements();
+        let fields: Vec<[f32; 4]> = all.iter().filter(|e| !e.exiting && e.role == "textbox" && e.rect[3] > 60.0 && e.path.contains("/flt-name-card/")).map(|e| e.rect).collect();
+        assert_eq!(fields.len(), 2, "Excluir and Incluir");
+        let r = *fields.iter().min_by(|a, b| a[0].total_cmp(&b[0])).unwrap();
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        let press = |rt: &mut rune::Runtime<State>, key: Key, mods: Mods| {
+            rt.key(KeyEvent { key, mods });
+            rt.frame(0.016);
+        };
+        for c in "*.ini".chars() {
+            press(&mut rt, Key::Text(c.to_string()), Mods::default());
+        }
+        press(&mut rt, Key::Enter, Mods::default());
+        for c in "*.tmp".chars() {
+            press(&mut rt, Key::Text(c.to_string()), Mods::default());
+        }
+        match &rt.state.dialog {
+            Some(Dialog::SyncFilter(f)) => assert_eq!(f.exclude_edit.text, "*.ini\n*.tmp"),
+            other => panic!("Enter closed the filter: {}", other.is_some()),
+        }
+        press(&mut rt, Key::Enter, Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::default() });
+        match &rt.state.dialog {
+            Some(Dialog::SyncOptions(o)) => assert!(format!("{:?}", o.draft.filter).contains("*.tmp"), "{:?}", o.draft.filter),
+            other => panic!("Ctrl+Enter didn't press OK: a dialog open: {}", other.is_some()),
+        }
     }
 
     /// Texts that show nothing, or less than they say where they aren't meant to be cut short:

@@ -6324,8 +6324,9 @@ fn accounts_hub_scene(s: &mut State) {
 const WHEEL: rune::WheelCurve = rune::WheelCurve::FastStart;
 
 /// Rune's flags: what the command line says, with scroll bars always shown on Windows unless
-/// it says otherwise. Rune reads the "Show scroll bars" preference only on macOS and elsewhere
-/// fades bars out at rest; on Windows, as in Explorer, a list shows where it stands.
+/// it says otherwise. Rune follows the system's scroll bar setting on macOS and Windows (where
+/// Windows' "Always show scrollbars" is off by default) and fades bars out at rest elsewhere; on
+/// Windows, as in Explorer, a list shows where it stands, whatever that setting says.
 fn rune_args(given: impl Iterator<Item = String>) -> Vec<String> {
     let mut args: Vec<String> = given.collect();
     if cfg!(windows) && !args.iter().any(|a| a == "--scroll-bars") {
@@ -7623,6 +7624,35 @@ mod tests {
         assert!(rename_focused("rename-input") && !rename_focused("pane-0"));
     }
 
+    /// A name on Windows' own disks holds 255 UTF-16 units, as Windows counts: a pasted name of
+    /// emoji is cut to fit at a whole emoji, and typing past it adds nothing.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_here_holds_what_windows_takes() {
+        struct Field {
+            edit: rune::TextEdit,
+        }
+        fn view(s: &Field, _: &mut rune::Cx<Field>) -> rune::El {
+            let field = rune::text_input(&s.edit, rune_kit::Kit::neutral(false).ty.ui_compact);
+            ui::name_limit(field, &Location::Local(PathBuf::from("C:\\"))).single_line().key("name").on_edit(|s: &mut Field| &mut s.edit).autofocus()
+        }
+        let mut edit = rune::TextEdit::new("");
+        edit.focused = true;
+        let mut rt = rune::Runtime::new(Field { edit }, view, (400.0, 60.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.paste("\u{1F600}".repeat(130));
+        rt.frame(0.0);
+        let name = rt.state.edit.text.clone();
+        assert_eq!(name.encode_utf16().count(), 254, "127 whole emoji, the 128th doesn't fit: {} chars", name.chars().count());
+        assert!(name.chars().all(|c| c == '\u{1F600}'));
+        rt.key(KeyEvent::from(Key::Text("a".into())));
+        rt.frame(0.0);
+        assert_eq!(rt.state.edit.text.encode_utf16().count(), 255, "one unit is still free");
+        rt.key(KeyEvent::from(Key::Text("b".into())));
+        rt.frame(0.0);
+        assert!(rt.state.edit.text.ends_with('a') && rt.state.edit.text.encode_utf16().count() == 255);
+    }
+
     /// Rune gets the command line as given (so --snap and --script still work), and on Windows
     /// always-shown scroll bars unless the command line picks its own.
     #[test]
@@ -8032,6 +8062,54 @@ mod tests {
             rt.frame(1.0 / 60.0);
         });
         println!("hover, one row a frame: {best:.0} µs best, {median:.0} µs median of 9 runs of 300");
+    }
+
+    /// What going to Sincronizar and back to Explorar costs with 2 000 items in each pane: a
+    /// frame on each tab, the lists leaving and coming back. Run it with
+    /// `cargo test --release -p openexplorer -- --ignored --exact --nocapture tests::tab_switch_cost`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn tab_switch_cost() {
+        let mut s = init();
+        for p in 0..2 {
+            s.panes[p].set_entries(Ok(entries(0, 2000)));
+        }
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find(&pane_key(0)).is_some(), "Explorar shows");
+        let (best, median) = bench_runs(100, || {
+            for tab in [MainTab::Sync, MainTab::Explore] {
+                rt.update(|s, _| s.main_tab = tab);
+                rt.frame(1.0 / 60.0);
+            }
+        });
+        assert!(rt.find(&pane_key(0)).is_some(), "back on Explorar");
+        println!("Sincronizar and back to Explorar: {best:.0} µs best, {median:.0} µs median of 9 runs of 100");
+    }
+
+    /// What moving the keyboard focus from one pane to the other costs, 2 000 items in each:
+    /// one move and a frame. Run it with
+    /// `cargo test --release -p openexplorer -- --ignored --exact --nocapture tests::focus_switch_cost`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn focus_switch_cost() {
+        let mut s = init();
+        for p in 0..2 {
+            s.panes[p].set_entries(Ok(entries(0, 2000)));
+        }
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let mut i = 0;
+        let (best, median) = bench_runs(300, || {
+            i += 1;
+            rt.update(|_, tx| tx.focus(pane_key(i % 2), true));
+            rt.frame(1.0 / 60.0);
+        });
+        println!("focus to the other pane: {best:.0} µs best, {median:.0} µs median of 9 runs of 300");
     }
 
     /// The list's bars keep gutters of their own: no row shows under the vertical bar or the

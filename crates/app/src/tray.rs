@@ -4,8 +4,21 @@ use openexplorer_i18n::t;
 
 use crate::State;
 
-const TRAY_SIZE: u32 = 32;
-const TRAY_RGBA: &[u8] = include_bytes!("../assets/tray-32.rgba");
+/// The app icon's own drawings at the sizes the notification area asks for (16 px at 100 %,
+/// 24 at 150 %, 32 at 200 %, 48 at 300 %), from `icon.ico`: Windows picks the one for its
+/// scale and Linux's tray host the closest, so none is a blurry scaled copy.
+const TRAY_ICONS: [(u32, &[u8]); 4] = [
+    (32, include_bytes!("../assets/tray-32.rgba")),
+    (16, include_bytes!("../assets/tray-16.rgba")),
+    (24, include_bytes!("../assets/tray-24.rgba")),
+    (48, include_bytes!("../assets/tray-48.rgba")),
+];
+
+/// The tray icon, every size of it.
+fn icon() -> rune::TrayIcon {
+    let [(size, rgba), more @ ..] = TRAY_ICONS;
+    more.into_iter().fold(rune::TrayIcon::rgba(size, size, rgba.to_vec()), |icon, (size, rgba)| icon.with_rgba(size, size, rgba.to_vec()))
+}
 
 /// Builds the tray context menu in the active UI language.
 pub fn menu() -> Vec<rune::TrayItem> {
@@ -25,7 +38,7 @@ pub fn start(main_win: rune::AppHandle<State>) -> Option<rune::Tray> {
     let spec = rune::TraySpec::new(
         "openexplorer",
         "Open Explorer",
-        rune::TrayIcon::rgba(TRAY_SIZE, TRAY_SIZE, TRAY_RGBA.to_vec()),
+        icon(),
     )
     .tooltip("Open Explorer")
     .menu(menu());
@@ -86,11 +99,17 @@ pub fn refresh_menu(s: &State) {
 mod tests {
     use super::*;
 
+    /// Each drawing holds its size's pixels, mostly visible, and the four sizes differ.
     #[test]
-    fn tray_rgba_is_32x32_and_visible() {
-        assert_eq!(TRAY_RGBA.len(), (TRAY_SIZE * TRAY_SIZE * 4) as usize);
-        let opaque = TRAY_RGBA.as_chunks::<4>().0.iter().filter(|px| px[3] > 128).count();
-        assert!(opaque > 100, "expected visible tray icon pixels, got {opaque}");
+    fn the_tray_icon_has_a_visible_drawing_for_each_size() {
+        let mut sizes: Vec<u32> = TRAY_ICONS.iter().map(|&(size, _)| size).collect();
+        for (size, rgba) in TRAY_ICONS {
+            assert_eq!(rgba.len(), (size * size * 4) as usize, "{size} px");
+            let opaque = rgba.as_chunks::<4>().0.iter().filter(|px| px[3] > 128).count();
+            assert!(opaque > (size * size / 4) as usize, "{size} px: {opaque} visible pixels");
+        }
+        sizes.sort_unstable();
+        assert_eq!(sizes, [16, 24, 32, 48]);
     }
 
     /// Closing hides the window only when Opções asks and a tray can bring it back, whether or

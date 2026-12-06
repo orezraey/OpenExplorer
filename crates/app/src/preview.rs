@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use openexplorer_i18n::{t, tr};
-use rune::{Align, El, Image, ImageCache, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
+use rune::{Align, El, Image, ImageCache, ImageLimits, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, ImageZoom, Kit, Preview, Spinner, image_zoom};
 
 use crate::layout::PICKER_PANE;
@@ -62,12 +62,6 @@ pub struct Previews {
 
 impl Previews {
     pub fn start(&mut self, images: ImageCache) {
-        // JPEG XL, for every decoder: `image` keeps its decoders for the whole process, and a
-        // second call adds nothing (its signatures, a list, are added only the first time).
-        if image::hooks::register_decoding_hook("jxl".into(), Box::new(|r| Ok(Box::new(Jxl(jxl_oxide::integration::JxlDecoder::new(r)?))))) {
-            image::hooks::register_format_detection_hook("jxl".into(), &[0xff, 0x0a], None);
-            image::hooks::register_format_detection_hook("jxl".into(), b"\0\0\0\x0cJXL \r\n\x87\n", None);
-        }
         self.images = Some(images);
     }
 
@@ -75,49 +69,6 @@ impl Previews {
     /// [`crate::licenses`]): a read on its way for a file stops.
     pub fn number(&self) -> u64 {
         self.latest.fetch_add(1, Ordering::Relaxed) + 1
-    }
-}
-
-/// jxl-oxide's JPEG XL decoder, saying its pixels need no turning: it hands them upright
-/// already, by the orientation in the file's header. Rune reads the orientation from the Exif,
-/// and a file whose Exif says it again would be turned twice.
-struct Jxl<R>(jxl_oxide::integration::JxlDecoder<R>);
-
-/// The memory jxl-oxide may take a pixel, when that's more than Rune's budget. Rune's is for the
-/// decoded picture alone (256 MiB, less the picture), and jxl-oxide counts its working planes in
-/// it too: a 12 MP photo needs about 26 bytes a pixel, 30 with transparency, so with Rune's it
-/// fails. Never past [`JXL_MOST`]: a photo of up to about 44 MP decodes, a larger one (or a
-/// file claiming to be) says it couldn't be read instead of taking gigabytes.
-const JXL_BYTES_PER_PIXEL: u64 = 36;
-/// The most memory jxl-oxide may take for one image: 1.5 GiB.
-const JXL_MOST: u64 = 3 << 29;
-
-impl<R: Read> image::ImageDecoder for Jxl<R> {
-    fn dimensions(&self) -> (u32, u32) {
-        self.0.dimensions()
-    }
-    fn color_type(&self) -> image::ColorType {
-        self.0.color_type()
-    }
-    fn icc_profile(&mut self) -> image::ImageResult<Option<Vec<u8>>> {
-        self.0.icc_profile()
-    }
-    fn orientation(&mut self) -> image::ImageResult<image::metadata::Orientation> {
-        Ok(image::metadata::Orientation::NoTransforms)
-    }
-    fn set_limits(&mut self, mut limits: image::Limits) -> image::ImageResult<()> {
-        let (w, h) = self.0.dimensions();
-        if let Some(most) = &mut limits.max_alloc {
-            let need = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(JXL_BYTES_PER_PIXEL);
-            *most = (*most).max(need.min(JXL_MOST));
-        }
-        self.0.set_limits(limits)
-    }
-    fn read_image(self, buf: &mut [u8]) -> image::ImageResult<()> {
-        self.0.read_image(buf)
-    }
-    fn read_image_boxed(self: Box<Self>, buf: &mut [u8]) -> image::ImageResult<()> {
-        self.0.read_image(buf)
     }
 }
 
@@ -140,6 +91,9 @@ pub struct Lightbox {
     landed: bool,
     /// Windows was asked for this image's thumbnail: it isn't asked twice.
     asked_shell: bool,
+    /// Rune was asked for this image scaled down to [`MAX_SIDE`] (see [`BIG`]): it isn't asked
+    /// twice.
+    scaled: bool,
     /// A text file's read is on its way (not on the simulated drive, which reads none).
     reading: bool,
     /// Whether text files show full width, once the header's button chose; until then, as
@@ -187,19 +141,26 @@ pub(crate) fn too_large(cap: u64) -> String {
     tr!("preview.too_large", size = cap >> 20)
 }
 
-/// Rune decodes no image wider or taller than this (rune-image's `MAX_SIDE`): a photo of a
-/// 100 MP camera or a panorama is fine, just too large to show.
+/// Rune decodes no image wider or taller than this whole (rune-image's `MAX_SIDE`): a larger one
+/// it scales down to it as it decodes (see [`BIG`]).
 const MAX_SIDE: usize = 8192;
 
 /// Why an image that didn't decode has no preview, from the size its header gives: too many
 /// pixels, or unreadable.
 fn undecoded(size: imagesize::ImageResult<imagesize::ImageSize>) -> String {
-    if too_wide(&size) { tr!("preview.too_many_pixels", side = MAX_SIDE) } else { t!("preview.couldnt_read_this_image").into() }
+    if too_wide(&size) { t!("preview.too_many_pixels").into() } else { t!("preview.couldnt_read_this_image").into() }
 }
 
 fn too_wide(size: &imagesize::ImageResult<imagesize::ImageSize>) -> bool {
     size.as_ref().is_ok_and(|s| s.width > MAX_SIDE || s.height > MAX_SIDE)
 }
+
+/// What Rune may read of an image too wide for it, to show it scaled down to [`MAX_SIDE`]: a JPEG
+/// or a PNG of up to 1 GP, which it scales as it decodes; the formats it decodes whole first
+/// (WebP, AVIF, BMP, interlaced PNG) stay within its 256 MiB, 64 MP. Only files up to [`CAP`]
+/// get here. Larger still: Windows' thumbnail, or why not. Scaled, an animation shows its first
+/// frame, so only an image too wide comes here.
+const BIG: ImageLimits = ImageLimits::new().with_max_source_side(1 << 20).with_max_source_pixels(1 << 30);
 
 /// Whether a read for file `seq` goes on with `bytes` read: not once a newer file was asked
 /// for (or the preview closed), nor past `cap`.
@@ -237,6 +198,7 @@ pub fn open(s: &mut State, p: usize) -> bool {
         shown: Shown::Loading,
         landed: false,
         asked_shell: false,
+        scaled: false,
         reading: false,
         wide: None,
         level: preview_text::NORMAL,
@@ -258,6 +220,7 @@ pub fn start(s: &mut State) {
     lb.seq = seq;
     lb.landed = false;
     lb.reading = false;
+    lb.scaled = false;
     let e = lb.items[lb.at].clone();
     let loc = lb.loc.clone();
     if let Some(form) = preview_text::form(&e) {
@@ -569,8 +532,11 @@ pub fn arrived(s: &mut State, seq: u64, result: Result<Vec<u8>, String>) {
     }
     lb.shown = match result {
         Ok(bytes) => match (&s.previews.images, imagesize::blob_size(&bytes)) {
-            // Too many pixels to decode: said before trying, from the header.
-            (Some(_), size) if too_wide(&size) => Shown::Failed(undecoded(size)),
+            // Too many pixels to decode whole, from the header: scaled down instead.
+            (Some(images), size) if too_wide(&size) => {
+                lb.scaled = true;
+                Shown::Image(images.load_scaled_with_limits(bytes, MAX_SIDE as f32, 1.0, BIG))
+            }
             (Some(images), _) => Shown::Image(images.load(bytes)),
             (None, _) => return,
         },
@@ -762,13 +728,23 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         lb.landed = true;
         changed = true;
         // A file here that didn't decode: its header says whether it's too large or unreadable
-        // (just read by the decoder, so this read comes from the system's cache). Too large, on
-        // Windows, it shows Windows' thumbnail when there's one.
+        // (just read by the decoder, so this read comes from the system's cache). Too large, Rune
+        // scales it down; failing that, on Windows, it shows Windows' thumbnail when there's one.
+        // A thumbnail asked for first (a file over CAP, a format Rune doesn't read) isn't followed
+        // by Rune reading the file.
         if image.error().is_some()
             && let Some(path) = lb.loc.local_path(&lb.items[lb.at])
         {
             let size = imagesize::size(&path);
-            if cfg!(windows) && !lb.asked_shell && too_wide(&size) {
+            if !lb.scaled
+                && !lb.asked_shell
+                && too_wide(&size)
+                && let Some(images) = &s.previews.images
+            {
+                lb.scaled = true;
+                lb.landed = false;
+                lb.shown = Shown::Image(images.file_scaled_with_limits(path, MAX_SIDE as f32, 1.0, BIG));
+            } else if cfg!(windows) && !lb.asked_shell && too_wide(&size) {
                 lb.shown = Shown::Shell(undecoded(size));
                 lb.asked_shell = true;
                 let seq = lb.seq;
@@ -776,6 +752,9 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             } else {
                 lb.shown = Shown::Failed(undecoded(size));
             }
+        } else if image.error().is_some() && lb.scaled {
+            // Read from elsewhere: scaled down because it's too wide.
+            lb.shown = Shown::Failed(t!("preview.too_many_pixels").into());
         }
     }
     // A PDF asks for what its pages lack at the zoom shown (it changed, or the window did),
@@ -1080,8 +1059,9 @@ mod tests {
         b
     }
 
-    /// An image with more pixels a side than Rune decodes says it's too large, not unreadable;
-    /// one within the limit goes to the decoder.
+    /// An image with more pixels a side than Rune decodes whole goes to it to be scaled down;
+    /// when that fails too, it says it's too large, not unreadable. One within the limit goes to
+    /// the decoder as it is.
     #[test]
     fn too_many_pixels_says_so() {
         let mut s = state_on(0, &["big.png", "ok.png"], "big.png");
@@ -1089,10 +1069,15 @@ mod tests {
         assert!(open(&mut s, 0));
         let seq = s.preview.as_ref().unwrap().seq;
         arrived(&mut s, seq, Ok(png_head(9000, 6000)));
-        let too_many = tr!("preview.too_many_pixels", side = MAX_SIDE);
+        assert!(matches!(s.preview.as_ref().unwrap(), Lightbox { shown: Shown::Image(_), scaled: true, .. }));
+        pump(&mut s);
+        let too_many: String = t!("preview.too_many_pixels").into();
         assert!(matches!(&s.preview.as_ref().unwrap().shown, Shown::Failed(why) if *why == too_many));
+        // Opened again, one within the limit is decoded whole.
+        start(&mut s);
+        let seq = s.preview.as_ref().unwrap().seq;
         arrived(&mut s, seq, Ok(png_head(4000, 3000)));
-        assert!(matches!(&s.preview.as_ref().unwrap().shown, Shown::Image(_)));
+        assert!(matches!(s.preview.as_ref().unwrap(), Lightbox { shown: Shown::Image(_), scaled: false, .. }));
         assert_eq!(undecoded(imagesize::blob_size(b"not an image")), t!("preview.couldnt_read_this_image"));
     }
 
@@ -1122,9 +1107,9 @@ mod tests {
         panic!("the preview never got its answer");
     }
 
-    /// A file here with too many pixels: the decoder refuses it, and the preview then says why
-    /// from its header (on Windows, once Windows has no thumbnail of it either: this one is only
-    /// a header).
+    /// A file here with too many pixels: the decoder refuses it whole and scaled down, and the
+    /// preview then says why from its header (on Windows, once Windows has no thumbnail of it
+    /// either: this one is only a header).
     #[test]
     fn a_file_here_with_too_many_pixels_says_so() {
         let dir = std::env::temp_dir().join("openexplorer-preview-test-big");
@@ -1132,38 +1117,131 @@ mod tests {
         std::fs::write(dir.join("big.png"), png_head(9000, 6000)).unwrap();
         let mut s = opened_here(dir, "big.png");
         pump(&mut s);
-        let too_many = tr!("preview.too_many_pixels", side = MAX_SIDE);
+        let too_many: String = t!("preview.too_many_pixels").into();
         assert!(matches!(&s.preview.as_ref().unwrap().shown, Shown::Failed(why) if *why == too_many));
-        assert_eq!(s.preview.as_ref().unwrap().asked_shell, cfg!(windows));
+        let lb = s.preview.as_ref().unwrap();
+        assert!(lb.scaled, "Rune was asked to scale it down first");
+        assert_eq!(lb.asked_shell, cfg!(windows));
     }
 
-    /// A real 9000×6000 PNG here, too large for Rune: on Windows it shows Windows' thumbnail,
-    /// upright and in its colours (red on top, blue below), at most [`SHELL_SIDE`] a side.
-    #[cfg(windows)]
+    /// A real 9000×6000 PNG, red on top and blue below: more pixels a side than Rune decodes whole.
+    fn huge_png() -> Vec<u8> {
+        let picture = image::RgbImage::from_fn(9000, 6000, |_, y| image::Rgb(if y < 3000 { [255, 0, 0] } else { [0, 0, 255] }));
+        let mut png = Vec::new();
+        picture.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        png
+    }
+
+    /// The preview shows [`huge_png`] scaled down by Rune to [`MAX_SIDE`] its long side, 3:2 as
+    /// the file, upright and in its colours, without asking Windows.
+    fn shows_huge_png_scaled(s: &State) {
+        let Some(Lightbox { shown: Shown::Image(image), scaled: true, asked_shell: false, .. }) = &s.preview else { panic!("not scaled down by Rune") };
+        assert!(image.error().is_none(), "{:?}", image.error());
+        let (w, h, rgba) = image.to_rgba().expect("decoded");
+        assert_eq!(w, MAX_SIDE as u32, "the long side, as wide as Rune draws");
+        assert!(h.abs_diff(w * 2 / 3) <= 1, "3:2 as the file: {w}×{h}");
+        let at = |x: u32, y: u32| &rgba[((y * w + x) * 4) as usize..][..4];
+        assert_eq!(at(w / 2, h / 8), [255, 0, 0, 255], "red on top");
+        assert_eq!(at(w / 2, h * 7 / 8), [0, 0, 255, 255], "blue below");
+    }
+
+    /// A GIF of two frames, 1×1 px: black, then white.
+    fn two_frame_gif() -> Vec<u8> {
+        let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff".to_vec();
+        gif.extend(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\0\0\0");
+        for pixel in [0x44, 0x4c] {
+            gif.extend(b"\x21\xf9\x04\0\x0a\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02");
+            gif.extend([pixel, 0x01, 0x00]);
+        }
+        gif.push(0x3b);
+        gif
+    }
+
+    /// A small animation here or read from elsewhere decodes as it is, every frame: it isn't
+    /// scaled down, which keeps only the first.
     #[test]
-    fn a_huge_png_here_shows_windows_thumbnail() {
+    fn a_small_animation_stays_animated() {
+        let shows_animated = |s: &State| {
+            let Some(Lightbox { shown: Shown::Image(image), scaled: false, .. }) = &s.preview else { panic!("not decoded as it is") };
+            assert!(image.error().is_none(), "{:?}", image.error());
+            assert!(image.is_animated(), "both frames");
+        };
+        let mut s = state_on(0, &["a.gif"], "a.gif");
+        s.previews.start(ImageCache::new(Arc::new(|| {})));
+        assert!(open(&mut s, 0));
+        let seq = s.preview.as_ref().unwrap().seq;
+        arrived(&mut s, seq, Ok(two_frame_gif()));
+        pump(&mut s);
+        shows_animated(&s);
+
+        let dir = std::env::temp_dir().join("openexplorer-preview-test-gif");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("a.gif"), two_frame_gif()).unwrap();
+        let mut s = opened_here(dir, "a.gif");
+        pump(&mut s);
+        shows_animated(&s);
+    }
+
+    /// A 9000×6000 PNG here shows, scaled down.
+    #[test]
+    fn a_huge_png_here_shows_scaled_down() {
         let dir = std::env::temp_dir().join("openexplorer-preview-test-huge");
         let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("huge.png");
-        let picture = image::RgbImage::from_fn(9000, 6000, |_, y| image::Rgb(if y < 3000 { [255, 0, 0] } else { [0, 0, 255] }));
-        picture.save_with_format(&path, image::ImageFormat::Png).unwrap();
-
-        // Once straight, timed: a new file (just written), so Windows makes its thumbnail.
-        let started = std::time::Instant::now();
-        let (w, h, _) = shell_thumbnail(&path, || true).expect("Windows has a thumbnail of a PNG");
-        eprintln!("Windows' thumbnail of 9000×6000: {w}×{h} in {:?}", started.elapsed());
-
+        std::fs::write(dir.join("huge.png"), huge_png()).unwrap();
         let mut s = opened_here(dir, "huge.png");
         pump(&mut s);
-        let Some(Lightbox { shown: Shown::Image(image), asked_shell: true, .. }) = &s.preview else { panic!("no thumbnail shown") };
-        assert!(image.error().is_none());
-        let (tw, th, rgba) = image.to_rgba().expect("decoded");
-        assert_eq!((tw, th), (w, h), "the preview shows what Windows made");
-        assert_eq!(tw.max(th), 3840, "the long side asked for");
-        assert_eq!(tw * 2, th * 3, "3:2 as the file");
-        let at = |x: u32, y: u32| &rgba[((y * tw + x) * 4) as usize..][..4];
-        assert_eq!(at(tw / 2, th / 8), [255, 0, 0, 255], "red on top");
-        assert_eq!(at(tw / 2, th * 7 / 8), [0, 0, 255, 255], "blue below");
+        shows_huge_png_scaled(&s);
+    }
+
+    /// A file here that Windows' thumbnail was asked for first (over CAP, or a format Rune doesn't
+    /// read): a thumbnail Rune refuses says why, and Rune doesn't read the file after it.
+    #[test]
+    fn a_refused_thumbnail_isnt_followed_by_reading_the_file() {
+        let dir = std::env::temp_dir().join("openexplorer-preview-test-refused-thumbnail");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("huge.png"), huge_png()).unwrap();
+        let mut s = opened_here(dir, "huge.png");
+        let images = s.previews.images.as_ref().unwrap();
+        let lb = s.preview.as_mut().unwrap();
+        lb.asked_shell = true;
+        lb.landed = false;
+        lb.shown = Shown::Image(images.load(b"not an image".to_vec()));
+        pump(&mut s);
+        let too_many: String = t!("preview.too_many_pixels").into();
+        let lb = s.preview.as_ref().unwrap();
+        assert!(!lb.scaled, "Rune read the file after the thumbnail");
+        assert!(matches!(&lb.shown, Shown::Failed(why) if *why == too_many));
+    }
+
+    /// A 9000×6000 PNG read from a cloud or a server shows, scaled down.
+    #[test]
+    fn a_huge_png_from_elsewhere_shows_scaled_down() {
+        let mut s = state_on(0, &["huge.png"], "huge.png");
+        s.previews.start(ImageCache::new(Arc::new(|| {})));
+        assert!(open(&mut s, 0));
+        let seq = s.preview.as_ref().unwrap().seq;
+        arrived(&mut s, seq, Ok(huge_png()));
+        pump(&mut s);
+        shows_huge_png_scaled(&s);
+    }
+
+    /// Windows' thumbnail of a huge PNG, what shows when Rune can't scale an image down: upright
+    /// and in its colours, at most [`SHELL_SIDE`] a side.
+    #[cfg(windows)]
+    #[test]
+    fn windows_thumbnail_of_a_huge_png_is_upright() {
+        let dir = std::env::temp_dir().join("openexplorer-preview-test-shell");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("huge.png");
+        std::fs::write(&path, huge_png()).unwrap();
+        let started = std::time::Instant::now();
+        let (w, h, rgba) = shell_thumbnail(&path, || true).expect("Windows has a thumbnail of a PNG");
+        eprintln!("Windows' thumbnail of 9000×6000: {w}×{h} in {:?}", started.elapsed());
+        assert_eq!(w.max(h), 3840, "the long side asked for");
+        assert_eq!(w * 2, h * 3, "3:2 as the file");
+        let at = |x: u32, y: u32| &rgba[((y * w + x) * 4) as usize..][..4];
+        assert_eq!(at(w / 2, h / 8), [255, 0, 0, 255], "red on top");
+        assert_eq!(at(w / 2, h * 7 / 8), [0, 0, 255, 255], "blue below");
     }
 
     /// Windows' thumbnail comes as RGBA with its width and height after: those that add up come
@@ -2570,6 +2648,66 @@ mod tests {
         assert!((spinner[0][1] + spinner[0][3] / 2.0 - (page[1] + tall / 2.0)).abs() < 1.0, "amid the part in view: {spinner:?} {page:?}");
         pdf_settled(&mut rt);
         assert!(spinners(&rt).is_empty(), "drawn");
+    }
+
+    /// Pages of mixed sizes: from the start, with only the first pages laid out, the pages' list
+    /// is as tall as all of them, so the scroll bar's thumb is already its right size.
+    #[test]
+    fn a_pdf_of_mixed_pages_is_as_tall_as_its_pages_from_the_start() {
+        let mut rt = mixed_window("mixed-height");
+        let total: f32 = pdf_of(&mut rt, |d, z| d.total_height(z).to_string()).parse().unwrap();
+        let shown = pages_in_view(&mut rt);
+        assert!(shown.iter().all(|&(i, _)| i < 10), "only the first pages are laid out: {shown:?}");
+        let list = rect(&rt, "preview-pdf-pages");
+        assert!((list[3] - total).abs() < 1.0, "the list is {} tall, the pages {total}", list[3]);
+    }
+
+    /// Fitted to the width, a window made narrower keeps the same page at the top of the view,
+    /// though every page grows shorter, near the same place on it: Rune keeps the scroll's share
+    /// of the way down, within 5 % of a page here (without it, the next page came up).
+    #[test]
+    fn a_pdf_keeps_its_place_when_the_window_narrows() {
+        let mut rt = pdf_window("narrows");
+        let (x, y) = rt.find("image-preview-width").expect("the width button");
+        click_at(&mut rt, x, y);
+        rt.update(|s, tx| {
+            crate::poll(s, 0.0, tx);
+        });
+        pdf_settled(&mut rt);
+        for _ in 0..9 {
+            hit(&mut rt, Key::PageDown);
+        }
+        settle(&mut rt);
+        pdf_settled(&mut rt);
+        let (page, into) = page_at_top(&mut rt);
+        assert!(page > 3 && into > 0.05, "Page Down went down into a page: page {page} {into:.3}");
+        let wide = rect(&rt, &format!("pdf-page-{}", page - 1))[2];
+        rt.set_viewport((1000.0, 800.0), 1.0);
+        frames(&mut rt);
+        pdf_settled(&mut rt);
+        assert!(rect(&rt, &format!("pdf-page-{}", page - 1))[2] < wide - 100.0, "the pages narrowed with the window");
+        let (now, now_into) = page_at_top(&mut rt);
+        assert!(now == page && (now_into - into).abs() < 0.05, "page {page} {into:.3} at the top before, page {now} {now_into:.3} after");
+    }
+
+    /// At a set zoom, a window made shorter leaves the pages where they were: the place at the
+    /// top of the view doesn't move.
+    #[test]
+    fn a_pdf_at_a_set_zoom_stays_put_when_the_window_shortens() {
+        let mut rt = pdf_window("shortens");
+        for _ in 0..9 {
+            hit(&mut rt, Key::PageDown);
+        }
+        settle(&mut rt);
+        pdf_settled(&mut rt);
+        let (page, into) = page_at_top(&mut rt);
+        assert!(page > 3, "Page Down went down: page {page}");
+        rt.set_viewport((1280.0, 640.0), 1.0);
+        frames(&mut rt);
+        pdf_settled(&mut rt);
+        assert_eq!(pdf_of(&mut rt, |d, z| format!("{}", d.percent(z).round())), "91");
+        let (now, now_into) = page_at_top(&mut rt);
+        assert!(now == page && (now_into - into).abs() < 0.005, "page {page} {into:.3} at the top before, page {now} {now_into:.3} after");
     }
 
     /// Pages of mixed sizes: + keeps the page at the top of the view there, the same way down

@@ -4,8 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-# `avif`: the image preview opens AVIF photos (rav1d, in Rust, on every platform).
-rune = { workspace = true, features = ["avif"] }
+# `avif` and `jxl`: the image preview opens AVIF and JPEG XL photos (rav1d and jxl-oxide, in
+# Rust, on every platform).
+rune = { workspace = true, features = ["avif", "jxl"] }
 # `markdown`: the release notes in the update window, and Markdown files in the preview.
 rune-kit = { workspace = true, features = ["markdown"] }
 # The preview reads text files in UTF-16 and Windows-1252 too.
@@ -43,8 +44,6 @@ resvg = { version = "0.45", default-features = false, features = ["raster-images
 # The one `image` Rune decodes with, the version it uses: Cargo merges a crate's features, so
 # `tiff` here turns TIFF on there too, and the image preview opens TIFF files.
 image = { version = "0.25", default-features = false, features = ["tiff"] }
-# JPEG XL for the image preview, a decoder added to that same `image` (`Previews::start`).
-jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
 # PDFs in the preview (`preview_pdf.rs`), drawn in Rust on every platform, with the standard
 # fonts and character maps built in for PDFs that don't embed them.
 hayro = "0.9"

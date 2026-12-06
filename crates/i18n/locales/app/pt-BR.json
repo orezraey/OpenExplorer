@@ -1213,7 +1213,7 @@
   "preview.this_pdf_needs_a_password": "Este PDF é protegido por senha",
   "preview.too_large": "Mais de {{size}} MB: grande demais para a prévia",
   "preview.too_many_lines": "Mais de um milhão de linhas: longo demais para a prévia",
-  "preview.too_many_pixels": "Mais de {{side}} pixels de lado: grande demais para a prévia",
+  "preview.too_many_pixels": "Pixels demais para a prévia",
   "relay.copy_between_accounts": "copiar entre contas do Google Drive",
   "relay.copy_between_servers": "copiar entre servidores",
   "relay.copy_from_drive": "copiar do Drive",

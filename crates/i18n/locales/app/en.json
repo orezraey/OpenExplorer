@@ -1213,7 +1213,7 @@
   "preview.this_pdf_needs_a_password": "This PDF needs a password",
   "preview.too_large": "Over {{size}} MB: too large to preview",
   "preview.too_many_lines": "Over a million lines: too long to preview",
-  "preview.too_many_pixels": "Over {{side}} pixels on a side: too large to preview",
+  "preview.too_many_pixels": "Too many pixels to preview",
   "relay.copy_between_accounts": "copy between Google Drive accounts",
   "relay.copy_between_servers": "copy between servers",
   "relay.copy_from_drive": "copy from Drive",

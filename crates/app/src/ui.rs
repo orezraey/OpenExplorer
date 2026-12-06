@@ -194,8 +194,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 /// A window's root: `base` with `layer` above it (see [`rune_kit::root`]), on the window's own
 /// background `fill`. Rune draws the system's menus (a text field's Recortar, Copiar, Colar on
-/// Windows) and its tooltips as light or dark as that fill. Unfilled, they follow Windows' app
-/// mode instead: dark menus over the light theme.
+/// Windows) and its tooltips as light or dark as that fill; a see-through one (Mica, Acrylic)
+/// leaves them to the app's theme, which `Tx::set_color_scheme` keeps current.
 pub(crate) fn window_root(base: El, layer: Vec<El>, fill: Color) -> El {
     rune_kit::root(base, layer).fill(fill)
 }
@@ -4000,14 +4000,14 @@ fn item_list(s: &State, k: &Kit, loc: &Location, items: &[crate::model::Entry]) 
 }
 
 /// A name field for an item of `loc`, kept to the longest name the place takes: on Windows' own
-/// disks 255 characters, so typing stops there and a paste is cut to fit. Clouds and servers
-/// keep their own limits, which their answers report; Linux and macOS count bytes, not
-/// characters, so they keep the check the system does.
-fn name_limit(field: El, loc: &Location) -> El {
-    if cfg!(windows) && loc.is_local() { field.max_len(WINDOWS_NAME_MAX) } else { field }
+/// disks 255 UTF-16 units, as Windows counts them (an emoji takes two), so typing stops there and
+/// a paste is cut to fit. Clouds and servers keep their own limits, which their answers report;
+/// Linux and macOS count bytes, not characters, so they keep the check the system does.
+pub(crate) fn name_limit(field: El, loc: &Location) -> El {
+    if cfg!(windows) && loc.is_local() { field.input_budget(rune::InputBudget::utf16(WINDOWS_NAME_MAX)) } else { field }
 }
 
-/// The characters a file or folder name holds on Windows' own disks.
+/// The UTF-16 units a file or folder name holds on Windows' own disks.
 const WINDOWS_NAME_MAX: usize = 255;
 
 /// The colours and font of the in-place rename field, copied out of the kit so the row builder
@@ -7352,7 +7352,9 @@ fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
             return;
         }
         s.status = match outcome {
-            DragOutcome::Cancelled => t!("ui.drag_canceled").into(),
+            // Rune tells Escape and a drop nobody took apart where the system does; both read
+            // as before, a canceled drag.
+            DragOutcome::Cancelled | DragOutcome::Escaped | DragOutcome::NotAccepted => t!("ui.drag_canceled").into(),
             DragOutcome::Copied => t!("ui.drag_ended_copied").into(),
             DragOutcome::Moved => t!("common.drag_ended_moved").into(),
             o => tr!("ui.drag_ended_outcome", outcome = format!("{:?}", o)),

@@ -914,7 +914,7 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
                 .gap(6.0)
                 .child(Button::new(t!("rule_editor.latin_accents")).variant(ButtonVariant::Neutral).on_press(|s: &mut State| ed_mut(s).edit_a = TextEdit::new(DEFAULT_LATIN_TRANSLIT)).build(k).key("tr-lat").cursor(Cursor::Pointer))
                 .child(Button::new(t!("rules_ui.cyrillic")).variant(ButtonVariant::Neutral).on_press(|s: &mut State| ed_mut(s).edit_a = TextEdit::new(CYRILLIC_TRANSLIT)).build(k).key("tr-cyr").cursor(Cursor::Pointer));
-            let alphabet = TextArea::new(&ed.edit_a).width(None).rows(8).scroll_bar(true).label(t!("rule_editor.alphabet")).on_edit(|s: &mut State| &mut ed_mut(s).edit_a).build(k);
+            let alphabet = TextArea::new(&ed.edit_a).width(None).rows(8).scroll_bar(true).return_inserts_newline(true).label(t!("rule_editor.alphabet")).on_edit(|s: &mut State| &mut ed_mut(s).edit_a).build(k);
             vec![
                 opt_group(
                     k,
@@ -1045,7 +1045,7 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
                 .w_full()
                 .h(240.0)
                 .child(col().w(34.0).h_full().py(8.0).px(4.0).border_sides([0.0, 1.0, 0.0, 0.0], k.alpha(k.c.text_base, 0.08)).child(text(gutter).font(k.ty.mono).color(k.c.text_faint)))
-                .child(TextArea::new(&ed.edit_a).plain().width(None).rows(11).scroll_bar(true).label("Script").on_edit(|s: &mut State| &mut ed_mut(s).edit_a).build(k).grow(1.0).w(0.0).h_full());
+                .child(TextArea::new(&ed.edit_a).plain().width(None).rows(11).scroll_bar(true).return_inserts_newline(true).label("Script").on_edit(|s: &mut State| &mut ed_mut(s).edit_a).build(k).grow(1.0).w(0.0).h_full());
             let tools = row()
                 .w_full()
                 .gap(6.0)
@@ -1109,7 +1109,7 @@ fn rule_page(k: &Kit, ed: &RuleEditorState, menus: &mut Vec<El>, layer: &mut Vec
             vec![col().w_full().gap(8.0).child(row().w_full().px(2.0).child(text(t!("rule_editor.script")).font(k.ty.text_xsmall_medium).color(k.c.text_muted))).child(script)]
         }
         RuleConfig::UserInput { mode, skip_ext: se, trim_lines, skip_empty, .. } => {
-            let names = TextArea::new(&ed.edit_a).width(None).rows(9).scroll_bar(true).label(t!("rule_editor.new_names")).placeholder(t!("rule_editor.one_name_per_line")).on_edit(|s: &mut State| &mut ed_mut(s).edit_a).build(k);
+            let names = TextArea::new(&ed.edit_a).width(None).rows(9).scroll_bar(true).return_inserts_newline(true).label(t!("rule_editor.new_names")).placeholder(t!("rule_editor.one_name_per_line")).on_edit(|s: &mut State| &mut ed_mut(s).edit_a).build(k);
             vec![
                 opt_group(k, Some(t!("rule_editor.new_names_one_per_line")), opt_card(k, "card-ui-names").child(col().w_full().padding(12.0).child(names)), None),
                 group(
@@ -1237,6 +1237,38 @@ mod tests {
     fn the_search_ignores_case_and_accents() {
         assert!(fold(RuleKind::Extension.label()).contains(&fold("EXTENSAO")) || fold(RuleKind::Extension.label()).contains(&fold("extension")));
         assert_eq!(fold("Maiúsculo/Minúsculo"), "maiusculo/minusculo");
+    }
+
+    /// In Transliterar's alphabet, one pair a line, Enter starts a new line and the editor stays
+    /// open.
+    #[test]
+    fn enter_adds_a_line_to_the_alphabet() {
+        use rune::{Key, KeyEvent, Mods};
+        let mut s = crate::init();
+        let mut br = crate::batch_rename::BatchRename::new(crate::model::Location::Local(std::path::PathBuf::from("C:/tmp")), Vec::new(), Vec::new());
+        br.mode = crate::batch_rename::Mode::Rules;
+        br.rules.editor = RuleEditorState::from_config(RuleConfig::default_for(RuleKind::Translit));
+        s.batch_rename = Some(Box::new(br));
+        let mut rt = rune::Runtime::new(s, rule_editor_window_view, (900.0, 620.0), rune::Env::new(false, 1.0));
+        rt.frame(1.0 / 60.0);
+        let all = rt.elements();
+        let r = all.iter().find(|e| !e.exiting && e.role == "textbox" && e.rect[3] > 60.0 && e.path.contains("/card-tr-alpha/")).expect("the alphabet").rect;
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, _| {
+            let edit = &mut s.batch_rename.as_mut().unwrap().rules.editor.edit_a;
+            edit.set_caret(edit.text.len());
+        });
+        for key in [Key::Enter, Key::Text("b".into())] {
+            rt.key(KeyEvent { key, mods: Mods::default() });
+            rt.frame(1.0 / 60.0);
+        }
+        let text = rt.state.batch_rename.as_ref().unwrap().rules.editor.edit_a.text.clone();
+        assert!(text.ends_with("\nb"), "{text:?}");
+        assert!(!rt.state.rule_editor_dirty, "Enter closed the editor");
     }
 
     /// Onde, opened and set to Posição, shows the position and right to left; a switch row

@@ -521,6 +521,13 @@ impl Doc {
         self.at
     }
 
+    /// The pages' height one under the other at `zoom`, gaps included, in the window last shown.
+    #[cfg(test)]
+    pub fn total_height(&self, zoom: Zoom) -> f32 {
+        let z = self.factor(zoom, VIEW.with(Cell::get).0[0]);
+        self.sizes.iter().map(|s| s[1] * PT * z).sum::<f32>() + GAP * self.sizes.len().saturating_sub(1) as f32
+    }
+
     /// What the page chip says.
     #[cfg(test)]
     pub fn page_said(&self) -> String {
@@ -642,11 +649,23 @@ pub fn pages(k: &Kit, doc: &Doc, zoom: Zoom, window: [f32; 2], scale: f32, waker
         .growth(GrowthSpec::default())
         .virtual_rows(n, heights.first().copied().unwrap_or(0.0) + GAP, move |_: &State, i| row_key(z, i).into(), build)
         .virtual_rows_version((seq, zkey))
+        // Each page's own height, so the scroll bar, End and a jump know where every page is
+        // before the window lays it out, in a PDF of mixed page sizes too.
+        .virtual_row_heights(move |_: &State, i| heights[i] + if i < last { GAP } else { 0.0 })
+        .virtual_row_heights_version((seq, zkey))
         .on_visible_rows(move |s: &mut State, pages| {
             crate::preview::pdf_visible(s, seq, pages);
             false
         });
-    let viewport = col().key(key.clone()).w_full().h_full().scroll_xy().on_scroll_offset(follow).child(rows).on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut rune::Tx| {
+    // Pages sized by the window's width (fitted to it, or opened in a window too narrow for
+    // their opening width) keep the same place in view as it's made wider or narrower; at a set
+    // zoom the pages stay where they are.
+    let follows = match zoom {
+        Zoom::Width => true,
+        Zoom::Open => room < OPEN_W,
+        Zoom::Percent(_) => false,
+    };
+    let viewport = col().key(key.clone()).w_full().h_full().scroll_xy().scroll_resize_proportion(follows).on_scroll_offset(follow).child(rows).on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut rune::Tx| {
         if let Some(doc) = crate::preview::pdf_mut(s, seq) {
             doc.viewed(r[1], r[3]);
         }
