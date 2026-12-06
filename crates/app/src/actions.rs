@@ -1653,6 +1653,9 @@ pub fn download(s: &mut State, from: &Location, items: Vec<Entry>, dst: PathBuf,
 pub fn search(s: &mut State, p: usize) {
     let words = s.search[p].text.clone();
     s.history.add_search(&words);
+    // A search ran: ↑ starts again from its words, even when they were the newest already
+    // (brought back with ↑ itself) and the list didn't change.
+    s.history.search[p].reset();
     if s.panes[p].loc.is_local() || s.panes[p].loc == Location::Computer {
         return search_computer(s, p);
     }
@@ -3232,6 +3235,25 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         assert!(!a.join("nota.txt").exists(), "a move takes the original");
         assert!(matches!(&s.clip, Some(Clip { mode: ClipMode::Copy, .. })), "what Copiar picked up stays");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A search of the newest words, brought back with ↑, starts ↑ again: words typed after it
+    /// don't take the newest entry's place, and ↑ brings it back.
+    #[test]
+    fn a_search_starts_the_history_again() {
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        s.panes[0].go(drive(Space::MyDrive, &["f1"]));
+        s.history.add_search("dois");
+        s.history.add_search("três");
+        s.search[0] = TextEdit::new("x");
+        let up = rune::KeyEvent { key: rune::Key::Up, mods: Default::default() };
+        assert!(crate::history::search_key(&mut s, 0, &up));
+        assert_eq!(s.search[0].text, "três");
+        search(&mut s, 0);
+        s.search[0].insert(" abc");
+        assert!(crate::history::search_key(&mut s, 0, &up));
+        assert_eq!(s.search[0].text, "três", "↑ after a search: the newest words");
     }
 
     #[test]
