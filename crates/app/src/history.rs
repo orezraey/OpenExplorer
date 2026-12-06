@@ -46,6 +46,8 @@ pub struct Recall {
     draft: String,
     /// Entries changed while shown, by `at`, kept for coming back to them.
     edits: HashMap<usize, String>,
+    /// The text the last step put in the field.
+    shown: String,
 }
 
 impl Recall {
@@ -58,6 +60,15 @@ impl Recall {
     /// takes, or `None` when there's nothing further that way.
     pub fn step(&mut self, entries: &[String], current: &str, back: bool) -> Option<String> {
         let n = entries.len();
+        // The field changed since the last step, not by typing over the entry but by Undo going
+        // back through what ↑ and ↓ showed: back at one of those, the list is there again.
+        if self.at.is_some() && current != self.shown {
+            if current == self.draft {
+                self.at = None;
+            } else if let Some(k) = (0..n).find(|&k| self.edits.get(&k).map_or(&entries[n - 1 - k], |e| e) == current) {
+                self.at = Some(k);
+            }
+        }
         let next = match (self.at, back) {
             (None, true) if n > 0 => Some(0),
             (Some(i), true) if i + 1 < n => Some(i + 1),
@@ -72,10 +83,12 @@ impl Recall {
             }
         }
         self.at = next;
-        Some(match next {
+        let text = match next {
             None => self.draft.clone(),
             Some(i) => self.edits.get(&i).cloned().unwrap_or_else(|| entries[n - 1 - i].clone()),
-        })
+        };
+        self.shown = text.clone();
+        Some(text)
     }
 }
 
@@ -166,7 +179,7 @@ pub fn address_key(s: &mut State, p: usize, ev: &KeyEvent) -> bool {
         return false;
     }
     let Some(text) = history.address[p].step(&history.saved.address, &edit.text, back) else { return false };
-    edit.replace_text(text);
+    edit.replace_text_recorded(text);
     true
 }
 
@@ -178,7 +191,7 @@ pub fn search_key(s: &mut State, p: usize, ev: &KeyEvent) -> bool {
         return false;
     }
     let Some(text) = history.search[p].step(&history.saved.search, &edit.text, back) else { return false };
-    edit.replace_text(text);
+    edit.replace_text_recorded(text);
     true
 }
 
@@ -228,6 +241,44 @@ mod tests {
         // Nothing kept: ↑ does nothing.
         let mut r = Recall::default();
         assert_eq!(r.step(&[], "x", true), None);
+    }
+
+    /// The field already holding the newest entry (after a search, or the address field opened
+    /// on the place just reached), or any entry: ↑ goes on through the older ones.
+    #[test]
+    fn up_goes_on_from_a_field_holding_an_entry() {
+        let entries = list(&["um", "dois", "três"]);
+        let mut r = Recall::default();
+        assert_eq!(r.step(&entries, "três", true).as_deref(), Some("três"));
+        assert_eq!(r.step(&entries, "três", true).as_deref(), Some("dois"));
+        assert_eq!(r.step(&entries, "dois", true).as_deref(), Some("um"));
+        let mut r = Recall::default();
+        assert_eq!(r.step(&entries, "dois", true).as_deref(), Some("três"));
+        assert_eq!(r.step(&entries, "três", true).as_deref(), Some("dois"));
+        assert_eq!(r.step(&entries, "dois", true).as_deref(), Some("um"));
+        assert_eq!(r.step(&entries, "um", false).as_deref(), Some("dois"));
+    }
+
+    /// Undo after ↑ goes back through what was shown (the field's own Undo): ↑ and ↓ go on from
+    /// where it got to, and no entry takes another's text.
+    #[test]
+    fn up_and_down_go_on_from_where_undo_got_to() {
+        let entries = list(&["um", "dois", "três"]);
+        let mut r = Recall::default();
+        assert_eq!(r.step(&entries, "x", true).as_deref(), Some("três"));
+        assert_eq!(r.step(&entries, "três", true).as_deref(), Some("dois"));
+        // Undo: the field is back at "três".
+        assert_eq!(r.step(&entries, "três", true).as_deref(), Some("dois"));
+        assert_eq!(r.step(&entries, "dois", false).as_deref(), Some("três"));
+        // Undo twice more: back at what was typed.
+        assert_eq!(r.step(&entries, "x", true).as_deref(), Some("três"));
+        assert_eq!(r.step(&entries, "três", false).as_deref(), Some("x"));
+        // One entry, undone back to the typing: ↑ shows it again.
+        let one = list(&["praia"]);
+        let mut r = Recall::default();
+        assert_eq!(r.step(&one, "fér", true).as_deref(), Some("praia"));
+        assert_eq!(r.step(&one, "fér", true).as_deref(), Some("praia"));
+        assert_eq!(r.step(&one, "praia", false).as_deref(), Some("fér"));
     }
 
     /// An address joins the list once its pane got there, not when the look-up failed or the
@@ -284,5 +335,43 @@ mod tests {
         assert!(field.focused, "the field keeps the keyboard");
         assert!(address_key(&mut s, 1, &down));
         assert_eq!(s.address[1].as_ref().unwrap().text, typed);
+    }
+
+    /// Ctrl+Z after ↑ brings back what was typed: an entry brought back is one step of the field's
+    /// Undo, and the typing before it stays.
+    #[test]
+    fn undo_after_an_entry_brings_back_what_was_typed() {
+        let mut s = crate::init();
+        s.history.add_search("praia");
+        s.search[0] = rune::TextEdit::new("fé");
+        s.search[0].insert("r");
+        let up = KeyEvent { key: Key::Up, mods: Default::default() };
+        assert!(search_key(&mut s, 0, &up));
+        assert_eq!(s.search[0].text, "praia");
+        s.search[0].undo();
+        assert_eq!(s.search[0].text, "fér", "Undo goes back to what was typed");
+        s.search[0].undo();
+        assert_eq!(s.search[0].text, "fé", "and on through the typing before it");
+        // Undone back to what was typed, ↑ brings the entry back again, and ↓ what was typed.
+        s.search[0] = rune::TextEdit::new("fér");
+        s.history.search[0].reset();
+        assert!(search_key(&mut s, 0, &up));
+        s.search[0].undo();
+        assert_eq!(s.search[0].text, "fér");
+        assert!(search_key(&mut s, 0, &up), "↑ after the Undo");
+        assert_eq!(s.search[0].text, "praia");
+        let down = KeyEvent { key: Key::Down, mods: Default::default() };
+        assert!(search_key(&mut s, 0, &down));
+        assert_eq!(s.search[0].text, "fér");
+
+        // The address field the same.
+        s.history.add_address("C:\\Users");
+        crate::actions::edit_address(&mut s, 1);
+        let typed = s.address[1].as_ref().unwrap().text.clone();
+        assert!(address_key(&mut s, 1, &up));
+        let field = s.address[1].as_mut().unwrap();
+        assert_eq!(field.text, "C:\\Users");
+        field.undo();
+        assert_eq!(field.text, typed, "Undo in the address field");
     }
 }

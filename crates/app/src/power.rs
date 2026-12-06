@@ -7,8 +7,9 @@
 //! checks its own, making again those that don't answer. The cloud folders on screen are asked
 //! what changed a few seconds later, once the network is back.
 //!
-//! While the screen is locked, the checks that only matter to someone looking at the window
-//! (B2's folders, Telegram's accounts) pause, as they do while another window is in front.
+//! While the screen is locked, or another user's session is in front (macOS's fast user
+//! switching), the checks that only matter to someone looking at the window (B2's folders,
+//! Telegram's accounts) pause, as they do while another window is in front.
 
 use std::time::{Duration, SystemTime};
 
@@ -30,6 +31,9 @@ const SAME_WAKE: Duration = Duration::from_secs(30);
 pub struct Power {
     /// The screen is locked.
     pub locked: bool,
+    /// Another user's session is in front (macOS only tells it): the screen may be unlocked
+    /// meanwhile, by the other user, and the checks stay paused.
+    pub away: bool,
     /// When a wake last made the connections anew (wall clock, which counts the time asleep),
     /// unless a sleep came since.
     reconnected: Option<SystemTime>,
@@ -56,15 +60,23 @@ pub fn event(s: &mut State, event: PowerEvent, tx: &mut Tx) {
             s.power.woke = true;
             tx.wake_after(Duration::ZERO);
         }
-        PowerEvent::ScreenLocked => lock(s, true, tx),
-        PowerEvent::ScreenUnlocked => lock(s, false, tx),
+        PowerEvent::ScreenLocked => unseen(s, |p| p.locked = true, tx),
+        PowerEvent::ScreenUnlocked => unseen(s, |p| p.locked = false, tx),
+        PowerEvent::SessionInactive => unseen(s, |p| p.away = true, tx),
+        PowerEvent::SessionActive => unseen(s, |p| p.away = false, tx),
         _ => {}
     }
 }
 
-fn lock(s: &mut State, locked: bool, tx: &mut Tx) {
-    s.power.locked = locked;
-    crate::accounts::screen_lock(s, locked, tx);
+/// The lock or the user's session changed: the accounts pause while either keeps the window
+/// out of sight, and go on once neither does.
+fn unseen(s: &mut State, change: impl FnOnce(&mut Power), tx: &mut Tx) {
+    let was = s.power.locked || s.power.away;
+    change(&mut s.power);
+    let now = s.power.locked || s.power.away;
+    if now != was {
+        crate::accounts::screen_lock(s, now, tx);
+    }
 }
 
 /// Each frame: after a wake, the accounts on screen are asked what changed [`CATCH_UP`]
@@ -93,7 +105,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use openexplorer_telegram::fake::Fake;
-    use rune::PowerEvent::{DidWake, ScreenLocked, ScreenUnlocked, WillSleep};
+    use rune::PowerEvent::{DidWake, ScreenLocked, ScreenUnlocked, SessionActive, SessionInactive, WillSleep};
 
     use super::*;
 
@@ -156,6 +168,28 @@ mod tests {
         assert!(s.power.locked);
         tell(&mut s, ScreenUnlocked);
         assert!(!s.power.locked);
+    }
+
+    /// Another user's session in front pauses B2's and Telegram's checks as the lock does, and
+    /// the screen unlocked meanwhile (by that user) doesn't start them again: only coming back
+    /// does.
+    #[test]
+    fn another_users_session_pauses_the_checks_until_it_comes_back() {
+        let mut s = crate::init();
+        let paused = |s: &State| (s.servers.b2_watch.locked, s.servers.telegram_watch.locked);
+        tell(&mut s, SessionInactive);
+        assert_eq!(paused(&s), (true, true), "another user's session in front");
+        tell(&mut s, ScreenLocked);
+        tell(&mut s, ScreenUnlocked);
+        assert_eq!(paused(&s), (true, true), "unlocked by the other user");
+        tell(&mut s, SessionActive);
+        assert_eq!(paused(&s), (false, false), "back");
+        tell(&mut s, ScreenLocked);
+        tell(&mut s, SessionInactive);
+        tell(&mut s, SessionActive);
+        assert_eq!(paused(&s), (true, true), "still locked");
+        tell(&mut s, ScreenUnlocked);
+        assert_eq!(paused(&s), (false, false));
     }
 
     /// The main window's hook (`App::on_power`) hands what the system says to this module; what

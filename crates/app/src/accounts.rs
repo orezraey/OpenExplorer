@@ -385,8 +385,9 @@ pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     telegram::window_focus(s, focused);
 }
 
-/// The screen was locked or unlocked: the same accounts stop while it's locked, whichever
-/// window is in front, and catch up once it's unlocked with the window in front.
+/// The screen was locked or unlocked, or another user's session came in front or left
+/// (`locked` is either): the same accounts stop meanwhile, whichever window is in front, and
+/// catch up once it's over with the window in front.
 pub fn screen_lock(s: &mut State, locked: bool, tx: &mut Tx) {
     b2::screen_lock(s, locked, tx);
     telegram::screen_lock(s, locked);

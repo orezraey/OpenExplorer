@@ -29,11 +29,13 @@ pub struct Scroll {
     pub max_y: f32,
     /// The viewport's height, header included.
     pub h: f32,
+    /// The viewport's width.
+    pub w: f32,
 }
 
 impl From<ScrollPos> for Scroll {
     fn from(at: ScrollPos) -> Self {
-        Scroll { x: at.offset[0], y: at.offset[1], max_x: at.max[0], max_y: at.max[1], h: at.viewport[1] }
+        Scroll { x: at.offset[0], y: at.offset[1], max_x: at.max[0], max_y: at.max[1], h: at.viewport[1], w: at.viewport[0] }
     }
 }
 
@@ -471,7 +473,7 @@ mod tests {
     /// viewport's row 2 after scrolling 10 rows down covers rows 3 to 12.
     #[test]
     fn the_rectangle_follows_the_scroll() {
-        let at_top = Scroll { x: 0.0, y: 0.0, max_x: 0.0, max_y: 2000.0, h: 300.0 };
+        let at_top = Scroll { x: 0.0, y: 0.0, max_x: 0.0, max_y: 2000.0, h: 300.0, w: 400.0 };
         let start = content([30.0, HEADER_H + 3.5 * ROW_H], at_top);
         let l = Lasso { pane: 0, start, pointer: [60.0, HEADER_H + 2.5 * ROW_H], toggle: false, before: HashSet::new(), anchor: None, cursor: None, moved: true, stepped: 0.0 };
         assert_eq!(hits(l.rect(at_top), 100, 400.0), 2..4);
@@ -512,7 +514,7 @@ mod tests {
         s.cache = crate::cache::Cache::memory_only();
         s.panes[1].set_entries(Ok((0..200).map(|i| crate::model::Entry { id: format!("f{i}"), name: format!("arquivo {i}"), is_dir: false, size: Some(1), modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None }).collect()));
         s.panes[1].selected = ids(&["f150"]);
-        s.views[1].scroll.set(Scroll { x: 0.0, y: 0.0, max_x: 0.0, max_y: 200.0 * ROW_H, h: 300.0 });
+        s.views[1].scroll.set(Scroll { x: 0.0, y: 0.0, max_x: 0.0, max_y: 200.0 * ROW_H, h: 300.0, w: 400.0 });
         let mut tx = Tx::default();
         // Ctrl isn't held: the old selection goes.
         assert!(press(&mut s, 1, [30.0, HEADER_H + 1.5 * ROW_H], false));
@@ -547,7 +549,7 @@ mod tests {
         let mut s = crate::init();
         s.cache = crate::cache::Cache::memory_only();
         s.panes[1].set_entries(Ok((0..20).map(|i| crate::model::Entry { id: format!("f{i}"), name: format!("arquivo {i:02}"), is_dir: false, size: Some(1), modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None }).collect()));
-        s.views[1].scroll.set(Scroll { x: 0.0, y: 0.0, max_x: 0.0, max_y: 0.0, h: 600.0 });
+        s.views[1].scroll.set(Scroll { x: 0.0, y: 0.0, max_x: 0.0, max_y: 0.0, h: 600.0, w: 400.0 });
         s.panes[1].cursor = Some("f15".into());
         press(&mut s, 1, [30.0, HEADER_H + 2.5 * ROW_H], false);
         moved(&mut s, 1, [60.0, HEADER_H + 5.5 * ROW_H]);
@@ -565,7 +567,7 @@ mod tests {
     #[test]
     fn the_keyboard_menu_opens_under_its_row() {
         let view = Viewport { rect: [100.0, 50.0, 600.0, HEADER_H + 10.0 * ROW_H], ..Default::default() };
-        view.scroll.set(Scroll { x: 0.0, y: 3.0 * ROW_H, max_x: 0.0, max_y: 90.0 * ROW_H, h: HEADER_H + 10.0 * ROW_H });
+        view.scroll.set(Scroll { x: 0.0, y: 3.0 * ROW_H, max_x: 0.0, max_y: 90.0 * ROW_H, h: HEADER_H + 10.0 * ROW_H, w: 400.0 });
         let top = 50.0 + HEADER_H;
         let at = |row| menu_point(&view, row);
         assert_eq!(at(None), (rune::PointerPress { x: 124.0, y: top }, None));
@@ -577,7 +579,7 @@ mod tests {
         assert_eq!(at(Some(40)), (rune::PointerPress { x: 124.0, y: top + 10.0 * ROW_H }, Some([0.0, 31.0 * ROW_H])));
         // Zoomed to rows twice as tall, row 2 ends six plain rows down: the menu follows the zoom.
         view.flow.set(Flow { step: [0.0, 2.0 * ROW_H], item: [0.0, 2.0 * ROW_H], ..Default::default() });
-        view.scroll.set(Scroll { x: 0.0, y: 0.0, max_x: 0.0, max_y: 90.0 * ROW_H, h: HEADER_H + 10.0 * ROW_H });
+        view.scroll.set(Scroll { x: 0.0, y: 0.0, max_x: 0.0, max_y: 90.0 * ROW_H, h: HEADER_H + 10.0 * ROW_H, w: 400.0 });
         assert_eq!(at(Some(2)), (rune::PointerPress { x: 124.0, y: top + 6.0 * ROW_H }, None));
     }
 
@@ -613,7 +615,7 @@ mod tests {
         assert_eq!(tiles.reveal_key(9, "r:x".into()), "gr-2");
         let view = Viewport { rect: [100.0, 50.0, 600.0, 300.0], ..Default::default() };
         view.flow.set(tiles);
-        view.scroll.set(Scroll { x: 0.0, y: 0.0, max_x: 0.0, max_y: 2000.0, h: 300.0 });
+        view.scroll.set(Scroll { x: 0.0, y: 0.0, max_x: 0.0, max_y: 2000.0, h: 300.0, w: 400.0 });
         // Tile 9 ends at 480, below the 300 shown: it scrolls down 180 and the menu goes under it.
         assert_eq!(menu_point(&view, Some(9)), (rune::PointerPress { x: 268.0, y: 350.0 }, Some([0.0, 180.0])));
 
@@ -622,7 +624,7 @@ mod tests {
         assert_eq!(columns.steps(), (10, 1));
         assert_eq!(columns.reveal_key(25, "r:y".into()), "r:y");
         view.flow.set(columns);
-        view.scroll.set(Scroll { x: 0.0, y: 0.0, max_x: 1000.0, max_y: 0.0, h: 300.0 });
+        view.scroll.set(Scroll { x: 0.0, y: 0.0, max_x: 1000.0, max_y: 0.0, h: 300.0, w: 400.0 });
         // Item 25 is in the third column, past the right edge: it scrolls sideways 110.
         assert_eq!(menu_point(&view, Some(25)), (rune::PointerPress { x: 494.0, y: 50.0 + 4.0 + 6.0 * ROW_H }, Some([110.0, 0.0])));
     }
