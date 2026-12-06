@@ -703,7 +703,7 @@ pub fn copy_threads(move_item: bool, sources: &[PathBuf], dst: &Path) -> usize {
         use crate::model::{DriveKind, drive_kind};
         // Each folder the items are in is asked once, not each item: a selection of 2,000 files
         // took 0.23 ms each to ask, twice the time of the copy of its 2,000 files. An item that
-        // is itself where another disk is mounted counts as its folder's disk.
+        // is itself where another disk is mounted, or a link to one, counts as its folder's disk.
         let mut seen = std::collections::HashSet::new();
         let folders: Vec<&Path> = sources.iter().map(|s| s.parent().unwrap_or(s)).filter(|f| seen.insert(*f)).collect();
         // Asked first, from Windows' own records, so a network share is never asked anything.

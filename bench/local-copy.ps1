@@ -19,7 +19,7 @@ The sets are made once under -Work: 10,000 files of 4 KB in 100 folders (`small`
 untimed copy each so neither side pays for reading the set cold. It prints each set's median and
 every run, checks the 4 GB copy is identical, and stops at the first failed copy. Needs about
 9 GB free on the first disk and 5 GB on the other. With -Robocopy, Windows' own
-`robocopy <src> <dst> /E /MT:16` takes its turn too (old, new, robocopy, then the reverse): a
+`robocopy <src> <dst> /E /MT:16` takes its turn too, each side first in turn: a
 yardstick for copies several files at once, which RustyFiles' notes measure its engine level with.
 #>
 param(
@@ -128,7 +128,8 @@ function Invoke-Copy([string] $exe, [string] $src, [string] $dst) {
 function Invoke-Robocopy([string] $src, [string] $dst) {
     if (Test-Path -LiteralPath $dst) { Remove-Item -Recurse -Force -LiteralPath $dst }
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    & robocopy $src $dst /E /MT:16 /NFL /NDL /NJH /NJS /NP | Out-Null
+    # No retries: a file it can't read fails the run instead of waiting 30 s a try.
+    & robocopy $src $dst /E /MT:16 /R:0 /W:0 /NFL /NDL /NJH /NJS /NP | Out-Null
     $watch.Stop()
     # robocopy's codes from 8 up are failures.
     if ($LASTEXITCODE -ge 8) { throw "robocopy $src $dst failed ($LASTEXITCODE)" }
@@ -148,8 +149,9 @@ foreach ($set in $Sets) {
         if ($Robocopy) { Invoke-Robocopy $src $dst | Out-Null }
         $sides = if ($Robocopy) { @('old', 'new', 'robocopy') } else { @('old', 'new') }
         for ($r = 1; $r -le $Rounds; $r++) {
-            # Each side goes first as often: the order, then the reverse.
-            $order = if ($r % 2) { $sides } else { $sides[($sides.Count - 1)..0] }
+            # Each side goes first in turn: old, new (, robocopy); then new, robocopy, old; ...
+            $k = ($r - 1) % $sides.Count
+            $order = @($sides[$k..($sides.Count - 1)]) + @(if ($k) { $sides[0..($k - 1)] })
             foreach ($side in $order) {
                 switch ($side) {
                     'old' { $o += Invoke-Copy $Old $src $dst }
@@ -159,6 +161,8 @@ foreach ($set in $Sets) {
             }
         }
         if ($set -eq 'big') {
+            # Checked on a copy the new build makes last: the timed rounds may end on another side.
+            Invoke-Copy $New $src $dst | Out-Null
             $a = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $src 'one.bin')).Hash
             $b = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dst 'one.bin')).Hash
             if ($a -ne $b) { throw "the 4 GB copy ($where) differs" }
