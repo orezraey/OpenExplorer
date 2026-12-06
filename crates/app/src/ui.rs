@@ -5604,7 +5604,11 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
             .gap(6.0)
             .center_y()
             .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State| crate::tabs::select_tab(s, p, idx))
+            // Tabs take no focus: the pane holds the keys (Ctrl+T, Ctrl+W, F5…), so it gets it.
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                crate::tabs::select_tab(s, p, idx);
+                tx.focus(pane_key(p), false);
+            })
             .child(shell_icon(s, icon_key.as_ref(), glyph, 15.0))
             .child(text(label).font(k.ty.text_small).color(fg).truncate().max_w(160.0).min_w(0.0));
 
@@ -5620,7 +5624,10 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
             .radius(k.radius.sm)
             .hover(if k.dark { k.alpha(k.c.white, 0.12) } else { k.alpha(k.c.black, 0.09) })
             .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State| crate::tabs::close_tab(s, p, idx))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                crate::tabs::close_tab(s, p, idx);
+                tx.focus(pane_key(p), false);
+            })
             .child(icon(k.glyph.close, 10.0).color(if is_active { k.c.icon_muted } else { k.c.icon_faint }));
 
         let tab = if is_active {
@@ -5667,7 +5674,10 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
             .fill(k.c.bg_base)
             .border_sides([1.0, 1.0, 0.0, 1.0], pane_border)
             .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State| crate::tabs::open_picker(s, p))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                crate::tabs::open_picker(s, p);
+                tx.focus(pane_key(p), false);
+            })
             .child(icon(&icons::PLUS, 13.0).color(k.c.text_base))
     } else {
         row()
@@ -5685,7 +5695,10 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
             .hover(hover_bg)
             .border_sides([0.0, 0.0, 1.0, 0.0], pane_border)
             .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State| crate::tabs::open_picker(s, p))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                crate::tabs::open_picker(s, p);
+                tx.focus(pane_key(p), false);
+            })
             .child(icon(&icons::PLUS, 13.0).color(k.c.icon_muted))
     };
 
