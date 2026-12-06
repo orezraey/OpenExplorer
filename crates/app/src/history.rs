@@ -57,6 +57,10 @@ impl Recall {
     /// ↑ (`back`) or ↓ in `entries` (oldest first), the field holding `current`: the text the field
     /// takes, or `None` when there's nothing further that way.
     pub fn step(&mut self, entries: &[String], current: &str, back: bool) -> Option<String> {
+        // Undone back to what was typed (Ctrl+Z after ↑): the field is at the typed text again.
+        if self.at.is_some() && current == self.draft {
+            self.at = None;
+        }
         let n = entries.len();
         let next = match (self.at, back) {
             (None, true) if n > 0 => Some(0),
@@ -301,5 +305,26 @@ mod tests {
         assert_eq!(s.search[0].text, "fér", "Undo goes back to what was typed");
         s.search[0].undo();
         assert_eq!(s.search[0].text, "fé", "and on through the typing before it");
+        // Undone back to what was typed, ↑ brings the entry back again, and ↓ what was typed.
+        s.search[0] = rune::TextEdit::new("fér");
+        s.history.search[0].reset();
+        assert!(search_key(&mut s, 0, &up));
+        s.search[0].undo();
+        assert_eq!(s.search[0].text, "fér");
+        assert!(search_key(&mut s, 0, &up), "↑ after the Undo");
+        assert_eq!(s.search[0].text, "praia");
+        let down = KeyEvent { key: Key::Down, mods: Default::default() };
+        assert!(search_key(&mut s, 0, &down));
+        assert_eq!(s.search[0].text, "fér");
+
+        // The address field the same.
+        s.history.add_address("C:\\Users");
+        crate::actions::edit_address(&mut s, 1);
+        let typed = s.address[1].as_ref().unwrap().text.clone();
+        assert!(address_key(&mut s, 1, &up));
+        let field = s.address[1].as_mut().unwrap();
+        assert_eq!(field.text, "C:\\Users");
+        field.undo();
+        assert_eq!(field.text, typed, "Undo in the address field");
     }
 }
