@@ -3329,6 +3329,14 @@ fn run_transfer_locs(
         opts.mode = ClipMode::Copy;
         let _ = writeln!(err, "{}", t!("encrypted.copying_not_moving_it_holds"));
     }
+    // A local copy or move goes as many files at once as its disks take (see `local_transfer`).
+    let transfers_used = match (&from_loc, &dest_loc) {
+        (Location::Local(_) | Location::Found(_), Location::Local(dst)) => {
+            let sources: Vec<PathBuf> = items.iter().filter_map(|e| from_loc.local_path(e)).collect();
+            crate::ops::copy_threads(opts.mode == ClipMode::Cut, &sources, dst)
+        }
+        _ => transfers_used,
+    };
     let existed = dest_existing_info(s, &dest_loc, &items, opts.update)?;
     let before = s.transfers.len();
     s.status.clear();
@@ -5883,7 +5891,8 @@ mod tests {
         assert!(v.get("partly_moved").is_none(), "copy --json must omit partly_moved: {v}");
         assert!(v.get("kept").is_none(), "copy --json must omit kept: {v}");
         assert_eq!(v["errors"], 0);
-        assert_eq!(v["transfers"], 1);
+        // As many at once as the disk takes.
+        assert_eq!(v["transfers"], crate::ops::copy_threads(false, &[src.join("a.txt"), src.join("b.txt")], &dst));
         assert!(v["connections"].is_null());
         assert!(err.contains("a.txt"), "-v lines stay on stderr: {err}");
         assert!(!err.contains(&tr!("cli.stats_counts", copied = 2, skipped = 0, errors = 0)), "human stats must not print with --json:\n{err}");
@@ -5943,6 +5952,9 @@ mod tests {
         assert_eq!(v["partly_moved"], 1);
         assert_eq!(v["kept"], 2);
         assert_eq!(v["errors"], 0);
+        // A move within one volume is renames: one at a time.
+        let moved = [msrc.join("go.txt"), msrc.join("keep.txt"), msrc.join("sub")];
+        assert_eq!(crate::ops::copy_threads(true, &moved, &mdst), 1);
         assert_eq!(v["transfers"], 1);
         assert!(v["connections"].is_null());
         assert!(err.trim().is_empty(), "stderr must stay quiet without -v or errors:\n{err}");

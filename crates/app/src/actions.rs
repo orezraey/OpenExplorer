@@ -1330,9 +1330,10 @@ pub fn local_transfer(s: &mut State, op: Op, sources: Vec<PathBuf>, dst: PathBuf
         for (p, path) in batch.rows().iter().zip(&sources) {
             p.size(ops::measure(path, &|| p.cancelled()));
         }
-        batch.run(|i, p| {
+        let move_item = op == Op::Move;
+        let n = ops::copy_threads(move_item, &sources, &dst);
+        let each = |i: usize, p: &ops::Progress| -> Result<(), String> {
             let src = &sources[i];
-            let move_item = op == Op::Move;
             match ops::transfer_local(src, &dst, move_item, p, Some(&resolver))? {
                 ops::TransferOutcome::Copied { made, replaced: false } if recyclable => {
                     rec.add([Step::Recycle { path: made }]);
@@ -1343,7 +1344,16 @@ pub fn local_transfer(s: &mut State, op: Op, sources: Vec<PathBuf>, dst: PathBuf
                 _ => {}
             }
             Ok(())
-        })
+        };
+        if n <= 1 {
+            return batch.run(each);
+        }
+        // Files whose name is free go `n` at once; folders (which copy their own files `n` at
+        // once) and names that may clash go after, one at a time, in selection order.
+        let (together, in_turn) = ops::split_rows(&sources, &dst);
+        batch.run_rows(n, &together, each);
+        batch.run_rows(1, &in_turn, each);
+        batch.summary()
     });
 }
 
