@@ -5701,12 +5701,17 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color) -> El {
             .child(icon(&icons::PLUS, 13.0).color(k.c.icon_muted))
     };
 
-    // Continues the pane's top border cleanly to the right edge.
+    // Continues the pane's top border cleanly to the right edge. A click there makes the pane
+    // the active one and gives it the keys, so Ctrl+T and Ctrl+W act on its tabs.
     let trailing = el()
         .key(format!("tab-trail-{p}"))
         .grow(1.0)
         .h(30.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], pane_border);
+        .border_sides([0.0, 0.0, 1.0, 0.0], pane_border)
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            s.active = p;
+            tx.focus(pane_key(p), false);
+        });
 
     strip.child(plus).child(trailing)
 }
