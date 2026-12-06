@@ -287,68 +287,98 @@ pub enum SortCol {
     Kind,
 }
 
-/// How a pane displays its folder's entries, as in Windows Explorer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+/// How a pane displays its folder's entries: the rows of Details, the columns of List, or
+/// tiles in rows at one of [`ViewMode::GRID_STOPS`] sizes (0 the smallest): Cards (the icon at
+/// the left of the name, the type and the size or date, as Windows Explorer's Tiles) and Grid
+/// (the icon over the name).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ViewMode {
-    ExtraLargeIcons,
-    LargeIcons,
-    MediumIcons,
-    List,
     #[default]
-    #[serde(other)]
     Details,
+    List,
+    Cards(u8),
+    Grid(u8),
 }
 
-impl ViewMode {
-    pub const ALL: [ViewMode; 5] = [
-        ViewMode::ExtraLargeIcons,
-        ViewMode::LargeIcons,
-        ViewMode::MediumIcons,
-        ViewMode::List,
-        ViewMode::Details,
-    ];
+/// `(tile_w, tile_h, icon_size)` of each Grid size. Stops 0, 2 and 4 are Windows Explorer's
+/// Medium, Large and Extra large icons; 1 and 3 sit between them, with room for a name of two
+/// lines under the icon.
+const GRID_TILES: [(f32, f32, f32); ViewMode::GRID_STOPS] = [
+    (96.0, 102.0, 48.0),
+    (112.0, 122.0, 64.0),
+    (128.0, 152.0, 96.0),
+    (184.0, 206.0, 144.0),
+    (236.0, 268.0, 200.0),
+];
 
-    /// Advances directly to the next view mode (clicking the main icon half of the split button).
-    pub fn next(self) -> ViewMode {
-        match self {
-            ViewMode::ExtraLargeIcons => ViewMode::LargeIcons,
-            ViewMode::LargeIcons => ViewMode::MediumIcons,
-            ViewMode::MediumIcons => ViewMode::List,
-            ViewMode::List => ViewMode::Details,
-            ViewMode::Details => ViewMode::ExtraLargeIcons,
-        }
-    }
+/// `(tile_w, tile_h, icon_size)` of each Cards size: wider as the icon grows, and as tall as the
+/// icon or the card's three lines (the name, the type, the size or date: 58 pt), whichever is
+/// taller, plus its 8 pt above and below.
+const CARD_TILES: [(f32, f32, f32); ViewMode::GRID_STOPS] = [
+    (240.0, 74.0, 32.0),
+    (260.0, 74.0, 40.0),
+    (280.0, 74.0, 48.0),
+    (300.0, 80.0, 64.0),
+    (340.0, 112.0, 96.0),
+];
+
+impl ViewMode {
+    /// How many sizes Grid and Cards have (Details has as many: `anim::DETAILS_STOPS`).
+    pub const GRID_STOPS: usize = 5;
+    /// The size Grid and Cards take when chosen from another layout.
+    pub const GRID_DEFAULT: u8 = 2;
 
     pub fn label(self) -> &'static str {
         match self {
-            ViewMode::ExtraLargeIcons => t!("model.extra_large_icons"),
-            ViewMode::LargeIcons => t!("model.large_icons"),
-            ViewMode::MediumIcons => t!("model.medium_icons"),
-            ViewMode::List => t!("model.list"),
             ViewMode::Details => t!("common.details"),
+            ViewMode::List => t!("model.list"),
+            ViewMode::Cards(_) => t!("model.cards"),
+            ViewMode::Grid(_) => t!("model.grid"),
         }
     }
 
     pub fn icon(self) -> &'static rune::Icon {
         match self {
-            ViewMode::ExtraLargeIcons => &crate::icons::VM_EXTRA_LARGE,
-            ViewMode::LargeIcons => &crate::icons::VM_LARGE,
-            ViewMode::MediumIcons => &crate::icons::VM_MEDIUM,
-            ViewMode::List => &crate::icons::VM_LIST,
             ViewMode::Details => &crate::icons::VM_DETAILS,
+            ViewMode::List => &crate::icons::VM_LIST,
+            ViewMode::Cards(_) => &crate::icons::VM_CARDS,
+            ViewMode::Grid(_) => &crate::icons::VM_GRID,
         }
     }
 
     pub fn is_grid(self) -> bool {
-        matches!(self, ViewMode::ExtraLargeIcons | ViewMode::LargeIcons | ViewMode::MediumIcons)
+        matches!(self, ViewMode::Grid(_))
     }
 
-    /// `(tile_w, tile_h, icon_size)` for grid modes, sized to match Windows Explorer.
+    /// Tiles laid out in rows, as many to a row as fit: Grid and Cards.
+    pub fn is_tiled(self) -> bool {
+        matches!(self, ViewMode::Grid(_) | ViewMode::Cards(_))
+    }
+
+    /// The size of Grid or Cards; Details' is its zoom, and List has none.
+    pub fn stop(self) -> Option<u8> {
+        match self {
+            ViewMode::Grid(stop) | ViewMode::Cards(stop) => Some(stop),
+            ViewMode::Details | ViewMode::List => None,
+        }
+    }
+
+    /// The same layout at size `stop` (Grid and Cards; the others have no stops).
+    pub fn at_stop(self, stop: u8) -> ViewMode {
+        let stop = stop.min(Self::GRID_STOPS as u8 - 1);
+        match self {
+            ViewMode::Grid(_) => ViewMode::Grid(stop),
+            ViewMode::Cards(_) => ViewMode::Cards(stop),
+            other => other,
+        }
+    }
+
+    /// `(tile_w, tile_h, icon_size)` for Grid and Cards at their size; Grid's sized to match
+    /// Windows Explorer.
     pub fn tile_metrics(self) -> (f32, f32, f32) {
         match self {
-            ViewMode::ExtraLargeIcons => (236.0, 268.0, 200.0),
-            ViewMode::LargeIcons => (128.0, 152.0, 96.0),
-            ViewMode::MediumIcons => (96.0, 102.0, 48.0),
+            ViewMode::Grid(stop) => GRID_TILES[usize::from(stop).min(Self::GRID_STOPS - 1)],
+            ViewMode::Cards(stop) => CARD_TILES[usize::from(stop).min(Self::GRID_STOPS - 1)],
             ViewMode::List | ViewMode::Details => (0.0, 0.0, 16.0),
         }
     }
@@ -385,6 +415,9 @@ pub struct Pane {
     /// goes to the item now there rather than pointing at nothing. Kept across a listing's
     /// pages, since the item may be on one still to come.
     pub cursor_was: Option<(usize, bool)>,
+    /// The visit (`moves`) whose layout Adaptive layout already chose: a folder is decided once
+    /// as it opens, and its reloads, or the pages after a cached listing, never change it again.
+    pub adapted: Option<u64>,
 }
 
 /// How a pane orders entries: folders first, as in Explorer, then by the column (`by`), ties
@@ -437,6 +470,7 @@ impl Pane {
             reveal: None,
             moves: 0,
             cursor_was: None,
+            adapted: None,
         }
     }
 
@@ -1262,20 +1296,31 @@ mod tests {
     }
 
     #[test]
-    fn view_mode_cycles_through_all_five_modes() {
-        let mut m = ViewMode::default();
-        assert_eq!(m, ViewMode::Details);
-        let mut seen = Vec::new();
-        for _ in 0..5 {
-            m = m.next();
-            seen.push(m);
-        }
-        assert_eq!(seen, ViewMode::ALL);
-        assert!(ViewMode::ExtraLargeIcons.is_grid());
-        assert!(ViewMode::LargeIcons.is_grid());
-        assert!(ViewMode::MediumIcons.is_grid());
+    fn grid_sizes_grow_stop_by_stop_and_only_grid_is_a_grid() {
+        assert_eq!(ViewMode::default(), ViewMode::Details);
+        let tiles: Vec<(f32, f32, f32)> = (0..ViewMode::GRID_STOPS as u8).map(|i| ViewMode::Grid(i).tile_metrics()).collect();
+        assert_eq!(tiles[0], (96.0, 102.0, 48.0));
+        assert_eq!(tiles[2], (128.0, 152.0, 96.0));
+        assert_eq!(tiles[4], (236.0, 268.0, 200.0));
+        assert_eq!(tiles.iter().map(|t| t.2).collect::<Vec<_>>(), [48.0, 64.0, 96.0, 144.0, 200.0]);
+        assert!(tiles.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1), "{tiles:?}");
+        assert!(ViewMode::Grid(0).is_grid() && ViewMode::Grid(4).is_grid());
         assert!(!ViewMode::List.is_grid());
         assert!(!ViewMode::Details.is_grid());
+    }
+
+    #[test]
+    fn cards_grow_stop_by_stop_and_keep_their_three_lines() {
+        let cards: Vec<(f32, f32, f32)> = (0..ViewMode::GRID_STOPS as u8).map(|i| ViewMode::Cards(i).tile_metrics()).collect();
+        assert_eq!(cards.iter().map(|t| t.2).collect::<Vec<_>>(), [32.0, 40.0, 48.0, 64.0, 96.0]);
+        assert_eq!((cards[0].0, cards[4].0), (240.0, 340.0));
+        assert!(cards.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 <= w[1].1), "{cards:?}");
+        // The icon or the three lines (58 pt), and 8 pt above and below.
+        assert!(cards.iter().all(|t| t.1 >= t.2.max(58.0) + 16.0), "{cards:?}");
+        assert!(ViewMode::Cards(3).is_tiled() && ViewMode::Grid(0).is_tiled() && !ViewMode::Cards(3).is_grid());
+        assert!(!ViewMode::List.is_tiled() && !ViewMode::Details.is_tiled());
+        assert_eq!((ViewMode::Cards(1).stop(), ViewMode::Grid(4).stop(), ViewMode::Details.stop()), (Some(1), Some(4), None));
+        assert_eq!((ViewMode::Cards(1).at_stop(3), ViewMode::Grid(1).at_stop(9), ViewMode::List.at_stop(2)), (ViewMode::Cards(3), ViewMode::Grid(4), ViewMode::List));
     }
 
     #[test]

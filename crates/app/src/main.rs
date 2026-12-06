@@ -33,6 +33,7 @@ mod keyboard;
 mod keystore;
 mod lasso;
 mod layout;
+mod layouts;
 mod licenses;
 mod media_rename;
 mod mega;
@@ -317,6 +318,11 @@ struct State {
     address: [Option<rune::TextEdit>; MAX_PANES],
     /// The addresses reached and searches run, which ↑ and ↓ bring back in those fields.
     history: history::History,
+    /// Adaptive layout's memory: each folder's layout given by hand.
+    layouts: layouts::Layouts,
+    /// The pane and its layout as a drag of the Size slider began, so its release keeps a size
+    /// only when the drag changed it (a press on the knob, or Esc, hands back the old one).
+    size_from: Option<(usize, model::ViewMode)>,
     /// The path bar's right-click menu: the pane it was opened in and where.
     address_menu: Option<(usize, rune::PointerPress)>,
     /// The address field's right-click menu while it is edited (Recortar, Copiar, Colar…): the
@@ -704,6 +710,8 @@ impl State {
             search: std::array::from_fn(|_| rune::TextEdit::new("")),
             address: Default::default(),
             history: Default::default(),
+            layouts: Default::default(),
+            size_from: None,
             address_menu: None,
             address_field_menu: None,
             typed: Default::default(),
@@ -1236,6 +1244,8 @@ fn init() -> State {
         search: std::array::from_fn(|_| rune::TextEdit::new("")),
         address: Default::default(),
         history: history::History::load(),
+        layouts: layouts::Layouts::load(),
+        size_from: None,
         address_menu: None,
         address_field_menu: None,
         typed: Default::default(),
@@ -1857,10 +1867,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             tree::learn(s, p);
         }
     }
-    // The 256 px icons only while a pane in view draws its icons past 64 pt: Large or Extra
-    // large icons, or Medium ones zoomed by the system's text size.
+    // The 256 px icons only while a pane in view draws its icons past the 48 pt of the large
+    // ones: Grid past its smallest size, Cards' two largest, or a smaller one zoomed by the
+    // system's text size.
     let picker = s.picker_shown.then(|| &s.panes[PICKER_PANE]);
-    let big = s.panes[..s.settings.pane_layout.count()].iter().chain(picker).any(|p| p.view_mode.tile_metrics().2 * ui::text_zoom() > 64.0);
+    let big = s.panes[..s.settings.pane_layout.count()].iter().chain(picker).any(|p| sysicons::wants_jumbo(p.view_mode.tile_metrics().2, ui::text_zoom()));
     s.icons.set_big(big);
     let icons_came = s.icons.settle();
     let mut changed = std::mem::take(&mut s.main_dirty) | icons_came;
@@ -2026,6 +2037,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     p.prune_selection();
                 }
                 drop_stale_rename(s, pane);
+                if first && ok {
+                    adapt(s, pane);
+                }
                 // An encrypted folder whose password isn't here asks for it.
                 if let Some(e) = locked {
                     encrypted::listing_failed(s, pane, &e);
@@ -2743,20 +2757,104 @@ pub(crate) fn set_pane_layout(s: &mut State, layout: settings::PaneLayout) {
     s.main_tab = MainTab::Explore;
 }
 
-/// Sets the file display mode (Extra large / Large / Medium icons, List, Details) for pane `p`.
+/// Sets how pane `p` shows its items (Details, List, or Cards or Grid at a size), picked by hand:
+/// with Adaptive layout on, its folder keeps it. The view popover stays open: its slider and
+/// switches are used on the layout just picked.
 pub(crate) fn set_view_mode(s: &mut State, p: usize, mode: model::ViewMode) {
     s.active = p;
+    apply_view_mode(s, p, mode);
+    remember_layout(s, p);
+}
+
+/// Pane `p` shows its items as `mode`.
+fn apply_view_mode(s: &mut State, p: usize, mode: model::ViewMode) {
     s.panes[p].view_mode = mode;
-    s.view_mode_menu = None;
+    // Page Up and Page Down move by the new layout's page at once, not the old one's until the
+    // window is resized (a laid-out viewport only reports a change of its own size).
+    let [_, _, w, h] = s.views[p].rect;
+    if w > 0.0 && h > 0.0 {
+        ui::fit_view(s, p);
+    }
     if s.lasso.as_ref().is_some_and(|l| l.pane == p) {
         s.lasso = None;
     }
 }
 
-/// Cycles pane `p` directly to the next file display mode.
-pub(crate) fn cycle_view_mode(s: &mut State, p: usize) {
-    let next = s.panes[p].view_mode.next();
-    set_view_mode(s, p, next);
+/// Sets pane `p` to stop `stop` of the view popover's Size slider: Grid's or Cards' tile size, or
+/// Details' row height (its zoom, gliding there when zoom animations are on). List has no sizes.
+/// `done`: the slider let go (or a key's step), when Adaptive layout keeps Cards' or Grid's size.
+pub(crate) fn set_view_size(s: &mut State, p: usize, stop: usize, done: bool, tx: &mut Tx) {
+    let stop = stop.min(model::ViewMode::GRID_STOPS - 1);
+    let mode = s.panes[p].view_mode;
+    // The layout before this gesture: where its drag began, or for a key's step, the one shown.
+    let began = match s.size_from.take() {
+        Some((from, before)) if from == p => before,
+        _ => mode,
+    };
+    if !done {
+        s.size_from = Some((p, began));
+    }
+    if done && mode.is_tiled() {
+        let picked = mode.at_stop(stop as u8);
+        apply_view_mode(s, p, picked);
+        // Kept only when the hand changed it: a release where the drag began keeps nothing (the
+        // folder may show a guess).
+        if picked != began {
+            remember_layout(s, p);
+        }
+        return;
+    }
+    match mode {
+        model::ViewMode::Grid(now) | model::ViewMode::Cards(now) if usize::from(now) != stop => apply_view_mode(s, p, mode.at_stop(stop as u8)),
+        model::ViewMode::Details => {
+            let moved = s.zoom[p].set_row_height(anim::DETAILS_STOPS[stop], s.now, s.settings.zoom_animated());
+            if moved && s.zoom[p].is_animating() {
+                tx.wake_at(s.now + 1.0 / 60.0);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// With Adaptive layout on, pane `p`'s folder keeps the layout it was just given by hand, and
+/// this visit's layout is settled: its listing coming in doesn't change it.
+fn remember_layout(s: &mut State, p: usize) {
+    if !s.settings.adaptive_layout || p == PICKER_PANE {
+        return;
+    }
+    let pane = &mut s.panes[p];
+    pane.adapted = Some(pane.moves);
+    if let Some(key) = layouts::folder_key(&pane.loc) {
+        s.layouts.remember(&key, pane.view_mode);
+    }
+}
+
+/// Adaptive layout, as pane `p`'s folder's items come in: once a visit, the layout the folder was
+/// last given by hand, or for one never given any, Grid when it holds mostly pictures and videos
+/// and Details otherwise (`layouts::guess`). Nothing is remembered: only a hand's pick is. Not in
+/// Select folder's pane, nor for a search's results or This PC.
+fn adapt(s: &mut State, p: usize) {
+    let pane = &s.panes[p];
+    if !s.settings.adaptive_layout || p == PICKER_PANE || pane.adapted == Some(pane.moves) {
+        return;
+    }
+    let Some(key) = layouts::folder_key(&pane.loc) else { return };
+    let mode = s.layouts.get(&key).unwrap_or_else(|| layouts::guess(&pane.entries));
+    s.panes[p].adapted = Some(s.panes[p].moves);
+    if s.panes[p].view_mode != mode {
+        apply_view_mode(s, p, mode);
+    }
+}
+
+/// Adaptive layout turned on: the folders in view take their layouts now; one still being read
+/// takes its own when its items come in.
+pub(crate) fn adapt_shown(s: &mut State) {
+    for p in 0..s.settings.pane_layout.count() {
+        s.panes[p].adapted = None;
+        if !s.panes[p].loading {
+            adapt(s, p);
+        }
+    }
 }
 
 /// Opens `loc` in pane `p` (0 = left, 1 = right) and switches to `Explorar`.
@@ -3100,6 +3198,7 @@ fn list(s: &mut State, p: usize, fresh: bool) {
         let State { panes, mock, .. } = s;
         panes[p].load_now(mock, show_hidden);
         drop_stale_rename(s, p);
+        adapt(s, p);
         return;
     };
     // The account's storage, the first time one of its folders opens.
@@ -4710,6 +4809,15 @@ fn cache_scene(s: &mut State, then: fn(&mut caches::Page)) {
     s.dialog = Some(actions::Dialog::Options(Box::new(v)));
 }
 
+/// The view popover's scenes: the left pane on the simulated drive's top folder (a long name to
+/// wrap), the right one on its photos, both in `mode`; never the user's Desktop.
+fn view_scene(s: &mut State, mode: model::ViewMode) {
+    switch(s, 1, Location::Mock(vec!["Fotos".into()]));
+    switch(s, 0, Location::Mock(Vec::new()));
+    set_view_mode(s, 1, mode);
+    set_view_mode(s, 0, mode);
+}
+
 /// The scenes' server: `rclone serve webdav <folder> --addr 127.0.0.1:28095`.
 fn server_scene(s: &mut State, find: Option<&str>) {
     let server = openexplorer_remote::Server {
@@ -5256,6 +5364,56 @@ fn main() {
                 let _ = std::fs::write(dir.join("enviar.txt"), "Um arquivo pequeno para enviar ao servidor.\n");
                 server_scene(s, None);
                 switch(s, 1, Location::Local(dir));
+            }),
+            // The view popover of the first pane, open on Details, both panes on the simulated
+            // drive (never the user's Desktop).
+            ("view-menu", |s| {
+                view_scene(s, model::ViewMode::Details);
+                s.view_mode_menu = Some(0);
+            }),
+            // The same on Grid at its middle size.
+            ("view-menu-grid", |s| {
+                view_scene(s, model::ViewMode::Grid(2));
+                s.view_mode_menu = Some(0);
+            }),
+            // Grid's in-between sizes, closed.
+            ("view-grid-1", |s| view_scene(s, model::ViewMode::Grid(1))),
+            ("view-grid-3", |s| view_scene(s, model::ViewMode::Grid(3))),
+            // Cards at their smallest, middle and largest sizes, and the popover open on them.
+            ("view-cards-0", |s| view_scene(s, model::ViewMode::Cards(0))),
+            ("view-cards-2", |s| view_scene(s, model::ViewMode::Cards(2))),
+            ("view-cards-4", |s| view_scene(s, model::ViewMode::Cards(4))),
+            ("view-menu-cards", |s| {
+                view_scene(s, model::ViewMode::Cards(2));
+                s.view_mode_menu = Some(0);
+            }),
+            // File extensions off: the popover open over Details, and Cards closed.
+            ("view-menu-no-ext", |s| {
+                view_scene(s, model::ViewMode::Details);
+                s.settings.show_extensions = false;
+                s.view_mode_menu = Some(0);
+            }),
+            ("view-cards-no-ext", |s| {
+                view_scene(s, model::ViewMode::Cards(2));
+                s.settings.show_extensions = false;
+            }),
+            // Adaptive layout on: the photos in Grid, the top folder in Details, the popover open.
+            ("view-menu-adaptive", |s| {
+                view_scene(s, model::ViewMode::Details);
+                s.settings.adaptive_layout = true;
+                adapt_shown(s);
+                s.view_mode_menu = Some(0);
+            }),
+            // The largest, Windows Explorer's Extra large icons, to compare the icons' art with.
+            ("view-grid-4", |s| view_scene(s, model::ViewMode::Grid(4))),
+            // Four panes, the popover open on a lower one: it has to fit under or over its button.
+            ("view-menu-four", |s| {
+                s.settings.pane_layout = settings::PaneLayout::Four;
+                for p in 0..4 {
+                    switch(s, p, Location::Mock(vec!["Fotos".into()]));
+                }
+                switch(s, 2, Location::Mock(Vec::new()));
+                s.view_mode_menu = Some(2);
             }),
             // Opções open on each sidebar tab.
             ("options", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::General, &s.settings))))),
@@ -7169,7 +7327,7 @@ mod tests {
     #[test]
     fn files_dragged_onto_a_folder_of_the_list_go_into_it() {
         use rune::DragOperation as Op;
-        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::MediumIcons] {
+        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::Cards(2), model::ViewMode::Grid(0)] {
             let mut scene = DropScene::new(&format!("list-drop-{mode:?}"), 0);
             let a = scene.a.clone();
             scene.rt.update(|s, _| set_view_mode(s, 0, mode));
@@ -7209,7 +7367,7 @@ mod tests {
     /// Computador or below the rows, nowhere. On Windows the drop goes there, as the pointer said.
     #[test]
     fn a_drive_drag_lands_where_the_map_says() {
-        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::MediumIcons] {
+        for mode in [model::ViewMode::Details, model::ViewMode::List, model::ViewMode::Cards(2), model::ViewMode::Grid(0)] {
             let mut scene = DropScene::new(&format!("drive-map-{mode:?}"), 0);
             let (a, b) = (scene.a.clone(), scene.b.clone());
             scene.rt.update(|s, _| set_view_mode(s, 0, mode));
@@ -8144,6 +8302,408 @@ mod tests {
         assert!(strip_x[1] >= h[1] - 0.5 && strip_x[1] + strip_x[3] <= h[1] + h[3] + 0.5, "the horizontal bar {strip_x:?} outside its gutter {h:?}");
     }
 
+    /// A runtime on pane 0 holding 40 items in `mode`, its view popover open.
+    fn view_popover_runtime(mode: model::ViewMode) -> rune::Runtime<State> {
+        let mut s = init();
+        s.panes[0].set_entries(Ok(entries(0, 40)));
+        s.panes[0].view_mode = mode;
+        s.panes[0].cursor = Some(s.panes[0].entries[0].id.clone());
+        s.view_mode_menu = Some(0);
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt
+    }
+
+    /// A press at `(x, y)` as a hand gives it, a frame between each step.
+    fn press_at(rt: &mut rune::Runtime<State>, x: f32, y: f32) {
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// Where pane 0's Size slider puts stop `i`'s centre: its knob's centre runs from half a
+    /// knob in from one end to half a knob in from the other.
+    fn size_stop_at(rt: &rune::Runtime<State>, i: usize) -> (f32, f32) {
+        let [x, y, w, h] = rt.presented("vm-size-0").expect("the Size slider").0;
+        (x + 9.0 + i as f32 * (w - 18.0) / 4.0, y + h / 2.0)
+    }
+
+    /// The view popover's Size slider on Grid: the arrow keys on it and a press on its track
+    /// give the tiles that stop's size, as the list lays them out, while the popover stays open
+    /// and the pane's cursor stays where it was.
+    #[test]
+    fn the_size_slider_resizes_the_grid_tiles() {
+        let mut rt = view_popover_runtime(model::ViewMode::Grid(2));
+        let laid = |rt: &mut rune::Runtime<State>| {
+            let mut out = (model::ViewMode::Details, [0.0; 2], [0.0; 2], None, None);
+            rt.update(|s, _| {
+                let flow = s.views[0].flow.get();
+                out = (s.panes[0].view_mode, flow.item, flow.step, s.panes[0].cursor.clone(), s.view_mode_menu);
+            });
+            out
+        };
+        let first = laid(&mut rt).3;
+        assert_eq!(laid(&mut rt).1, [128.0, 152.0]);
+        // A press on the knob takes the focus and leaves the size; → then goes a stop up.
+        let (x, y) = size_stop_at(&rt, 2);
+        press_at(&mut rt, x, y);
+        assert_eq!(laid(&mut rt).0, model::ViewMode::Grid(2));
+        rt.key(KeyEvent { key: Key::Right, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        let (mode, item, step, cursor, menu) = laid(&mut rt);
+        assert_eq!((mode, item, step), (model::ViewMode::Grid(3), [184.0, 206.0], [192.0, 214.0]));
+        assert_eq!((cursor, menu), (first.clone(), Some(0)), "the arrow moved the slider, not the pane");
+        // The keyboard's columns and page follow the new tiles too.
+        let mut paged = (0, 0, [0.0; 4]);
+        rt.update(|s, _| paged = (s.grid_cols[0], s.page_rows[0], s.views[0].rect));
+        let cols = ((paged.2[2] - 8.0) / (184.0 + 8.0)).floor().max(1.0) as usize;
+        let rows = (paged.2[3] / (206.0 + 8.0)).floor().max(1.0) as usize;
+        assert_eq!((paged.0, paged.1), (cols, cols * rows), "{paged:?}");
+        let mut per_line = 0;
+        rt.update(|s, _| per_line = s.views[0].flow.get().per_line);
+        assert_eq!(per_line, cols);
+        // A press on the track at the first stop.
+        let (x, y) = size_stop_at(&rt, 0);
+        press_at(&mut rt, x, y);
+        rt.frame(1.0 / 60.0);
+        let (mode, item, _, cursor, menu) = laid(&mut rt);
+        assert_eq!((mode, item, cursor, menu), (model::ViewMode::Grid(0), [96.0, 102.0], first, Some(0)));
+    }
+
+    /// The Size slider on Details moves its zoom: stop 2 is 30-point rows. A press inside the
+    /// popover away from its controls leaves it open; Esc closes it.
+    #[test]
+    fn the_size_slider_zooms_details() {
+        let mut rt = view_popover_runtime(model::ViewMode::Details);
+        let read = |rt: &mut rune::Runtime<State>| {
+            let mut out = (0.0, None, None);
+            rt.update(|s, _| out = (s.zoom[0].target, s.view_mode_menu, s.panes[0].cursor.clone()));
+            out
+        };
+        let (start, _, first) = read(&mut rt);
+        assert_eq!(start, crate::ROW_H);
+        let (x, y) = size_stop_at(&rt, 1);
+        press_at(&mut rt, x, y);
+        assert_eq!(read(&mut rt).0, crate::ROW_H, "a press on the knob leaves the size");
+        rt.key(KeyEvent { key: Key::Right, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(read(&mut rt), (30.0, Some(0), first.clone()), "→ zooms to stop 2, the pane's cursor stays");
+        let (x, y) = size_stop_at(&rt, 4);
+        press_at(&mut rt, x, y);
+        assert_eq!(read(&mut rt).0, anim::ROW_H_MAX);
+
+        let [px, py, _, _] = rt.presented("view-popover-0").expect("the popover").0;
+        press_at(&mut rt, px + 4.0, py + 4.0);
+        assert_eq!(read(&mut rt).1, Some(0), "a press on its padding keeps it open");
+        // Hidden items: a press on the row's words or on its switch flips it once, and it stays open.
+        let hidden = |rt: &mut rune::Runtime<State>| {
+            let mut out = (false, None);
+            rt.update(|s, _| out = (s.settings.show_hidden, s.view_mode_menu));
+            out
+        };
+        let was = hidden(&mut rt).0;
+        let [rx, ry, _, rh] = rt.presented("vm-hidden-0").expect("the Hidden items row").0;
+        press_at(&mut rt, rx + 10.0, ry + rh / 2.0);
+        assert_eq!(hidden(&mut rt), (!was, Some(0)));
+        let (sx, sy) = rt.find("sw-vm-hidden-0").expect("its switch");
+        press_at(&mut rt, sx, sy);
+        assert_eq!(hidden(&mut rt), (was, Some(0)));
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(read(&mut rt).1, None, "Esc closes it");
+    }
+
+    /// The Cards tile of the view popover: picked from Details it opens at the middle size, laid
+    /// out in rows of 280-point cards; the Size slider then gives the cards each stop's size.
+    #[test]
+    fn the_cards_tile_lays_out_cards_and_the_slider_sizes_them() {
+        let mut rt = view_popover_runtime(model::ViewMode::Details);
+        let laid = |rt: &mut rune::Runtime<State>| {
+            let mut out = (model::ViewMode::Details, [0.0; 2], 0, None);
+            rt.update(|s, _| {
+                let flow = s.views[0].flow.get();
+                out = (s.panes[0].view_mode, flow.item, flow.per_line, s.view_mode_menu);
+            });
+            out
+        };
+        let (x, y) = rt.find("vm-tile-0-Cards").expect("the Cards tile");
+        press_at(&mut rt, x, y);
+        let (mode, item, per_line, menu) = laid(&mut rt);
+        assert_eq!((mode, item, menu), (model::ViewMode::Cards(2), [280.0, 74.0], Some(0)));
+        assert!(per_line >= 1, "{per_line}");
+        // A card holds its three lines: the name, the type, and a file's size.
+        let card = rt.presented(&row_key("f0")).expect("the first card").0;
+        assert_eq!((card[2], card[3]), (280.0, 74.0));
+        let (x, y) = size_stop_at(&rt, 4);
+        press_at(&mut rt, x, y);
+        assert_eq!(laid(&mut rt).0, model::ViewMode::Cards(4));
+        assert_eq!(laid(&mut rt).1, [340.0, 112.0]);
+        // Page Up and Page Down move by the cards in view.
+        let mut paged = (0, 0, [0.0; 4]);
+        rt.update(|s, _| paged = (s.grid_cols[0], s.page_rows[0], s.views[0].rect));
+        let cols = ((paged.2[2] - 8.0) / (340.0 + 8.0)).floor().max(1.0) as usize;
+        let rows = (paged.2[3] / (112.0 + 8.0)).floor().max(1.0) as usize;
+        assert_eq!((paged.0, paged.1), (cols, cols * rows), "{paged:?}");
+        let (x, y) = size_stop_at(&rt, 0);
+        press_at(&mut rt, x, y);
+        assert_eq!(laid(&mut rt).1, [240.0, 74.0]);
+        // Picked again, the Cards tile keeps the size; Grid opens at its own middle one.
+        let (x, y) = rt.find("vm-tile-0-Cards").unwrap();
+        press_at(&mut rt, x, y);
+        assert_eq!(laid(&mut rt).0, model::ViewMode::Cards(0));
+        let (x, y) = rt.find("vm-tile-0-Grid").unwrap();
+        press_at(&mut rt, x, y);
+        assert_eq!(laid(&mut rt).0, model::ViewMode::Grid(2));
+    }
+
+    /// File extensions off: Details draws a file's name without its extension, while a folder
+    /// with a dot and a dotfile keep theirs; F2 still renames the whole name. The popover's
+    /// switch brings the extensions back without reading the folder again.
+    #[test]
+    fn file_extensions_off_hide_them_in_the_list_only() {
+        let mut s = init();
+        let item = |name: &str, is_dir: bool| Entry { id: name.into(), name: name.into(), is_dir, size: Some(1), modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        // A Google document: its name has no extension, whatever dots it holds.
+        let doc = Entry { mime: Some("application/vnd.google-apps.document".into()), ..item("Notes v1.2", false) };
+        s.panes[0].set_entries(Ok(vec![item("Leia-me.txt", false), item("Fotos.2024", true), item(".gitignore", false), item("Planilha 2026.xlsx", false), doc]));
+        s.settings.show_extensions = false;
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        // The words drawn in an item's row of pane 0's list.
+        let drawn = |rt: &rune::Runtime<State>, id: &str| -> Vec<String> {
+            let key = row_key(id);
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.path.contains(&ui::list_key(0)) && e.path.split('/').any(|seg| seg == key))
+                .filter_map(|e| e.text)
+                .collect()
+        };
+        let leia = drawn(&rt, "Leia-me.txt");
+        assert!(leia.iter().any(|t| t == "Leia-me") && !leia.iter().any(|t| t.contains(".txt")), "{leia:?}");
+        assert!(drawn(&rt, "Planilha 2026.xlsx").iter().any(|t| t == "Planilha 2026"));
+        assert!(drawn(&rt, "Fotos.2024").iter().any(|t| t == "Fotos.2024"), "a folder keeps its name");
+        assert!(drawn(&rt, ".gitignore").iter().any(|t| t == ".gitignore"), "a dotfile keeps its name");
+        assert!(drawn(&rt, "Notes v1.2").iter().any(|t| t == "Notes v1.2"), "a Google document keeps its name: {:?}", drawn(&rt, "Notes v1.2"));
+        // The row's accessible name stays whole.
+        assert_eq!(rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&row_key("Leia-me.txt"))).and_then(|e| e.label).as_deref(), Some("Leia-me.txt"));
+
+        // Cards' name line too.
+        rt.update(|s, _| set_view_mode(s, 0, model::ViewMode::Cards(0)));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let card = drawn(&rt, "Leia-me.txt");
+        assert!(card.iter().any(|t| t == "Leia-me") && !card.iter().any(|t| t.contains(".txt")), "{card:?}");
+        rt.update(|s, _| set_view_mode(s, 0, model::ViewMode::Details));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+
+        // F2 renames the whole name.
+        let (x, y) = rt.find(&row_key("Leia-me.txt")).unwrap();
+        press_at(&mut rt, x, y);
+        rt.key(KeyEvent { key: Key::Function(2), mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        let mut field = String::new();
+        rt.update(|s, _| field = s.name_edit.text.clone());
+        assert_eq!(field, "Leia-me.txt");
+        assert!(rt.find("rename-input").is_some());
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+
+        // The switch in the popover: on again, the extension shows at once, the folder not read again.
+        let mut version = 0;
+        rt.update(|s, _| version = s.panes[0].version);
+        let (x, y) = rt.find("view-mode-0").unwrap();
+        press_at(&mut rt, x, y);
+        let (x, y) = rt.find("sw-vm-extensions-0").expect("the File extensions switch");
+        press_at(&mut rt, x, y);
+        let mut after = (false, 0);
+        rt.update(|s, _| after = (s.settings.show_extensions, s.panes[0].version));
+        assert_eq!(after, (true, version));
+        assert!(drawn(&rt, "Leia-me.txt").iter().any(|t| t == "Leia-me.txt"), "{:?}", drawn(&rt, "Leia-me.txt"));
+    }
+
+    /// Adaptive layout on: the simulated drive's Fotos (300 pictures) opens in Grid at its middle
+    /// size and Documentos (a PDF and documents) in Details, guesses nothing remembers.
+    #[test]
+    fn adaptive_layout_opens_pictures_in_grid_and_documents_in_details() {
+        let mut s = init();
+        s.settings.adaptive_layout = true;
+        let (fotos, docs) = (Location::Mock(vec!["Fotos".into()]), Location::Mock(vec!["Documentos".into()]));
+        navigate(&mut s, 0, fotos.clone());
+        assert_eq!((s.panes[0].entries.len(), s.panes[0].view_mode), (300, model::ViewMode::Grid(2)));
+        navigate(&mut s, 0, docs.clone());
+        assert_eq!((s.panes[0].entries.len(), s.panes[0].view_mode), (3, model::ViewMode::Details));
+        assert_eq!((s.layouts.get(&layouts::folder_key(&fotos).unwrap()), s.layouts.get(&layouts::folder_key(&docs).unwrap())), (None, None), "a guess isn't remembered");
+    }
+
+    /// A layout picked by hand in a folder stays through its reloads, and comes back with the
+    /// folder after going elsewhere; a reload never brings the guess back.
+    #[test]
+    fn adaptive_layout_keeps_what_was_picked_in_a_folder() {
+        let mut s = init();
+        s.settings.adaptive_layout = true;
+        let (fotos, docs) = (Location::Mock(vec!["Fotos".into()]), Location::Mock(vec!["Documentos".into()]));
+        navigate(&mut s, 0, fotos.clone());
+        assert_eq!(s.panes[0].view_mode, model::ViewMode::Grid(2));
+        set_view_mode(&mut s, 0, model::ViewMode::List);
+        load(&mut s, 0);
+        assert_eq!(s.panes[0].view_mode, model::ViewMode::List, "a reload keeps it");
+        navigate(&mut s, 0, docs);
+        assert_eq!(s.panes[0].view_mode, model::ViewMode::Details);
+        go_back(&mut s, 0);
+        assert_eq!((s.panes[0].loc.clone(), s.panes[0].view_mode), (fotos.clone(), model::ViewMode::List), "the folder's own layout");
+        assert_eq!(s.layouts.get(&layouts::folder_key(&fotos).unwrap()), Some(model::ViewMode::List));
+    }
+
+    /// A listing that comes in pages (a cloud's, or a cached one and then the fresh one) decides the
+    /// layout once, on its first page: the next pages and a reload of the folder don't change it.
+    #[test]
+    fn adaptive_layout_decides_once_on_the_first_page() {
+        let mut s = init();
+        s.settings.adaptive_layout = true;
+        let loc = Location::Drive { email: "voce@gmail.com".into(), space: Space::MyDrive, path: vec![("x".into(), "Fotos".into())] };
+        s.panes[0].go(loc);
+        let pic = |name: &str| Entry { id: name.into(), name: name.into(), is_dir: false, size: Some(1), modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        let request = s.live[0].load(Ordering::Relaxed);
+        let listed = move |part, names: &[&str]| Msg::Listed { pane: 0, request, part, result: Ok(names.iter().map(|n| pic(n)).collect()), at: None };
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        let mut now = 1.0;
+        let mut take = |rt: &mut rune::Runtime<State>, msg: Msg| {
+            rt.update(|s, _| s.outbox.send(msg).unwrap());
+            now += 1.0;
+            let at = now;
+            rt.update_if(|s, tx| poll(s, at, tx));
+            let mut out = (0, model::ViewMode::List);
+            rt.update(|s, _| out = (s.panes[0].entries.len(), s.panes[0].view_mode));
+            out
+        };
+        assert_eq!(take(&mut rt, listed(Part::Cached, &["a.jpg", "b.jpg"])), (2, model::ViewMode::Grid(2)));
+        // The fresh listing is all documents: the folder stays as it opened.
+        assert_eq!(take(&mut rt, listed(Part::Page { first: true, more: false }, &["a.pdf", "b.pdf", "c.pdf"])), (3, model::ViewMode::Grid(2)));
+        // So does a reload of it.
+        assert_eq!(take(&mut rt, listed(Part::WHOLE, &["a.pdf"])), (1, model::ViewMode::Grid(2)));
+    }
+
+    /// Adaptive layout off: a folder of pictures keeps the pane's layout and a pick isn't kept.
+    /// Turned on, the folders in view take their layout at once.
+    #[test]
+    fn adaptive_layout_off_applies_and_keeps_nothing() {
+        let mut s = init();
+        let fotos = Location::Mock(vec!["Fotos".into()]);
+        navigate(&mut s, 0, fotos.clone());
+        assert_eq!(s.panes[0].view_mode, model::ViewMode::Details);
+        set_view_mode(&mut s, 0, model::ViewMode::List);
+        assert_eq!(s.layouts.get(&layouts::folder_key(&fotos).unwrap()), None);
+        load(&mut s, 0);
+        assert_eq!(s.panes[0].view_mode, model::ViewMode::List);
+        s.settings.adaptive_layout = true;
+        adapt_shown(&mut s);
+        assert_eq!(s.panes[0].view_mode, model::ViewMode::Grid(2));
+    }
+
+    /// A press on the Size slider's knob that leaves the size where it was keeps nothing: the
+    /// folder's layout is still the guess it opened in, not a pick.
+    #[test]
+    fn adaptive_layout_keeps_no_size_the_slider_left_alone() {
+        let mut s = init();
+        s.settings.adaptive_layout = true;
+        let fotos = Location::Mock(vec!["Fotos".into()]);
+        navigate(&mut s, 0, fotos.clone());
+        assert_eq!(s.panes[0].view_mode, model::ViewMode::Grid(2), "the guess");
+        s.view_mode_menu = Some(0);
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (x, y) = size_stop_at(&rt, 2);
+        press_at(&mut rt, x, y);
+        let mut kept = None;
+        rt.update(|s, _| kept = Some((s.panes[0].view_mode, s.layouts.get(&layouts::folder_key(&fotos).unwrap()))));
+        assert_eq!(kept, Some((model::ViewMode::Grid(2), None)));
+    }
+
+    /// Select folder's pane has a layout of its own: Adaptive layout neither changes it nor keeps
+    /// what it's given there.
+    #[test]
+    fn adaptive_layout_leaves_select_folder_alone() {
+        let mut s = init();
+        s.settings.adaptive_layout = true;
+        let fotos = Location::Mock(vec!["Fotos".into()]);
+        navigate(&mut s, PICKER_PANE, fotos.clone());
+        assert_eq!((s.panes[PICKER_PANE].entries.len(), s.panes[PICKER_PANE].view_mode), (300, model::ViewMode::Details));
+        set_view_mode(&mut s, PICKER_PANE, model::ViewMode::List);
+        assert_eq!(s.layouts.get(&layouts::folder_key(&fotos).unwrap()), None);
+        adapt_shown(&mut s);
+        assert_eq!(s.panes[PICKER_PANE].view_mode, model::ViewMode::List);
+    }
+
+    /// The Size slider let go on Grid, with Adaptive layout on: the folder keeps that size.
+    #[test]
+    fn adaptive_layout_keeps_the_size_the_slider_gave() {
+        let mut s = init();
+        s.settings.adaptive_layout = true;
+        let fotos = Location::Mock(vec!["Fotos".into()]);
+        navigate(&mut s, 0, fotos.clone());
+        s.view_mode_menu = Some(0);
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (x, y) = size_stop_at(&rt, 4);
+        press_at(&mut rt, x, y);
+        let mut kept = None;
+        rt.update(|s, _| kept = Some((s.panes[0].view_mode, s.layouts.get(&layouts::folder_key(&fotos).unwrap()))));
+        assert_eq!(kept, Some((model::ViewMode::Grid(4), Some(model::ViewMode::Grid(4)))));
+    }
+
+    /// The keyboard walks Cards as Grid's tiles: → to the next card, ↓ a row of cards down.
+    #[test]
+    fn the_keyboard_walks_the_cards_row_by_row() {
+        // The smallest cards, two or more to a row of the two panes' 1600-point window.
+        let mut rt = view_popover_runtime(model::ViewMode::Cards(0));
+        rt.update(|s, _| s.view_mode_menu = None);
+        rt.frame(1.0 / 60.0);
+        let (x, y) = rt.find(&row_key("f0")).expect("the first card");
+        press_at(&mut rt, x, y);
+        let state = |rt: &mut rune::Runtime<State>| {
+            let mut out = (None, 0);
+            rt.update(|s, _| out = (s.panes[0].cursor.clone(), s.views[0].flow.get().per_line));
+            out
+        };
+        let (cursor, cols) = state(&mut rt);
+        assert_eq!(cursor.as_deref(), Some("f0"));
+        assert!(cols >= 2, "{cols} cards a row");
+        rt.key(KeyEvent { key: Key::Right, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(state(&mut rt).0.as_deref(), Some("f1"));
+        rt.key(KeyEvent { key: Key::Down, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        let id = format!("f{}", 1 + cols);
+        assert_eq!(state(&mut rt).0, Some(id.clone()));
+        // F2 renames it in place: the field takes the card's line of the name.
+        rt.key(KeyEvent { key: Key::Function(2), mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        let mut renaming = None;
+        rt.update(|s, _| renaming = s.renaming.as_ref().map(|(p, e)| (*p, e.id.clone())));
+        assert_eq!(renaming, Some((0, id.clone())));
+        let card = rt.presented(&row_key(&id)).expect("the card").0;
+        let field = rt.presented("rename-input").expect("the rename field").0;
+        assert!(field[0] > card[0] + 40.0 && field[0] + field[2] <= card[0] + card[2] + 0.5 && field[1] >= card[1] && field[1] + field[3] <= card[1] + card[3] + 0.5, "{field:?} in {card:?}");
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+    }
+
     /// The list's thumb dragged: a nudge after a rest moves the list exactly as far as a pixel of
     /// thumb is worth; in a running drag every step reads as a quarter of a row the way the thumb
     /// went, and the list stays within half a row of where the thumb puts it.
@@ -8151,7 +8711,7 @@ mod tests {
     fn a_thumb_drag_steps_the_way_the_thumb_goes() {
         let mut s = init();
         s.panes[0].set_entries(Ok(entries(0, 2272)));
-        s.panes[0].view_mode = model::ViewMode::ExtraLargeIcons;
+        s.panes[0].view_mode = model::ViewMode::Grid(4);
         let scroll = s.views[0].scroll.clone();
         let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
         for _ in 0..6 {
@@ -9065,11 +9625,19 @@ mod tests {
             rt.update(|s, _| m = s.panes[PICKER_PANE].view_mode);
             m
         };
-        let before = mode(&mut rt);
-        click(&mut rt, "view-mode-cycle-4");
+        // The view popover opens under its button; its tiles change the layout and it stays open.
+        click(&mut rt, "view-mode-4");
         frames(&mut rt);
-        assert_ne!(mode(&mut rt), before, "the view mode changes");
-        click(&mut rt, "view-mode-cycle-4");
+        read(&mut rt, &mut |s| assert_eq!(s.view_mode_menu, Some(PICKER_PANE)));
+        click(&mut rt, "vm-tile-4-Grid");
+        frames(&mut rt);
+        assert!(mode(&mut rt).is_grid(), "Grid chosen: {:?}", mode(&mut rt));
+        click(&mut rt, "vm-tile-4-Details");
+        frames(&mut rt);
+        assert_eq!(mode(&mut rt), model::ViewMode::Details);
+        click(&mut rt, "view-mode-4");
+        frames(&mut rt);
+        read(&mut rt, &mut |s| assert_eq!(s.view_mode_menu, None, "its button closes it again"));
         click(&mut rt, "toggle-tree-4");
         frames(&mut rt);
         click(&mut rt, "toggle-tree-4");

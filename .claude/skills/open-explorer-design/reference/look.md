@@ -39,6 +39,18 @@ muted for descriptions.
   title, open, choices, toggle, close).build(k, menus)` with `ui::OptChoice`
   (`.danger()` for one that removes). Field 28 pt high, radius 7, white (light) with a faint
   border, chevron at the right; its menu has a check on the chosen one.
+  The one exception is a **tile row**, for a choice the user makes often and recognises by its
+  picture (the pane's layout: Details, List, Cards, Grid): tiles side by side sharing the row's
+  width, 8 pt apart, 64 pt high, radius 7, a 20 pt icon over its `text_xsmall` name; faint grey
+  at rest (`k.alpha(k.c.text_base, 0.05)`), a step stronger under the pointer, the chosen one
+  in the Submit button's accent with white icon and words. `ui::choice_tile(k, key, glyph,
+  words, chosen, pick)`, one per tile in a `row().w_full().gap(8.0)`.
+- **A size among a few stops**: `rune_kit::Slider` with `.step(1.0)` over the stops, as wide as
+  its panel (`.width(..)`: the slider takes a fixed width), `.hide_label()` with its catalog
+  label and a catalog `value_text` per stop; under it one 14 pt Lucide icon per stop, centred
+  under the stop (the knob of a Regular slider is 18 pt: a row `px(2)`, `justify_between`),
+  `k.c.icon_muted`, the current stop's `k.c.text_accent`. As in the view popover
+  (`ui::view_popover`).
 - **On/off**: a switch (`opt_switch`), not a checkbox, in settings and filters.
 - **Buttons**: `rune_kit::Button` — `Submit` for the one main action (one per view),
   `Neutral` for the rest; `ui::danger_button` for what can't be undone. A dialog's buttons sit
@@ -75,6 +87,13 @@ close every dialog.
   with `rename_menu_row` (name, a grey hint at the right, a check on the chosen one),
   `rename_menu_label` for group names and `rename_menu_line` between groups. Never a modal
   dialog for what is a list of choices.
+- **A panel under a button** (the pane's view options): `ui::popup_surface` around a column
+  ~360 pt wide with 12 pt sides, sections 12 pt apart under a `text_small_medium` title, a 1 pt
+  `k.c.border_weak` line between them; tile rows, a stop slider, and switch rows (the words
+  `text_small` left, `ui::opt_switch` right, the whole row pressable). Anchored `BottomEnd`
+  under its button over a `rune_kit::scrim`; it swallows presses between its controls and
+  closes on Esc itself (the window's key handler doesn't hear the layer's keys). It stays
+  open while its controls are used.
 - **A text field's menu** (Cut, Copy, Paste) is drawn by Windows and macOS unless the field
   sets `on_secondary_press`. To give it the app's menu, follow the address field
   (`ui::address_field_context`): the field stays open while the menu shows, and the focus goes

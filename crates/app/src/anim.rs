@@ -16,6 +16,14 @@ pub const ROW_H_MIN: f32 = 18.0;
 pub const ROW_H_MAX: f32 = 56.0;
 /// Step size per Ctrl+wheel notch (points).
 pub const ZOOM_STEP: f32 = 3.0;
+/// Details' row heights at the stops of the view popover's Size slider, smallest first; the
+/// second is the default. Ctrl+wheel still zooms anywhere between them.
+pub const DETAILS_STOPS: [f32; 5] = [ROW_H_MIN, ROW_H_DEFAULT, 30.0, 40.0, ROW_H_MAX];
+
+/// The stop of [`DETAILS_STOPS`] nearest row height `h`.
+pub fn details_stop(h: f32) -> usize {
+    (0..DETAILS_STOPS.len()).min_by(|&a, &b| (DETAILS_STOPS[a] - h).abs().total_cmp(&(DETAILS_STOPS[b] - h).abs())).unwrap_or(1)
+}
 
 /// Hover highlight glide duration (80 ms, matching Explorer GPU mod).
 pub const HOVER_DURATION: f32 = 0.080;
@@ -118,6 +126,12 @@ impl ZoomState {
     /// Reset zoom back to the default row height.
     pub fn reset(&mut self, now: f64, animate: bool) -> bool {
         self.set_target(ROW_H_DEFAULT, now, animate)
+    }
+
+    /// Zooms to row height `h` (kept within [`ROW_H_MIN`]..=[`ROW_H_MAX`]), gliding there when
+    /// `animate`. True when the target moved.
+    pub fn set_row_height(&mut self, h: f32, now: f64, animate: bool) -> bool {
+        self.set_target(h.clamp(ROW_H_MIN, ROW_H_MAX), now, animate)
     }
 
     fn set_target(&mut self, next: f32, now: f64, animate: bool) -> bool {
