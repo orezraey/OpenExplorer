@@ -303,8 +303,9 @@ const RETRY: f64 = 60.0;
 #[derive(Default)]
 pub struct Watch {
     away: bool,
-    /// The screen is locked: no account asks until it's unlocked.
-    locked: bool,
+    /// The screen is locked, or another user's session is in front: no account asks until
+    /// someone can see the window again.
+    pub(crate) locked: bool,
     /// Account → (when it asks next, app clock; asking now).
     turns: std::collections::HashMap<i64, (f64, bool)>,
     /// Accounts whose change log brought news the panes don't show yet: shown at the next tick

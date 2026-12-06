@@ -323,8 +323,9 @@ const RETRY: f64 = 120.0;
 pub struct Watch {
     /// The window lost the focus: nothing is read until it's back.
     away: bool,
-    /// The screen is locked: nothing is read until it's unlocked.
-    locked: bool,
+    /// The screen is locked, or another user's session is in front: nothing is read until
+    /// someone can see the window again.
+    pub(crate) locked: bool,
     panes: [Option<Turn>; crate::layout::MAX_PANES],
 }
 
