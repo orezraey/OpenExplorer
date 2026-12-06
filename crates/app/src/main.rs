@@ -8064,6 +8064,54 @@ mod tests {
         println!("hover, one row a frame: {best:.0} µs best, {median:.0} µs median of 9 runs of 300");
     }
 
+    /// What going to Sincronizar and back to Explorar costs with 2 000 items in each pane: a
+    /// frame on each tab, the lists leaving and coming back. Run it with
+    /// `cargo test --release -p openexplorer -- --ignored --exact --nocapture tests::tab_switch_cost`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn tab_switch_cost() {
+        let mut s = init();
+        for p in 0..2 {
+            s.panes[p].set_entries(Ok(entries(0, 2000)));
+        }
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find(&pane_key(0)).is_some(), "Explorar shows");
+        let (best, median) = bench_runs(100, || {
+            for tab in [MainTab::Sync, MainTab::Explore] {
+                rt.update(|s, _| s.main_tab = tab);
+                rt.frame(1.0 / 60.0);
+            }
+        });
+        assert!(rt.find(&pane_key(0)).is_some(), "back on Explorar");
+        println!("Sincronizar and back to Explorar: {best:.0} µs best, {median:.0} µs median of 9 runs of 100");
+    }
+
+    /// What moving the keyboard focus from one pane to the other costs, 2 000 items in each:
+    /// one move and a frame. Run it with
+    /// `cargo test --release -p openexplorer -- --ignored --exact --nocapture tests::focus_switch_cost`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn focus_switch_cost() {
+        let mut s = init();
+        for p in 0..2 {
+            s.panes[p].set_entries(Ok(entries(0, 2000)));
+        }
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let mut i = 0;
+        let (best, median) = bench_runs(300, || {
+            i += 1;
+            rt.update(|_, tx| tx.focus(pane_key(i % 2), true));
+            rt.frame(1.0 / 60.0);
+        });
+        println!("focus to the other pane: {best:.0} µs best, {median:.0} µs median of 9 runs of 300");
+    }
+
     /// The list's bars keep gutters of their own: no row shows under the vertical bar or the
     /// horizontal one, with columns wider than the pane.
     #[test]
