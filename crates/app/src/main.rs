@@ -561,9 +561,78 @@ fn take_autostart(args: Vec<String>) -> (Vec<String>, bool) {
     (args.into_iter().filter(|a| a != AUTOSTART).collect(), had)
 }
 
+/// The argument Ctrl+N opens another window of the app with, followed by the folder it shows
+/// when that's one on this computer.
+pub(crate) const NEW_WINDOW: &str = "--new-window";
+/// This copy is a window Ctrl+N opened ([`NEW_WINDOW`]), on that folder if it had one: it is
+/// another copy of the program, as opening it twice is, which leaves the first copy's own to
+/// it: no tray icon, no update installed at its start (the installer would close the first
+/// copy), its window's place not kept nor taken (it would land on the first window).
+static NEW_WINDOW_AT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+/// Whether this copy is a window Ctrl+N opened (see [`NEW_WINDOW_AT`]).
+pub(crate) fn new_window() -> bool {
+    NEW_WINDOW_AT.get().is_some()
+}
+
+/// A window opened by Ctrl+N: every pane on the folder it was opened on, the active pane kept
+/// (switch() makes each pane the active one, and the last may not be shown).
+fn open_panes_on(s: &mut State, dir: &std::path::Path) {
+    let active = s.active;
+    for p in (0..MAX_PANES).filter(|&p| p != PICKER_PANE) {
+        switch(s, p, Location::Local(dir.to_path_buf()));
+    }
+    s.active = active;
+}
+
+/// The command line without [`NEW_WINDOW`] and the folder after it, and, when it had it, that
+/// folder if it is one: Rune doesn't read them.
+fn take_new_window(args: Vec<String>) -> (Vec<String>, Option<Option<PathBuf>>) {
+    let Some(at) = args.iter().position(|a| a == NEW_WINDOW) else { return (args, None) };
+    let mut rest = args;
+    rest.remove(at);
+    let folder = (at < rest.len() && !rest[at].starts_with("--")).then(|| PathBuf::from(rest.remove(at)));
+    (rest, Some(folder.filter(|dir| dir.is_dir())))
+}
+
+/// What Ctrl+N starts this program with, for a window on `loc`: on the folder when it's one on
+/// this computer whose name the command line can carry, else where the app starts.
+fn new_window_args(loc: &Location) -> Vec<std::ffi::OsString> {
+    let mut args = vec![NEW_WINDOW.into()];
+    if let Location::Local(dir) = loc
+        && dir.to_str().is_some_and(|d| !d.starts_with("--"))
+    {
+        args.push(dir.clone().into_os_string());
+    }
+    args
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The windows Ctrl+N opened in a test, by their arguments: a test starts no program.
+    static OPENED_WINDOWS: std::cell::RefCell<Vec<Vec<std::ffi::OsString>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Ctrl+N: another window of the app on pane `p`'s folder, as Explorer's Ctrl+N opens one on
+/// the folder in view (see [`NEW_WINDOW_AT`]). Couldn't it start, the window says why.
+fn open_new_window(s: &mut State, p: usize) {
+    let args = new_window_args(&s.panes[p].loc);
+    #[cfg(test)]
+    let started: std::io::Result<()> = {
+        OPENED_WINDOWS.with(|w| w.borrow_mut().push(args));
+        Ok(())
+    };
+    #[cfg(not(test))]
+    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(args).spawn()).map(drop);
+    if let Err(e) = started {
+        s.status = tr!("main.couldnt_open_a_new_window", error = e);
+    }
+}
+
 /// Opens this same program again, with the same arguments, for Reiniciar. Called as the app ends,
 /// after the caches are saved, so the new copy starts from them. Not as opened at login: the
-/// window shows, and the tasks at login, which ran, don't run again.
+/// window shows, and the tasks at login, which ran, don't run again. A window Ctrl+N opened comes
+/// back as one, on its folder (see `NEW_WINDOW_AT`).
 fn relaunch() {
     let args = std::env::args_os().skip(1).filter(|a| a != AUTOSTART);
     let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(args).spawn());
@@ -1388,6 +1457,11 @@ fn setup(s: &mut State, waker: Waker) {
                 wake();
             }
         });
+    }
+    // A window Ctrl+N opened shows its folder, once the window shows (a network folder may
+    // take a while to list).
+    if let Some(Some(dir)) = NEW_WINDOW_AT.get() {
+        open_panes_on(s, dir);
     }
     // Each tree opens down to the folder its pane starts in.
     for p in 0..MAX_PANES {
@@ -3360,6 +3434,17 @@ fn open(s: &mut State, p: usize, id: &str) {
     navigate(s, p, loc);
 }
 
+/// A middle click on item `id` of pane `p`: a folder opens in a new tab behind the one in view,
+/// as in Explorer; a file, nothing. Procurar pasta has no tabs.
+fn open_behind(s: &mut State, p: usize, id: &str) {
+    let Some(e) = s.panes[p].entry(id) else { return };
+    if p == PICKER_PANE || !e.is_dir {
+        return;
+    }
+    let loc = encrypted::opened(s, folder_in(&s.panes[p].loc, e));
+    tabs::open_tab_behind(s, p, loc);
+}
+
 /// Where folder `e` of `at` opens.
 pub(crate) fn folder_in(at: &Location, e: &Entry) -> Location {
     let mut loc = at.clone();
@@ -3489,6 +3574,79 @@ fn click(s: &mut State, p: usize, id: &str, mods: Mods) {
     pane.cursor = Some(id.to_string());
 }
 
+/// The digit 1 to 9 a Ctrl (Cmd) chord's key sits on in the keyboard's top row, wherever the
+/// layout and Shift move its character (Ctrl+Shift+6 types no "6", AZERTY's 1 key types "&"):
+/// its place, or for a key with no place (a script's) the digit itself.
+fn digit_key(ev: &KeyEvent, tx: &Tx) -> Option<usize> {
+    use rune::PhysicalKeyCode as K;
+    let Key::Command(c) = ev.key else { return None };
+    let n = match tx.physical_key() {
+        None => c.to_digit(10)? as usize,
+        Some(code) => [K::Digit1, K::Digit2, K::Digit3, K::Digit4, K::Digit5, K::Digit6, K::Digit7, K::Digit8, K::Digit9].iter().position(|&d| d == code)? + 1,
+    };
+    (1..=9).contains(&n).then_some(n)
+}
+
+/// The main window's own keys, before whatever has the focus (a text field, the tree, a
+/// button) takes them, as Explorer's and browsers' work wherever the focus is: the tabs' and
+/// windows' (`tab_keys`), on the active pane while Explorar shows with nothing over it.
+fn main_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // A menu or a question showing acts on the pane under it: its keys come first.
+    let covered = s.dialog.is_some() || s.preview.is_some() || s.licenses.is_some() || s.quit_asked
+        || s.menu.is_some() || s.tree_menu.is_some() || s.address_menu.is_some() || s.address_field_menu.is_some()
+        || s.popup.is_some();
+    if s.is_placeholder || s.main_tab != MainTab::Explore || s.active == PICKER_PANE || covered {
+        return false;
+    }
+    tab_keys(s, s.active, ev, tx)
+}
+
+/// The tabs' and windows' keys, as in Explorer and browsers: Ctrl+Tab and Ctrl+Shift+Tab step
+/// through pane `p`'s tabs, Ctrl+1 to Ctrl+9 go to that tab, Ctrl+N opens another window on its
+/// folder. Ctrl+Tab is the Control key on macOS too (Cmd+Tab is the system's).
+fn tab_keys(s: &mut State, p: usize, ev: &KeyEvent, tx: &Tx) -> bool {
+    // Ctrl+Shift+N is New folder. One window for a key held down, not one per repeat.
+    if ev.is_command('n') && !ev.mods.shift && !ev.mods.alt {
+        if !tx.key_repeat() {
+            open_new_window(s, p);
+        }
+        return true;
+    }
+    let step = (ev.key == Key::Tab && ev.mods.ctrl && !ev.mods.alt).then_some(if ev.mods.shift { -1 } else { 1 });
+    let pick = (ev.mods.cmd && !ev.mods.shift && !ev.mods.alt).then(|| digit_key(ev, tx)).flatten();
+    if step.is_none() && pick.is_none() {
+        return false;
+    }
+    // A name being typed in place is kept, as a click elsewhere keeps it; one that can't be
+    // taken keeps the field, and the tab stays.
+    if s.renaming.is_some() {
+        actions::commit_rename(s);
+        if s.renaming.is_some() {
+            return true;
+        }
+    }
+    match (step, pick) {
+        (Some(by), _) => tabs::step_tab(s, p, by),
+        (_, Some(n)) => tabs::select_tab(s, p, n - 1),
+        _ => {}
+    }
+    true
+}
+
+/// Ctrl+Shift+1 to Ctrl+Shift+9's view, as Explorer numbers them: 1 extra large icons, 2 large,
+/// 3 medium, 5 list, 6 details. Small icons (4), tiles (7) and content (8) aren't views here.
+fn view_of_digit(n: usize) -> Option<model::ViewMode> {
+    use model::ViewMode as V;
+    Some(match n {
+        1 => V::ExtraLargeIcons,
+        2 => V::LargeIcons,
+        3 => V::MediumIcons,
+        5 => V::List,
+        6 => V::Details,
+        _ => return None,
+    })
+}
+
 fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // Procurar pasta's pane has no tabs to open or close.
     if p == PICKER_PANE && (ev.is_command('t') || ev.is_command('w')) {
@@ -3545,6 +3703,12 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !(plain && matches!(ev.key, Key::Text(_))) {
         s.typeahead.clear();
     }
+    if ev.mods.cmd && ev.mods.shift && !ev.mods.alt
+        && let Some(view) = digit_key(ev, tx).and_then(view_of_digit)
+    {
+        set_view_mode(s, p, view);
+        return true;
+    }
     let to = match &ev.key {
         Key::ContextMenu | Key::Function(10) if menu_key(ev) => {
             menu_from_keys(s, p, tx);
@@ -3575,9 +3739,23 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             actions::ask_new_folder(s, p, tx);
             return true;
         }
+        // Not from the search box or the address: a field may not take these, and they'd reach
+        // the files.
+        Key::Delete if ev.mods.shift => {
+            if owns {
+                actions::ask_delete_forever(s, p);
+            }
+            return owns;
+        }
         Key::Delete => {
             actions::ask_delete(s, p);
             return true;
+        }
+        _ if ev.is_command('d') => {
+            if owns {
+                actions::ask_delete(s, p);
+            }
+            return owns;
         }
         Key::Function(2) => {
             actions::ask_rename(s, p, tx);
@@ -3678,6 +3856,10 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             go_forward(s, p);
             return true;
         }
+        Key::Up if ev.mods.alt => {
+            go_up(s, p);
+            return true;
+        }
         // The arrows follow the items as the view laid them out: tiles in rows, List's
         // columns, Details' rows (where Left and Right don't move).
         Key::Left if flow.sideways() => step(-across),
@@ -3692,8 +3874,9 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             actions::open(s, p, tx);
             return true;
         }
+        // Voltar, as in Explorer; Alt+Up goes up.
         Key::Backspace => {
-            go_up(s, p);
+            go_back(s, p);
             return true;
         }
         // Back to the tree beside the files, as in Explorer. Its ring comes on once focus lands
@@ -3718,7 +3901,8 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             pane.selected = pane.entries.iter().map(|e| e.id.clone()).collect();
             return true;
         }
-        _ if ev.is_command('f') && !matches!(s.panes[p].loc, Location::Mock(_)) => {
+        // Ctrl+F, Ctrl+E and F3 go to the search box, as in Explorer.
+        _ if (ev.is_command('f') || ev.is_command('e') || ev.key == Key::Function(3)) && !matches!(s.panes[p].loc, Location::Mock(_)) => {
             tx.focus(ui::search_key(p), true);
             return true;
         }
@@ -5083,6 +5267,10 @@ fn main() {
     }
     let (args, autostart) = take_autostart(args);
     AUTOSTARTED.store(autostart, Ordering::Relaxed);
+    let (args, new_window_at) = take_new_window(args);
+    if let Some(at) = new_window_at {
+        let _ = NEW_WINDOW_AT.set(at);
+    }
     IN_SCENE.store(args.iter().any(|a| a == "--scene"), Ordering::Relaxed);
     let cli = updater::intercept_cli(args);
     if let Some(notice) = cli.notice {
@@ -5123,7 +5311,7 @@ fn main() {
     let install_failed = matches!(STARTUP_UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).as_ref(), Some(Err(_)));
     if install_failed {
         updater::clear_staged();
-    } else if !rune::is_headless() && updater::install_kept(initial.auto_update) {
+    } else if !rune::is_headless() && !new_window() && updater::install_kept(initial.auto_update) {
         std::process::exit(0);
     }
     accounts::start();
@@ -6030,6 +6218,8 @@ fn main() {
         })
         // macOS: ⌘Q, Encerrar in the Dock, logging out. Elsewhere Rune never calls it.
         .on_quit_request(actions::quit_requested)
+        // The tabs' and windows' keys, wherever the focus is.
+        .on_key_capture(main_key_capture)
         // Linux has no system pop-up menu: a text field's is drawn in the window.
         .on_popup_menu(|s, request, _| s.popup = Some(request))
         // It opens where it was closed, as Explorer's does.
@@ -6040,7 +6230,8 @@ fn main() {
         })
         .on_placement(window_place::placed)
         .on_close(|s, _| window_place::remember(s));
-    let place = window_place::options(initial.window);
+    // A window Ctrl+N opened goes where the system puts it, not over the first one.
+    let place = if new_window() { None } else { window_place::options(initial.window) };
     // Experimental: Mica shows through a transparent window, which only its creation sets.
     let mica = initial.mica && cfg!(windows);
     STARTED_WITH_MICA.store(mica, Ordering::Relaxed);
@@ -6254,7 +6445,8 @@ fn main() {
             s.rule_editor_win = Some(rule_editor_handle);
             s.picker_win = Some(picker_handle);
             s.main_win = Some(main_handle.clone());
-            s.tray = tray::start(main_handle.clone());
+            // The first copy's tray icon is the app's (see `NEW_WINDOW_AT`).
+            s.tray = if new_window() { None } else { tray::start(main_handle.clone()) };
             // No tray came: nothing could bring a hidden window back.
             if hidden && s.tray.is_none() {
                 main_handle.open();
@@ -9302,5 +9494,284 @@ mod tests {
         rt.update(|s, _| sync::browse_close(s));
         rt.update_if(|s, tx| poll(s, 11.0, tx));
         rt.update(|s, _| assert_eq!((s.panes[PICKER_PANE].loc.clone(), s.active), (Location::Computer, 1)));
+    }
+    /// Explorer's tab keys, wherever the focus is (the window takes them first): Ctrl+Tab and
+    /// Ctrl+Shift+Tab go round the active pane's tabs (from the "+" picker to the first or the
+    /// last), Ctrl+1 to Ctrl+9 to that tab, one that isn't there nothing. Not with a dialog over
+    /// the panes, nor in Contas.
+    #[test]
+    fn ctrl_tab_and_ctrl_number_go_through_the_tabs() {
+        let mut s = init();
+        let first = s.panes[1].loc.clone();
+        let (one, two) = (Location::Mock(vec!["1".into()]), Location::Mock(vec!["2".into()]));
+        tabs::open_new_tab(&mut s, 1, one.clone());
+        tabs::open_new_tab(&mut s, 1, two.clone());
+        let ctrl = Mods { ctrl: true, cmd: !cfg!(target_os = "macos"), ..Mods::default() };
+        let ctrl_shift = Mods { shift: true, ..ctrl };
+        let cmd = Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::default() };
+        let mut tx = Tx::default();
+        let mut press = |s: &mut State, key: Key, mods: Mods| assert!(main_key_capture(s, &KeyEvent { key, mods }, &mut tx));
+        let shown = |s: &State| (s.tabs[1].active, s.panes[1].loc.clone());
+        assert_eq!(s.active, 1);
+        press(&mut s, Key::Tab, ctrl);
+        assert_eq!(shown(&s), (Some(0), first.clone()), "round from the last to the first");
+        press(&mut s, Key::Tab, ctrl_shift);
+        assert_eq!(shown(&s), (Some(2), two.clone()), "and back");
+        press(&mut s, Key::Tab, ctrl_shift);
+        assert_eq!(shown(&s), (Some(1), one.clone()));
+        press(&mut s, Key::Command('3'), cmd);
+        assert_eq!(shown(&s), (Some(2), two.clone()));
+        press(&mut s, Key::Command('1'), cmd);
+        assert_eq!(shown(&s), (Some(0), first.clone()));
+        press(&mut s, Key::Command('9'), cmd);
+        assert_eq!(shown(&s), (Some(0), first.clone()), "no ninth tab");
+        // A name typed in place that can't be taken (empty) keeps its field, and the tab stays.
+        let renamed = Entry { id: "x".into(), name: "x".into(), is_dir: false, size: None, modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        s.renaming = Some((1, renamed));
+        s.name_edit = rune::TextEdit::new("");
+        press(&mut s, Key::Tab, ctrl);
+        assert_eq!((shown(&s), s.renaming.is_some()), ((Some(0), first.clone()), true));
+        s.renaming = None;
+        tabs::open_picker(&mut s, 1);
+        press(&mut s, Key::Tab, ctrl_shift);
+        assert_eq!(shown(&s), (Some(2), two.clone()), "from the picker back to the last");
+        tabs::open_picker(&mut s, 1);
+        press(&mut s, Key::Tab, ctrl);
+        assert_eq!(shown(&s), (Some(0), first.clone()), "from the picker on to the first");
+        // Not under a dialog, nor in Contas; the other pane's tabs stay as they were.
+        let mut tx = Tx::default();
+        let ctrl_tab = KeyEvent { key: Key::Tab, mods: ctrl };
+        s.dialog = Some(actions::Dialog::Purge { loc: first.clone(), items: Vec::new() });
+        assert!(!main_key_capture(&mut s, &ctrl_tab, &mut tx));
+        s.dialog = None;
+        s.main_tab = MainTab::Accounts;
+        assert!(!main_key_capture(&mut s, &ctrl_tab, &mut tx));
+        s.main_tab = MainTab::Explore;
+        // Nor under a menu or the quit question: what they do would land on another tab.
+        let at = rune::PointerPress { x: 400.0, y: 240.0 };
+        let covers: [fn(&mut State, rune::PointerPress); 5] = [
+            |s, at| s.menu = Some((1, at)),
+            |s, at| s.tree_menu = tree::node_of(s, &s.panes[1].loc.clone()).map(|node| (1, node, true, false, at)),
+            |s, at| s.address_menu = Some((1, at)),
+            |s, at| s.address_field_menu = Some((1, at)),
+            |s, _| s.quit_asked = true,
+        ];
+        for cover in covers {
+            cover(&mut s, at);
+            assert!(!main_key_capture(&mut s, &ctrl_tab, &mut tx));
+            (s.menu, s.tree_menu, s.address_menu, s.address_field_menu, s.quit_asked) = (None, None, None, None, false);
+        }
+        assert_eq!((shown(&s), s.tabs[0].items.len()), ((Some(0), first), 1));
+    }
+
+    /// Alt+Up goes up a folder and Backspace back, as in Explorer; Ctrl+Shift+1 to 6 pick the
+    /// view as Explorer numbers them (4 is no view here).
+    #[test]
+    fn alt_up_goes_up_backspace_goes_back_and_ctrl_shift_numbers_pick_the_view() {
+        let mut s = init();
+        navigate(&mut s, 1, Location::Mock(vec!["X".into()]));
+        navigate(&mut s, 1, Location::Mock(vec!["A".into(), "B".into()]));
+        let mut tx = Tx::default();
+        let alt = Mods { alt: true, ..Mods::default() };
+        assert!(super::key(&mut s, 1, &KeyEvent { key: Key::Up, mods: alt }, &mut tx));
+        assert_eq!(s.panes[1].loc, Location::Mock(vec!["A".into()]));
+        assert!(super::key(&mut s, 1, &KeyEvent { key: Key::Backspace, mods: Mods::default() }, &mut tx));
+        assert_eq!(s.panes[1].loc, Location::Mock(vec!["A".into(), "B".into()]), "back where Alt+Up came from");
+        assert!(super::key(&mut s, 1, &KeyEvent { key: Key::Backspace, mods: Mods::default() }, &mut tx));
+        assert_eq!(s.panes[1].loc, Location::Mock(vec!["X".into()]));
+        // From the tree too.
+        assert!(!tree::key(&mut s, 1, &KeyEvent { key: Key::Up, mods: alt }, &mut tx));
+        // Ctrl+Shift+number, whatever the digit types with Shift: a script's key has no place,
+        // so the digit stands for it.
+        let cmd_shift = Mods { cmd: true, shift: true, ctrl: !cfg!(target_os = "macos"), ..Mods::default() };
+        for (digit, view) in [('1', model::ViewMode::ExtraLargeIcons), ('2', model::ViewMode::LargeIcons), ('3', model::ViewMode::MediumIcons), ('4', model::ViewMode::MediumIcons), ('5', model::ViewMode::List), ('6', model::ViewMode::Details)] {
+            super::key(&mut s, 1, &KeyEvent { key: Key::Command(digit), mods: cmd_shift }, &mut tx);
+            assert_eq!(s.panes[1].view_mode, view, "Ctrl+Shift+{digit}");
+        }
+    }
+
+    /// Ctrl+D asks to send the selection to Lixeira as Del does; Shift+Del asks to delete it for
+    /// good, as in Explorer. From the tree, neither reaches the files beside it.
+    #[test]
+    fn ctrl_d_and_shift_delete_ask_as_explorer_does() {
+        let mut s = init();
+        let dir = std::env::temp_dir().join("openexplorer-shift-delete");
+        s.panes[1].go(Location::Local(dir.clone()));
+        let item = Entry { id: "a.txt".into(), name: "a.txt".into(), is_dir: false, size: Some(1), modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        s.panes[1].set_entries(Ok(vec![item]));
+        s.panes[1].selected = ["a.txt".to_string()].into();
+        let mut tx = Tx::default();
+        let cmd = Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::default() };
+        let shift = Mods { shift: true, ..Mods::default() };
+        assert!(super::key(&mut s, 1, &KeyEvent { key: Key::Command('d'), mods: cmd }, &mut tx));
+        assert!(matches!(&s.dialog, Some(actions::Dialog::Delete { items, .. }) if items.len() == 1), "Ctrl+D: to Lixeira");
+        s.dialog = None;
+        assert!(super::key(&mut s, 1, &KeyEvent { key: Key::Delete, mods: shift }, &mut tx));
+        assert!(matches!(&s.dialog, Some(actions::Dialog::Purge { loc, items }) if items.len() == 1 && *loc == Location::Local(dir.clone())), "Shift+Del: for good");
+        s.dialog = None;
+        assert!(super::key(&mut s, 1, &KeyEvent { key: Key::Delete, mods: Mods::default() }, &mut tx));
+        assert!(matches!(&s.dialog, Some(actions::Dialog::Delete { .. })), "Del still to Lixeira");
+        s.dialog = None;
+        // Typing in the search box, neither reaches the files.
+        s.search[1].focused = true;
+        assert!(!super::key(&mut s, 1, &KeyEvent { key: Key::Command('d'), mods: cmd }, &mut tx));
+        assert!(!super::key(&mut s, 1, &KeyEvent { key: Key::Delete, mods: shift }, &mut tx));
+        assert!(s.dialog.is_none());
+        s.search[1].focused = false;
+        assert!(tree::key(&mut s, 1, &KeyEvent { key: Key::Command('d'), mods: cmd }, &mut tx));
+        assert!(tree::key(&mut s, 1, &KeyEvent { key: Key::Delete, mods: shift }, &mut tx));
+        assert!(s.dialog.is_none());
+    }
+
+    /// On screen: Ctrl+E and F3 take the keyboard to the search box, Ctrl+Shift+6 picks Details
+    /// by the key's place whatever Shift makes it type, and middle clicks open a folder of the
+    /// list or of the tree in a new tab behind the one in view, and close a tab.
+    #[test]
+    fn search_keys_view_keys_and_middle_clicks_on_screen() {
+        let mut s = init();
+        let photos = Entry { id: "Fotos".into(), name: "Fotos".into(), is_dir: true, size: None, modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        let notes = Entry { id: "notas.txt".into(), name: "notas.txt".into(), is_dir: false, size: Some(3), modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        let home = test_path("Casa");
+        s.panes[1].go(Location::Local(home.clone()));
+        s.panes[1].set_entries(Ok(vec![photos, notes]));
+        let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(false, 1.0));
+        let frames = |rt: &mut rune::Runtime<State>| {
+            for _ in 0..4 {
+                rt.frame(0.016);
+            }
+        };
+        frames(&mut rt);
+        let focus = |rt: &mut rune::Runtime<State>, key: String| {
+            rt.update(|_, tx| tx.focus(key, false));
+            frames(rt);
+        };
+        let focused = |rt: &mut rune::Runtime<State>| {
+            let mut out = None;
+            rt.update(|_, tx| out = tx.focused().map(str::to_string));
+            out
+        };
+        let cmd = Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::default() };
+        for ev in [KeyEvent { key: Key::Command('e'), mods: cmd }, KeyEvent { key: Key::Function(3), mods: Mods::default() }] {
+            focus(&mut rt, pane_key(1));
+            rt.key(ev.clone());
+            frames(&mut rt);
+            assert_eq!(focused(&mut rt), Some(ui::search_key(1)), "{ev:?}");
+        }
+        // Ctrl+Shift+6 types "^" on a US layout, a dead key on a Brazilian one: the place counts.
+        focus(&mut rt, pane_key(1));
+        rt.update(|s, _| s.panes[1].view_mode = model::ViewMode::List);
+        rt.key_with(KeyEvent { key: Key::Command('^'), mods: Mods { shift: true, ..cmd } }, rune::PhysicalKeyCode::Digit6, Some('6'));
+        frames(&mut rt);
+        let mut view = None;
+        rt.update(|s, _| view = Some(s.panes[1].view_mode));
+        assert_eq!(view, Some(model::ViewMode::Details));
+
+        let tabs_of = |rt: &mut rune::Runtime<State>| {
+            let mut out = (0, None, Vec::new());
+            rt.update(|s, _| out = (s.tabs[1].items.len(), s.tabs[1].active, (0..s.tabs[1].items.len()).map(|i| s.tabs[1].location_of(&s.panes[1], i).clone()).collect()));
+            out
+        };
+        // The right pane's element keyed `key` (both trees key their rows alike).
+        let middle = |rt: &mut rune::Runtime<State>, key: &str| {
+            let r = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key) && e.rect[0] > 700.0).unwrap_or_else(|| panic!("{key}")).rect;
+            let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+            rt.pointer_move(x, y);
+            rt.button_down(x, y, rune::PointerButton::Middle);
+            rt.button_up(x, y, rune::PointerButton::Middle);
+            frames(rt);
+        };
+        // A folder of the list: a new tab behind; a file: nothing.
+        middle(&mut rt, &row_key("Fotos"));
+        assert_eq!(tabs_of(&mut rt), (2, Some(0), vec![Location::Local(home.clone()), Location::Local(home.join("Fotos"))]));
+        middle(&mut rt, &row_key("notas.txt"));
+        assert_eq!(tabs_of(&mut rt).0, 2);
+        let mut shown = None;
+        rt.update(|s, _| shown = Some(s.panes[1].loc.clone()));
+        assert_eq!(shown, Some(Location::Local(home.clone())), "the tab in view stays");
+        // A folder of the tree, whichever its row: the folder that row goes to.
+        let tree_row = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("t:")) && e.rect[0] > 700.0).and_then(|e| e.key.clone()).expect("a row of the right pane's tree");
+        let mut goes_to = None;
+        rt.update(|s, _| {
+            goes_to = tree::lines(s, 1).into_iter().find_map(|line| match &line {
+                tree::Line::Node { node, .. } if format!("t:{}", line.key()) == tree_row => Some(node.to.clone()),
+                _ => None,
+            });
+        });
+        let goes_to = goes_to.flatten().map(|to| {
+            let mut opened = None;
+            rt.update(|s, _| opened = Some(encrypted::opened(s, to.clone())));
+            opened.unwrap()
+        });
+        middle(&mut rt, &tree_row);
+        let (n, active, locs) = tabs_of(&mut rt);
+        match goes_to {
+            Some(to) => assert_eq!((n, active, &locs[2]), (3, Some(0), &to), "{tree_row}"),
+            None => assert_eq!((n, active), (2, Some(0)), "{tree_row} goes nowhere: no tab"),
+        }
+        // A middle click on a tab closes that tab.
+        let ids = |rt: &mut rune::Runtime<State>| {
+            let mut ids = Vec::new();
+            rt.update(|s, _| ids = s.tabs[1].items.iter().map(|t| t.id).collect());
+            ids
+        };
+        let before = ids(&mut rt);
+        middle(&mut rt, &format!("tab-1-{}", before[1]));
+        assert_eq!(ids(&mut rt), [before[0]].into_iter().chain(before[2..].iter().copied()).collect::<Vec<_>>());
+    }
+
+    /// Ctrl+N opens another window on the folder in view, as Explorer's does: a folder of this
+    /// computer goes along, a cloud's doesn't (the window opens where the app starts). Ctrl+Shift+N
+    /// is still New folder; Procurar pasta opens none.
+    #[test]
+    fn ctrl_n_opens_a_window_on_the_folder_in_view() {
+        let mut s = init();
+        let dir = test_path("Projetos");
+        s.panes[1].go(Location::Local(dir.clone()));
+        let opened = || OPENED_WINDOWS.with(|w| std::mem::take(&mut *w.borrow_mut()));
+        let cmd = Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::default() };
+        let mut tx = Tx::default();
+        s.active = 1;
+        assert!(main_key_capture(&mut s, &KeyEvent { key: Key::Command('n'), mods: cmd }, &mut tx));
+        assert_eq!(opened(), [vec![std::ffi::OsString::from(NEW_WINDOW), dir.clone().into_os_string()]]);
+        assert!(s.dialog.is_none(), "no New folder");
+        s.panes[1].go(Location::Mock(vec!["Fotos".into()]));
+        assert!(main_key_capture(&mut s, &KeyEvent { key: Key::Command('n'), mods: cmd }, &mut tx));
+        assert_eq!(opened(), [vec![std::ffi::OsString::from(NEW_WINDOW)]]);
+        assert!(!main_key_capture(&mut s, &KeyEvent { key: Key::Command('n'), mods: Mods { shift: true, ..cmd } }, &mut tx));
+        assert!(opened().is_empty(), "Ctrl+Shift+N is left to New folder");
+        // Procurar pasta opens none.
+        s.active = PICKER_PANE;
+        assert!(!main_key_capture(&mut s, &KeyEvent { key: Key::Command('n'), mods: cmd }, &mut tx));
+        assert!(opened().is_empty());
+    }
+
+    /// The window Ctrl+N opened takes its folder off the command line, when it is one.
+    #[test]
+    fn a_new_windows_folder_comes_off_the_command_line() {
+        let strings = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let here = std::env::temp_dir();
+        let here_s = here.to_string_lossy().into_owned();
+        let missing = here.join("openexplorer-no-such-folder").to_string_lossy().into_owned();
+        assert_eq!(take_new_window(strings(&["--scene", "x"])), (strings(&["--scene", "x"]), None));
+        assert_eq!(take_new_window(strings(&[NEW_WINDOW, &here_s])), (Vec::new(), Some(Some(here.clone()))));
+        assert_eq!(take_new_window(strings(&[NEW_WINDOW, &missing])), (Vec::new(), Some(None)), "not a folder: where the app starts");
+        assert_eq!(take_new_window(strings(&[NEW_WINDOW, "--scroll-bars", "always"])), (strings(&["--scroll-bars", "always"]), Some(None)));
+        assert_eq!(take_new_window(strings(&[NEW_WINDOW])), (Vec::new(), Some(None)));
+    }
+
+    /// A window opened by Ctrl+N shows its folder in every pane and keeps the first pane
+    /// active, one the layout always shows, so its keys don't act on a hidden one.
+    #[test]
+    fn a_new_window_opens_every_pane_on_its_folder_with_a_shown_pane_active() {
+        let mut s = init();
+        s.active = 0;
+        let picker = s.panes[PICKER_PANE].loc.clone();
+        let here = std::env::temp_dir();
+        open_panes_on(&mut s, &here);
+        assert_eq!(s.active, 0);
+        for p in (0..MAX_PANES).filter(|&p| p != PICKER_PANE) {
+            assert_eq!(s.panes[p].loc, Location::Local(here.clone()), "pane {p}");
+        }
+        assert_eq!(s.panes[PICKER_PANE].loc, picker);
     }
 }
