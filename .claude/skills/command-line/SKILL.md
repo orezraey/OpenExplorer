@@ -63,8 +63,9 @@ its plan whether the command line gets it (`AGENTS.md`, *Command line*):
   account and server is named by `server_remote_name`, an exhaustive `match` on `Protocol`, so a
   new protocol doesn't compile until the command line names it (its label: `server_service`).
   Paths print back through `display_location` / `display_item`.
-- **`about`** reads the space of Google Drive, MEGA, Dropbox and OneDrive and answers
-  `cli.about_not_supported` elsewhere (B2, Telegram, servers, the PC). `cmd_about` names every
+- **`about`** reads the space of Google Drive, MEGA, Dropbox and OneDrive, and of the disk
+  holding a local path (`mounts::space`, what Este Computador shows), and answers
+  `cli.about_not_supported` elsewhere (B2, Telegram, servers). `cmd_about` names every
   `Protocol`, so a new one doesn't compile until it reports space or says it can't.
 
 ## Safety every command keeps

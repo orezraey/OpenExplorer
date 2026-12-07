@@ -140,6 +140,8 @@ pub fn arrived(s: &mut State, a: Answer, tx: &mut Tx, now: f64) {
         Answer::Quota { id, result } => match result {
             Ok(q) => {
                 s.servers.mega_quotas.insert(id, Some(q));
+                // Its bar under Contas in the tree.
+                s.tree.version += 1;
             }
             Err(e) => openexplorer_gdrive::log(&format!("cota do MEGA {id}: {e}")),
         },

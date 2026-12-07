@@ -30,6 +30,9 @@ comparison, with a median of 4.8 times less time, and it starts in 0.17 s.
 
 - One, two or four panes, each with its own tabs, folder tree and history. Each pane shows its
   files as Extra large, Large or Medium icons, as a List, or in Details.
+- Free space at a glance: the tree's Drives group shows a bar under each disk, and each Google
+  Drive, OneDrive, Dropbox and MEGA account with a quota a bar of it. This PC shows the disks as Windows Explorer does, with the clouds
+  you pick beside them.
 - As many accounts as you like in each cloud: Google Drive (shared drives, starred, sharing,
   trash), OneDrive (personal, work and school), Dropbox (personal and team), MEGA (with
   two-factor sign-in and public links), Backblaze B2 and Telegram.
@@ -236,7 +239,7 @@ That is on Windows; on Linux and macOS, type `openexplorer` instead of `openexpl
 
 The commands, explained one by one by `openexplorer-cli <command> --help`:
 
-- Accounts: `version`, `listremotes [--long]`, `about <remote:> [--json]`.
+- Accounts: `version`, `listremotes [--long]`, `about <remote:|path> [--json]`.
 - Listing: `lsf <path> [--dirs-only|--files-only] [-R] [--max-depth N]`,
   `lsjson <path> [-R] [--max-depth N]`, `lsd <path> [-R] [--max-depth N]`,
   `ls <path> [--max-depth N]`, `lsl <path> [--max-depth N]`, `size <path> [--json]`.
@@ -262,8 +265,8 @@ levels down (1 is the folder alone). `lsd` lists folders with their dates, `ls` 
 with its size, `lsl` the same with dates, and `size` counts the files and bytes below a path.
 Listings, `check` and `sync` read at most 64 folder levels down; when they reach that, they print
 a notice and don't read deeper. `about` shows a cloud account's space: total, used, free and, when
-the service reports it, in the trash. It works for Google Drive, MEGA, Dropbox and OneDrive; elsewhere it answers that it
-isn't supported. `check` compares two folders by whether each file is on both sides and by its
+the service reports it, in the trash. It works for Google Drive, MEGA, Dropbox and OneDrive, and
+on a local path shows the disk holding it; elsewhere it answers that it isn't supported. `check` compares two folders by whether each file is on both sides and by its
 size, not its date, prints each difference, and ends with exit code 1 when anything differs;
 `--one-way` ignores files that are only in the destination.
 

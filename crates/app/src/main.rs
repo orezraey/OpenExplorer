@@ -78,7 +78,7 @@ mod watch;
 mod window_place;
 mod work;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -117,6 +117,8 @@ enum Msg {
     DrivesMoved,
     /// The disks' names, as the system shows them (see [`mounts::names`]).
     DriveNames(Vec<(PathBuf, String)>),
+    /// A disk's size and free space, or `None` when it didn't say (see [`tree::read_space`]).
+    DiskSpace(PathBuf, Option<mounts::DiskSpace>),
     /// A file operation finished: reload the panes showing `reload`, and say how it went.
     Done { reload: Vec<Location>, result: Result<String, String> },
     /// A Drive job moved, copied, replaced or renamed one item, as Google just answered: the panes
@@ -353,6 +355,14 @@ struct State {
     /// A names job runs, and another is due once it ends (see [`tree::read_drive_names`]).
     names_asking: bool,
     names_again: bool,
+    /// Each disk's size and free space, read in the background (see [`tree::read_space`]); a
+    /// disk not in it shows an empty bar.
+    disk_space: HashMap<PathBuf, mounts::DiskSpace>,
+    /// The disks whose space is being read: one at a time each, so a network disk whose server
+    /// doesn't answer holds one thread, never more.
+    space_asking: HashSet<PathBuf>,
+    /// The cloud accounts the user left out of Este Computador's Clouds.
+    drives_shown: tree::DrivesShown,
     /// The desktop and the user's folders, read at start.
     places: places::Places,
     /// What each pane's tree has open, and the folders read for it.
@@ -790,6 +800,9 @@ impl State {
             drive_names: HashMap::new(),
             names_asking: false,
             names_again: false,
+            disk_space: HashMap::new(),
+            space_asking: HashSet::new(),
+            drives_shown: Default::default(),
             places: Default::default(),
             tree: tree::Tree::new(std::iter::empty()),
             layout: Default::default(),
@@ -1323,6 +1336,9 @@ fn init() -> State {
         drive_names: HashMap::new(),
         names_asking: false,
         names_again: false,
+        disk_space: HashMap::new(),
+        space_asking: HashSet::new(),
+        drives_shown: tree::DrivesShown::load(),
         places,
         tree,
         layout: layout::Layout::load(),
@@ -1453,6 +1469,9 @@ fn setup(s: &mut State, waker: Waker) {
     // Disks mounted or removed while the app runs show in Este Computador at once.
     if !rune::is_headless() {
         tree::read_drive_names(s);
+        tree::read_space(s);
+        // The bars of the cloud accounts in the tree.
+        ensure_all_quotas(s);
         let (out, wake) = (s.outbox.clone(), s.waker.clone());
         mounts::watch(move || {
             if out.send(Msg::DrivesMoved).is_ok()
@@ -1872,6 +1891,7 @@ fn main_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     // A mount the system doesn't tell about (`subst`) shows once the user is back.
     if focused {
         s.main_dirty |= tree::read_drives(s);
+        tree::read_space(s);
     }
 }
 
@@ -1938,7 +1958,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // The 256 px icons only while a pane in view draws its icons past 64 pt: Large or Extra
     // large icons, or Medium ones zoomed by the system's text size.
     let picker = s.picker_shown.then(|| &s.panes[PICKER_PANE]);
-    let big = s.panes[..s.settings.pane_layout.count()].iter().chain(picker).any(|p| p.view_mode.tile_metrics().2 * ui::text_zoom() > 64.0);
+    let big = s.panes[..s.settings.pane_layout.count()].iter().chain(picker).any(|p| p.shown_mode().tile_metrics().2 * ui::text_zoom() > 64.0);
     s.icons.set_big(big);
     let icons_came = s.icons.settle();
     let mut changed = std::mem::take(&mut s.main_dirty) | icons_came;
@@ -2070,6 +2090,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 tree::drive_names(s, names);
                 changed = true;
             }
+            Msg::DiskSpace(disk, space) => changed |= tree::space_read(s, disk, space),
             Msg::ServerChecked { attempt, result, secret } => servers::checked(s, attempt, result, secret),
             Msg::Encrypted(answer) => encrypted::arrived(s, answer),
             Msg::Listed { pane, request, part, result, at } => {
@@ -2190,6 +2211,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 for sv in clouds {
                     accounts::ask_quota(s, &sv);
                 }
+                // And one on a disk changes its free space.
+                if reload.iter().any(Location::is_local) {
+                    tree::read_space(s);
+                }
             }
             Msg::Undo(answer) => undo::arrived(s, answer),
             #[cfg(windows)]
@@ -2225,6 +2250,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     match result {
                         Ok(q) => {
                             s.quotas.insert(email, Some(q));
+                            // Its bar under Contas in the tree.
+                            s.tree.version += 1;
                         }
                         // Only the status bar misses it: logged, not shown.
                         Err(e) => openexplorer_gdrive::log(&format!("cota de {email}: {e}")),
@@ -2825,8 +2852,12 @@ pub(crate) fn set_pane_layout(s: &mut State, layout: settings::PaneLayout) {
 /// Sets the file display mode (Extra large / Large / Medium icons, List, Details) for pane `p`.
 pub(crate) fn set_view_mode(s: &mut State, p: usize, mode: model::ViewMode) {
     s.active = p;
-    s.panes[p].view_mode = mode;
     s.view_mode_menu = None;
+    // Este Computador always shows tiles: its folders keep the mode the user picked.
+    if s.panes[p].loc == Location::Computer {
+        return;
+    }
+    s.panes[p].view_mode = mode;
     if s.lasso.as_ref().is_some_and(|l| l.pane == p) {
         s.lasso = None;
     }
@@ -2883,6 +2914,7 @@ fn refresh(s: &mut State, p: usize) {
     if s.panes[p].loc == Location::Computer {
         tree::read_drives(s);
         tree::read_drive_names(s);
+        tree::read_space(s);
     }
     dropbox::forget_shown(s, p);
     onedrive::forget_shown(s, p);
@@ -4326,7 +4358,8 @@ struct PaneSpots {
     rect: [f32; 4],
     folder: Spot,
     /// The tree's viewport and each line's spot (`Refused(None)` for headings and notes).
-    tree: Option<(autoscroll::Watch, Vec<Spot>)>,
+    /// Each row's bottom edge, down the tree, and where a drop on it lands.
+    tree: Option<(autoscroll::Watch, Vec<(f32, Spot)>)>,
     /// The list's viewport, how it lays its items out, its rows' width in Details, and each
     /// item's spot: `None` for files and for the items dragged, which leave it to the pane.
     list: (autoscroll::Watch, lasso::Flow, f32, Vec<Option<Spot>>),
@@ -4346,7 +4379,7 @@ impl DropMap {
         const OFF: Spot = Spot::Refused(None);
         let on_tree = pane.tree.as_ref().and_then(|(watch, lines)| {
             let (_, y) = watch.content_at(at)?;
-            Some(lines.get((y / ROW_H).floor() as usize).unwrap_or(&OFF))
+            Some(lines.iter().find(|(bottom, _)| y < *bottom).map_or(&OFF, |(_, spot)| spot))
         });
         let on_list = || {
             let (watch, flow, width, items) = &pane.list;
@@ -4422,15 +4455,20 @@ pub(crate) fn drop_map(s: &State, from: usize, ids: &[String]) -> DropMap {
             let pane = &s.panes[q];
             let folder = if q == from { Spot::Stay } else { spot(&pane.loc) };
             let tree = s.show_tree[q].then(|| {
+                let mut bottom = 0.0;
                 let lines = tree::lines(s, q)
                     .iter()
-                    .map(|line| match line {
-                        tree::Line::Node { node, .. } => match &node.to {
-                            Some(to) => spot(to),
-                            // Rede, which lists the computers.
-                            None => Spot::Refused(Some(format!("{}.", t!("main.drop_in_one_of_the")))),
-                        },
-                        _ => Spot::Refused(None),
+                    .map(|line| {
+                        bottom += line.height();
+                        let spot = match line {
+                            tree::Line::Node { node, .. } => match &node.to {
+                                Some(to) => spot(to),
+                                // Rede, which lists the computers.
+                                None => Spot::Refused(Some(format!("{}.", t!("main.drop_in_one_of_the")))),
+                            },
+                            _ => Spot::Refused(None),
+                        };
+                        (bottom, spot)
                     })
                     .collect();
                 (s.edges[q].tree.clone(), lines)
@@ -4491,7 +4529,7 @@ fn row_at(s: &State, p: usize, at: (f32, f32)) -> Option<DropRow> {
         && let Some((_, y)) = s.edges[p].tree.content_at(at)
     {
         let lines = tree::lines(s, p);
-        return match lines.get((y / ROW_H).floor() as usize) {
+        return match tree::line_at(&lines, y) {
             Some(line @ tree::Line::Node { .. }) => Some(DropRow::Tree(p, line.key())),
             _ => None,
         };
@@ -5932,6 +5970,8 @@ fn main() {
                 s.panes[1].set_entries(Ok(vec![d("0AAa", "Equipe de design"), d("0AAb", "Financeiro"), d("0AAc", "Projetos 2026")]));
             }),
             ("accounts-hub", accounts_hub_scene),
+            ("drives", drives_scene),
+            ("drives-ring", drives_ring_scene),
             // The README's screenshots (`showcase`).
             ("readme-main", showcase::main_scene),
             ("readme-conflict", showcase::conflict_scene),
@@ -6615,6 +6655,45 @@ fn accounts_hub_scene(s: &mut State) {
     s.main_tab = MainTab::Accounts;
 }
 
+/// Unidades in the tree and Este Computador's tiles, with disks and accounts of the scene's own,
+/// never the computer's or the user's: a nearly full disk (red), a network disk, a card reader
+/// whose space isn't known, and the clouds of [`accounts_hub_scene`].
+fn drives_scene(s: &mut State) {
+    accounts_hub_scene(s);
+    s.main_tab = MainTab::Explore;
+    let disk = |l: &str| if cfg!(windows) { PathBuf::from(format!("{l}:\\")) } else { PathBuf::from(format!("/mnt/{}", l.to_lowercase())) };
+    let gib = 1u64 << 30;
+    s.local_drives = vec![(disk("C"), model::DriveKind::Fixed), (disk("D"), model::DriveKind::Fixed), (disk("X"), model::DriveKind::Network), (disk("E"), model::DriveKind::Removable)];
+    s.drive_names = [
+        (disk("C"), "Local Disk (C:)".to_string()),
+        (disk("D"), "Local Disk (D:)".to_string()),
+        (disk("X"), r"AltMount (\server) (X:)".to_string()),
+        (disk("E"), "SD Card (E:)".to_string()),
+    ]
+    .into();
+    s.disk_space = [
+        (disk("C"), mounts::DiskSpace { total: 930 * gib, free: 41 * gib }),
+        (disk("D"), mounts::DiskSpace { total: 237 * gib, free: 130 * gib }),
+        (disk("X"), mounts::DiskSpace { total: 1 << 50, free: 1 << 50 }),
+    ]
+    .into();
+    // The left pane's tree would open the real Desktop down to Este Computador: it stays
+    // hidden, and the right one shows Unidades beside the simulated drive.
+    s.show_tree[0] = false;
+    s.layout.tree[1] = 240.0;
+    switch(s, 0, Location::Computer);
+    switch(s, 1, Location::Mock(Vec::new()));
+}
+
+/// Unidades and Contas in a tree too narrow for its rows: the bars shrink to it, and the folder
+/// shown (Drive simulado) is lit. Following at start puts the keyboard on that row, which has no
+/// ring: for the ring around a row with a bar, a `--script` taps `t:m:` and presses ArrowUp four
+/// times (an account's row).
+fn drives_ring_scene(s: &mut State) {
+    drives_scene(s);
+    s.layout.tree[1] = 150.0;
+}
+
 /// How a mouse-wheel notch glides in every window: off at once and slowing to a stop (a
 /// critically damped 0.24 s spring, 10% of a notch in about 21 ms and half in 65), not Rune's
 /// default ease-in-out, whose slow start blurs rows that look alike. Rune's own notch path, so the
@@ -6748,6 +6827,173 @@ mod tests {
         navigate(&mut s, 0, Location::Local(pen.join("Fotos")));
         go_up(&mut s, 0);
         assert_eq!(s.panes[0].loc, Location::Local(pen));
+    }
+
+    /// Unidades lists each disk with its free space in a bar under its name, right after
+    /// Área de Trabalho; a press on it shows Este Computador as tiles, the disks first, then the
+    /// cloud accounts shown in Drives, which open on a press. A cloud account under Contas has
+    /// its quota's bar where its service reports one; one without (a server) has none.
+    #[test]
+    fn drives_show_free_space_in_the_tree_and_este_computador() {
+        let mut s = init();
+        accounts_hub_scene(&mut s);
+        s.main_tab = MainTab::Explore;
+        let disk = |l: &str| if cfg!(windows) { PathBuf::from(format!("{l}:\\")) } else { PathBuf::from(format!("/mnt/{}", l.to_lowercase())) };
+        let gib = 1u64 << 30;
+        s.local_drives = vec![(disk("C"), model::DriveKind::Fixed), (disk("D"), model::DriveKind::Fixed), (disk("E"), model::DriveKind::Removable)];
+        s.disk_space = [(disk("C"), mounts::DiskSpace { total: 100 * gib, free: 5 * gib }), (disk("D"), mounts::DiskSpace { total: 100 * gib, free: 60 * gib })].into();
+        s.tree.version += 1;
+
+        // The group and its disks, one row each, which go to the disk but don't open.
+        let lines = tree::lines(&s, 0);
+        let at = lines.iter().position(|l| matches!(l, tree::Line::Node { node, .. } if node.id == tree::NodeId::Drives)).expect("Unidades");
+        let tree::Line::Node { node: group, open: true, depth: 0, .. } = &lines[at] else { panic!("Unidades is an open node at the top") };
+        assert_eq!(group.to, Some(Location::Computer));
+        let disks: Vec<&tree::Node> = lines[at + 1..at + 4].iter().map(|l| match l { tree::Line::Node { node, depth: 1, .. } => &**node, _ => panic!("a disk under Unidades") }).collect();
+        assert_eq!(disks.iter().map(|n| n.id.clone()).collect::<Vec<_>>(), ["C", "D", "E"].map(|l| tree::NodeId::Disk(disk(l))));
+        assert!(disks.iter().all(|n| !n.opens), "a disk under Unidades doesn't open");
+        // A row with a bar is taller, and a point down the tree finds its row past them.
+        assert!(lines[at + 1..at + 4].iter().all(|l| l.height() == tree::METER_ROW_H) && lines[at].height() == ROW_H);
+        let top: f32 = lines[..at + 2].iter().map(tree::Line::height).sum();
+        assert_eq!(tree::line_at(&lines, top - 1.0).map(tree::Line::key), Some(tree::NodeId::Disk(disk("C")).key()));
+        assert_eq!(tree::line_at(&lines, top).map(tree::Line::key), Some(tree::NodeId::Disk(disk("D")).key()));
+        assert!(tree::line_at(&lines, lines.iter().map(tree::Line::height).sum()).is_none());
+        assert_eq!(model::format_size(1 << 50), openexplorer_i18n::decimal("1.0 PB".to_string()));
+        assert_eq!(disks[1].to, Some(Location::Local(disk("D"))));
+        assert!(matches!(&lines[at + 4], tree::Line::Heading(h) if *h == t!("common.accounts")), "Contas follows");
+        // Their bars: the share used, red past nine tenths; empty while a disk's space is unknown.
+        assert_eq!(ui::tree_meter(&s, &tree::NodeId::Disk(disk("C"))).map(|m| m.0), Some(Some(0.95)));
+        assert_eq!(ui::tree_meter(&s, &tree::NodeId::Disk(disk("E"))), Some((None, String::new())));
+        let (_, help) = ui::tree_meter(&s, &tree::NodeId::Disk(disk("D"))).unwrap();
+        assert_eq!(help, tr!("common.free_free_of_total", free = model::format_size(60 * gib), total = ui::whole_size(100 * gib)));
+        // The accounts' bars: Google's and OneDrive's quotas, none for the SFTP server.
+        assert!(ui::tree_meter(&s, &tree::NodeId::Account("caua@gmail.com".into())).is_some_and(|m| m.0.is_some()));
+        let od = s.servers.list.iter().find(|sv| sv.protocol == openexplorer_remote::Protocol::OneDrive).unwrap().id.clone();
+        assert!(ui::tree_meter(&s, &tree::NodeId::Server(od, Vec::new())).is_some_and(|m| m.0.is_some()));
+        assert_eq!(ui::tree_meter(&s, &tree::NodeId::Server("nas-home".into(), Vec::new())), None);
+        // Pressing a disk under Unidades lights its row there, which keeps the cursor, and opens
+        // nothing on the way to the same disk under Este Computador.
+        // Este Computador at the top and open, as without a desktop: each disk shows twice.
+        s.places = Default::default();
+        let opened = |s: &State| tree::lines(s, 0).iter().filter_map(|l| match l { tree::Line::Node { node, open: true, .. } => Some(node.id.key()), _ => None }).collect::<Vec<_>>();
+        let open = opened(&s);
+        let d_row = tree::NodeId::Disk(disk("D")).key();
+        tree::set_cursor(&mut s, 0, d_row.clone());
+        navigate(&mut s, 0, Location::Local(disk("D")));
+        assert_eq!(opened(&s), open);
+        let lines = tree::lines(&s, 0);
+        assert!(lines.iter().any(|l| matches!(l, tree::Line::Node { node, on: true, .. } if node.id == tree::NodeId::Disk(disk("D")))));
+        assert_eq!(lines.iter().filter(|l| matches!(l, tree::Line::Node { on: true, .. })).count(), 2, "D: under Este Computador and under Unidades");
+        assert_eq!(tree::to_reveal(&mut s, 0, &lines), Some(d_row.clone()));
+        assert_eq!(tree::cursor(&s, 0), Some(d_row.as_str()));
+        // Pressing Unidades lights it and keeps the cursor there too.
+        tree::set_cursor(&mut s, 0, tree::NodeId::Drives.key());
+        navigate(&mut s, 0, Location::Computer);
+        assert_eq!(opened(&s), open);
+        let lines = tree::lines(&s, 0);
+        assert_eq!(tree::to_reveal(&mut s, 0, &lines), Some(tree::NodeId::Drives.key()));
+        navigate(&mut s, 0, Location::Local(disk("D")));
+        // Unidades closes and opens like any node.
+        tree::toggle(&mut s, 0, group);
+        assert!(!tree::lines(&s, 0).iter().any(|l| matches!(l, tree::Line::Node { node, .. } if matches!(node.id, tree::NodeId::Disk(_)))));
+        tree::toggle(&mut s, 0, group);
+
+        // Este Computador: tiles whatever the pane's mode, the disks then the clouds.
+        navigate(&mut s, 0, Location::Computer);
+        assert_eq!((s.panes[0].view_mode, s.panes[0].shown_mode()), (model::ViewMode::Details, model::ViewMode::Tiles));
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        // The first layout tells how many tiles a line holds.
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find("drives-head").is_some() && rt.find("clouds-head").is_some());
+        // A server shows too, its address where a quota would be.
+        assert!(rt.find("cloud:gdrive:caua@gmail.com").is_some() && rt.find("cloud:srv:nas-home").is_some());
+        // A cloud tile opens the account.
+        let (x, y) = rt.find("cloud:gdrive:caua@gmail.com").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, _| assert_eq!(s.panes[0].loc, Location::drive("caua@gmail.com", Space::MyDrive)));
+        // Unticked on the account, Show in Drives takes it out of the Clouds; ticked, it's back.
+        rt.update(|s, _| {
+            assert_eq!(tree::account_key(s, &tree::NodeId::Account("caua@gmail.com".into())).as_deref(), Some("gdrive:caua@gmail.com"));
+            s.drives_shown.flip("gdrive:caua@gmail.com");
+            navigate(s, 0, Location::Computer);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("cloud:gdrive:caua@gmail.com").is_none() && rt.find("cloud:srv:nas-home").is_some());
+        rt.update(|s, _| s.drives_shown.flip("gdrive:caua@gmail.com"));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("cloud:gdrive:caua@gmail.com").is_some());
+    }
+
+    /// A disk's space is read on a thread of its own, once at a time however often it's asked,
+    /// and shows when it arrives; a job that changed a local folder reads it again, and an answer
+    /// for a disk removed meanwhile is dropped.
+    #[test]
+    fn disk_space_is_read_in_the_background_once_at_a_time() {
+        let mut s = init();
+        let disk = std::env::temp_dir();
+        s.local_drives = vec![(disk.clone(), model::DriveKind::Fixed)];
+        s.disk_space.clear();
+        tree::read_space(&mut s);
+        tree::read_space(&mut s);
+        // One answer only: the second ask waits for the first.
+        let mut answers = Vec::new();
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(10) {
+            let wait = if answers.is_empty() { 10_000 } else { 500 };
+            match s.inbox.recv_timeout(std::time::Duration::from_millis(wait)) {
+                Ok(Msg::DiskSpace(d, space)) => answers.push((d, space)),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        assert_eq!(answers.len(), 1, "asked once: {answers:?}");
+        let (d, space) = answers.pop().unwrap();
+        assert!(tree::space_read(&mut s, d, space));
+        assert!(s.space_asking.is_empty());
+        let space = s.disk_space.get(&disk).copied().expect("the temp folder's disk answers");
+        assert!(space.total > 0 && space.free <= space.total, "{space:?}");
+        // A copy into a local folder reads the disks again.
+        s.disk_space.clear();
+        s.outbox.send(Msg::Done { reload: vec![Location::Local(disk.join("x"))], result: Ok(String::new()) }).unwrap();
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(s.space_asking.contains(&disk) || s.disk_space.contains_key(&disk));
+        // The answer for a disk no longer there is dropped, and so is what it had.
+        let version = s.tree.version;
+        s.local_drives.clear();
+        assert!(!tree::space_read(&mut s, PathBuf::from("Z:\\gone"), Some(mounts::DiskSpace { total: 1, free: 1 })));
+        assert_eq!(s.tree.version, version);
+        s.local_drives = vec![(disk.clone(), model::DriveKind::Fixed)];
+        s.disk_space.insert(disk.clone(), space);
+        assert!(tree::space_read(&mut s, disk.clone(), None), "a disk that stops answering loses its bar");
+        assert!(!s.disk_space.contains_key(&disk) && s.tree.version > version);
+    }
+
+    /// Going to a disk, or to Este Computador, with Unidades open in the tree lights the row there
+    /// and leaves Área de Trabalho as it was: the path to it through the desktop isn't opened.
+    #[test]
+    fn following_a_disk_under_drives_leaves_the_desktop_closed() {
+        let mut s = init();
+        let tmp = std::env::temp_dir().join(format!("openexplorer-follow-drives-{}", std::process::id()));
+        let desk = tmp.join("Desk");
+        std::fs::create_dir_all(&desk).unwrap();
+        s.places = places::Places { desktop: Some((desk, "Desk".into())), desktop_also: Vec::new(), documents: None, pictures: None, user: Vec::new(), wsl: Vec::new() };
+        let disk = PathBuf::from(if cfg!(windows) { "Q:\\" } else { "/mnt/q" });
+        s.local_drives = vec![(disk.clone(), model::DriveKind::Fixed)];
+        let desk_open = |s: &State| tree::lines(s, 0).iter().any(|l| matches!(l, tree::Line::Node { node, open: true, .. } if node.id == tree::NodeId::Desktop));
+        assert!(!desk_open(&s));
+        navigate(&mut s, 0, Location::Local(disk));
+        let by_disk = desk_open(&s);
+        navigate(&mut s, 0, Location::Computer);
+        let by_computer = desk_open(&s);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(!by_disk && !by_computer, "desktop opened by the disk: {by_disk}, by Este Computador: {by_computer}");
     }
 
     /// A disk the system didn't tell about shows once the window gets the focus back.
@@ -7584,6 +7830,34 @@ mod tests {
             assert!(scene.transfer_ends_well(), "{name}: the move ends well");
             assert!(into.join(name).exists() && !a.join(name).exists(), "{name}: moved, not copied");
             scene.frames();
+        }
+    }
+
+    /// Rows with a bar are taller: a drop near the top of a row below several of them lands
+    /// on that row, the one lit, not on the row the old one-height count would find.
+    #[test]
+    fn a_drop_below_rows_with_bars_lands_on_the_row_under_the_pointer() {
+        let mut scene = DropScene::new("meter-rows", 0);
+        let disk = scene.a.parent().unwrap().parent().unwrap().to_path_buf();
+        let other = |l: &str| if cfg!(windows) { PathBuf::from(format!("{l}:\\")) } else { PathBuf::from(format!("/mnt/{l}")) };
+        scene.rt.update(|s, _| {
+            s.local_drives = vec![(disk.clone(), model::DriveKind::Fixed), (other("Q"), model::DriveKind::Fixed), (other("R"), model::DriveKind::Fixed), (other("S"), model::DriveKind::Fixed)];
+            s.tree.version += 1;
+        });
+        scene.frames();
+        let target = format!("t:{}", tree::NodeId::Mock(Vec::new()).key());
+        assert!(scene.read(|s| tree::lines(s, 0)).iter().filter(|l| l.height() > ROW_H).count() >= 4, "bar rows above the target");
+        let (r, tree_r) = (scene.rect(&target), scene.rect(&ui::tree_key(0)));
+        let ids = vec!["nota.txt".to_string()];
+        let map = scene.read(|s| drop_map(s, 0, &ids));
+        // The simulated drive refuses a drop with its own words: the drop reached it.
+        let its_refusal = t!("actions.the_simulated_drive_is_only");
+        for dy in [2.0f32, r[3] / 2.0, r[3] - 2.0] {
+            let at = (tree_r[0] + tree_r[2] / 2.0, r[1] + dy);
+            let landing = format!("{:?}", map.at(at, false));
+            assert!(landing.contains(its_refusal), "{dy} points into the row: {landing}");
+            let row = scene.read(|s| row_at(s, 0, at));
+            assert!(matches!(&row, Some(DropRow::Tree(0, k)) if format!("t:{k}") == target), "{dy} points into the row: {row:?}");
         }
     }
 
@@ -9853,6 +10127,83 @@ mod tests {
             let bar = rt.presented("bars-tree-scroll-0/h-gutter").is_some();
             assert_eq!(bar, name.len() > 2, "scale {scale}, {width} wide: a sideways bar only for a name that doesn't fit");
         }
+    }
+
+    /// The keyboard's row is outlined only off the folder shown, whose fill already says where it
+    /// is, as a selected row of the list. The ring is as wide as the tree shows and stays there
+    /// when the tree scrolls sideways: a name too long for the tree makes every row wider than
+    /// it, and a ring around the row would have its right end out of view.
+    #[test]
+    fn the_keyboards_ring_stays_in_view_in_a_tree_scrolled_sideways() {
+        let mut s = init();
+        s.places = places::Places { desktop: None, desktop_also: Vec::new(), documents: None, pictures: None, user: Vec::new(), wsl: Vec::new() };
+        s.accounts.clear();
+        s.servers.list.clear();
+        s.local_drives = vec![(PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" }), model::DriveKind::Fixed)];
+        s.drive_names = [(s.local_drives[0].0.clone(), "Um disco de nome bem comprido demais (C:)".to_string())].into();
+        s.layout.tree[0] = 140.0;
+        let disk = s.local_drives[0].0.clone();
+        switch(&mut s, 0, Location::Local(disk));
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        let frames = |rt: &mut rune::Runtime<State>| {
+            for i in 0..6 {
+                rt.update_if(|s, tx| poll(s, f64::from(i), tx));
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        rt.update(|_, tx| tx.focus(ui::tree_key(0), true));
+        frames(&mut rt);
+        let lit = |s: &State, on: bool| tree::lines(s, 0).iter().find(|l| matches!(l, tree::Line::Node { on: o, .. } if *o == on)).map(tree::Line::key);
+        assert_eq!(tree::cursor(&rt.state, 0).map(str::to_string), lit(&rt.state, true), "the keyboard came in on the disk shown");
+        assert!(rt.presented("ring").is_none(), "the folder shown has no ring");
+        rt.update(|s, _| {
+            let other = lit(s, false).expect("a row not shown");
+            tree::set_cursor(s, 0, other);
+        });
+        frames(&mut rt);
+        let view = rt.presented("tree-scroll-0").unwrap().0;
+        let inside = |ring: [f32; 4]| ring[0] >= view[0] - 0.5 && ring[0] + ring[2] <= view[0] + view[2] + 0.5 && ring[2] > view[2] - 2.0;
+        let (ring, row) = (rt.presented("ring").expect("the keyboard's row has a ring").0, rt.presented("t:computer").unwrap().0);
+        assert!(row[2] > view[2], "the long name makes the rows wider than the tree: {row:?} in {view:?}");
+        assert!(inside(ring), "{ring:?} in {view:?}");
+        rt.update(|_, tx| tx.scroll_to_instant(ui::tree_key(0), 40.0, 0.0));
+        frames(&mut rt);
+        let (after, row_after) = (rt.presented("ring").unwrap().0, rt.presented("t:computer").unwrap().0);
+        assert!((row[0] - row_after[0] - 40.0).abs() < 0.5, "the rows scrolled 40 points: {row:?} to {row_after:?}");
+        assert!(inside(after) && (after[0] - ring[0]).abs() < 0.5, "the ring stayed: {ring:?} to {after:?}");
+    }
+
+    /// A disk's bar is its full width in a wide tree and shrinks with the tree, never cut by its
+    /// right edge, as the user drags the splitter.
+    #[test]
+    fn a_disks_bar_shrinks_with_a_narrow_tree() {
+        let mut s = init();
+        s.places = places::Places { desktop: None, desktop_also: Vec::new(), documents: None, pictures: None, user: Vec::new(), wsl: Vec::new() };
+        s.accounts.clear();
+        s.servers.list.clear();
+        let disk = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+        s.local_drives = vec![(disk.clone(), model::DriveKind::Fixed)];
+        s.drive_names = [(disk.clone(), "C:".to_string())].into();
+        s.disk_space = [(disk, mounts::DiskSpace { total: 100, free: 40 })].into();
+        s.layout.tree[0] = 300.0;
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        let frames = |rt: &mut rune::Runtime<State>| {
+            for i in 0..6 {
+                rt.update_if(|s, tx| poll(s, f64::from(i), tx));
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        frames(&mut rt);
+        let wide = rt.presented("meter").expect("the disk's bar").0;
+        assert!((wide[2] - 124.0).abs() < 0.5, "full width in a wide tree: {wide:?}");
+        // Frames alone after the drag: nothing else rebuilds the rows meanwhile.
+        rt.update(|s, _| s.layout.tree[0] = 110.0);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (view, bar) = (rt.presented("tree-scroll-0").unwrap().0, rt.presented("meter").unwrap().0);
+        assert!(bar[2] < wide[2] - 30.0 && bar[2] >= 12.0, "it shrank: {bar:?}");
+        assert!(bar[0] + bar[2] <= view[0] + view[2] + 0.5, "not cut by the tree's edge: {bar:?} in {view:?}");
     }
 
     /// Procurar pasta's tree leaves out the simulated drive, which can't be synchronized; the
