@@ -325,6 +325,9 @@ pub struct Settings {
     /// system's sidebar material (macOS) or blur (Wayland), from the next start. Windows has its
     /// Acrylic through `mica` and `material`.
     pub acrylic: bool,
+    /// Experimental: the main window as a file manager's, the panes' tabs in the title bar and
+    /// Contas, Sincronizar and Agendar in its ⋯ menu, in place of the row of those buttons.
+    pub explorer_mode: bool,
     /// Opções › Geral › Abrir com o sistema, as last chosen: the system opens the app at login,
     /// with `--autostart`. The switch shows what the system itself says ([`login_shown`]).
     pub open_at_login: bool,
@@ -380,6 +383,7 @@ impl Default for Settings {
             zebra_stripes: true,
             resize_sync: false,
             acrylic: false,
+            explorer_mode: false,
             open_at_login: false,
             start_in_tray: false,
             close_to_tray: false,
