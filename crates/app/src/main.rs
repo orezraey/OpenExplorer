@@ -4622,17 +4622,7 @@ fn plan_into(s: &State, to: &Location, files: &[PathBuf], mods: Mods, offered: r
 fn same_disk(a: &std::path::Path, b: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
-        let volume = |p: &std::path::Path| -> Option<String> {
-            let wide: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
-            let mut out = [0u16; 1024];
-            // SAFETY: `wide` ends in a NUL and `out` holds the length passed.
-            let ok = unsafe { GetVolumePathNameW(wide.as_ptr(), out.as_mut_ptr(), out.len() as u32) };
-            let len = out.iter().position(|&c| c == 0)?;
-            (ok != 0).then(|| String::from_utf16_lossy(&out[..len]).to_lowercase())
-        };
-        volume(a).is_some_and(|v| volume(b) == Some(v))
+        ops::volume_path(a).is_some_and(|v| ops::volume_path(b) == Some(v))
     }
     #[cfg(unix)]
     {
@@ -9008,6 +8998,68 @@ mod tests {
         assert!(matches!(&s.dialog, Some(actions::Dialog::Conflict(p)) if p.apply_all));
         actions::answer_conflict(&mut s, None);
         assert!(s.dialog.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A local copy of 300 files, a folder of 50 and a name already in the destination: every
+    /// file arrives whole, the clash asks once and, skipped, stays as it was, and Desfazer takes
+    /// back each of the 301 items copied. Where the disk takes it, the files go several at once.
+    #[test]
+    fn a_local_copy_of_many_files_arrives_whole_and_can_be_undone() {
+        let mut s = init();
+        s.cache = cache::Cache::memory_only();
+        let root = std::env::temp_dir().join(format!("oe-many-local-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        std::fs::create_dir_all(src.join("pasta")).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        // The clash first: the rows that go together are then not the first ones in the queue.
+        std::fs::write(src.join("ja.txt"), "novo").unwrap();
+        std::fs::write(dst.join("ja.txt"), "velho").unwrap();
+        let mut sources = vec![src.join("ja.txt")];
+        for i in 0..300 {
+            let file = src.join(format!("f{i:03}.txt"));
+            std::fs::write(&file, format!("arquivo {i}")).unwrap();
+            sources.push(file);
+        }
+        for i in 0..50 {
+            std::fs::write(src.join("pasta").join(format!("p{i:02}.txt")), format!("pasta {i}")).unwrap();
+        }
+        sources.push(src.join("pasta"));
+        println!("{} files at once into {}", ops::copy_threads(false, &sources, &dst), dst.display());
+
+        actions::local_transfer(&mut s, transfers::Op::Copy, sources, dst.clone(), vec![]);
+        let (mut prompts, mut record) = (0, None);
+        while record.is_none() {
+            match s.inbox.recv_timeout(std::time::Duration::from_secs(30)).expect("the copy answers") {
+                Msg::Conflict(mut prompt) => {
+                    prompts += 1;
+                    let reply = prompt.reply.take().expect("the copy waits for the answer");
+                    let _ = reply.send(conflict::Reply::Choose { choice: conflict::Choice::Skip, apply_all: false });
+                }
+                Msg::Undo(undo::Answer::Did { record: r, result, .. }) => {
+                    assert!(result.is_ok(), "{result:?}");
+                    record = Some(r.expect("the copies are kept for Desfazer"));
+                }
+                _ => {}
+            }
+        }
+        let record = record.unwrap();
+        assert_eq!(prompts, 1);
+        for i in 0..300 {
+            assert_eq!(std::fs::read_to_string(dst.join(format!("f{i:03}.txt"))).unwrap(), format!("arquivo {i}"));
+        }
+        for i in 0..50 {
+            assert_eq!(std::fs::read_to_string(dst.join("pasta").join(format!("p{i:02}.txt"))).unwrap(), format!("pasta {i}"));
+        }
+        assert_eq!(std::fs::read_to_string(dst.join("ja.txt")).unwrap(), "velho");
+        assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 302, "nothing else, no part file");
+        assert_eq!(record.steps.len(), 301);
+        assert_eq!(record.what, tr!("actions.copy_items", items = actions::count(301)));
+        // Each row of the queue ended as its own item did: the clash skipped, every other done.
+        let rows = &s.transfers[s.transfers.len() - 302..];
+        assert_eq!(rows[0].progress.stage(), ops::Stage::Skipped);
+        assert!(rows[1..].iter().all(|r| r.progress.stage() == ops::Stage::Done));
         let _ = std::fs::remove_dir_all(&root);
     }
 

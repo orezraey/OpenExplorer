@@ -28,9 +28,9 @@ is allowed. Details and how reviews apply it: [.claude/shared/keep-it-simple.md]
 - `crates/cloud`, `gdrive`, `onedrive`, `dropbox`, `mega`, `b2`, `telegram` — one crate per
   cloud API; `crates/remote` — FTP/FTPS, SFTP, WebDAV and the WebDAV presets.
 - `crates/i18n` — the UI's languages (see *UI text*); `crates/index` — the search index.
-- `bench/` — the speed comparison with Air Explorer, and `linux-copy.ps1` for local copies on
-  Linux; `installer/` — the Windows installer; `.github/workflows/release.yml` — builds and
-  publishes the three platforms from a `v*` tag.
+- `bench/` — the speed comparison with Air Explorer, and `local-copy.ps1` / `linux-copy.ps1`
+  for local copies on Windows / Linux; `installer/` — the Windows installer;
+  `.github/workflows/release.yml` — builds and publishes the three platforms from a `v*` tag.
 - `tools/` — `snap.ps1` (headless snapshots), `wsl-test.ps1` (Linux), `mac-check.ps1` (macOS),
   `third_party_notices.py` (the licences the app shows).
 - `crates/app/src/cli.rs` reaches every place the panes do. A change to what a place or path
@@ -213,7 +213,8 @@ Windows, Linux (Wayland and X11) and macOS all ship. Windows-only code sits behi
   machines drift minute to minute. For two builds, copy both test binaries and run them in
   turn.
 - A script the commit cites lives in the repository, never in a scratchpad that disappears.
-  Local copies on Linux: `pwsh bench/linux-copy.ps1 [-Old <ref>]`.
+  Local copies: `pwsh bench/local-copy.ps1 -Old <exe> -New <exe>` on Windows,
+  `pwsh bench/linux-copy.ps1 [-Old <ref>]` on Linux.
 
 ## Evidence
 

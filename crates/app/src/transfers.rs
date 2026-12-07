@@ -320,6 +320,22 @@ impl Batch {
         self.summary()
     }
 
+    /// The rows `rows` of this batch, in turn, in that order, each as [`Batch::run`] runs it. It
+    /// doesn't sum them up: the caller asks [`Batch::summary`] once every row is over.
+    pub fn run_rows(&self, rows: &[usize], mut each: impl FnMut(usize, &Progress) -> Result<(), String>) {
+        for &i in rows {
+            let p = &self.rows[i];
+            if p.cancelled() || !p.begin() {
+                p.end(Err(CANCELLED.into()));
+                continue;
+            }
+            let result = each(i, p);
+            if p.stage() != Stage::Skipped {
+                p.end(result);
+            }
+        }
+    }
+
     /// For jobs that run several rows at once: the next row, by the counter `at` they share,
     /// begun; cancelled ones are ended and passed over. The caller ends it with its result.
     pub fn next(&self, at: &std::sync::atomic::AtomicUsize) -> Option<(usize, &Progress)> {
@@ -469,6 +485,41 @@ mod tests {
         let mut list = Vec::new();
         drop(queue(&mut list, None, Op::Move, [(End::local(Path::new("a")), End::local(Path::new("b")))]));
         assert_eq!(list[0].progress.stage(), Stage::Failed);
+    }
+
+    /// Rows run in the order given end as [`Batch::run`] ends them: done, a cancelled one never
+    /// run, a skipped one left skipped, a failure kept; and the summary counts them all.
+    #[test]
+    fn rows_given_run_in_turn_in_their_order() {
+        let mut list = Vec::new();
+        let end = || End::local(&crate::test_path("x"));
+        let batch = queue(&mut list, None, Op::Copy, (0..23).map(|_| (end(), end())));
+        list[5].progress.cancel();
+        let mut ran = Vec::new();
+        let mut each = |i: usize, p: &Progress| -> Result<(), String> {
+            ran.push(i);
+            match i {
+                7 => p.skip(),
+                9 => return Err("disco cheio".into()),
+                _ => {}
+            }
+            Ok(())
+        };
+        let order: Vec<usize> = [12, 3, 7, 0].into_iter().chain((0..23).filter(|i| ![12, 3, 7, 0].contains(i)).rev()).collect();
+        batch.run_rows(&order[..10], &mut each);
+        batch.run_rows(&order[10..], &mut each);
+        let want: Vec<usize> = order.iter().copied().filter(|&i| i != 5).collect();
+        assert_eq!(ran, want, "in the order given, each row once, the cancelled one never");
+        for (i, t) in list.iter().enumerate() {
+            let want = match i {
+                5 => Stage::Cancelled,
+                7 => Stage::Skipped,
+                9 => Stage::Failed,
+                _ => Stage::Done,
+            };
+            assert_eq!(t.progress.stage(), want, "row {i}");
+        }
+        assert_eq!(batch.summary(), Err("Copiado: 20 itens · com erro: 1 (disco cheio) · ignorados: 1".into()));
     }
 
     #[test]
