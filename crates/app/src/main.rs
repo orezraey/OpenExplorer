@@ -8264,6 +8264,101 @@ mod tests {
         assert!(!ring(&mut rt), "the hidden tree never took focus");
     }
 
+    /// A click on a tab, on its close button or on "+" gives that pane the keys: Ctrl+T, Ctrl+W
+    /// and Esc work at once, with no click in the list first. Tabs take no focus themselves.
+    #[test]
+    fn a_click_on_a_tab_gives_the_pane_the_keys() {
+        let mut s = init();
+        tabs::open_new_tab(&mut s, 0, Location::Mock(vec!["B".into()]));
+        tabs::open_new_tab(&mut s, 0, Location::Mock(vec!["C".into()]));
+        let mut rt = rune::Runtime::new(s, ui::view, (1400.0, 900.0), rune::Env::new(false, 1.0));
+        let frames = |rt: &mut rune::Runtime<State>| {
+            for _ in 0..3 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        let focused = |rt: &mut rune::Runtime<State>| {
+            let mut on = None;
+            rt.update(|_, tx| on = tx.focused().map(str::to_string));
+            on
+        };
+        // The focus starts on the other pane before each click, so only the click can bring it.
+        let away_from = |rt: &mut rune::Runtime<State>, p: usize| {
+            rt.update(|_, tx| tx.focus(pane_key(1 - p), true));
+            frames(rt);
+            assert_eq!(focused(rt), Some(pane_key(1 - p)));
+        };
+        let ids = |rt: &rune::Runtime<State>, p: usize| rt.state.tabs[p].items.iter().map(|t| t.id).collect::<Vec<_>>();
+        let ctrl = Mods { ctrl: !cfg!(target_os = "macos"), cmd: cfg!(target_os = "macos"), ..Mods::default() };
+        let chord = |c| KeyEvent { key: Key::Command(c), mods: ctrl };
+        let esc = KeyEvent { key: Key::Escape, mods: Mods::default() };
+        frames(&mut rt);
+        assert_eq!(ids(&rt, 0).len(), 3);
+
+        // A tab: it shows, and Ctrl+T opens "+" there.
+        away_from(&mut rt, 0);
+        rt.click(&format!("tab-sel-0-{}", ids(&rt, 0)[0]));
+        frames(&mut rt);
+        assert_eq!(rt.state.tabs[0].active, Some(0));
+        assert_eq!(focused(&mut rt), Some(pane_key(0)));
+        rt.key(chord('t'));
+        frames(&mut rt);
+        assert!(rt.state.tabs[0].is_picker(), "Ctrl+T after a click on a tab");
+
+        // Esc goes back to the tab; a click on a tab again, and Ctrl+W closes just that one.
+        rt.key(esc.clone());
+        frames(&mut rt);
+        assert_eq!(rt.state.tabs[0].active, Some(0), "Esc back from the picker");
+        away_from(&mut rt, 0);
+        let clicked = ids(&rt, 0)[1];
+        rt.click(&format!("tab-sel-0-{clicked}"));
+        frames(&mut rt);
+        assert_eq!(focused(&mut rt), Some(pane_key(0)));
+        rt.key(chord('w'));
+        frames(&mut rt);
+        assert_eq!(ids(&rt, 0).len(), 2, "Ctrl+W after a click on a tab closes one");
+        assert!(!ids(&rt, 0).contains(&clicked), "the one clicked");
+        assert!(!rt.state.tabs[0].is_picker());
+
+        // "+": the picker shows with the keys on the pane, and Esc brings the tab back.
+        let before = rt.state.tabs[0].active;
+        away_from(&mut rt, 0);
+        rt.click("tab-plus-0");
+        frames(&mut rt);
+        assert!(rt.state.tabs[0].is_picker());
+        assert_eq!(focused(&mut rt), Some(pane_key(0)));
+        // "+" again while the picker shows: the same.
+        away_from(&mut rt, 0);
+        rt.click("tab-plus-0");
+        frames(&mut rt);
+        assert!(rt.state.tabs[0].is_picker());
+        assert_eq!(focused(&mut rt), Some(pane_key(0)));
+        rt.key(esc);
+        frames(&mut rt);
+        assert_eq!(rt.state.tabs[0].active, before, "Esc after a click on \"+\"");
+
+        // A tab's close button.
+        away_from(&mut rt, 0);
+        rt.click(&format!("tab-close-0-{}", ids(&rt, 0)[0]));
+        frames(&mut rt);
+        assert_eq!(ids(&rt, 0).len(), 1);
+        assert_eq!(focused(&mut rt), Some(pane_key(0)));
+        // The last one's, which is the one shown: the pane turns to "+", keys still on it.
+        away_from(&mut rt, 0);
+        rt.click(&format!("tab-close-0-{}", ids(&rt, 0)[0]));
+        frames(&mut rt);
+        assert!(ids(&rt, 0).is_empty() && rt.state.tabs[0].is_picker());
+        assert_eq!(focused(&mut rt), Some(pane_key(0)));
+
+        // A tab of the other pane gives that pane the keys and makes it the active one.
+        away_from(&mut rt, 1);
+        assert_eq!(rt.state.active, 0);
+        rt.click(&format!("tab-sel-1-{}", ids(&rt, 1)[0]));
+        frames(&mut rt);
+        assert_eq!(focused(&mut rt), Some(pane_key(1)));
+        assert_eq!(rt.state.active, 1);
+    }
+
     /// The system's text size zooms the whole window: a step of the path takes 1.5 times its
     /// share of the window's width at 150 %. Layout boxes (`target`), not the drawn ones, which
     /// glide to them.
