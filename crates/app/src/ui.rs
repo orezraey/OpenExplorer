@@ -5902,12 +5902,22 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
             .child(icon(&icons::PLUS, 13.0).color(k.c.icon_muted))
     };
 
-    // Continues the pane's top border cleanly to the right edge.
+    // Continues the pane's top border cleanly to the right edge. Over the pane, a click there
+    // makes the pane the active one and gives it the keys, so Ctrl+T and Ctrl+W act on its
+    // tabs; in the title bar it moves the window instead, which a press of its own would stop.
     let trailing = el()
         .key(format!("tab-trail-{p}"))
         .grow(1.0)
         .h(height)
         .border_sides([0.0, 0.0, 1.0, 0.0], pane_border);
+    let trailing = if title.is_some() {
+        trailing
+    } else {
+        trailing.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            s.active = p;
+            tx.focus(pane_key(p), false);
+        })
+    };
 
     strip.child(plus).child(trailing)
 }

@@ -3594,16 +3594,55 @@ fn digit_key(ev: &KeyEvent, tx: &Tx) -> Option<usize> {
 
 /// The main window's own keys, before whatever has the focus (a text field, the tree, a
 /// button) takes them, as Explorer's and browsers' work wherever the focus is: the tabs' and
-/// windows' (`tab_keys`), on the active pane while Explorar shows with nothing over it.
+/// windows' (`tab_keys`) and the pane's own that Explorer takes anywhere in its window
+/// (`pane_keys_anywhere`), while Explorar shows with nothing over it. They go to the pane the
+/// focus is in (its tree, its tabs, its bars), else the active one (a toolbar button, nothing).
 fn main_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // A menu or a question showing acts on the pane under it: its keys come first.
     let covered = s.dialog.is_some() || s.preview.is_some() || s.licenses.is_some() || s.quit_asked
         || s.menu.is_some() || s.tree_menu.is_some() || s.address_menu.is_some() || s.address_field_menu.is_some()
-        || s.popup.is_some();
+        || s.popup.is_some() || s.transfer_menu.is_some() || s.more_menu_open;
     if s.is_placeholder || s.main_tab != MainTab::Explore || s.active == PICKER_PANE || covered {
         return false;
     }
-    tab_keys(s, s.active, ev, tx)
+    let p = (0..s.settings.pane_layout.count()).find(|&q| tx.focus_within(&format!("pane-wrap-{q}"))).unwrap_or(s.active);
+    let text = tx.text_focused();
+    tab_keys(s, p, ev, tx) || pane_keys_anywhere(s, p, ev, tx, text)
+}
+
+/// The pane's keys that work wherever the focus is, as in Explorer: new tab (Ctrl+T), close it
+/// (Ctrl+W), reload (F5, Ctrl+R), the search box (Ctrl+F, Ctrl+E, F3), the address (Ctrl+L, F4,
+/// Alt+D) and Back, Forward and Up (Alt+arrows). They go to `key()`, as from inside the pane.
+/// A focused text field (`text`) keeps what it types or moves with: Alt+D and Option+arrows on
+/// macOS, Ctrl+Alt (AltGr) chords, the address's own half-typed text, and every key while a name
+/// is typed in place.
+fn pane_keys_anywhere(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx, text: bool) -> bool {
+    let m = ev.mods;
+    let chord = |c: char| ev.is_command(c) && !m.alt;
+    // F3, F4 and F5 alone: Alt+F4 closes the window.
+    let plain = !(m.alt || m.cmd || m.ctrl || m.shift);
+    let ours = match &ev.key {
+        _ if chord('t') || chord('w') || chord('r') || chord('f') || chord('e') => true,
+        Key::Function(3 | 5) => plain,
+        // The address field takes them for itself: they'd put back the folder's own address.
+        _ if chord('l') => s.address[p].is_none(),
+        Key::Function(4) => plain && s.address[p].is_none(),
+        Key::Text(t) if m.alt && !m.cmd && !m.ctrl && t.eq_ignore_ascii_case("d") => !text,
+        Key::Left | Key::Right | Key::Up if m.alt && !m.cmd && !m.ctrl && !m.shift => !text,
+        _ => false,
+    };
+    if !ours || (text && s.renaming.is_some()) {
+        return false;
+    }
+    // A name being typed in place is kept, as a click elsewhere keeps it; one that can't be
+    // taken keeps the field, and the key does nothing.
+    if s.renaming.is_some() {
+        actions::commit_rename(s);
+        if s.renaming.is_some() {
+            return true;
+        }
+    }
+    key(s, p, ev, tx)
 }
 
 /// The tabs' and windows' keys, as in Explorer and browsers: Ctrl+Tab and Ctrl+Shift+Tab step
@@ -9892,6 +9931,112 @@ mod tests {
             (s.menu, s.tree_menu, s.address_menu, s.address_field_menu, s.quit_asked) = (None, None, None, None, false);
         }
         assert_eq!((shown(&s), s.tabs[0].items.len()), ((Some(0), first), 1));
+    }
+
+    /// The pane's keys with the focus outside the pane (a toolbar button, nothing), as in
+    /// Explorer: Ctrl+W closes the tab, Ctrl+T opens one, Ctrl+L, F4 and Alt+D the address,
+    /// Alt+Left goes back. A focused text field keeps what it types or moves with, the address
+    /// its half-typed text, and a name typed in place every key. Not under the queue's menu.
+    #[test]
+    fn the_pane_keys_work_with_the_focus_outside_the_pane() {
+        let mut s = init();
+        let cmd = Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::default() };
+        let alt = Mods { alt: true, ..Mods::default() };
+        let alt_gr = Mods { alt: true, ..cmd };
+        let mut tx = Tx::default();
+        let ev = |key: Key, mods: Mods| KeyEvent { key, mods };
+        let (x, ab) = (Location::Mock(vec!["X".into()]), Location::Mock(vec!["A".into(), "B".into()]));
+        navigate(&mut s, 1, x.clone());
+        tabs::open_new_tab(&mut s, 1, ab.clone());
+        assert_eq!((s.tabs[1].items.len(), s.active), (2, 1));
+        assert!(main_key_capture(&mut s, &ev(Key::Command('w'), cmd), &mut tx));
+        assert_eq!((s.tabs[1].items.len(), s.panes[1].loc.clone()), (1, x.clone()), "Ctrl+W closed the new tab");
+        assert!(main_key_capture(&mut s, &ev(Key::Command('t'), cmd), &mut tx));
+        assert!(s.tabs[1].is_picker(), "Ctrl+T opened the picker");
+        tabs::cancel_picker(&mut s, 1);
+        assert!(!s.tabs[1].is_picker());
+        // Reload and the search box (which a mock folder has none of: a disk's here).
+        for reload in [ev(Key::Function(5), Mods::default()), ev(Key::Command('r'), cmd)] {
+            assert!(main_key_capture(&mut s, &reload, &mut tx), "{reload:?}");
+        }
+        s.panes[1].go(Location::Local(std::env::temp_dir()));
+        for search in [ev(Key::Command('f'), cmd), ev(Key::Command('e'), cmd), ev(Key::Function(3), Mods::default())] {
+            assert!(main_key_capture(&mut s, &search, &mut tx), "{search:?}");
+        }
+        s.panes[1].go(x.clone());
+        // The address, from nothing focused; once open (and so focused), it keeps what was typed.
+        let opens = [ev(Key::Command('l'), cmd), ev(Key::Function(4), Mods::default()), ev(Key::Text("d".into()), alt)];
+        for open in &opens {
+            s.address[1] = None;
+            assert!(main_key_capture(&mut s, open, &mut tx), "{open:?}");
+            assert!(s.address[1].is_some(), "{open:?} opens the address");
+        }
+        // Alt+F4 closes the window: the address stays shut.
+        s.address[1] = None;
+        assert!(!main_key_capture(&mut s, &ev(Key::Function(4), alt), &mut tx));
+        assert!(s.address[1].is_none(), "Alt+F4");
+        s.address[1] = Some(rune::TextEdit::new("C:\\half typ".to_string()));
+        for open in &opens {
+            assert!(!pane_keys_anywhere(&mut s, 1, open, &mut tx, true), "{open:?}");
+            assert_eq!(s.address[1].as_ref().map(|a| a.text.as_str()), Some("C:\\half typ"), "{open:?} keeps the text");
+        }
+        s.address[1] = None;
+        // Alt+Left goes back, but not from a text field (Option+Left moves by word on macOS);
+        // Ctrl+Alt is AltGr, typing.
+        navigate(&mut s, 1, ab.clone());
+        assert!(!pane_keys_anywhere(&mut s, 1, &ev(Key::Left, alt), &mut tx, true));
+        assert!(!pane_keys_anywhere(&mut s, 1, &ev(Key::Command('t'), alt_gr), &mut tx, false));
+        assert_eq!((s.panes[1].loc.clone(), s.tabs[1].is_picker()), (ab.clone(), false));
+        assert!(main_key_capture(&mut s, &ev(Key::Left, alt), &mut tx));
+        assert_eq!(s.panes[1].loc, x, "Alt+Left went back");
+        // A name typed in place keeps every key while its field has the focus.
+        let renamed = Entry { id: "x".into(), name: "x".into(), is_dir: false, size: None, modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        s.renaming = Some((1, renamed));
+        s.name_edit = rune::TextEdit::new("");
+        assert!(!pane_keys_anywhere(&mut s, 1, &ev(Key::Command('t'), cmd), &mut tx, true));
+        // Elsewhere, Ctrl+T keeps a name that can't be taken (empty) and its field, as a click does.
+        assert!(main_key_capture(&mut s, &ev(Key::Command('t'), cmd), &mut tx));
+        assert_eq!((s.renaming.is_some(), s.tabs[1].is_picker()), (true, false));
+        s.renaming = None;
+        // Not under the queue's menu, nor the title bar's ⋯: what they do would land on another tab.
+        s.transfer_menu = Some((None, rune::PointerPress { x: 400.0, y: 700.0 }));
+        assert!(!main_key_capture(&mut s, &ev(Key::Command('t'), cmd), &mut tx));
+        s.transfer_menu = None;
+        s.more_menu_open = true;
+        assert!(!main_key_capture(&mut s, &ev(Key::Command('t'), cmd), &mut tx));
+        s.more_menu_open = false;
+        assert!(!s.tabs[1].is_picker());
+        assert_eq!(s.tabs[0].items.len(), 1, "the other pane's tabs stay");
+    }
+
+    /// Ctrl+T goes to the pane the focus is in, not only the active one: with the left pane
+    /// active, a click on the right pane's Atualizar (no focus of its own: the pane's card gets
+    /// it) or on the empty part of its tabs' strip opens the new tab on the right.
+    #[test]
+    fn the_pane_keys_go_to_the_pane_the_focus_is_in() {
+        let cmd = Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::default() };
+        let ctrl_t = KeyEvent { key: Key::Command('t'), mods: cmd };
+        for target in ["pane-1/nav/reload", "tab-trail-1"] {
+            let mut s = init();
+            for p in 0..2 {
+                navigate(&mut s, p, Location::Mock(vec!["A".into()]));
+            }
+            s.active = 0;
+            let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+            let (x, y) = rt.find(target).unwrap_or_else(|| panic!("no {target}"));
+            rt.pointer_move(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_down(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert!(rt.update_if(|s, tx| main_key_capture(s, &ctrl_t, tx)), "{target}");
+            rt.frame(1.0 / 60.0);
+            rt.update(|s, _| assert_eq!((s.tabs[0].is_picker(), s.tabs[1].is_picker()), (false, true), "{target}"));
+        }
     }
 
     /// Alt+Up goes up a folder and Backspace back, as in Explorer; Ctrl+Shift+1 to 6 pick the
