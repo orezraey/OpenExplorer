@@ -30,6 +30,9 @@ comparação automática, com mediana de 4,8 vezes menos tempo, e abre em 0,17 s
 
 - Um, dois ou quatro painéis, cada um com suas abas, árvore de pastas e histórico. Cada painel
   mostra os arquivos em Ícones extra grandes, Ícones grandes, Ícones médios, Lista ou Detalhes.
+- Espaço livre num relance: o grupo Unidades da árvore mostra uma barra sob cada disco, e cada
+  conta do Google Drive, OneDrive, Dropbox e MEGA com cota uma barra dela. Este Computador mostra os discos como o Explorador de
+  Arquivos do Windows, com as nuvens que você escolher ao lado.
 - Quantas contas você quiser em cada nuvem: Google Drive (drives compartilhados, com estrela,
   compartilhamento, lixeira), OneDrive (pessoal, corporativa e de estudante), Dropbox (pessoal e
   de equipe), MEGA (com login em duas etapas e links públicos), Backblaze B2 e Telegram.
@@ -242,7 +245,7 @@ Isso é no Windows; no Linux e no macOS, digite `openexplorer` no lugar de `open
 
 Os comandos, que `openexplorer-cli <comando> --help` explica um a um:
 
-- Contas: `version`, `listremotes [--long]`, `about <remoto:> [--json]`.
+- Contas: `version`, `listremotes [--long]`, `about <remoto:|caminho> [--json]`.
 - Listar: `lsf <caminho> [--dirs-only|--files-only] [-R] [--max-depth N]`,
   `lsjson <caminho> [-R] [--max-depth N]`, `lsd <caminho> [-R] [--max-depth N]`,
   `ls <caminho> [--max-depth N]`, `lsl <caminho> [--max-depth N]`, `size <caminho> [--json]`.
@@ -269,8 +272,8 @@ abaixo com o tamanho, o `lsl` o mesmo com as datas, e o `size` conta os arquivos
 abaixo de um caminho. As listagens, o `check` e o `sync` leem no máximo 64 níveis de pastas
 abaixo; quando chegam lá, mostram um aviso e não leem mais fundo. O `about` mostra o espaço de uma
 conta na nuvem: total, usado, livre e,
-quando o serviço informa, na lixeira. Funciona no Google Drive, MEGA, Dropbox e OneDrive; nos
-outros lugares responde que não há suporte. O `check` compara duas pastas pela presença de cada
+quando o serviço informa, na lixeira. Funciona no Google Drive, MEGA, Dropbox e OneDrive, e num
+caminho local mostra o disco onde ele está; nos outros lugares responde que não há suporte. O `check` compara duas pastas pela presença de cada
 arquivo nos dois lados e pelo tamanho, não pela data, mostra cada diferença e termina com código
 de saída 1 quando algo difere; o `--one-way` ignora arquivos que só existem no destino.
 

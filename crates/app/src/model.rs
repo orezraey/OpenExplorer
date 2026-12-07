@@ -294,6 +294,10 @@ pub enum ViewMode {
     LargeIcons,
     MediumIcons,
     List,
+    /// Este Computador's disks, each with its free space, as Explorer's Devices and drives.
+    /// Never a pane's chosen mode, only the one it shows there (see [`Pane::shown_mode`]).
+    #[serde(skip)]
+    Tiles,
     #[default]
     #[serde(other)]
     Details,
@@ -315,7 +319,7 @@ impl ViewMode {
             ViewMode::LargeIcons => ViewMode::MediumIcons,
             ViewMode::MediumIcons => ViewMode::List,
             ViewMode::List => ViewMode::Details,
-            ViewMode::Details => ViewMode::ExtraLargeIcons,
+            ViewMode::Details | ViewMode::Tiles => ViewMode::ExtraLargeIcons,
         }
     }
 
@@ -326,6 +330,7 @@ impl ViewMode {
             ViewMode::MediumIcons => t!("model.medium_icons"),
             ViewMode::List => t!("model.list"),
             ViewMode::Details => t!("common.details"),
+            ViewMode::Tiles => t!("ui.devices_and_drives"),
         }
     }
 
@@ -336,11 +341,12 @@ impl ViewMode {
             ViewMode::MediumIcons => &crate::icons::VM_MEDIUM,
             ViewMode::List => &crate::icons::VM_LIST,
             ViewMode::Details => &crate::icons::VM_DETAILS,
+            ViewMode::Tiles => &crate::icons::VM_MEDIUM,
         }
     }
 
     pub fn is_grid(self) -> bool {
-        matches!(self, ViewMode::ExtraLargeIcons | ViewMode::LargeIcons | ViewMode::MediumIcons)
+        matches!(self, ViewMode::ExtraLargeIcons | ViewMode::LargeIcons | ViewMode::MediumIcons | ViewMode::Tiles)
     }
 
     /// `(tile_w, tile_h, icon_size)` for grid modes, sized to match Windows Explorer.
@@ -349,6 +355,7 @@ impl ViewMode {
             ViewMode::ExtraLargeIcons => (236.0, 268.0, 200.0),
             ViewMode::LargeIcons => (128.0, 152.0, 96.0),
             ViewMode::MediumIcons => (96.0, 102.0, 48.0),
+            ViewMode::Tiles => (264.0, 66.0, 48.0),
             ViewMode::List | ViewMode::Details => (0.0, 0.0, 16.0),
         }
     }
@@ -418,6 +425,12 @@ fn by_column(col: SortCol, a: &Entry, b: &Entry) -> Ordering {
 }
 
 impl Pane {
+    /// How the pane lays out its items: Este Computador's disks always as tiles with their
+    /// free space, as Explorer shows them; any other folder as the pane's chosen mode.
+    pub fn shown_mode(&self) -> ViewMode {
+        if self.loc == Location::Computer { ViewMode::Tiles } else { self.view_mode }
+    }
+
     pub fn new(loc: Location) -> Pane {
         Pane {
             loc,
@@ -743,7 +756,7 @@ impl MockDrive {
 }
 
 pub fn format_size(b: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if b < 1024 {
         return format!("{b} B");
     }
@@ -787,7 +800,7 @@ pub fn format_bytes(b: u64) -> String {
     if b < 1024 {
         return format!("{grouped} bytes");
     }
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     let (mut v, mut u) = (b as f64 / 1024.0, 0);
     while v >= 1024.0 && u < UNITS.len() - 1 {
         v /= 1024.0;
@@ -808,7 +821,7 @@ pub fn format_date(t: SystemTime) -> String {
 
 /// A size with two decimal places ("807,33 MB"), or `"512 B"` below 1 KB.
 pub fn format_size_exact(b: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if b < 1024 {
         return format!("{b} B");
     }
@@ -825,7 +838,7 @@ pub fn format_size_exact(b: u64) -> String {
 /// write ("12,5 MB", "512 B", "1.024 bytes", "3,0 MB/s"), as byte ranges: a wrapped line keeps
 /// each number with its unit (`El::no_wrap_ranges`), and the text itself stays as written.
 pub fn size_spans(text: &str) -> Vec<std::ops::Range<usize>> {
-    const UNITS: [&str; 7] = ["bytes", "byte", "KB", "MB", "GB", "TB", "B"];
+    const UNITS: [&str; 8] = ["bytes", "byte", "KB", "MB", "GB", "TB", "PB", "B"];
     let b = text.as_bytes();
     let mut spans = Vec::new();
     let mut i = 0;
@@ -1060,26 +1073,15 @@ pub fn drive_kind(dir: &Path) -> DriveKind {
     }
 }
 
-/// Free bytes on the disk holding `dir`. Only asked of fixed disks: on a network share the
-/// call can block the window for as long as the server takes to answer.
+/// Free bytes on the disk holding `dir`, for the status bar. Only asked of fixed disks on
+/// Windows, as it runs on the window's thread: on a network share (and on Linux and macOS,
+/// where any folder may be a network mount) it could block the window for as long as the
+/// server takes to answer.
 pub fn free_space(dir: &Path) -> Option<u64> {
-    if drive_kind(dir) != DriveKind::Fixed {
+    if !cfg!(windows) || drive_kind(dir) != DriveKind::Fixed {
         return None;
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
-        let mut free = 0u64;
-        // SAFETY: a NUL-terminated path and a valid out pointer; the other outs may be null.
-        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
-        (ok != 0).then_some(free)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = dir;
-        None
-    }
+    crate::mounts::space(dir).map(|s| s.free)
 }
 
 #[cfg(test)]

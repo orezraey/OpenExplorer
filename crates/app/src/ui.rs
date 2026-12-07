@@ -2,7 +2,7 @@
 //! navigation bar and over a status bar), and the message line.
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use rune::{Align, Anim, Color, Cursor, Cx, Drag, DragOutcome, El, GrowthSpec, Icon, KeyEvent, LiveRegion, Phase, ScrollSpec, Span, Tx, col, el, icon, row, text};
@@ -2490,6 +2490,14 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
         })
     });
 
+    // A cloud account: whether it shows among Este Computador's Clouds.
+    let drives_item = crate::tree::account_key(s, &node.id).map(|key| {
+        act_item(Act::ShowInDrives).key("tree-menu-show-in-drives").checked(s.drives_shown.shows(&key)).on_select(move |s: &mut State| {
+            s.tree_menu = None;
+            s.drives_shown.flip(&key);
+        })
+    });
+
     let props_pe = parent_entry;
     let props_item = act_item(Act::Properties).key("tree-menu-properties").icon(&icons::M_PROPERTIES).disabled(!can_props).on_select(move |s: &mut State| {
         s.tree_menu = None;
@@ -2512,6 +2520,9 @@ pub(crate) fn tree_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>
         .item(new_folder_item);
     if let Some(crypt_item) = crypt_item {
         menu = menu.item(crypt_item);
+    }
+    if let Some(drives_item) = drives_item {
+        menu = menu.separator().item(drives_item);
     }
     menu.separator()
         .item(props_item)
@@ -4962,6 +4973,79 @@ impl HubCard {
     }
 }
 
+/// An account's storage as Google reported it, for its card in Contas, its bar in the tree and
+/// its tile in Este Computador.
+pub(crate) fn drive_quota(s: &State, email: &str) -> HubQuota {
+    match s.quotas.get(email) {
+        Some(Some(q)) => match (q.limit.filter(|&l| l > 0), q.free()) {
+            (Some(total), Some(free)) => HubQuota::Known {
+                total,
+                free,
+                used_frac: (q.usage as f64 / total as f64).clamp(0.0, 1.0) as f32,
+                help: quota_help(*q),
+            },
+            _ => HubQuota::UnlimitedUsed { used: q.usage, help: quota_help(*q) },
+        },
+        Some(None) | None => HubQuota::Loading,
+    }
+}
+
+/// A server account's storage as its service reported it, or what stands for it where there is
+/// no quota (B2 pays as it goes, Telegram has no limit, a server shows its address).
+pub(crate) fn server_quota(s: &State, sv: &openexplorer_remote::Server) -> HubQuota {
+    use crate::servers::Provider;
+    match Provider::of_server(sv) {
+        Provider::OneDrive => match s.servers.onedrive.quotas.get(&sv.id) {
+            Some(Some(q)) if q.total > 0 => HubQuota::Known {
+                total: q.total,
+                free: q.remaining,
+                used_frac: (q.used as f64 / q.total as f64).clamp(0.0, 1.0) as f32,
+                help: tr!("common.used_size_of_whole_size", size = format_size(q.used), whole_size = whole_size(q.total)),
+            },
+            Some(Some(q)) => HubQuota::UnlimitedUsed {
+                used: q.used,
+                help: tr!("ui.used_size", size = format_size(q.used)),
+            },
+            Some(None) | None => HubQuota::Loading,
+        },
+        Provider::Dropbox => match s.servers.dropbox_quotas.get(&sv.id) {
+            Some(Some(q)) if q.total > 0 => {
+                let free = q.total.saturating_sub(q.used);
+                HubQuota::Known {
+                    total: q.total,
+                    free,
+                    used_frac: (q.used as f64 / q.total as f64).clamp(0.0, 1.0) as f32,
+                    help: tr!("common.used_size_of_whole_size", size = format_size(q.used), whole_size = whole_size(q.total)),
+                }
+            }
+            Some(Some(q)) => HubQuota::UnlimitedUsed {
+                used: q.used,
+                help: tr!("ui.used_size", size = format_size(q.used)),
+            },
+            Some(None) | None => HubQuota::Loading,
+        },
+        Provider::Mega => match s.servers.mega_quotas.get(&sv.id) {
+            Some(Some(q)) if q.total > 0 => {
+                let free = q.total.saturating_sub(q.used);
+                HubQuota::Known {
+                    total: q.total,
+                    free,
+                    used_frac: (q.used as f64 / q.total as f64).clamp(0.0, 1.0) as f32,
+                    help: crate::mega::quota_help(*q),
+                }
+            }
+            Some(Some(q)) => HubQuota::UnlimitedUsed {
+                used: q.used,
+                help: crate::mega::quota_help(*q),
+            },
+            Some(None) | None => HubQuota::Loading,
+        },
+        Provider::B2 => HubQuota::Info(t!("ui.pay_as_you_go_storage").into()),
+        Provider::Telegram => HubQuota::Info(t!("ui.unlimited_storage_private_channel").into()),
+        Provider::Nextcloud | Provider::OwnCloud | Provider::Sftp | Provider::Ftp | Provider::WebDav | Provider::GoogleDrive | Provider::Service(_) => HubQuota::Info(sv.address()),
+    }
+}
+
 pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
     use crate::servers::Provider;
     use openexplorer_remote::Protocol;
@@ -4971,18 +5055,7 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
     // 1. Google Drive accounts
     for a in &s.accounts {
         let user_name = (!a.name.trim().is_empty() && !a.name.eq_ignore_ascii_case(&a.email)).then(|| a.name.clone());
-        let quota = match s.quotas.get(&a.email) {
-            Some(Some(q)) => match (q.limit.filter(|&l| l > 0), q.free()) {
-                (Some(total), Some(free)) => HubQuota::Known {
-                    total,
-                    free,
-                    used_frac: (q.usage as f64 / total as f64).clamp(0.0, 1.0) as f32,
-                    help: quota_help(*q),
-                },
-                _ => HubQuota::UnlimitedUsed { used: q.usage, help: quota_help(*q) },
-            },
-            Some(None) | None => HubQuota::Loading,
-        };
+        let quota = drive_quota(s, &a.email);
         let in_pane = |p: usize| matches!(&s.panes[p].loc, Location::Drive { email, .. } if email == &a.email);
         out.push(HubCard {
             key: format!("gdrive:{}", a.email),
@@ -5014,19 +5087,7 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
                     .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(&email))
                     .map(str::to_string);
                 let drive_name = if business { "OneDrive For Business" } else { "OneDrive" }.to_string();
-                let quota = match s.servers.onedrive.quotas.get(&sv.id) {
-                    Some(Some(q)) if q.total > 0 => HubQuota::Known {
-                        total: q.total,
-                        free: q.remaining,
-                        used_frac: (q.used as f64 / q.total as f64).clamp(0.0, 1.0) as f32,
-                        help: tr!("common.used_size_of_whole_size", size = format_size(q.used), whole_size = whole_size(q.total)),
-                    },
-                    Some(Some(q)) => HubQuota::UnlimitedUsed {
-                        used: q.used,
-                        help: tr!("ui.used_size", size = format_size(q.used)),
-                    },
-                    Some(None) | None => HubQuota::Loading,
-                };
+                let quota = server_quota(s, sv);
                 out.push(HubCard {
                     key: format!("srv:{}", sv.id),
                     provider,
@@ -5046,22 +5107,7 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
                     .map(|m| m.name.trim())
                     .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(&sv.user))
                     .map(str::to_string);
-                let quota = match s.servers.dropbox_quotas.get(&sv.id) {
-                    Some(Some(q)) if q.total > 0 => {
-                        let free = q.total.saturating_sub(q.used);
-                        HubQuota::Known {
-                            total: q.total,
-                            free,
-                            used_frac: (q.used as f64 / q.total as f64).clamp(0.0, 1.0) as f32,
-                            help: tr!("common.used_size_of_whole_size", size = format_size(q.used), whole_size = whole_size(q.total)),
-                        }
-                    }
-                    Some(Some(q)) => HubQuota::UnlimitedUsed {
-                        used: q.used,
-                        help: tr!("ui.used_size", size = format_size(q.used)),
-                    },
-                    Some(None) | None => HubQuota::Loading,
-                };
+                let quota = server_quota(s, sv);
                 out.push(HubCard {
                     key: format!("srv:{}", sv.id),
                     provider,
@@ -5076,22 +5122,7 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
                 });
             }
             Provider::Mega => {
-                let quota = match s.servers.mega_quotas.get(&sv.id) {
-                    Some(Some(q)) if q.total > 0 => {
-                        let free = q.total.saturating_sub(q.used);
-                        HubQuota::Known {
-                            total: q.total,
-                            free,
-                            used_frac: (q.used as f64 / q.total as f64).clamp(0.0, 1.0) as f32,
-                            help: crate::mega::quota_help(*q),
-                        }
-                    }
-                    Some(Some(q)) => HubQuota::UnlimitedUsed {
-                        used: q.used,
-                        help: crate::mega::quota_help(*q),
-                    },
-                    Some(None) | None => HubQuota::Loading,
-                };
+                let quota = server_quota(s, sv);
                 out.push(HubCard {
                     key: format!("srv:{}", sv.id),
                     provider,
@@ -5113,7 +5144,7 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
                     drive_name: "Backblaze B2".into(),
                     user_name,
                     email_or_addr: sv.user.clone(),
-                    quota: HubQuota::Info(t!("ui.pay_as_you_go_storage").into()),
+                    quota: server_quota(s, sv),
                     open_loc: crate::b2::top(sv),
                     in_pane: std::array::from_fn(&in_pane),
                     edit_id: None,
@@ -5128,7 +5159,7 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
                     drive_name: "Telegram".into(),
                     user_name,
                     email_or_addr: format!("ID {}", sv.user),
-                    quota: HubQuota::Info(t!("ui.unlimited_storage_private_channel").into()),
+                    quota: server_quota(s, sv),
                     open_loc: crate::servers::folder(sv, Vec::new()),
                     in_pane: std::array::from_fn(&in_pane),
                     edit_id: None,
@@ -5142,7 +5173,6 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
                     _ => provider.label(),
                 }
                 .to_string();
-                let addr = sv.address();
                 let user_or_addr = if !sv.user.is_empty() {
                     format!("{}@{}", sv.user, sv.host)
                 } else {
@@ -5159,7 +5189,7 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
                     drive_name,
                     user_name,
                     email_or_addr: user_or_addr,
-                    quota: HubQuota::Info(addr),
+                    quota: server_quota(s, sv),
                     open_loc: crate::servers::folder(sv, Vec::new()),
                     in_pane: std::array::from_fn(&in_pane),
                     edit_id: Some(sv.id.clone()),
@@ -6496,8 +6526,10 @@ fn pane_drop_hover(s: &mut State, p: usize, over: bool, tx: &Tx) {
 /// Action strip directly beneath the navigation bar: split view-mode button (click icon to cycle,
 /// click chevron to pick exact mode), toggle folder tree visibility, and create a new folder.
 fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
-    let cur_mode = s.panes[p].view_mode;
-    let menu_open = s.view_mode_menu == Some(p);
+    let cur_mode = s.panes[p].shown_mode();
+    // Este Computador always shows tiles: the button shows them, dimmed.
+    let fixed = s.panes[p].loc == Location::Computer;
+    let menu_open = s.view_mode_menu == Some(p) && !fixed;
     let split_anchor = format!("view-mode-split-{p}");
     let cycle_help = tr!("ui.switch_view_mode_current_label", label = cur_mode.label());
     let pick_help = t!("ui.choose_view_mode");
@@ -6520,9 +6552,10 @@ fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
         .corners([k.radius.sm, 0.0, 0.0, k.radius.sm])
         .hover(k.c.hover)
         .press(k.c.pressed)
-        .cursor(Cursor::Pointer)
+        .cursor(if fixed { Cursor::Default } else { Cursor::Pointer })
+        .disabled(fixed)
         .on_press(move |s: &mut State| crate::cycle_view_mode(s, p))
-        .child(icon(cur_mode.icon(), 15.0).color(k.c.text_base));
+        .child(icon(cur_mode.icon(), 15.0).color(if fixed { k.c.text_faint } else { k.c.text_base }));
 
     let view_drop_btn = row()
         .key(format!("view-mode-drop-{p}"))
@@ -6535,8 +6568,12 @@ fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
         .corners([0.0, k.radius.sm, k.radius.sm, 0.0])
         .hover(k.c.hover)
         .press(k.c.pressed)
-        .cursor(Cursor::Pointer)
+        .cursor(if fixed { Cursor::Default } else { Cursor::Pointer })
+        .disabled(fixed)
         .on_press(move |s: &mut State| {
+            if s.panes[p].loc == Location::Computer {
+                return;
+            }
             let next = if s.view_mode_menu == Some(p) { None } else { Some(p) };
             s.active = p;
             s.view_menu_open = false;
@@ -6547,7 +6584,7 @@ fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
             s.search_scope_menu = None;
             s.view_mode_menu = next;
         })
-        .child(icon(&icons::CHEVRON_DOWN, 10.0).color(k.c.icon_muted));
+        .child(icon(&icons::CHEVRON_DOWN, 10.0).color(if fixed { k.c.text_faint } else { k.c.icon_muted }));
 
     let view_split = row()
         .key(split_anchor.clone())
@@ -7309,7 +7346,9 @@ fn tree_line(s: &State, k: &Kit, p: usize, line: &crate::tree::Line) -> El {
     };
     let (go, flip, here) = (node.clone(), node.clone(), line.key());
     let (ctx_node, ctx_here) = (node.clone(), here.clone());
-    let keyboard = s.tree.focused[p] && crate::tree::cursor(s, p) == Some(here.as_str());
+    // As in the list, the keyboard's row is outlined only when it isn't the folder shown: that
+    // row's fill already says where the keyboard is.
+    let keyboard = s.tree.focused[p] && !on && crate::tree::cursor(s, p) == Some(here.as_str());
     // A file drag over the row lands in its folder, lit as a pane is (see `crate::drop_plan`).
     let drop_on = crate::drop_row_of(s, p, false) == Some(here.as_str());
     let (drop_to, feedback_to, hover_to, move_to, middle_to) = (node.to.clone(), node.to.clone(), node.to.clone(), node.to.clone(), node.to.clone());
@@ -7327,27 +7366,31 @@ fn tree_line(s: &State, k: &Kit, p: usize, line: &crate::tree::Line) -> El {
     if node.opens && !empty {
         item = item.expanded(open);
     }
-    if drop_on {
-        item = item.border(1.5, k.c.text_accent).radius(k.radius.sm);
+    // The ring of the keyboard's row, or of the row a drag is over: as wide as the tree shows and
+    // held at its left edge, not the row's width, which a long name anywhere in the tree makes
+    // wider than the tree, its right end out of view.
+    let ring = if drop_on {
+        Some((k.c.text_accent, 1.5))
     } else if keyboard {
-        item = item.border(1.5, k.c.border_focus).radius(k.radius.sm);
+        Some((k.c.border_focus, 1.0))
+    } else {
+        None
+    };
+    if let Some((color, width)) = ring {
+        let shown = tree_shown_w(s, p);
+        item = item.radius(k.radius.sm).child(el().key("ring").absolute(0.0, 0.0).w(shown).h(line.height()).sticky_left(0.0).border(width, color).radius(k.radius.sm));
     }
+    // The folder shown is lit as a selected row of the list is.
     let fill = if drop_on {
         k.alpha(k.c.text_accent, if k.dark { 0.32 } else { 0.22 })
     } else if on {
-        k.alpha(k.c.text_accent, if k.dark { 0.24 } else { 0.16 })
+        selection_fill(k)
     } else {
         Color::TRANSPARENT
     };
-    item
-        .w_full()
-        .h(ROW_H)
-        .pl(indent(depth))
-        .pr(6.0)
-        .gap(4.0)
-        .center_y()
+    let item = item
         .fill(fill)
-        .hover(if on { k.alpha(k.c.text_accent, 0.24) } else { k.alpha(k.c.text_base, 0.05) })
+        .hover(if on { fill } else { k.alpha(k.c.text_base, 0.05) })
         .on_drop_files(move |s: &mut State, files: &[PathBuf], tx: &mut Tx| {
             if let Some(to) = &drop_to {
                 let plan = crate::landing_plan(s, Some(to), files, tx.drag_mods(), tx.drag_operations(), tx.drop_operation());
@@ -7380,15 +7423,104 @@ fn tree_line(s: &State, k: &Kit, p: usize, line: &crate::tree::Line) -> El {
             s.active = p;
             crate::tree::set_cursor(s, p, ctx_here.clone());
             s.tree_menu = Some((p, (*ctx_node).clone(), open, empty, at));
-        })
-        .child(arrow)
-        .child(row().gap(6.0).center_y().child(shell_icon(s, node.icon.as_ref(), node.fallback, 16.0)).child(
-            text(node.label.clone()).font(k.ty.text_small).color(k.c.text_base),
-        ))
+        });
+    let item = item.w_full().h(line.height()).pl(indent(depth)).pr(6.0).gap(4.0).center_y();
+    let name = text(node.label.clone()).font(k.ty.text_small).color(k.c.text_base);
+    let inner = row().gap(6.0).center_y().child(shell_icon(s, node.icon.as_ref(), node.fallback, 16.0));
+    let inner = match tree_meter(s, &node.id) {
+        // A disk's free space, or a cloud account's quota, in a bar under its name, as
+        // Explorer's Storage rows: the row is taller (`tree::METER_ROW_H`) and the bar one width
+        // whatever the name's. A tree too narrow for it shrinks the bar to what it shows past the
+        // icon, rather than cutting its end off.
+        Some((used, help)) => {
+            let room = tree_shown_w(s, p) - (indent(depth) + 16.0 + 4.0 + 16.0 + 6.0) - 6.0;
+            let bar = capacity_bar(k, used, 5.0).key("meter").w(room.clamp(TREE_BAR_MIN_W, TREE_BAR_W));
+            let label = col().grow(1.0).min_w(0.0).gap(2.0).child(name).child(bar);
+            inner.grow(1.0).min_w(0.0).child(if help.is_empty() { label } else { label.help(help) })
+        }
+        None => inner.child(name),
+    };
+    item.child(arrow).child(inner)
+}
+
+/// A selected row's fill, in the list and the tree alike.
+pub(crate) fn selection_fill(k: &Kit) -> Color {
+    k.alpha(k.c.text_accent, if k.dark { 0.26 } else { 0.18 })
+}
+
+/// How wide the bar under a tree row's name is, in a tree wide enough for it, and at least.
+const TREE_BAR_W: f32 = 124.0;
+const TREE_BAR_MIN_W: f32 = 12.0;
+
+/// How wide pane `p`'s tree shows its rows, short of the scroll bar's gutter.
+fn tree_shown_w(s: &State, p: usize) -> f32 {
+    s.layout.tree[p] - crate::scrollbars::GUTTER - 1.0
+}
+
+/// A capacity bar, as Explorer draws a disk's: the share in use over a track as wide as it's
+/// given, red once nine tenths are used. `None`: nothing known yet, the track alone.
+pub(crate) fn capacity_bar(k: &Kit, used: Option<f32>, height: f32) -> El {
+    let track = k.alpha(k.c.text_base, if k.dark { 0.16 } else { 0.12 });
+    // A tile's thick bar has round ends and Explorer's own strong blue and red, which a wide
+    // bar in the selection's lighter blue looks washed out beside; a tree row's thin one has
+    // nearly square ends and the app's accent.
+    let tile = height > 6.0;
+    let r = if tile { 3.0 } else { 1.0 };
+    let mut bar = row().w_full().h(height).radius(r).fill(track);
+    // A known empty disk keeps a sliver, apart from one whose space isn't known yet.
+    if let Some(used) = used {
+        // The kit's danger red is a text colour, too dark for a bar on a light window.
+        let full = match (tile, k.dark) {
+            (true, true) => rune::oklch(0.70, 0.19, 22.0),
+            (false, true) => k.c.danger.fg,
+            (_, false) => rune::oklch(0.60, 0.21, 27.0),
+        };
+        let fill = if used >= 0.9 {
+            full
+        } else if tile {
+            rune::oklch(0.52, 0.15, 255.0)
+        } else {
+            k.c.text_accent
+        };
+        // A sliver still shows on a nearly empty disk. The fill rounds its own ends rather than
+        // being clipped by the track's: a soft clip blurs the bar's top and bottom edges.
+        let end = if used >= 0.99 { r } else { 0.0 };
+        bar = bar.child(el().w_frac(used.max(0.02)).h_full().corners([r, end, end, r]).fill(fill));
+    }
+    bar
+}
+
+/// The bar under a tree row's name, and its words on hover: a disk under Unidades, or a cloud
+/// account under Contas whose service reports a quota. `None`: no bar. The share used is
+/// `None` until it's read, which shows the track alone.
+pub(crate) fn tree_meter(s: &State, id: &crate::tree::NodeId) -> Option<(Option<f32>, String)> {
+    use crate::tree::NodeId;
+    match id {
+        NodeId::Disk(d) => Some(match s.disk_space.get(d) {
+            Some(sp) => (Some(sp.used()), tr!("common.free_free_of_total", free = format_size(sp.free), total = whole_size(sp.total))),
+            None => (None, String::new()),
+        }),
+        NodeId::Account(email) => quota_meter(drive_quota(s, email)),
+        NodeId::Server(id, path) if path.is_empty() => {
+            let sv = s.servers.list.iter().find(|sv| &sv.id == id && !is_encrypted(sv))?;
+            quota_meter(server_quota(s, sv))
+        }
+        _ => None,
+    }
+}
+
+/// An account's bar: only where its service reports a limit. An account with none (Telegram,
+/// B2, a server, Google without a limit) shows no bar.
+fn quota_meter(q: HubQuota) -> Option<(Option<f32>, String)> {
+    match q {
+        HubQuota::Known { total, free, used_frac, .. } => Some((Some(used_frac), tr!("common.free_free_of_total", free = format_size(free), total = whole_size(total)))),
+        HubQuota::Loading => Some((None, String::new())),
+        HubQuota::UnlimitedUsed { .. } | HubQuota::Info(_) => None,
+    }
 }
 
 fn heading(k: &Kit, label: &str) -> El {
-    row().w_full().h(24.0).px(10.0).pt(6.0).center_y().child(text(label.to_string()).font(k.ty.text_xsmall).color(k.c.text_faint))
+    row().w_full().h(crate::tree::HEADING_H).px(10.0).pt(6.0).center_y().child(text(label.to_string()).font(k.ty.text_xsmall).color(k.c.text_faint))
 }
 
 /// The scroll view of pane `p`'s tree, which `poll` scrolls to the folder shown.
@@ -7443,8 +7575,9 @@ pub(crate) fn tree_view(s: &State, k: &Kit, p: usize, wrap: impl FnOnce(El) -> E
     // highlight reaches across it whatever the rows' names, and grows only with a name that
     // reaches past it.
     // A point short of it, so no rounding at a fractional scale makes a sideways bar.
-    let min_w = tree_content_width(&lines).max(s.layout.tree[p] - crate::scrollbars::GUTTER - 1.0);
+    let min_w = tree_content_width(&lines).max(tree_shown_w(s, p));
     let (keys, kit, n) = (lines.clone(), k.clone(), lines.len());
+    let heights: Vec<f32> = lines.iter().map(crate::tree::Line::height).collect();
     // Screen readers say a folder's place among its siblings ("2 of 3"), not among every row.
     let places = crate::tree::set_positions(&lines);
     let rows = col()
@@ -7454,6 +7587,8 @@ pub(crate) fn tree_view(s: &State, k: &Kit, p: usize, wrap: impl FnOnce(El) -> E
         .pb(6.0)
         .growth(GrowthSpec::default())
         .virtual_rows(n, ROW_H, move |_: &State, i| Cow::Owned(format!("t:{}", keys[i].key())), move |s: &State, i| tree_line(s, &kit, p, &lines[i]))
+        // A row with a bar under its name is taller than the others.
+        .virtual_row_heights(move |_: &State, i| heights.get(i).copied())
         .virtual_row_set_pos(move |i| places.get(i).copied().flatten())
         .virtual_rows_version((s.tree.version, s.panes[p].moves, s.accounts.len(), s.servers.list.len(), crate::drop_row_of(s, p, false).map(str::to_string)));
     let at = crate::tree::cursor(s, p).map(|c| format!("t:{c}")).unwrap_or_default();
@@ -7585,6 +7720,104 @@ fn list_rows_for(viewport_h: f32) -> usize {
 /// opens, as Explorer's folders do; anywhere else on the list the drag lands in the folder the
 /// pane shows. Lit with `lit` (fill, edge) while it's the drop's target. A folder being dragged
 /// passes its own drag on to the pane.
+/// The height of a group's name over Este Computador's tiles.
+const TILES_HEAD_H: f32 = 30.0;
+/// How thick a tile's capacity bar is.
+const TILE_BAR_H: f32 = 9.0;
+
+/// A group's name over Este Computador's tiles: Devices and drives, Clouds.
+fn tiles_head(k: &Kit, key: &str, label: &str) -> El {
+    row().key(key.to_string()).w_full().h(TILES_HEAD_H).px(GRID_PAD + 4.0).center_y().child(text(label.to_string()).font(k.ty.text_small).color(k.c.text_muted))
+}
+
+/// One of Este Computador's disks as Explorer shows it: its icon, its name, a bar of the space
+/// in use and "X free of Y" under it.
+fn disk_tile(s: &State, k: &Kit, p: usize, e: &crate::model::Entry) -> El {
+    let pane = &s.panes[p];
+    let (tile_w, tile_h, icon_size) = ViewMode::Tiles.tile_metrics();
+    let is_sel = pane.selected.contains(&e.id);
+    let space = s.disk_space.get(Path::new(&e.id)).copied();
+    let words = space.map(|sp| tr!("common.free_free_of_total", free = format_size(sp.free), total = whole_size(sp.total)));
+    let mut tile = row()
+        .key(row_key(&e.id))
+        .role("row")
+        .label(shown(&e.name))
+        .focus_selected(is_sel)
+        .w(tile_w)
+        .h(tile_h)
+        .px(8.0)
+        .gap(10.0)
+        .center_y()
+        .radius(k.radius.sm)
+        .clip_soft(k.radius.sm);
+    tile = if is_sel { tile.fill(selection_fill(k)) } else { tile.hover(k.alpha(k.c.text_base, if k.dark { 0.065 } else { 0.05 })) };
+    if s.active == p && !is_sel && pane.cursor.as_deref() == Some(e.id.as_str()) {
+        tile = tile.outline(1.0, -1.0, k.c.border_focus);
+    }
+    let mut about = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(4.0)
+        .child(text(shown(&e.name)).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0))
+        .child(capacity_bar(k, space.map(|sp| sp.used()), TILE_BAR_H));
+    if let Some(words) = words {
+        about = about.child(text(words).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0));
+    }
+    tile.child(entry_icon(s, &pane.loc, e, icon_size)).child(about)
+}
+
+/// Este Computador's Clouds: each account shown in Drives (see [`crate::tree::DrivesShown`]),
+/// as a disk tile is, its quota in the bar where its service reports one and the hub's words
+/// where it doesn't. A press opens the account. Not items of the pane: nothing selects, copies
+/// or drops on them.
+fn cloud_tiles(s: &State, k: &Kit, p: usize, cols: usize) -> Option<El> {
+    let (tile_w, tile_h, icon_size) = ViewMode::Tiles.tile_metrics();
+    let cards: Vec<HubCard> = hub_cards(s).into_iter().filter(|c| s.drives_shown.shows(&c.key)).collect();
+    if cards.is_empty() {
+        return None;
+    }
+    let mut out = col().key("clouds").w_full().pb(2.0 * GRID_PAD).child(tiles_head(k, "clouds-head", t!("ui.clouds")));
+    for (n, chunk) in cards.chunks(cols.max(1)).enumerate() {
+        let mut line = row().key(format!("cr-{n}")).w_full().h(tile_h + GRID_GAP).px(GRID_PAD).gap(GRID_GAP).items_start();
+        for c in chunk {
+            let title = format!("{} · {}", c.drive_name, c.email_or_addr);
+            let (used, words) = match &c.quota {
+                HubQuota::Known { total, free, used_frac, .. } => (Some(Some(*used_frac)), tr!("common.free_free_of_total", free = format_size(*free), total = whole_size(*total))),
+                HubQuota::UnlimitedUsed { used, .. } => (None, tr!("ui.size_used_unlimited", size = format_size(*used))),
+                HubQuota::Loading => (Some(None), String::new()),
+                HubQuota::Info(info) => (None, info.clone()),
+            };
+            let mut about = col().grow(1.0).min_w(0.0).gap(4.0).child(text(title.clone()).font(k.ty.text_small).color(k.c.text_base).truncate().min_w(0.0).help_when_truncated(title.clone()));
+            if let Some(used) = used {
+                about = about.child(capacity_bar(k, used, TILE_BAR_H));
+            }
+            if !words.is_empty() {
+                about = about.child(text(words).font(k.ty.text_xsmall).color(k.c.text_muted).truncate().min_w(0.0));
+            }
+            let to = c.open_loc.clone();
+            line = line.child(
+                row()
+                    .key(format!("cloud:{}", c.key))
+                    .role("button")
+                    .label(title)
+                    .w(tile_w)
+                    .h(tile_h)
+                    .px(8.0)
+                    .gap(10.0)
+                    .center_y()
+                    .radius(k.radius.sm)
+                    .hover(k.alpha(k.c.text_base, if k.dark { 0.065 } else { 0.05 }))
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut State| navigate(s, p, to.clone()))
+                    .child(row().size(icon_size, icon_size).center().child(icon(c.provider.icon(), icon_size - 10.0)))
+                    .child(about),
+            );
+        }
+        out = out.child(line);
+    }
+    Some(out)
+}
+
 fn folder_drop(el: El, s: &State, p: usize, e: &crate::model::Entry, lit: (Color, Color)) -> El {
     if !e.is_dir {
         return el;
@@ -7669,7 +7902,7 @@ fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
 
 fn list(s: &State, k: &Kit, p: usize) -> El {
     let pane = &s.panes[p];
-    let mode = pane.view_mode;
+    let mode = pane.shown_mode();
     let w = s.layout.columns[p];
     let total: f32 = w.iter().sum();
     let order = s.layout.col_order[p];
@@ -7682,7 +7915,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
     let clip_anim = s.settings.clipboard_animated();
     let zebra = s.settings.zebra_stripes;
 
-    let selected = k.alpha(k.c.text_accent, if k.dark { 0.26 } else { 0.18 });
+    let selected = selection_fill(k);
     // A folder a file drag is over, lit as the tree's folders are.
     let drop_lit = (k.alpha(k.c.text_accent, if k.dark { 0.32 } else { 0.22 }), k.c.text_accent);
     let hover = k.alpha(k.c.text_base, if k.dark { 0.065 } else { 0.05 });
@@ -7930,15 +8163,17 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                     .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
             }
         }
-        ViewMode::ExtraLargeIcons | ViewMode::LargeIcons | ViewMode::MediumIcons => {
+        ViewMode::ExtraLargeIcons | ViewMode::LargeIcons | ViewMode::MediumIcons | ViewMode::Tiles => {
             let (tile_w, tile_h, icon_size) = mode.tile_metrics();
             let vp_w = s.views[p].rect[2];
             let cols = if vp_w > 0.0 { grid_columns_for(vp_w, tile_w) } else { s.grid_cols[p].max(1) };
             let grid_rows = n.div_ceil(cols);
+            // Este Computador's tiles sit under their group's name.
+            let head = if mode == ViewMode::Tiles { TILES_HEAD_H } else { 0.0 };
             flow.set(crate::lasso::Flow {
                 per_line: cols,
                 rows: true,
-                origin: [GRID_PAD, GRID_PAD],
+                origin: [GRID_PAD, GRID_PAD + head],
                 step: [tile_w + GRID_GAP, tile_h + GRID_GAP],
                 item: [tile_w, tile_h],
                 header: 0.0,
@@ -7946,6 +8181,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
             });
             let row_h = tile_h + GRID_GAP;
             let radius = k.radius.sm;
+            let tile_kit = k.clone();
             let build = move |s: &State, row_idx: usize| -> El {
                 let pane = &s.panes[p];
                 let start = row_idx * cols;
@@ -7953,6 +8189,10 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                 let mut line = row().key(format!("gr-{row_idx}")).w_full().h(row_h).px(GRID_PAD).gap(GRID_GAP).items_start();
                 for i in start..end {
                     let e = &pane.entries[i];
+                    if mode == ViewMode::Tiles {
+                        line = line.child(wire_entry_interactions(folder_drop(disk_tile(s, &tile_kit, p, e), s, p, e, drop_lit), p, &e.id));
+                        continue;
+                    }
                     let is_sel = pane.selected.contains(&e.id);
                     let mut tile = col()
                         .key(row_key(&e.id))
@@ -7992,14 +8232,19 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                 }
                 line
             };
-            col()
+            let grid = col()
                 .key("rows-grid")
                 .w_full()
                 .pt(GRID_PAD)
                 .pb(2.0 * GRID_PAD)
                 .growth(GrowthSpec::default())
                 .virtual_rows(grid_rows, row_h, move |_, row_idx| Cow::Owned(format!("gr-{row_idx}")), build)
-                .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)))
+                .virtual_rows_version((pane.version, mode, cols, s.renaming.as_ref().map(|(rp, e)| (*rp, e.id.clone())), crate::drop_row_of(s, p, true).map(str::to_string)));
+            if mode == ViewMode::Tiles {
+                col().key("drives-view").w_full().child(tiles_head(k, "drives-head", t!("ui.devices_and_drives"))).child(grid).children(cloud_tiles(s, k, p, cols))
+            } else {
+                grid
+            }
         }
     };
 
@@ -8276,7 +8521,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         // Track hovered row for the gliding hover highlight; returns live_only when the row
         // doesn't change so pointer motion inside a row triggers zero view rebuilds.
         .on_pointer_move_local(move |s: &mut State, ev: rune::PointerEvent, tx: &mut Tx| {
-            if !s.settings.hover_animated() || s.panes[p].view_mode != ViewMode::Details {
+            if !s.settings.hover_animated() || s.panes[p].shown_mode() != ViewMode::Details {
                 tx.live_only();
                 return;
             }
@@ -8313,11 +8558,11 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
             // scrolls them sideways, as in Windows Explorer. Shift's turn and a sideways swipe
             // stay Rune's; a swipe mostly up or down (a trackpad's carries a little sideways
             // too) is ours.
-            if s.panes[p].view_mode == ViewMode::List && s.panes[p].entries.len() <= LIST_HORIZ_MAX && !(e.mods.ctrl || e.mods.cmd || e.mods.shift) && e.dx.abs() < e.dy.abs() {
+            if s.panes[p].shown_mode() == ViewMode::List && s.panes[p].entries.len() <= LIST_HORIZ_MAX && !(e.mods.ctrl || e.mods.cmd || e.mods.shift) && e.dx.abs() < e.dy.abs() {
                 return wheel_sideways(s, p, e, tx);
             }
             // The zoom is Details': the other views keep their sizes.
-            if !(e.mods.ctrl || e.mods.cmd) || s.panes[p].view_mode != ViewMode::Details {
+            if !(e.mods.ctrl || e.mods.cmd) || s.panes[p].shown_mode() != ViewMode::Details {
                 return false;
             }
             let delta = if e.dy > 0.0 { 1.0 } else if e.dy < 0.0 { -1.0 } else { 0.0 };
@@ -8328,7 +8573,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         })
         // Trackpad pinch-to-zoom.
         .on_magnify(move |s: &mut State, e: rune::MagnifyEvent, tx: &mut Tx| {
-            if s.panes[p].view_mode != ViewMode::Details {
+            if s.panes[p].shown_mode() != ViewMode::Details {
                 return false;
             }
             if s.zoom[p].scale_by(1.0 + e.delta, s.now, s.settings.zoom_animated()) && s.zoom[p].is_animating() {
@@ -8340,7 +8585,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
         // Page Up and Page Down move by. Only handlers read them, so the view needn't run again.
         .on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
             s.views[p].rect = r;
-            let mode = s.panes[p].view_mode;
+            let mode = s.panes[p].shown_mode();
             if mode.is_grid() {
                 let (tile_w, tile_h, _) = mode.tile_metrics();
                 let new_cols = grid_columns_for(r[2], tile_w);

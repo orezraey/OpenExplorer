@@ -2157,7 +2157,18 @@ struct AboutQuota {
 fn cmd_about(s: &mut State, raw: &str, json: bool, out: &mut dyn Write) -> Result<(), String> {
     let remote = match parse_spec(raw) {
         PathSpec::Remote { name, .. } => find_remote(s, name)?,
-        PathSpec::Local(_) => return Err(t!("cli.about_not_supported").into()),
+        // The disk holding a local path, as rclone's local backend: what the window's Este
+        // Computador shows.
+        PathSpec::Local(path) => {
+            let at = std::path::Path::new(path);
+            if !at.exists() {
+                return Err(tr!("cli.path_not_found", path));
+            }
+            // A file: the folder holding it, which Windows asks for.
+            let dir = if at.is_dir() { at } else { at.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")) };
+            let sp = crate::mounts::space(dir).ok_or_else(|| tr!("cli.disk_space_unknown", path))?;
+            return print_about(AboutQuota { total: Some(sp.total), used: Some(sp.total.saturating_sub(sp.free)), free: Some(sp.free), trashed: None }, json, out);
+        }
     };
     let quota = match remote.kind {
         RemoteKind::Drive { email } => {
@@ -2199,7 +2210,11 @@ fn cmd_about(s: &mut State, raw: &str, json: bool, out: &mut dyn Write) -> Resul
             }
         },
     };
+    print_about(quota, json, out)
+}
 
+/// `about`'s answer: rows of total, used, free and trashed, or one JSON object in bytes.
+fn print_about(quota: AboutQuota, json: bool, out: &mut dyn Write) -> Result<(), String> {
     if json {
         let encoded = serde_json::to_string(&quota).map_err(|e| e.to_string())?;
         let _ = writeln!(out, "{encoded}");
@@ -4425,6 +4440,8 @@ mod tests {
             // send to a trash wherever there is one.
             Act::DeletePermanently => Cli(&["deletefile", "purge"]),
             Act::Expand | Act::Collapse => GuiOnly("opens or closes a folder in the tree on screen"),
+            // `about` reads any account's space; which tiles Este Computador shows is the screen's.
+            Act::ShowInDrives => GuiOnly("picks which accounts Este Computador's Clouds show on screen"),
         }
     }
 
@@ -5851,9 +5868,29 @@ mod tests {
         assert_eq!(q["free"], (2u64 << 30) - 1234);
         assert!(q.get("trashed").is_none() || q["trashed"].is_null(), "{q}");
 
-        // Unsupported places: local path, WebDAV, Telegram.
+        // A local path: the disk holding it, as Este Computador shows it.
+        let (code, out, err) = run_on(&mut s, &["about", &seed.display().to_string(), "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        let q: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let (total, used, free) = (q["total"].as_u64().unwrap(), q["used"].as_u64().unwrap(), q["free"].as_u64().unwrap());
+        assert!(total > 0 && free <= total && used + free == total, "{q}");
+        assert!(q.get("trashed").is_none(), "{q}");
+        let (code, out, err) = run_on(&mut s, &["about", &seed.display().to_string()]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert!(out.contains(t!("cli.about_total")) && out.contains(t!("cli.about_used")) && out.contains(t!("cli.about_free")), "{out}");
+        // A file: the disk holding it.
+        let (code, out, err) = run_on(&mut s, &["about", &seed.join("payload.bin").display().to_string(), "--json"]);
+        assert_eq!(code, EXIT_OK, "{err}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["total"], total, "{out}");
+        // A path that isn't there says so.
+        let gone = tmp.path().join("gone").display().to_string();
+        let (code, _, err) = run_on(&mut s, &["about", &gone]);
+        assert_eq!(code, EXIT_ERR, "{err}");
+        assert!(err.contains(&tr!("cli.path_not_found", path = gone.as_str())), "{err}");
+
+        // Unsupported places: WebDAV, Telegram.
         let unsupported: String = t!("cli.about_not_supported").into();
-        for target in [seed.display().to_string(), "LocalDAV:".to_string(), "telegram-CliTGAbout:".to_string()] {
+        for target in ["LocalDAV:".to_string(), "telegram-CliTGAbout:".to_string()] {
             let (code, _, err) = run_on(&mut s, &["about", &target]);
             assert_eq!(code, EXIT_ERR, "{target}: {err}");
             assert!(err.contains(&unsupported), "{target}: {err}");

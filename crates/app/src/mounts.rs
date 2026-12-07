@@ -22,6 +22,66 @@ pub fn disk_id(root: &Path) -> String {
     root.display().to_string()
 }
 
+/// A disk's size and the bytes on it this user may still write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskSpace {
+    pub total: u64,
+    pub free: u64,
+}
+
+impl DiskSpace {
+    /// The share in use, from 0 to 1.
+    pub fn used(self) -> f32 {
+        if self.total == 0 { 0.0 } else { (self.total.saturating_sub(self.free) as f64 / self.total as f64).clamp(0.0, 1.0) as f32 }
+    }
+}
+
+/// The space of the disk holding `dir`: `GetDiskFreeSpaceExW` on Windows, `statvfs` elsewhere.
+/// It may wait as long as a network disk's server takes to answer: never call it on the
+/// window's thread. `None` for a drive with nothing in it (an empty card reader) or one that
+/// doesn't answer.
+pub fn space(dir: &Path) -> Option<DiskSpace> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let (mut free, mut total) = (0u64, 0u64);
+        // An empty card reader or DVD drive answers "not ready" rather than the system asking
+        // for a disk in a dialog of its own; the thread's old mode comes back after.
+        let mut old = 0;
+        // SAFETY: a valid out pointer for the old mode.
+        let set = unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut old) } != 0;
+        // SAFETY: a NUL-terminated path and valid out pointers; the last out may be null.
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) } != 0;
+        if set {
+            // SAFETY: puts back the mode read above.
+            unsafe { SetThreadErrorMode(old, std::ptr::null_mut()) };
+        }
+        (ok && total > 0).then_some(DiskSpace { total, free })
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        // SAFETY: an all-zero statvfs is valid; a NUL-terminated path and a valid out pointer.
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        // The counts are 32-bit on macOS: widened before they're multiplied.
+        let unit = st.f_frsize as u64;
+        let total = (st.f_blocks as u64).saturating_mul(unit);
+        let free = (st.f_bavail as u64).saturating_mul(unit);
+        (total > 0).then_some(DiskSpace { total, free })
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
 /// A disk's name until the system's comes (see [`names`]): on Windows by its kind and letter
 /// ("Disco local (C:)"); elsewhere a disk is a folder ("/media/ana/PEN") and shows by its name,
 /// `/` by its kind.
@@ -373,6 +433,17 @@ mod win {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// A folder's disk says its size and what's free on it; a path that isn't there says nothing.
+    #[test]
+    fn a_disk_says_its_size_and_free_space() {
+        let sp = space(&std::env::temp_dir()).expect("the temp folder's disk");
+        assert!(sp.total > 0 && sp.free <= sp.total, "{sp:?}");
+        assert!((0.0..=1.0).contains(&sp.used()));
+        assert_eq!(space(&std::env::temp_dir().join("openexplorer-no-such-folder").join("deeper")), None);
+        assert_eq!(DiskSpace { total: 200, free: 20 }.used(), 0.9);
+        assert_eq!(DiskSpace { total: 0, free: 0 }.used(), 0.0);
+    }
 
     /// From a Linux mount table only `/`, removable disks, network and rclone mounts, and the
     /// home folder's mounts show; the system's own and hidden folders' don't.

@@ -91,6 +91,9 @@ acts! {
         /// A tree folder's Expandir, or Recolher when it is open.
         Expand,
         Collapse,
+        /// Mostrar em Unidades, ticked or not, on a cloud account in the tree: whether it shows
+        /// among Este Computador's Clouds.
+        ShowInDrives,
     }
 }
 
@@ -118,6 +121,7 @@ impl Act {
             Act::OpenAsEncryptedFolder => t!("encrypted.open_as_encrypted_folder"),
             Act::DeletedItems => t!("ui.deleted_items"),
             Act::Properties => t!("common.properties"),
+            Act::ShowInDrives => t!("tree.show_in_drives"),
             Act::Restore => t!("common.restore"),
             Act::DeletePermanently => t!("ui.delete_permanently"),
             Act::EmptyTrash => t!("common.empty_trash"),

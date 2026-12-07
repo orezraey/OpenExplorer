@@ -297,7 +297,7 @@ pub fn press(s: &mut State, p: usize, at: [f32; 2], ctrl: bool) -> bool {
     s.active = p;
     s.kbd_sel[p].stop();
     s.lasso_fade = None;
-    let mode = s.panes[p].view_mode;
+    let mode = s.panes[p].shown_mode();
     if mode != crate::model::ViewMode::Details {
         if !ctrl {
             s.panes[p].selected.clear();
