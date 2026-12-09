@@ -2510,6 +2510,8 @@
   "tips.click_to_copy": "Click to copy",
   "tips.copy_code": "Copy {{code}}",
   "tips.couldnt_open_the_browser": "Couldn't open the browser: {{error}}",
+  "transfers.already_under_way.one": "Left out 1 item already on its way to this folder.",
+  "transfers.already_under_way.other": "Left out {{count}} items already on their way to this folder.",
   "transfers.canceled": "Canceled",
   "transfers.canceling": "Canceling…",
   "transfers.copied": "Copied",
