@@ -215,7 +215,7 @@ pub fn prepare(bytes: Vec<u8>, form: Form, lang: Option<&str>) -> Result<Doc, St
         return Err(t!("preview.too_many_lines").to_string());
     }
     let last = rows.iter().map(|r| r.number).max().unwrap_or(1);
-    let highlights = if form == Form::Plain { Vec::new() } else { rune_kit::syntax::builtin(lang, &text) };
+    let highlights = if form == Form::Plain { Vec::new() } else { rune_kit::syntax::Highlighter::builtin().highlight(lang, &text).to_vec() };
     // Only code keeps its lines whole; text, and Markdown too long to format, wrap.
     Ok(Doc { text, view: View::Lines(Lines { rows, highlights, widest, last, wrap: form != Form::Code, numbers: true }), width: None })
 }
@@ -462,19 +462,19 @@ pub fn zoom_bar(k: &Kit, words: String, zoom: fn(&mut State, i32), close: fn(&mu
         .size(rune_kit::ButtonSize::Small)
         .help(normal)
         .label_with(move |_, ink| text(words).font(tnum).color(ink))
-        .on_press_tx(move |s: &mut State, _: &mut Tx| zoom(s, 0))
+        .on_press(move |s: &mut State, _: &mut Tx| zoom(s, 0))
         .build(k)
         .key("image-preview-zoom-level")
-        .min_w(58.0);
+        .min_w(68.0);
     let button = |glyph, label: rune::Label, key: &'static str, by: i32| {
         IconButton::new(glyph)
             .variant(IconButtonVariant::Ghost)
             .label(rune::labels::label(label))
-            .on_press_tx(move |s: &mut State, _: &mut Tx| zoom(s, by))
+            .on_press(move |s: &mut State, _: &mut Tx| zoom(s, by))
             .build(k)
             .key(key)
     };
-    let close = IconButton::new(k.glyph.close).variant(IconButtonVariant::Ghost).label(rune::labels::label(rune::Label::Close)).on_press_tx(close).build(k).key(rune_kit::image_zoom::CLOSE_KEY);
+    let close = IconButton::new(k.glyph.close).variant(IconButtonVariant::Ghost).label(rune::labels::label(rune::Label::Close)).on_press(close).build(k).key(rune_kit::image_zoom::CLOSE_KEY);
     let bar = row()
         .key("image-preview-controls")
         .gap(2.0)

@@ -390,8 +390,6 @@ getrandom 0.4.3  (MIT OR Apache-2.0)
     https://github.com/rust-random/getrandom
 ghash 0.6.0  (Apache-2.0 OR MIT)
     https://github.com/RustCrypto/universal-hashes
-gif 0.13.3  (MIT OR Apache-2.0)
-    https://github.com/image-rs/image-gif
 gif 0.14.2  (MIT OR Apache-2.0)
     https://github.com/image-rs/image-gif
 gl_generator 0.14.0  (Apache-2.0)
@@ -532,6 +530,8 @@ image-webp 0.2.4  (MIT OR Apache-2.0)
     https://github.com/image-rs/image-webp
 imagesize 0.13.0  (MIT)
     https://github.com/Roughsketch/imagesize
+imagesize 0.15.0  (MIT)
+    https://github.com/Roughsketch/imagesize
 indexmap 2.14.2  (Apache-2.0 OR MIT)
     https://github.com/indexmap-rs/indexmap
 inout 0.1.4  (MIT OR Apache-2.0)
@@ -610,8 +610,6 @@ khronos-egl 6.0.0  (MIT/Apache-2.0)
     https://github.com/timothee-haudebourg/khronos-egl
 khronos_api 3.1.0  (Apache-2.0)
     https://github.com/brendanzab/gl-rs/
-kurbo 0.11.3  (Apache-2.0 OR MIT)
-    https://github.com/linebender/kurbo
 kurbo 0.13.1  (Apache-2.0 OR MIT)
     https://github.com/linebender/kurbo
 lazy-regex 3.6.2  (MIT)
@@ -892,8 +890,6 @@ pkg-config 0.3.34  (MIT OR Apache-2.0)
     https://github.com/rust-lang/pkg-config-rs
 plain 0.2.3  (MIT/Apache-2.0)
     https://github.com/randomites/plain
-png 0.17.16  (MIT OR Apache-2.0)
-    https://github.com/image-rs/image-png
 png 0.18.1  (MIT OR Apache-2.0)
     https://github.com/image-rs/image-png
 polling 3.11.0  (Apache-2.0 OR MIT)
@@ -926,6 +922,8 @@ proc-macro-crate 3.5.0  (MIT OR Apache-2.0)
     https://github.com/bkchr/proc-macro-crate
 proc-macro2 1.0.107  (MIT OR Apache-2.0)
     https://github.com/dtolnay/proc-macro2
+procwatch 0.1.0  (MIT)
+    https://github.com/anomalyco/rune
 profiling 1.0.18  (MIT OR Apache-2.0)
     https://github.com/aclysma/profiling
 psm 0.1.32  (MIT OR Apache-2.0)
@@ -984,7 +982,7 @@ regex-syntax 0.8.11  (MIT OR Apache-2.0)
     https://github.com/rust-lang/regex
 renderdoc-sys 1.1.0  (MIT OR Apache-2.0)
     https://github.com/ebkalderon/renderdoc-rs
-resvg 0.45.1  (Apache-2.0 OR MIT)
+resvg 0.50.0  (Apache-2.0 OR MIT)
     https://github.com/linebender/resvg
 rfc6979 0.6.0  (Apache-2.0 OR MIT)
     https://github.com/RustCrypto/signatures
@@ -992,8 +990,6 @@ rgb 0.8.53  (MIT)
     https://github.com/kornelski/rust-rgb
 ring 0.17.14  (Apache-2.0 AND ISC)
     https://github.com/briansmith/ring
-roxmltree 0.20.0  (MIT OR Apache-2.0)
-    https://github.com/RazrFalcon/roxmltree
 roxmltree 0.21.2  (MIT OR Apache-2.0)
     https://github.com/RazrFalcon/roxmltree
 rsa 0.10.0  (MIT OR Apache-2.0)
@@ -1022,6 +1018,10 @@ rune-media 0.0.1  (MIT)
     https://github.com/anomalyco/rune
 rune-motion 0.1.0  (MIT)
     https://github.com/anomalyco/rune
+rune-paint 0.0.1  (MIT)
+    https://github.com/anomalyco/rune
+rune-preview 0.0.1  (MIT)
+    https://github.com/anomalyco/rune
 rune-spell 0.0.1  (MIT)
     https://github.com/anomalyco/rune
 rune-staging 0.0.1  (MIT)
@@ -1032,6 +1032,8 @@ rune-text 0.0.1  (MIT)
     https://github.com/anomalyco/rune
 rune-tiny-skia-path 0.11.4  (BSD-3-Clause)
     https://github.com/RazrFalcon/tiny-skia/tree/master/path
+rune-transfer 0.0.1  (MIT)
+    https://github.com/anomalyco/rune
 russh 0.65.2  (Apache-2.0)
     https://github.com/warp-tech/russh
 russh-cryptovec 0.62.0  (Apache-2.0)
@@ -1174,7 +1176,7 @@ subtle 2.6.1  (BSD-3-Clause)
     https://github.com/dalek-cryptography/subtle
 suppaftp 13.0.0  (MIT OR Apache-2.0)
     https://github.com/veeso/suppaftp
-svgtypes 0.15.3  (Apache-2.0 OR MIT)
+svgtypes 0.16.2  (Apache-2.0 OR MIT)
     https://github.com/linebender/svgtypes
 symphonia 0.5.5  (MPL-2.0)
     https://github.com/pdeljanov/Symphonia
@@ -1232,8 +1234,12 @@ time-macros 0.2.32  (MIT OR Apache-2.0)
     https://github.com/time-rs/time
 tiny-skia 0.11.4  (BSD-3-Clause)
     https://github.com/RazrFalcon/tiny-skia
+tiny-skia 0.12.0  (BSD-3-Clause)
+    https://github.com/linebender/tiny-skia
 tiny-skia-path 0.11.4  (BSD-3-Clause)
     https://github.com/RazrFalcon/tiny-skia/tree/master/path
+tiny-skia-path 0.12.0  (BSD-3-Clause)
+    https://github.com/linebender/tiny-skia/tree/master/path
 tinystr 0.8.4  (Unicode-3.0)
     https://github.com/unicode-org/icu4x
 to_method 1.1.0  (CC0-1.0)
@@ -1286,7 +1292,7 @@ url 2.5.8  (MIT OR Apache-2.0)
     https://github.com/servo/rust-url
 urlencoding 2.1.3  (MIT)
     https://github.com/kornelski/rust_urlencoding
-usvg 0.45.1  (Apache-2.0 OR MIT)
+usvg 0.50.0  (Apache-2.0 OR MIT)
     https://github.com/linebender/resvg
 utf8-zero 0.8.1  (MIT OR Apache-2.0)
     https://github.com/algesten/utf8-zero
@@ -1487,8 +1493,6 @@ xkeysym 0.2.1  (MIT OR Apache-2.0 OR Zlib)
     https://github.com/notgull/xkeysym
 xml-rs 0.8.29  (MIT)
     https://github.com/kornelski/xml-rs
-xmlwriter 0.1.0  (MIT)
-    https://github.com/RazrFalcon/xmlwriter
 yeslogic-fontconfig-sys 6.0.1  (MIT)
     https://github.com/yeslogic/fontconfig-rs
 yoke 0.8.3  (Unicode-3.0)
@@ -1545,12 +1549,8 @@ zlib-rs 0.6.8  (Zlib)
     https://github.com/trifectatechfoundation/zlib-rs
 zmij 1.0.23  (MIT)
     https://github.com/dtolnay/zmij
-zune-core 0.4.12  (MIT OR Apache-2.0 OR Zlib)
-    https://github.com/etemesi254/zune-image/tree/dev/zune-core
 zune-core 0.5.3  (MIT OR Apache-2.0 OR Zlib)
     https://github.com/etemesi254/zune-image
-zune-jpeg 0.4.21  (MIT OR Apache-2.0 OR Zlib)
-    https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
 zune-jpeg 0.5.15  (MIT OR Apache-2.0 OR Zlib)
     https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
 zvariant 4.2.0  (MIT)
@@ -1918,8 +1918,8 @@ Copyright 2022 Dietrich Epp
 fallible_collections 0.5.2:
 Copyright (c) 2010 The Rust Project Developers
 
-fearless_simd 0.7.0, fearless_simd 1.3.0, kurbo 0.11.3, kurbo 0.13.1, peniko
-  0.6.1, polycool 0.4.0:
+fearless_simd 0.7.0, fearless_simd 1.3.0, kurbo 0.13.1, peniko 0.6.1, polycool
+  0.4.0:
 Copyright (c) 2018 Raph Levien
 
 ff 0.14.0:
@@ -1974,7 +1974,7 @@ getrandom 0.4.3:
 Copyright (c) 2018-2026 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers
 
-gif 0.13.3, gif 0.14.2:
+gif 0.14.2:
 The MIT License (MIT)
 Copyright (c) 2015 nwin
 
@@ -2036,7 +2036,7 @@ Copyright (c) 2020 Andrew D. Straw
 idna_adapter 1.2.2:
 Copyright (c) The rust-url developers
 
-imagesize 0.13.0:
+imagesize 0.13.0, imagesize 0.15.0:
 MIT License
 Copyright (c) 2017 Maiddog
 
@@ -2287,7 +2287,7 @@ Copyright (c) 2019 Yevhenii Reizner
 plain 0.2.3:
 Copyright (c) 2017 Plain contributors
 
-png 0.17.16, png 0.18.1:
+png 0.18.1:
 Copyright (c) 2015 nwin
 
 pollster 1.0.1:
@@ -2307,6 +2307,19 @@ Copyright (c) 2019 Embark Studios
 
 primeorder 0.14.0:
 Copyright (c) 2020-2023 RustCrypto Developers
+
+procwatch 0.1.0 (repository root), rune 0.0.1 (repository root), rune-core 0.0.1
+  (repository root), rune-edit 0.0.1 (repository root), rune-gpu 0.0.1
+  (repository root), rune-headless 0.0.1 (repository root), rune-highlights
+  0.0.1 (repository root), rune-i18n 0.1.0 (repository root), rune-image 0.0.1
+  (repository root), rune-justify 0.1.0 (repository root), rune-kit 0.0.1
+  (repository root), rune-media 0.0.1 (repository root), rune-motion 0.1.0
+  (repository root), rune-paint 0.0.1 (repository root), rune-preview 0.0.1
+  (repository root), rune-spell 0.0.1 (repository root), rune-staging 0.0.1
+  (repository root), rune-taffy 0.0.1 (repository root), rune-text 0.0.1
+  (repository root), rune-transfer 0.0.1 (repository root):
+MIT License
+Copyright (c) 2026 Anomaly
 
 profiling 1.0.18 (authors from Cargo.toml + standard MIT text):
 Copyright (c) Philip Degarmo
@@ -2355,27 +2368,16 @@ MIT License
 renderdoc-sys 1.1.0:
 Copyright (c) 2022 Eyal Kalderon
 
-resvg 0.45.1, usvg 0.45.1:
+resvg 0.50.0, usvg 0.50.0:
 Copyright 2017 the Resvg Authors
 
 rgb 0.8.53:
 MIT License
 Copyright (c) 2019 Kornel
 
-roxmltree 0.20.0, roxmltree 0.21.2:
+roxmltree 0.21.2:
 The MIT License (MIT)
 Copyright (c) 2018 Yevhenii Reizner
-
-rune 0.0.1 (repository root), rune-core 0.0.1 (repository root), rune-edit 0.0.1
-  (repository root), rune-gpu 0.0.1 (repository root), rune-headless 0.0.1
-  (repository root), rune-highlights 0.0.1 (repository root), rune-i18n 0.1.0
-  (repository root), rune-image 0.0.1 (repository root), rune-justify 0.1.0
-  (repository root), rune-kit 0.0.1 (repository root), rune-media 0.0.1
-  (repository root), rune-motion 0.1.0 (repository root), rune-spell 0.0.1
-  (repository root), rune-staging 0.0.1 (repository root), rune-taffy 0.0.1
-  (repository root), rune-text 0.0.1 (repository root):
-MIT License
-Copyright (c) 2026 Anomaly
 
 rustls 0.23.46:
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
@@ -2461,7 +2463,7 @@ Copyright (c) 2019 Peter Glotfelty
 suppaftp 13.0.0 (authors from Cargo.toml + standard MIT text):
 Copyright (c) Christian Visintin
 
-svgtypes 0.15.3, ttf-parser 0.25.1:
+svgtypes 0.16.2, ttf-parser 0.25.1:
 Copyright (c) 2018 Yevhenii Reizner
 
 synstructure 0.14.0:
@@ -2587,10 +2589,6 @@ xml-rs 0.8.29:
 The MIT License (MIT)
 Copyright (c) 2014 Vladimir Matveev
 
-xmlwriter 0.1.0:
-The MIT License (MIT)
-Copyright (c) 2019 Reizner Evgeniy
-
 yeslogic-fontconfig-sys 6.0.1:
 The MIT License (MIT)
 Copyright 2019 YesLogic Pty. Ltd.
@@ -2613,10 +2611,7 @@ zerocopy 0.7.35, zerocopy 0.8.63, zerocopy-derive 0.7.35, zerocopy-derive
   0.8.63:
 Copyright 2023 The Fuchsia Authors
 
-zune-core 0.4.12 (authors from Cargo.toml + standard MIT text):
-Copyright (c) the authors of zune-core https://github.com/etemesi254/zune-image/tree/dev/zune-core
-
-zune-core 0.5.3, zune-jpeg 0.4.21 (from zune-jpeg 0.5.15), zune-jpeg 0.5.15:
+zune-core 0.5.3, zune-jpeg 0.5.15:
 MIT License
 Copyright (c) zune-image developers
 ------------------------------------------------------------------------------
@@ -2677,24 +2672,24 @@ Used by: accesskit 0.25.2 (standard Apache-2.0 text), accesskit_android 0.9.1
   euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4,
   fallible_collections 0.5.2, fastrand 2.5.0, ff 0.14.0, find-msvc-tools 0.1.15,
   fixedbitset 0.5.7, flate2 1.1.11, fontique 0.12.0, form_urlencoded 1.2.2,
-  futures-lite 2.6.1, gethostname 1.1.0, ghash 0.6.0, gif 0.13.3, gif 0.14.2,
-  gl_generator 0.14.0 (standard Apache-2.0 text), gloo-timers 0.4.1 (standard
-  Apache-2.0 text), glow 0.17.0, grammers-client 0.12.0 (standard Apache-2.0
-  text), grammers-crypto 0.12.0 (standard Apache-2.0 text), grammers-mtproto
-  0.12.0 (standard Apache-2.0 text), grammers-mtsender 0.12.0 (standard
-  Apache-2.0 text), grammers-session 0.12.0 (standard Apache-2.0 text),
-  grammers-tl-gen 0.12.0 (standard Apache-2.0 text), grammers-tl-parser 2.0.0
-  (standard Apache-2.0 text), grammers-tl-types 0.12.0 (standard Apache-2.0
-  text), group 0.14.0, hashbrown 0.14.5, hashbrown 0.15.5, hashbrown 0.16.1,
-  hashbrown 0.17.1, heck 0.5.0, hermit-abi 0.5.3, hex-literal 1.1.0, hkdf
-  0.12.4, hkdf 0.13.0, hmac 0.12.1, hmac 0.13.0, httparse 1.10.1, hybrid-array
-  0.4.15, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, inout 0.1.4, inout
-  0.2.6, jni 0.21.1, jni 0.22.4 (from jni 0.21.1), jni-macros 0.22.4 (from jni
-  0.21.1), jobserver 0.1.35, jpeg-decoder 0.3.2, js-sys 0.3.106, keccak 0.2.2,
-  khronos-egl 6.0.0, khronos_api 3.1.0 (standard Apache-2.0 text), kurbo 0.11.3,
-  kurbo 0.13.1, lazy_static 1.5.1, leb128 0.2.7, linux-keyutils 0.2.5 (standard
-  Apache-2.0 text), linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, lock_api 0.4.14,
-  log 0.4.34, md-5 0.10.6, mime 0.3.18, ml-kem 0.3.4, module-lattice 0.2.4,
+  futures-lite 2.6.1, gethostname 1.1.0, ghash 0.6.0, gif 0.14.2, gl_generator
+  0.14.0 (standard Apache-2.0 text), gloo-timers 0.4.1 (standard Apache-2.0
+  text), glow 0.17.0, grammers-client 0.12.0 (standard Apache-2.0 text),
+  grammers-crypto 0.12.0 (standard Apache-2.0 text), grammers-mtproto 0.12.0
+  (standard Apache-2.0 text), grammers-mtsender 0.12.0 (standard Apache-2.0
+  text), grammers-session 0.12.0 (standard Apache-2.0 text), grammers-tl-gen
+  0.12.0 (standard Apache-2.0 text), grammers-tl-parser 2.0.0 (standard
+  Apache-2.0 text), grammers-tl-types 0.12.0 (standard Apache-2.0 text), group
+  0.14.0, hashbrown 0.14.5, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown
+  0.17.1, heck 0.5.0, hermit-abi 0.5.3, hex-literal 1.1.0, hkdf 0.12.4, hkdf
+  0.13.0, hmac 0.12.1, hmac 0.13.0, httparse 1.10.1, hybrid-array 0.4.15, idna
+  1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, inout 0.1.4, inout 0.2.6, jni
+  0.21.1, jni 0.22.4 (from jni 0.21.1), jni-macros 0.22.4 (from jni 0.21.1),
+  jobserver 0.1.35, jpeg-decoder 0.3.2, js-sys 0.3.106, keccak 0.2.2,
+  khronos-egl 6.0.0, khronos_api 3.1.0 (standard Apache-2.0 text), kurbo 0.13.1,
+  lazy_static 1.5.1, leb128 0.2.7, linux-keyutils 0.2.5 (standard Apache-2.0
+  text), linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, lock_api 0.4.14, log
+  0.4.34, md-5 0.10.6, mime 0.3.18, ml-kem 0.3.4, module-lattice 0.2.4,
   multiversion_no_op 1.0.0, nasm-rs 0.3.2, ndk 0.9.0 (standard Apache-2.0 text),
   ndk-context 0.1.1 (standard Apache-2.0 text), ndk-sys 0.6.0+11769913 (standard
   Apache-2.0 text), num 0.4.3, num-bigint 0.4.8, num-bigint 0.5.1, num-complex
@@ -2718,37 +2713,36 @@ Used by: accesskit 0.25.2 (standard Apache-2.0 text), accesskit_android 0.9.1
   parking_lot_core 0.9.12, parlance 0.1.1, parley 0.12.0, parley_data 0.12.0,
   password-hash 0.6.1, pbkdf2 0.13.0, pem-rfc7468 1.0.0, peniko 0.6.1,
   percent-encoding 2.3.2, petgraph 0.8.3, phc 0.6.1, piper 0.2.5, pkcs1 0.8.0,
-  pkcs5 0.8.1, pkcs8 0.11.0, pkg-config 0.3.34, plain 0.2.3, png 0.17.16, png
-  0.18.1, polling 3.11.0, pollster 1.0.1, poly1305 0.9.1, polycool 0.4.0,
-  polyval 0.7.3, presser 0.3.1, primefield 0.14.0, primeorder 0.14.0, profiling
-  1.0.18 (standard Apache-2.0 text), psm 0.1.32, r-efi 5.3.0 (standard
-  Apache-2.0 text), r-efi 6.0.0 (standard Apache-2.0 text), raw-window-metal
-  1.1.0, regex 1.13.1, regex-automata 0.4.18, regex-syntax 0.8.11, renderdoc-sys
-  1.1.0, ring 0.17.14, roxmltree 0.20.0, roxmltree 0.21.2, rsa 0.10.0, russh
-  0.65.2 (standard Apache-2.0 text), russh-cryptovec 0.62.0 (standard Apache-2.0
-  text), russh-sftp 3.0.1, russh-util 0.52.0 (standard Apache-2.0 text),
-  rustc-demangle 0.1.28, rustc-hash 1.1.0, rustc_version 0.4.1, rustix 0.38.44,
-  rustix 1.1.5, rustls 0.23.46, salsa20 0.11.0, scoped-tls 1.0.1, scopeguard
-  1.2.0, scrypt 0.12.0, sec1 0.8.1, secret-service 4.0.0, security-framework
-  2.11.1, security-framework 3.7.0, security-framework-sys 2.17.0, serdect
-  0.4.3, sha1 0.10.7, sha1 0.11.0, sha2 0.10.9, sha2 0.11.1, sha3 0.12.0, shake
-  0.1.0, signal-hook-registry 1.4.8, signature 3.0.0, simd_cesu8 1.2.0,
-  simplecss 0.2.2, siphasher 1.0.4, smallvec 1.16.3, smol_str 0.2.2, socket2
-  0.6.5, spirv 0.4.0+sdk-1.4.341.0 (standard Apache-2.0 text), spki 0.8.1,
-  sponge-cursor 0.1.0, ssh-cipher 0.3.0, ssh-encoding 0.3.0, ssh-key
-  0.7.0-rc.12, stable_deref_trait 1.2.1, stacker 0.1.25, static_assertions
-  1.1.0, suppaftp 13.0.0 (standard Apache-2.0 text), svgtypes 0.15.3, tempfile
-  3.27.0, ttf-parser 0.25.1, unicase 2.10.0, unicode-segmentation 1.13.3,
-  unicode-width 0.2.2, universal-hash 0.6.1, ureq 3.5.2, ureq-proto 0.7.1, url
-  2.5.8, utf8_iter 1.0.4, uuid 1.28.0, version_check 0.9.5, wasi
+  pkcs5 0.8.1, pkcs8 0.11.0, pkg-config 0.3.34, plain 0.2.3, png 0.18.1, polling
+  3.11.0, pollster 1.0.1, poly1305 0.9.1, polycool 0.4.0, polyval 0.7.3, presser
+  0.3.1, primefield 0.14.0, primeorder 0.14.0, profiling 1.0.18 (standard
+  Apache-2.0 text), psm 0.1.32, r-efi 5.3.0 (standard Apache-2.0 text), r-efi
+  6.0.0 (standard Apache-2.0 text), raw-window-metal 1.1.0, regex 1.13.1,
+  regex-automata 0.4.18, regex-syntax 0.8.11, renderdoc-sys 1.1.0, ring 0.17.14,
+  roxmltree 0.21.2, rsa 0.10.0, russh 0.65.2 (standard Apache-2.0 text),
+  russh-cryptovec 0.62.0 (standard Apache-2.0 text), russh-sftp 3.0.1,
+  russh-util 0.52.0 (standard Apache-2.0 text), rustc-demangle 0.1.28,
+  rustc-hash 1.1.0, rustc_version 0.4.1, rustix 0.38.44, rustix 1.1.5, rustls
+  0.23.46, salsa20 0.11.0, scoped-tls 1.0.1, scopeguard 1.2.0, scrypt 0.12.0,
+  sec1 0.8.1, secret-service 4.0.0, security-framework 2.11.1,
+  security-framework 3.7.0, security-framework-sys 2.17.0, serdect 0.4.3, sha1
+  0.10.7, sha1 0.11.0, sha2 0.10.9, sha2 0.11.1, sha3 0.12.0, shake 0.1.0,
+  signal-hook-registry 1.4.8, signature 3.0.0, simd_cesu8 1.2.0, simplecss
+  0.2.2, siphasher 1.0.4, smallvec 1.16.3, smol_str 0.2.2, socket2 0.6.5, spirv
+  0.4.0+sdk-1.4.341.0 (standard Apache-2.0 text), spki 0.8.1, sponge-cursor
+  0.1.0, ssh-cipher 0.3.0, ssh-encoding 0.3.0, ssh-key 0.7.0-rc.12,
+  stable_deref_trait 1.2.1, stacker 0.1.25, static_assertions 1.1.0, suppaftp
+  13.0.0 (standard Apache-2.0 text), svgtypes 0.16.2, tempfile 3.27.0,
+  ttf-parser 0.25.1, unicase 2.10.0, unicode-segmentation 1.13.3, unicode-width
+  0.2.2, universal-hash 0.6.1, ureq 3.5.2, ureq-proto 0.7.1, url 2.5.8,
+  utf8_iter 1.0.4, uuid 1.28.0, version_check 0.9.5, wasi
   0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm-bindgen 0.2.129,
   wasm-bindgen-futures 0.4.79, wasm-bindgen-macro 0.2.129,
   wasm-bindgen-macro-support 0.2.129, wasm-bindgen-shared 0.2.129, wasmparser
   0.245.1 (standard Apache-2.0 text), web-sys 0.3.106, weezl 0.1.12, wit-bindgen
   0.57.1, wl-clipboard-rs 0.9.4, wnaf 0.14.1, x11rb 0.13.2, x11rb-protocol
-  0.13.2, zeno 0.3.3, zeroize 1.9.1, zeroize_derive 1.5.0, zune-core 0.4.12
-  (standard Apache-2.0 text), zune-core 0.5.3, zune-jpeg 0.4.21 (from zune-jpeg
-  0.5.15), zune-jpeg 0.5.15
+  0.13.2, zeno 0.3.3, zeroize 1.9.1, zeroize_derive 1.5.0, zune-core 0.5.3,
+  zune-jpeg 0.5.15
 ------------------------------------------------------------------------------
 
                               Apache License
@@ -2970,12 +2964,12 @@ Used by: ab_glyph 0.2.32, ab_glyph_rasterizer 0.1.10, allocator-api2 0.2.21,
   1.0.15, pin-project 1.1.13, pin-project-internal 1.1.13, pin-project-lite
   0.2.17, portable-atomic 1.15.0, portable-atomic-util 0.2.8, proc-macro2
   1.0.107, quote 1.0.47, range-alloc 0.1.5, raw-window-handle 0.6.2, resvg
-  0.45.1, rustc-hash 2.1.3, rustversion 1.0.23, ryu 1.0.23, semver 1.0.28, serde
+  0.50.0, rustc-hash 2.1.3, rustversion 1.0.23, ryu 1.0.23, semver 1.0.28, serde
   1.0.229, serde_bytes 0.11.19, serde_core 1.0.229, serde_derive 1.0.229,
   serde_json 1.0.154, serde_repr 0.1.21, simdutf8 0.1.5, syn 2.0.119, syn 3.0.9,
   thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl
   2.0.21, time 0.3.55, time-core 0.1.9, time-macros 0.2.32, unicode-ident
-  1.0.27, usvg 0.45.1, utf8-zero 0.8.1, vello_common 0.3.0, vello_cpu 0.3.0,
+  1.0.27, usvg 0.50.0, utf8-zero 0.8.1, vello_common 0.3.0, vello_cpu 0.3.0,
   wgpu 30.0.1, wgpu-core 30.0.1, wgpu-core-deps-apple 30.0.1,
   wgpu-core-deps-emscripten 30.0.2, wgpu-core-deps-windows-linux-android 30.0.1,
   wgpu-hal 30.0.1, wgpu-naga-bridge 30.0.1, wgpu-types 30.0.1, widestring 1.2.1,
@@ -4619,6 +4613,42 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
+Used by: rune-tiny-skia-path 0.11.4, tiny-skia 0.11.4, tiny-skia 0.12.0,
+  tiny-skia-path 0.11.4, tiny-skia-path 0.12.0
+------------------------------------------------------------------------------
+
+Copyright (c) 2011 Google Inc. All rights reserved.
+Copyright (c) 2020 Yevhenii Reizner All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of the copyright holder nor the names of its
+    contributors may be used to endorse or promote products derived
+    from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+------------------------------------------------------------------------------
 Shared by the packages below. Each one's own lines (title, copyright) are copied
   from its file; the common text follows.
 
@@ -5769,41 +5799,6 @@ Ty Coon, President of Vice
 That's all there is to it!
 
 ------------------------------------------------------------------------------
-Used by: rune-tiny-skia-path 0.11.4, tiny-skia 0.11.4, tiny-skia-path 0.11.4
-------------------------------------------------------------------------------
-
-Copyright (c) 2011 Google Inc. All rights reserved.
-Copyright (c) 2020 Yevhenii Reizner All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-  * Redistributions of source code must retain the above copyright
-    notice, this list of conditions and the following disclaimer.
-
-  * Redistributions in binary form must reproduce the above copyright
-    notice, this list of conditions and the following disclaimer in
-    the documentation and/or other materials provided with the
-    distribution.
-
-  * Neither the name of the copyright holder nor the names of its
-    contributors may be used to endorse or promote products derived
-    from this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-------------------------------------------------------------------------------
 Used by: toml_datetime 1.1.2+spec-1.1.0, toml_edit 0.25.17+spec-1.1.0,
   toml_parser 1.1.5+spec-1.1.0
 ------------------------------------------------------------------------------
@@ -6009,31 +6004,6 @@ Used by: toml_datetime 1.1.2+spec-1.1.0, toml_edit 0.25.17+spec-1.1.0,
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
-
-------------------------------------------------------------------------------
-Used by: zune-core 0.5.3, zune-jpeg 0.4.21 (from zune-jpeg 0.5.15), zune-jpeg
-  0.5.15
-------------------------------------------------------------------------------
-
-zlib License
-
-(C) zune-image developers
-
-This software is provided 'as-is', without any express or implied
-warranty. In no event will the authors be held liable for any damages
-arising from the use of this software.
-
-Permission is granted to anyone to use this software for any purpose,
-including commercial applications, and to alter it and redistribute it
-freely, subject to the following restrictions:
-
-1. The origin of this software must not be misrepresented; you must not
-   claim that you wrote the original software. If you use this software
-   in a product, an acknowledgment in the product documentation would be
-   appreciated but is not required.
-2. Altered source versions must be plainly marked as such, and must not be
-   misrepresented as being the original software.
-3. This notice may not be removed or altered from any source distribution.
 
 ------------------------------------------------------------------------------
 Used by: adler2 2.0.1, proc-macro-crate 3.5.0
@@ -6915,6 +6885,30 @@ APPENDIX: How to apply the Apache License to your work.
    file or class name and description of purpose be included on the
    same "printed page" as the copyright notice for easier
    identification within third-party archives.
+
+------------------------------------------------------------------------------
+Used by: zune-core 0.5.3, zune-jpeg 0.5.15
+------------------------------------------------------------------------------
+
+zlib License
+
+(C) zune-image developers
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
 
 ------------------------------------------------------------------------------
 Used by: adler2 2.0.1

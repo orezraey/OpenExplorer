@@ -340,7 +340,7 @@ pub fn tip(k: &Kit, open: Option<&Tip>, slot: Slot, key: &'static str, body: Bod
                             .fill(k.alpha(k.c.text_base, if k.dark { 0.08 } else { 0.055 }))
                             .hover_fill(k.alpha(k.c.text_base, if k.dark { 0.14 } else { 0.10 }))
                             .cursor(Cursor::Pointer)
-                            .on_press_tx(move |s: &mut State, tx: &mut Tx| copy(s, tx, slot, key, what.clone()))
+                            .on_press(move |s: &mut State, tx: &mut Tx| copy(s, tx, slot, key, what.clone()))
                             .child(text(code).font(mono).color(k.c.text_base))
                             .children(done.then(|| icon(k.glyph.check_small, 12.0).color(k.c.success.fg))),
                     );
@@ -370,7 +370,7 @@ pub fn tip(k: &Kit, open: Option<&Tip>, slot: Slot, key: &'static str, body: Bod
                 .center_y()
                 .radius(4.0)
                 .cursor(Cursor::Pointer)
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     if let Err(e) = tx.open_url(&url) {
                         crate::fail(s, tr!("tips.couldnt_open_the_browser", error = format!("{e:?}")));
                     }

@@ -313,8 +313,8 @@ pub fn account_step(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut Sta
         .gap(8.0)
         .center_y()
         .child(el().grow(1.0))
-        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
-        .child(Button::new(t!("common.connect_in_browser")).variant(ButtonVariant::Submit).on_press_tx(submit).build(k).cursor(rune::Cursor::Pointer).default_button());
+        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer))
+        .child(Button::new(t!("common.connect_in_browser")).variant(ButtonVariant::Submit).on_press(submit).build(k).cursor(rune::Cursor::Pointer).default_button());
     (inner, actions)
 }
 

@@ -1172,7 +1172,7 @@ fn editor_dialog(s: &State, k: &Kit, ed: &Editor, window_h: Option<f32>, layer: 
             .checked(on)
             .focusable(true)
             .focus_ring(2.0, 1.0, k.c.border_focus)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 tx.instant();
                 set_section(s, section);
             })

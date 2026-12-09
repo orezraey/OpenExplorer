@@ -153,7 +153,7 @@ pub fn remember(s: &mut State) {
 /// title bar (one unplugged since, or a resolution changed, would leave it out of reach).
 pub fn options(saved: Option<Saved>) -> Option<rune::WindowOptions> {
     let saved = saved.filter(on_screen)?;
-    Some(rune::WindowOptions { position: Some(saved.position), physical_size: Some(saved.size), ..Default::default() })
+    Some(rune::WindowOptions::default().position(saved.position).physical_size(saved.size))
 }
 
 /// Whether a monitor shows the top of the window, where it is grabbed to move it.
