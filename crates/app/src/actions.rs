@@ -3264,6 +3264,10 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         s.panes[1].set_entries(Ok(vec![e]));
         let listed = |s: &State| known_listing(s, &to, &dest).map(|l| l.len());
         assert_eq!(listed(&s), Some(1));
+        let elsewhere = transfers::queue(&mut s.transfers, None, Op::Upload, [(End::local(&crate::test_path("Episódio 03.mkv")), End::drive(&drive(Space::MyDrive, &["f2"]), None))]);
+        assert_eq!(listed(&s), Some(1), "a send into another folder doesn't count");
+        drop(elsewhere);
+        s.transfers.clear();
 
         let other = transfers::queue(&mut s.transfers, None, Op::Upload, [(End::local(&crate::test_path("Episódio 02.mkv")), dest.clone())]);
         assert_eq!(listed(&s), None, "waiting");
