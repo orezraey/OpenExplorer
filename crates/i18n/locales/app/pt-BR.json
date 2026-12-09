@@ -2510,6 +2510,8 @@
   "tips.click_to_copy": "Clique para copiar",
   "tips.copy_code": "Copiar {{code}}",
   "tips.couldnt_open_the_browser": "Não consegui abrir o navegador: {{error}}",
+  "transfers.already_under_way.one": "1 item já está a caminho desta pasta e ficou de fora.",
+  "transfers.already_under_way.other": "{{count}} itens já estão a caminho desta pasta e ficaram de fora.",
   "transfers.canceled": "Cancelado",
   "transfers.canceling": "Cancelando…",
   "transfers.copied": "Copiado",

@@ -820,6 +820,13 @@ pub fn upload(s: &mut State, sources: Vec<PathBuf>, to: &Location, remove: bool,
     };
     let server = server.clone();
     let dest = end(to, None);
+    let (sources, under_way) = transfers::not_under_way(&s.transfers, sources, &dest);
+    if under_way > 0 {
+        s.status = tn!("transfers.already_under_way", under_way);
+    }
+    if sources.is_empty() {
+        return;
+    }
     let op = if remove { Op::Move } else { Op::Upload };
     let batch = transfers::queue(&mut s.transfers, s.waker.clone(), op, sources.iter().map(|p| (End::local(p), dest.clone())));
     let at_once = usize::from(s.settings.uploads);

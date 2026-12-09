@@ -1438,6 +1438,13 @@ pub fn upload(s: &mut State, sources: Vec<PathBuf>, to: &Location, remove: bool,
         .find(|p| p.loc == *to && !p.loading && p.error.is_none())
         .map(|p| p.entries.iter().map(crate::uploads::Existing::of_entry).collect::<Vec<_>>());
     let dest = End::drive(to, None);
+    let (sources, under_way) = transfers::not_under_way(&s.transfers, sources, &dest);
+    if under_way > 0 {
+        s.status = tn!("transfers.already_under_way", under_way);
+    }
+    if sources.is_empty() {
+        return;
+    }
     let op = if remove { Op::Move } else { Op::Upload };
     let batch = transfers::queue(&mut s.transfers, s.waker.clone(), op, sources.iter().map(|p| (End::local(p), dest.clone())));
     let at_once = s.settings.uploads.into();
