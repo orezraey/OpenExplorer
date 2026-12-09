@@ -36,10 +36,10 @@ use crate::{Msg, State, icons, ui};
 pub const CAP: u64 = 64 << 20;
 
 /// Width of Rune's zoom bar under the image (`image_zoom::Preview`), which it centres on its own:
-/// 2 pt of padding each side, three 24 pt icon buttons (−, +, close), the level's 58 pt, a 1 pt
+/// 2 pt of padding each side, three 24 pt icon buttons (−, +, close), the level's 68 pt, a 1 pt
 /// divider with 2 pt each side and four 2 pt gaps between its five parts:
-/// 4 + 72 + 58 + 5 + 8 = 147. The counter sits left of it.
-const ZOOM_BAR_W: f32 = 147.0;
+/// 4 + 72 + 68 + 5 + 8 = 157. The counter sits left of it.
+const ZOOM_BAR_W: f32 = 157.0;
 /// From the window's top to the header, and from the bottom to the counter (Rune's zoom bar sits
 /// as far up from the bottom).
 pub(crate) const EDGE: f32 = 12.0;
@@ -871,7 +871,7 @@ fn waiting_root(scroll: Option<String>) -> El {
         .h_full()
         .modal_tx(false, close)
         // A press on the backdrop closes it; the cards keep theirs.
-        .on_background_press_tx(close)
+        .on_background_press(close)
         .focusable(true)
         .no_focus_ring()
         .on_key(waiting_key);
@@ -895,7 +895,7 @@ fn header(s: &State, k: &Kit, lb: &Lightbox, e: &Entry) -> El {
         .child(text(shown(&e.name)).font(k.ty.text_small_medium).color(k.c.text_base).truncate().shrink().min_w(0.0).max_w(320.0))
         .child(text(facts(e, false)).font(k.ty.text_xsmall).color(k.c.text_muted));
     // The size Rune's zoom bar gives its own buttons: 24 pt high, close sides.
-    let open = Button::new(t!("common.open")).icon(&icons::EXTERNAL_LINK).variant(ButtonVariant::Neutral).size(rune_kit::ButtonSize::Small).on_press_tx(open_in_app).build(k).key("image-preview-open");
+    let open = Button::new(t!("common.open")).icon(&icons::EXTERNAL_LINK).variant(ButtonVariant::Neutral).size(rune_kit::ButtonSize::Small).on_press(open_in_app).build(k).key("image-preview-open");
     let bar = row()
         .key("image-preview-header")
         .h(28.0)
@@ -972,7 +972,7 @@ fn loading(k: &Kit, e: &Entry) -> El {
 /// No picture: the file, `why`, and a way to open it in its program.
 fn fallback(k: &Kit, e: &Entry, why: &str) -> El {
     let small = |words: String| text(words).font(k.ty.text_xsmall).color(k.c.text_muted).align(Align::Center).wrap().w_full().min_w(0.0);
-    let open = Button::new(t!("preview.open_in_default_app")).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press_tx(open_in_app).build(k).key("image-preview-open");
+    let open = Button::new(t!("preview.open_in_default_app")).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press(open_in_app).build(k).key("image-preview-open");
     let card = col()
         .key("image-preview-fallback")
         .w(340.0)

@@ -409,8 +409,8 @@ pub fn configure(s: &State, k: &Kit, f: &Form, banner: El, close: fn(&mut State,
         .gap(8.0)
         .center_y()
         .child(rune::el().grow(1.0))
-        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close).build(k).cursor(rune::Cursor::Pointer))
-        .child(Button::new(t!("common.connect_in_browser")).variant(ButtonVariant::Submit).on_press_tx(submit).build(k).cursor(rune::Cursor::Pointer).default_button());
+        .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(rune::Cursor::Pointer))
+        .child(Button::new(t!("common.connect_in_browser")).variant(ButtonVariant::Submit).on_press(submit).build(k).cursor(rune::Cursor::Pointer).default_button());
     (inner, actions)
 }
 
@@ -543,12 +543,12 @@ pub fn bin_notice(s: &State, k: &Kit, p: usize) -> Option<El> {
     }
     let od::BinAccess::NeedsConsent(why) = od::bin::access(&server.user) else { return None };
     let small = |words: String, color| text(words).font(k.ty.text_small).color(color).wrap().w_full().min_w(0.0);
-    let portal = Button::new(t!("onedrive.open_the_entra_portal")).icon(&crate::icons::EXTERNAL_LINK).variant(ButtonVariant::Neutral).on_press_tx(|s: &mut State, tx: &mut Tx| {
+    let portal = Button::new(t!("onedrive.open_the_entra_portal")).icon(&crate::icons::EXTERNAL_LINK).variant(ButtonVariant::Neutral).on_press(|s: &mut State, tx: &mut Tx| {
         if let Err(e) = tx.open_url(PORTAL) {
             crate::fail(s, tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)));
         }
     });
-    let grant = Button::new(t!("onedrive.authorize_in_browser")).variant(ButtonVariant::Submit).on_press_tx(move |s: &mut State, tx: &mut Tx| authorize_bin(s, p, tx));
+    let grant = Button::new(t!("onedrive.authorize_in_browser")).variant(ButtonVariant::Submit).on_press(move |s: &mut State, tx: &mut Tx| authorize_bin(s, p, tx));
     // A round lock by the title, as the app's small dialogs badge theirs.
     let badge = row()
         .size(28.0, 28.0)

@@ -97,7 +97,7 @@ pub fn layer(s: &State, k: &Kit, window: [f32; 2], layer: &mut Vec<El>) {
         .h_full()
         .modal_tx(false, close)
         // A press beside the sheet closes it; the sheet and the bars keep theirs.
-        .on_background_press_tx(close)
+        .on_background_press(close)
         .focusable(true)
         .no_focus_ring()
         .on_key(key)

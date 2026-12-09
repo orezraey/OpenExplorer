@@ -426,7 +426,7 @@ pub fn share_dialog(s: &State, k: &Kit, sh: &Share, layer: &mut Vec<El>) {
                             Button::new(t!("common.copy_link"))
                                 .icon(&crate::icons::M_COPY)
                                 .variant(ButtonVariant::Neutral)
-                                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                                .on_press(move |s: &mut State, tx: &mut Tx| {
                                     crate::actions::copy_and_say(s, tx, url.clone(), t!("sharing.link_copied"));
                                 })
                                 .build(k)
@@ -464,7 +464,7 @@ pub fn public_dialog(k: &Kit, m: &MakePublic, layer: &mut Vec<El>) {
         el(),
         vec![
             Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close).build(k).cursor(Cursor::Pointer),
-            Button::new(t!("sharing.copy_without_changing")).variant(ButtonVariant::Neutral).on_press_tx(|s: &mut State, tx: &mut Tx| copy_as_is(s, tx)).build(k).cursor(Cursor::Pointer),
+            Button::new(t!("sharing.copy_without_changing")).variant(ButtonVariant::Neutral).on_press(|s: &mut State, tx: &mut Tx| copy_as_is(s, tx)).build(k).cursor(Cursor::Pointer),
             Button::new(t!("sharing.allow_and_copy")).variant(ButtonVariant::Submit).on_press(make_public).build(k).cursor(Cursor::Pointer).default_button(),
         ],
         k,

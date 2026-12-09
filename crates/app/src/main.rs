@@ -3851,8 +3851,9 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             actions::ask_rename(s, p, tx);
             return true;
         }
-        // The address, to edit, as in Explorer.
-        Key::Function(4) => {
+        // The address, to edit, as in Explorer. Alt+F4 stays the window's close: Rune hands it
+        // to the focused element first.
+        Key::Function(4) if !ev.mods.alt => {
             actions::edit_address(s, p);
             return true;
         }
@@ -6389,7 +6390,7 @@ fn main() {
     let hidden = tray::start_hidden(autostart, initial.start_in_tray);
     if place.is_some() || mica || acrylic || hidden {
         let maximized = place.is_some() && initial.window.is_some_and(|w| w.maximized);
-        main_app = main_app.window_options(rune::WindowOptions { transparent: mica || acrylic, visible: !hidden, ..place.unwrap_or_default() }).maximized(maximized);
+        main_app = main_app.window_options(place.unwrap_or_default().transparent(mica || acrylic).visible(!hidden)).maximized(maximized);
     }
     if mica {
         main_app = main_app.window_backdrop(initial.material.backdrop());
@@ -8101,6 +8102,16 @@ mod tests {
         assert!(browser_key_in_window(&mut s, &Key::BrowserBack, &tx));
         assert_eq!(s.panes[1].loc, start);
         assert!(!browser_key_in_window(&mut s, &Key::Escape, &tx));
+    }
+
+    /// Alt+F4 is the window's close, not F4's address edit: Rune hands the keys to the pane
+    /// before it closes the window.
+    #[test]
+    fn alt_f4_is_left_to_the_window() {
+        let mut s = init();
+        let mut tx = Tx::default();
+        let alt_f4 = KeyEvent { key: Key::Function(4), mods: Mods { alt: true, ..Mods::default() } };
+        assert!(!key(&mut s, 0, &alt_f4, &mut tx), "the pane took Alt+F4");
     }
 
     /// Ctrl+T in file explorer mode opens a new tab on the folder in view, the old tab kept on

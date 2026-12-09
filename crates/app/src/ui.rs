@@ -435,7 +435,7 @@ pub(crate) fn danger_button_tx(k: &Kit, key: &'static str, label: &str, on_press
         .hover_fill(k.alpha(fill, 0.88))
         .instant_changes()
         .cursor(Cursor::Pointer)
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .child(text(label.to_string()).font(k.ty.text_small_medium).color(Color::WHITE))
 }
 
@@ -921,7 +921,7 @@ impl<'a> Dropdown<'a> {
                         .transition_motion(Anim::INSTANT, Anim::INSTANT)
                         .hover_fill(k.alpha(k.c.danger.fg, if k.dark { 0.16 } else { 0.08 }))
                         .cursor(Cursor::Pointer)
-                        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
                             close(s);
                             choose(s, tx);
                         })
@@ -947,7 +947,7 @@ impl<'a> Dropdown<'a> {
                     .fill(if choice.chosen { lit } else { Color::TRANSPARENT })
                     .hover_fill(if choice.chosen { lit } else { k.alpha(k.c.text_base, 0.05) })
                     .cursor(Cursor::Pointer)
-                    .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
                         close(s);
                         choose(s, tx);
                     })
@@ -1083,7 +1083,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
             .focusable(true)
             .focus_ring(2.0, 1.0, k.c.border_focus)
             // The page shows at once, as a rule's settings do in the rule editor.
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 tx.instant();
                 set_options_tab(s, tab);
             });
@@ -1178,7 +1178,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
         Button::new(t!("ui.restore_defaults"))
             .variant(ButtonVariant::Neutral)
             .disabled(!modified)
-            .on_press_tx(reset_settings)
+            .on_press(reset_settings)
             .build(k).cursor(Cursor::Pointer)
             .key("reset-options"),
     );
@@ -1360,7 +1360,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 ))
                 .child(divider())
                 .child(control_row("row-update-check", &version_title, &update_desc, update_btn));
-            let licenses_btn = Button::new(t!("ui.view_licenses")).variant(ButtonVariant::Neutral).on_press_tx(crate::licenses::open).build(k).cursor(Cursor::Pointer).key(crate::licenses::BUTTON);
+            let licenses_btn = Button::new(t!("ui.view_licenses")).variant(ButtonVariant::Neutral).on_press(crate::licenses::open).build(k).cursor(Cursor::Pointer).key(crate::licenses::BUTTON);
             let about_card = card_box("card-about").child(control_row("row-licenses", t!("ui.third_party_licenses"), t!("ui.the_open_source_libraries_open"), licenses_btn));
 
             opt_page(k, "page-general", t!("common.general"))
@@ -1653,7 +1653,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                     Button::new(t!("common.copy"))
                         .variant(ButtonVariant::Neutral)
                         .disabled(visible.is_empty())
-                        .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                        .on_press(|s: &mut State, tx: &mut Tx| {
                             // Joined on the press, not on every frame the tab is drawn.
                             let Some(Dialog::Options(opt)) = &s.dialog else { return };
                             let log = opt.filtered_logs().join("\n");
@@ -1776,7 +1776,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
         // Reiniciar, while a setting waits for a new window: Mica turned on in a window made
         // without it.
         .child(if s.settings.mica && cfg!(windows) && !crate::STARTED_WITH_MICA.load(std::sync::atomic::Ordering::Relaxed) {
-            Button::new(t!("ui.restart")).variant(ButtonVariant::Neutral).on_press_tx(actions::restart).build(k).cursor(Cursor::Pointer)
+            Button::new(t!("ui.restart")).variant(ButtonVariant::Neutral).on_press(actions::restart).build(k).cursor(Cursor::Pointer)
         } else {
             el()
         })
@@ -2902,7 +2902,7 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 );
             }
             extra.push(ready);
-            primary = Some(Button::new(t!("ui.restart_to_update")).variant(ButtonVariant::Submit).on_press_tx(actions::install_update).build(k).cursor(Cursor::Pointer).key("update-restart").default_button());
+            primary = Some(Button::new(t!("ui.restart_to_update")).variant(ButtonVariant::Submit).on_press(actions::install_update).build(k).cursor(Cursor::Pointer).key("update-restart").default_button());
         }
         DownloadState::Installing => {
             extra.push(text(t!("ui.preparing_to_restart")).font(k.ty.text_xsmall).color(k.c.text_muted));
@@ -2926,7 +2926,7 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     primary = Some(
                         Button::new(t!("ui.download_from_github"))
                             .variant(ButtonVariant::Submit)
-                            .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+                            .on_press(move |_: &mut State, tx: &mut Tx| {
                                 let _ = tx.open_url(&gh_url);
                             })
                             .build(k)
@@ -2950,7 +2950,7 @@ fn update_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
         .center_y()
         .radius(4.0)
         .cursor(Cursor::Pointer)
-        .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+        .on_press(move |_: &mut State, tx: &mut Tx| {
             let _ = tx.open_url(&notes_url);
         })
         .child(text(t!("ui.release_notes")).font(k.ty.text_xsmall_medium).color(k.c.text_accent))
@@ -3531,8 +3531,8 @@ fn account_configure_body(
                 .gap(8.0)
                 .center_y()
                 .child(el().grow(1.0))
-                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
-                .child(Button::new(t!("common.connect_in_browser")).variant(ButtonVariant::Submit).on_press_tx(crate::servers::submit_google).build(k).cursor(Cursor::Pointer).default_button());
+                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close_account_win).build(k).cursor(Cursor::Pointer))
+                .child(Button::new(t!("common.connect_in_browser")).variant(ButtonVariant::Submit).on_press(crate::servers::submit_google).build(k).cursor(Cursor::Pointer).default_button());
             (inner, actions)
         }
         Provider::Mega => {
@@ -3593,7 +3593,7 @@ fn account_configure_body(
                 .gap(8.0)
                 .center_y()
                 .child(el().grow(1.0))
-                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
+                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close_account_win).build(k).cursor(Cursor::Pointer))
                 .child(connect);
             (inner, actions)
         }
@@ -3817,7 +3817,7 @@ fn account_configure_body(
                 .gap(8.0)
                 .center_y()
                 .child(el().grow(1.0))
-                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press_tx(close_account_win).build(k).cursor(Cursor::Pointer))
+                .child(Button::new(t!("common.cancel")).variant(ButtonVariant::Neutral).on_press(close_account_win).build(k).cursor(Cursor::Pointer))
                 .child(save_el);
             (inner, actions)
         }
@@ -4384,7 +4384,7 @@ fn props_dialog(s: &State, k: &Kit, p: &actions::Props, layer: &mut Vec<El>) {
                                     row().w_full().justify_end().child(
                                         Button::new(t!("ui.open_in_google_drive"))
                                             .variant(ButtonVariant::Neutral)
-                                            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                                            .on_press(move |s: &mut State, tx: &mut Tx| {
                                                 if let Err(e) = tx.open_url(&url) {
                                                     crate::fail(s, tr!("common.couldnt_open_the_browser_error", error = format!("{:?}", e)));
                                                 }
@@ -4539,7 +4539,7 @@ fn tool<F: Fn(&mut State, &mut Tx) + 'static>(k: &Kit, key: &str, glyph: &'stati
         .child(icon(glyph, 18.0).color(ink).opacity(if enabled { 1.0 } else { 0.45 }))
         .child(text(label.to_string()).font(k.ty.text_small).color(ink));
     if enabled {
-        b = b.hover(k.c.hover).press(k.c.pressed).cursor(Cursor::Pointer).on_press_tx(f);
+        b = b.hover(k.c.hover).press(k.c.pressed).cursor(Cursor::Pointer).on_press(f);
     }
     b
 }
@@ -4600,7 +4600,7 @@ fn view_button(s: &State, k: &Kit, layer: &mut Vec<El>, compact: bool) -> El {
                 .hover(k.c.hover)
                 .cursor(Cursor::Pointer)
                 // The panes take their new places at once, without sliding there.
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     tx.instant();
                     crate::set_pane_layout(s, layout);
                 })
@@ -5845,7 +5845,7 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
             .center_y()
             .cursor(Cursor::Pointer)
             // Tabs take no focus: the pane holds the keys (Ctrl+T, Ctrl+W, F5…), so it gets it.
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 crate::tabs::select_tab(s, p, idx);
                 tx.focus(pane_key(p), false);
             })
@@ -5864,7 +5864,7 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
             .radius(k.radius.sm)
             .hover(if k.dark { k.alpha(k.c.white, 0.12) } else { k.alpha(k.c.black, 0.09) })
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 crate::tabs::close_tab(s, p, idx);
                 tx.focus(pane_key(p), false);
             })
@@ -5917,7 +5917,7 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
             .fill(k.c.bg_base)
             .border_sides(open_look(tabs.items.is_empty()).1, pane_border)
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 crate::tabs::open_picker(s, p);
                 tx.focus(pane_key(p), false);
             })
@@ -5938,7 +5938,7 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
             .hover(hover_bg)
             .border_sides([0.0, 0.0, 1.0, 0.0], pane_border)
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 crate::tabs::open_picker(s, p);
                 tx.focus(pane_key(p), false);
             })
@@ -5956,7 +5956,7 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
     let trailing = if title.is_some() {
         trailing
     } else {
-        trailing.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        trailing.on_press(move |s: &mut State, tx: &mut Tx| {
             s.active = p;
             tx.focus(pane_key(p), false);
         })
@@ -6684,7 +6684,7 @@ fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
             .hover(k.c.hover)
             .press(k.c.pressed)
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.active = p;
                 actions::ask_new_folder(s, p, tx);
             });
@@ -6861,7 +6861,7 @@ fn scope_menu_item(
         .fill(if selected { k.alpha(k.c.text_accent, if k.dark { 0.20 } else { 0.10 }) } else { Color::TRANSPARENT })
         .hover(k.c.hover)
         .cursor(Cursor::Pointer)
-        .on_press_tx(on_pick)
+        .on_press(on_pick)
         .child(icon(glyph, 15.0).color(if selected { k.c.text_accent } else { k.c.icon_muted }))
         .child(text_col)
 }
@@ -6940,7 +6940,7 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
             .radius(k.radius.sm)
             .hover(k.c.hover)
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 actions::clear_search(s, p);
                 tx.focus(search_key(p), false);
             })
@@ -7846,7 +7846,7 @@ fn folder_drop(el: El, s: &State, p: usize, e: &crate::model::Entry, lit: (Color
 
 fn wire_entry_interactions(el: El, p: usize, id: &str) -> El {
     let (id_press, id_open, id_drag, id_start, id_menu, id_middle) = (id.to_string(), id.to_string(), id.to_string(), id.to_string(), id.to_string(), id.to_string());
-    el.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+    el.on_press(move |s: &mut State, tx: &mut Tx| {
         click(s, p, &id_press, tx.mods());
         tx.focus(pane_key(p), false);
     })
@@ -8332,7 +8332,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
                 .center_y()
                 .hover(k.c.hover)
                 .cursor(if is_dragged { Cursor::Grabbing } else { Cursor::Pointer })
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     set_sort(s, p, c);
                     if s.row_reorder[p].is_active() {
                         tx.wake_at(s.now + 1.0 / 60.0);
@@ -8749,7 +8749,7 @@ fn statusbar(s: &State, k: &Kit, p: usize) -> El {
                 .fill(k.alpha(k.c.text_accent, if k.dark { 0.16 } else { 0.10 }))
                 .hover(k.alpha(k.c.text_accent, if k.dark { 0.24 } else { 0.16 }))
                 .cursor(Cursor::Pointer)
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     if s.zoom[p].reset(s.now, s.settings.zoom_animated()) && s.zoom[p].is_animating() {
                         tx.wake_at(s.now + 1.0 / 60.0);
                     }

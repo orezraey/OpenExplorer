@@ -550,7 +550,7 @@ impl Pick {
                 .child(el().size(16.0, 16.0).center().child(icon(k.glyph.check_small, 14.0).color(k.c.icon_base).opacity(if chosen { 1.0 } else { 0.0 })));
             if let Some(choose) = &self.choose {
                 let (choose, option) = (choose.clone(), option.clone());
-                item = item.on_press_tx(move |s: &mut State, tx: &mut Tx| choose(s, &option, tx));
+                item = item.on_press(move |s: &mut State, tx: &mut Tx| choose(s, &option, tx));
             }
             items.push(item);
         }
