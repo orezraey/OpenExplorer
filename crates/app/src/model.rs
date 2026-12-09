@@ -392,6 +392,12 @@ pub struct Pane {
     /// goes to the item now there rather than pointing at nothing. Kept across a listing's
     /// pages, since the item may be on one still to come.
     pub cursor_was: Option<(usize, bool)>,
+    /// The local folder the listing was read from, and its modified time taken just before
+    /// (None when it couldn't be read): once a second the panes compare it with the folder's
+    /// time now, and list it again when another program changed what it holds. None while the
+    /// listing wasn't read from the disk (another place, or rows put there by hand), and for a
+    /// folder a server answers for (see [`crate::mounts::on_local_disk`]): Atualizar only there.
+    pub folder_time: Option<(PathBuf, Option<SystemTime>)>,
 }
 
 /// How a pane orders entries: folders first, as in Explorer, then by the column (`by`), ties
@@ -450,6 +456,7 @@ impl Pane {
             reveal: None,
             moves: 0,
             cursor_was: None,
+            folder_time: None,
         }
     }
 
@@ -472,6 +479,7 @@ impl Pane {
         self.moves += 1;
         self.entries.clear();
         self.version += 1;
+        self.folder_time = None;
     }
 
     /// Lists a local or simulated folder in place. Drive folders, and the network's, load in the
@@ -479,6 +487,12 @@ impl Pane {
     pub fn load_now(&mut self, mock: &MockDrive, show_hidden: bool) {
         self.free = match &self.loc {
             Location::Local(dir) => free_space(dir),
+            _ => None,
+        };
+        // Taken before the entries: a change made while they're read then shows at the next
+        // check rather than being missed.
+        self.folder_time = match &self.loc {
+            Location::Local(dir) if crate::mounts::on_local_disk(dir) => Some((dir.clone(), folder_time(dir))),
             _ => None,
         };
         let entries = match &self.loc {
@@ -640,6 +654,12 @@ pub fn is_hidden(name: &str, meta: Option<&std::fs::Metadata>) -> bool {
     #[cfg(not(windows))]
     let _ = meta;
     false
+}
+
+/// When a folder on the computer was last changed: adding, renaming or deleting an entry in it
+/// moves this time on NTFS, ext4 and APFS. None when it can't be read (the folder is gone).
+pub fn folder_time(dir: &Path) -> Option<SystemTime> {
+    std::fs::metadata(dir).and_then(|m| m.modified()).ok()
 }
 
 /// What a folder on the computer holds; a computer on the network (`\\servidor`) holds its

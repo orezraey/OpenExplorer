@@ -454,6 +454,9 @@ struct State {
     posters: media_rename::PosterStore,
     /// The listing version each pane's icons were last asked for.
     icons_for: [u64; MAX_PANES],
+    /// When the local folders the panes show are next checked for changes (see
+    /// [`local_changed`]).
+    local_check_at: f64,
     /// State of the independent "Registrar conta" window when open.
     account_form: Option<Box<servers::Form>>,
     account_win: Option<rune::AppHandle<State>>,
@@ -848,6 +851,7 @@ impl State {
             icons: Default::default(),
             posters: Default::default(),
             icons_for: [u64::MAX; MAX_PANES],
+            local_check_at: 0.0,
             account_form: None,
             account_win: None,
             main_win: None,
@@ -1264,6 +1268,7 @@ fn init() -> State {
     let mut panes: [Pane; MAX_PANES] = std::array::from_fn(|_| {
         let mut pane = Pane::new(start.clone());
         pane.free = first.free;
+        pane.folder_time = first.folder_time.clone();
         pane.set_entries(first.error.clone().map_or_else(|| Ok(first.entries.clone()), Err));
         pane
     });
@@ -1384,6 +1389,7 @@ fn init() -> State {
         icons: Default::default(),
         posters: Default::default(),
         icons_for: [u64::MAX; MAX_PANES],
+        local_check_at: 0.0,
         account_form: None,
         account_win: None,
         main_win: None,
@@ -2419,6 +2425,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(at) = accounts::next_ask(s) {
         tx.wake_at(at);
     }
+    changed |= local_changed(s, now, tx);
     // Procurar pasta's pane scrolls in its own window (see `poll_picker_window`).
     for p in (0..MAX_PANES).filter(|&p| p != PICKER_PANE) {
         changed |= bring_into_view(s, p, tx);
@@ -2885,6 +2892,42 @@ pub(crate) fn open_account_in_pane(s: &mut State, p: usize, loc: Location) {
 /// Lists the pane's current folder again, whole: Atualizar, and every reload after a change.
 fn load(s: &mut State, p: usize) {
     list(s, p, true);
+}
+
+/// Once a second, lists again each local folder shown whose modified time moved since its
+/// listing was read: another program added, renamed or deleted something in it. Only the time
+/// is asked, never a watch kept open on the folder: an open watch on `a\b` makes renaming `a`
+/// fail with "Access denied" and keeps a USB disk from being ejected. A folder a server answers
+/// for has no time recorded when it's listed (see [`mounts::on_local_disk`]) and keeps Atualizar
+/// only, since asking a computer that's off would hold the window. Whether a pane's listing was
+/// read again.
+fn local_changed(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let shown = 0..s.settings.pane_layout.count();
+    if !shown.clone().any(|p| s.panes[p].folder_time.is_some()) {
+        return false;
+    }
+    if now < s.local_check_at {
+        tx.wake_at(s.local_check_at);
+        return false;
+    }
+    s.local_check_at = now + 1.0;
+    tx.wake_at(s.local_check_at);
+    let mut changed = false;
+    for p in shown {
+        let pane = &s.panes[p];
+        let (Location::Local(dir), Some((read, time))) = (&pane.loc, &pane.folder_time) else { continue };
+        if read != dir || pane.loading || s.tabs[p].is_picker() {
+            continue;
+        }
+        // Different, not newer: a folder put back from a copy can carry an older time. A folder
+        // gone reads as no time, listed once (showing the error) and then left alone.
+        if model::folder_time(dir) == *time {
+            continue;
+        }
+        load(s, p);
+        changed = true;
+    }
+    changed
 }
 
 /// The disks or their names changed: the panes showing Este Computador list them again.
@@ -6974,6 +7017,146 @@ mod tests {
         s.disk_space.insert(disk.clone(), space);
         assert!(tree::space_read(&mut s, disk.clone(), None), "a disk that stops answering loses its bar");
         assert!(!s.disk_space.contains_key(&disk) && s.tree.version > version);
+    }
+
+    /// One pane on a new folder in %TEMP% holding `a.txt`, listed as going there does. The
+    /// folder's clock may be coarse: the wait puts whatever the test changes next on a later time.
+    fn local_pane(name: &str) -> (State, PathBuf) {
+        let mut s = init();
+        s.settings.pane_layout = settings::PaneLayout::One;
+        let dir = std::env::temp_dir().join(format!("openexplorer-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        navigate(&mut s, 0, Location::Local(dir.clone()));
+        assert!(s.panes[0].entry("a.txt").is_some());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        (s, dir)
+    }
+
+    /// A file another program adds, renames or deletes in the folder a pane shows appears there
+    /// at the next check, a second later at most, without Atualizar.
+    #[test]
+    fn a_local_folder_shows_what_another_program_changes_in_it() {
+        let (mut s, dir) = local_pane("refresh-changes");
+        let mut now = 10.0;
+        let mut step = |s: &mut State| {
+            now += 1.1;
+            poll(s, now, &mut Tx::default());
+        };
+        std::fs::write(dir.join("b.txt"), "b").unwrap();
+        step(&mut s);
+        assert!(s.panes[0].entry("b.txt").is_some(), "a new file shows");
+        // Read once for the change, not again at the next check.
+        let version = s.panes[0].version;
+        step(&mut s);
+        assert_eq!(s.panes[0].version, version, "once per change");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::rename(dir.join("b.txt"), dir.join("c.txt")).unwrap();
+        step(&mut s);
+        assert!(s.panes[0].entry("b.txt").is_none() && s.panes[0].entry("c.txt").is_some(), "a rename shows");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::remove_file(dir.join("c.txt")).unwrap();
+        step(&mut s);
+        let names: Vec<&str> = s.panes[0].entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["a.txt"], "a delete shows");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder no one changes isn't read again however often the panes check it, nor before
+    /// its second is up; once something changes, it is.
+    #[test]
+    fn an_unchanged_local_folder_is_not_read_again() {
+        let (mut s, dir) = local_pane("refresh-still");
+        let version = s.panes[0].version;
+        for i in 0..20 {
+            poll(&mut s, 10.0 + f64::from(i) * 1.5, &mut Tx::default());
+        }
+        assert_eq!(s.panes[0].version, version, "no change, no reload");
+        // A change, polled within the second of the last check: not yet.
+        std::fs::write(dir.join("b.txt"), "b").unwrap();
+        poll(&mut s, 10.0 + 19.0 * 1.5 + 0.5, &mut Tx::default());
+        assert_eq!(s.panes[0].version, version, "the next check is a second after the last");
+        poll(&mut s, 10.0 + 20.0 * 1.5, &mut Tx::default());
+        assert!(s.panes[0].entry("b.txt").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A rename typed in the pane stays open when another program adds a file beside its item.
+    #[test]
+    fn a_rename_under_way_survives_a_change_made_elsewhere() {
+        let (mut s, dir) = local_pane("refresh-rename");
+        let item = s.panes[0].entry("a.txt").cloned().unwrap();
+        s.name_edit = rune::TextEdit::new("typed so far");
+        s.renaming = Some((0, item));
+        std::fs::write(dir.join("b.txt"), "b").unwrap();
+        poll(&mut s, 10.0, &mut Tx::default());
+        assert!(s.panes[0].entry("b.txt").is_some(), "the new file shows");
+        assert!(s.renaming.as_ref().is_some_and(|(p, e)| *p == 0 && e.id == "a.txt"), "the rename goes on");
+        assert_eq!(s.name_edit.text, "typed so far");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The folder shown deleted by another program: the pane is read once and shows the error,
+    /// then isn't read again every second.
+    #[test]
+    fn a_local_folder_deleted_while_shown_is_read_once() {
+        let (mut s, dir) = local_pane("refresh-gone");
+        let version = s.panes[0].version;
+        // Deleted while shown: the pane holds nothing open on it.
+        std::fs::remove_dir_all(&dir).unwrap();
+        poll(&mut s, 10.0, &mut Tx::default());
+        assert_eq!(s.panes[0].version, version + 1, "read once");
+        assert!(s.panes[0].error.is_some() && s.panes[0].entries.is_empty());
+        for i in 1..10 {
+            poll(&mut s, 10.0 + f64::from(i) * 1.5, &mut Tx::default());
+        }
+        assert_eq!(s.panes[0].version, version + 1, "not again");
+    }
+
+    /// A folder listed with no time recorded (one a server answers for: see
+    /// `mounts::on_local_disk`) is never asked its time, so a change there waits for Atualizar.
+    #[test]
+    fn a_folder_with_no_time_recorded_is_not_checked() {
+        let (mut s, dir) = local_pane("refresh-untimed");
+        assert!(s.panes[0].folder_time.is_some(), "a folder in %TEMP% is on a local disk");
+        s.panes[0].folder_time = None;
+        let version = s.panes[0].version;
+        std::fs::write(dir.join("b.txt"), "b").unwrap();
+        for i in 0..5 {
+            poll(&mut s, 10.0 + f64::from(i) * 1.5, &mut Tx::default());
+        }
+        assert!(s.panes[0].entry("b.txt").is_none(), "not read again");
+        assert_eq!(s.panes[0].version, version);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With a local folder shown the window wakes a second after each check to make the next;
+    /// with none, the check doesn't keep it awake.
+    #[test]
+    fn a_shown_local_folder_wakes_the_window_each_second() {
+        let wakes = |tx: &Tx| {
+            let debug = format!("{tx:?}");
+            let list = debug.split_once("wakes: [").and_then(|(_, rest)| rest.split_once(']')).map_or("", |(list, _)| list);
+            list.split(", ").map(str::to_owned).collect::<Vec<_>>()
+        };
+        let (mut s, dir) = local_pane("refresh-wake");
+        let mut tx = Tx::default();
+        assert_eq!(tx.clock(), 0.0, "a wake reads as its time from 0");
+        poll(&mut s, 500.0, &mut tx);
+        assert_eq!(s.local_check_at, 501.0);
+        assert!(wakes(&tx).iter().any(|w| w == "501s"), "{:?}", wakes(&tx));
+        // Before the check is due, the wake stays at its time.
+        let mut tx = Tx::default();
+        poll(&mut s, 500.5, &mut tx);
+        assert!(wakes(&tx).iter().any(|w| w == "501s"), "{:?}", wakes(&tx));
+        let mut s = init();
+        s.settings.pane_layout = settings::PaneLayout::One;
+        navigate(&mut s, 0, Location::Mock(Vec::new()));
+        let mut tx = Tx::default();
+        poll(&mut s, 500.0, &mut tx);
+        assert!(!wakes(&tx).iter().any(|w| w == "501s"), "{:?}", wakes(&tx));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Going to a disk, or to Este Computador, with Unidades open in the tree lights the row there
