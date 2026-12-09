@@ -379,6 +379,17 @@ pub fn queue(list: &mut Vec<Transfer>, wake: Option<rune::Waker>, op: Op, rows: 
     batch
 }
 
+/// Leaves out of `sources` each one a row still under way (not over, not cancelled) already
+/// takes to `to`, and says how many it left out. Sent twice at once, both would arrive: each
+/// job checks the folder before the other's file is there, and Drive takes two of one name.
+pub fn not_under_way(list: &[Transfer], sources: Vec<PathBuf>, to: &End) -> (Vec<PathBuf>, usize) {
+    let before = sources.len();
+    let under_way = |from: &End| list.iter().any(|t| t.to == *to && t.from == *from && !t.progress.over() && !t.progress.cancelled());
+    let rest: Vec<PathBuf> = sources.into_iter().filter(|p| !under_way(&End::local(p))).collect();
+    let left_out = before - rest.len();
+    (rest, left_out)
+}
+
 /// "0,05 / 2,66 GB": the second in its own unit, the first in the same one.
 pub fn pair(done: u64, total: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -455,6 +466,33 @@ mod tests {
         refresh(&list, &totals, 52.0);
         assert_eq!(s.fill.get()[2], 50.0);
         drop(batch);
+    }
+
+    /// A file already on its way to a folder isn't sent there again by a second Enviar or
+    /// Recortar + Colar while the first runs; elsewhere, or once that row is over or
+    /// cancelled, it goes.
+    #[test]
+    fn a_file_on_its_way_to_a_folder_is_not_sent_there_twice() {
+        let mut list = Vec::new();
+        let (ep1, ep2) = (crate::test_path("Episódio 01.mkv"), crate::test_path("Episódio 02.mkv"));
+        let (folder, other) = (End::local(&crate::test_path("Drive")), End::local(&crate::test_path("Outra")));
+        let first = queue(&mut list, None, Op::Move, [(End::local(&ep1), folder.clone())]);
+        let both = || vec![ep1.clone(), ep2.clone()];
+
+        assert_eq!(not_under_way(&list, both(), &folder), (vec![ep2.clone()], 1));
+        list[0].progress.begin();
+        assert_eq!(not_under_way(&list, both(), &folder), (vec![ep2.clone()], 1), "running counts too");
+        assert_eq!(not_under_way(&list, both(), &other), (both(), 0), "another folder");
+
+        list[0].progress.cancel();
+        assert_eq!(not_under_way(&list, both(), &folder), (both(), 0), "cancelled");
+        drop(first);
+
+        let mut done = Vec::new();
+        let b = queue(&mut done, None, Op::Upload, [(End::local(&ep1), folder.clone())]);
+        assert_eq!(b.run(|_, _| Ok(())), Ok("Enviado: 1 item.".into()));
+        assert_eq!(not_under_way(&done, both(), &folder), (both(), 0), "over");
+        assert_eq!(tn!("transfers.already_under_way", 2), "2 itens já estão a caminho desta pasta e ficaram de fora.");
     }
 
     #[test]

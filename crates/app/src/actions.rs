@@ -1424,6 +1424,20 @@ pub fn next_conflict(s: &mut State) {
     }
 }
 
+/// What a pane showing Drive folder `to` lists, for an upload into it to check names against
+/// without asking Google. `None` (the job lists the folder) while another send into it is
+/// under way: the pane is read again only when that send ends, so it lacks the files it
+/// already put there, and they would go up twice.
+fn known_listing(s: &State, to: &Location, dest: &End) -> Option<Vec<crate::uploads::Existing>> {
+    if s.transfers.iter().any(|t| t.to == *dest && !t.progress.over()) {
+        return None;
+    }
+    s.panes
+        .iter()
+        .find(|p| p.loc == *to && !p.loading && p.error.is_none())
+        .map(|p| p.entries.iter().map(crate::uploads::Existing::of_entry).collect())
+}
+
 /// Uploads `sources` (files and folders on the computer) into the Drive folder `to` shows, a
 /// row each in the queue. With `remove` (Recortar), each original goes to the Recycle Bin once
 /// all of it arrived.
@@ -1432,12 +1446,15 @@ pub fn upload(s: &mut State, sources: Vec<PathBuf>, to: &Location, remove: bool,
         s.status = open_drive_folder();
         return;
     };
-    let initial_existing = s
-        .panes
-        .iter()
-        .find(|p| p.loc == *to && !p.loading && p.error.is_none())
-        .map(|p| p.entries.iter().map(crate::uploads::Existing::of_entry).collect::<Vec<_>>());
     let dest = End::drive(to, None);
+    let initial_existing = known_listing(s, to, &dest);
+    let (sources, under_way) = transfers::not_under_way(&s.transfers, sources, &dest);
+    if under_way > 0 {
+        s.status = tn!("transfers.already_under_way", under_way);
+    }
+    if sources.is_empty() {
+        return;
+    }
     let op = if remove { Op::Move } else { Op::Upload };
     let batch = transfers::queue(&mut s.transfers, s.waker.clone(), op, sources.iter().map(|p| (End::local(p), dest.clone())));
     let at_once = s.settings.uploads.into();
@@ -3207,6 +3224,58 @@ sftp ["x"] find=true: editable=0 items=1 trash=0 why="Os resultados da pesquisa 
         assert!(!moves_in_place(&s, &mega_a, &mine));
         assert!(!moves_in_place(&s, &mine, &Location::Local("C:\\".into())));
         assert!(!moves_in_place(&s, &mega_a, &Location::Local("C:\\".into())));
+    }
+
+    /// Sending from the computer into a Drive or server folder a file a row is still taking
+    /// there queues nothing new, and the status line says it was left out. Every source here
+    /// is left out, so no job starts and no account is opened.
+    #[test]
+    fn a_second_send_into_a_folder_leaves_out_what_is_on_its_way() {
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        let file = crate::test_path("Episódio 01.mkv");
+        let folder = drive(Space::MyDrive, &["f1"]);
+        let mega = Location::Server { server: Box::new(openexplorer_remote::Server::mega("a@b")), path: vec!["Fotos".into()], find: None };
+        for (to, dest) in [(folder.clone(), End::drive(&folder, None)), (mega.clone(), crate::servers::end(&mega, None))] {
+            s.transfers.clear();
+            std::mem::forget(transfers::queue(&mut s.transfers, None, Op::Move, [(End::local(&file), dest)]));
+            s.status.clear();
+            if matches!(to, Location::Drive { .. }) {
+                upload(&mut s, vec![file.clone()], &to, false, vec![]);
+            } else {
+                crate::servers::upload(&mut s, vec![file.clone()], &to, false, vec![]);
+            }
+            assert_eq!(s.transfers.len(), 1, "{to:?}");
+            assert_eq!(s.status, "1 item já está a caminho desta pasta e ficou de fora.", "{to:?}");
+        }
+    }
+
+    /// An upload into a Drive folder checks names against the pane's list, unless another send
+    /// into that folder is under way (running, even cancelled): the pane lacks what it put
+    /// there, so the job lists the folder itself.
+    #[test]
+    fn an_upload_lists_the_drive_folder_while_another_send_goes_there() {
+        let mut s = crate::init();
+        s.cache = crate::cache::Cache::memory_only();
+        let to = drive(Space::MyDrive, &["f1"]);
+        let dest = End::drive(&to, None);
+        s.panes[1].go(to.clone());
+        let e = Entry { id: "e1".into(), name: "Episódio 01.mkv".into(), is_dir: false, size: None, modified: None, target: None, mime: None, md5: None, starred: false, drive_origin: None };
+        s.panes[1].set_entries(Ok(vec![e]));
+        let listed = |s: &State| known_listing(s, &to, &dest).map(|l| l.len());
+        assert_eq!(listed(&s), Some(1));
+        let elsewhere = transfers::queue(&mut s.transfers, None, Op::Upload, [(End::local(&crate::test_path("Episódio 03.mkv")), End::drive(&drive(Space::MyDrive, &["f2"]), None))]);
+        assert_eq!(listed(&s), Some(1), "a send into another folder doesn't count");
+        drop(elsewhere);
+        s.transfers.clear();
+
+        let other = transfers::queue(&mut s.transfers, None, Op::Upload, [(End::local(&crate::test_path("Episódio 02.mkv")), dest.clone())]);
+        assert_eq!(listed(&s), None, "waiting");
+        s.transfers[0].progress.begin();
+        s.transfers[0].progress.cancel();
+        assert_eq!(listed(&s), None, "cancelled while running, it may still arrive");
+        drop(other);
+        assert_eq!(listed(&s), Some(1), "over");
     }
 
     /// Jobs into one folder go one after another, in their order, whatever order their threads
