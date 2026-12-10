@@ -294,6 +294,25 @@ struct State {
     row_reorder: [anim::RowReorder; MAX_PANES],
     /// Active header column drag-to-reorder state.
     col_drag: Option<anim::ColDrag>,
+    /// A tab being dragged along its strip or to another pane's (see `tabs::TabDrag`).
+    tab_drag: Option<tabs::TabDrag>,
+    /// Where each pane's tabs and tab strip are, by pane and tab id, as their strips last laid
+    /// out: what a dragged tab is measured against.
+    tab_rects: HashMap<(usize, u64), [f32; 4]>,
+    strip_rects: [[f32; 4]; MAX_PANES],
+    /// Each strip's "+", and in file explorer mode the title bar's ends a dragged tab keeps
+    /// clear of (see `tabs::TabDrag`). Only a drag reads them.
+    plus_rects: [[f32; 4]; MAX_PANES],
+    title_clear: [[f32; 4]; 2],
+    /// Tabs closed in this window, newest last, for Reopen closed tab (Ctrl+Shift+T).
+    closed_tabs: Vec<tabs::ClosedTab>,
+    /// A tab's right-click menu: its pane, its id and where it opened.
+    tab_menu: Option<(usize, u64, rune::PointerPress)>,
+    /// The tab whose name is being typed (Rename tab): its pane, its id and the field.
+    tab_rename: Option<(usize, u64, rune::TextEdit)>,
+    /// The tab pressed last, until a press in its pane's list or tree: F2 then renames it, not
+    /// the selected file.
+    tab_armed: Option<(usize, u64)>,
     dialog: Option<actions::Dialog>,
     /// The window was asked to close while transfers ran: Fechar o Open Explorer? shows over
     /// everything, the dialog under it untouched (see [`actions::close_requested`]).
@@ -635,7 +654,14 @@ thread_local! {
 /// Ctrl+N: another window of the app on pane `p`'s folder, as Explorer's Ctrl+N opens one on
 /// the folder in view (see [`NEW_WINDOW_AT`]). Couldn't it start, the window says why.
 fn open_new_window(s: &mut State, p: usize) {
-    let args = new_window_args(&s.panes[p].loc);
+    let loc = s.panes[p].loc.clone();
+    open_window_on(s, &loc);
+}
+
+/// Another window of the app on `loc` (Ctrl+N, a tab's Open in new window): on the folder when
+/// it's one on this computer, else where the app starts.
+pub(crate) fn open_window_on(s: &mut State, loc: &Location) {
+    let args = new_window_args(loc);
     #[cfg(test)]
     let started: std::io::Result<()> = {
         OPENED_WINDOWS.with(|w| w.borrow_mut().push(args));
@@ -781,6 +807,15 @@ impl State {
             lasso_fade: None,
             row_reorder: Default::default(),
             col_drag: None,
+            tab_drag: None,
+            tab_rects: HashMap::new(),
+            strip_rects: Default::default(),
+            plus_rects: Default::default(),
+            title_clear: Default::default(),
+            closed_tabs: Vec::new(),
+            tab_menu: None,
+            tab_rename: None,
+            tab_armed: None,
             dialog: None,
             quit_asked: false,
             quit_app: false,
@@ -1323,6 +1358,15 @@ fn init() -> State {
         lasso_fade: None,
         row_reorder: Default::default(),
         col_drag: None,
+        tab_drag: None,
+        tab_rects: HashMap::new(),
+        strip_rects: Default::default(),
+        plus_rects: Default::default(),
+        title_clear: Default::default(),
+        closed_tabs: Vec::new(),
+        tab_menu: None,
+        tab_rename: None,
+        tab_armed: None,
         dialog: None,
         quit_asked: false,
         quit_app: false,
@@ -2852,6 +2896,7 @@ pub(crate) fn set_pane_layout(s: &mut State, layout: settings::PaneLayout) {
     s.menu = None;
     s.tree_menu = None;
     s.address_menu = None;
+    s.tab_menu = None;
     s.address_field_menu = None;
     let count = layout.count();
     if s.active >= count {
@@ -3692,7 +3737,9 @@ fn main_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // A menu or a question showing acts on the pane under it: its keys come first.
     let covered = s.dialog.is_some() || s.preview.is_some() || s.licenses.is_some() || s.quit_asked
         || s.menu.is_some() || s.tree_menu.is_some() || s.address_menu.is_some() || s.address_field_menu.is_some()
-        || s.popup.is_some() || s.transfer_menu.is_some() || s.more_menu_open;
+        || s.popup.is_some() || s.transfer_menu.is_some() || s.more_menu_open || s.tab_menu.is_some()
+        // A tab's name being typed keeps every key.
+        || s.tab_rename.is_some();
     if s.is_placeholder || s.main_tab != MainTab::Explore || s.active == PICKER_PANE || covered {
         return false;
     }
@@ -3768,6 +3815,24 @@ fn tab_keys(s: &mut State, p: usize, ev: &KeyEvent, tx: &Tx) -> bool {
     true
 }
 
+/// Ctrl+T, and a tab's New tab. File explorer mode opens the new tab on the folder in view, as
+/// the system's file manager does; a search, or the "+" picker, still asks where to go. A folder
+/// opened from a Drive search's results is a folder like any other.
+pub(crate) fn new_tab(s: &mut State, p: usize) {
+    let here = &s.panes[p].loc;
+    let search = match here {
+        Location::Found(_) | Location::DriveSearch(_) | Location::Server { find: Some(_), .. } => true,
+        Location::Drive { space: Space::Search(_), path, .. } => path.is_empty(),
+        _ => false,
+    };
+    let folder = !s.tabs[p].is_picker() && !search;
+    if s.settings.explorer_mode && folder {
+        tabs::open_new_tab(s, p, here.clone());
+    } else {
+        tabs::open_picker(s, p);
+    }
+}
+
 /// Ctrl+Shift+1 to Ctrl+Shift+9's view, as Explorer numbers them: 1 extra large icons, 2 large,
 /// 3 medium, 5 list, 6 details. Small icons (4), tiles (7) and content (8) aren't views here.
 fn view_of_digit(n: usize) -> Option<model::ViewMode> {
@@ -3783,26 +3848,24 @@ fn view_of_digit(n: usize) -> Option<model::ViewMode> {
 }
 
 fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // F2 renames a tab only right after a press on it: any other key (an arrow to a file, say)
+    // gives F2 back to the files.
+    if !matches!(ev.key, Key::Function(2)) {
+        s.tab_armed = None;
+    }
     // Procurar pasta's pane has no tabs to open or close.
     if p == PICKER_PANE && (ev.is_command('t') || ev.is_command('w')) {
         return true;
     }
-    if ev.is_command('t') {
-        // File explorer mode opens the new tab on the folder in view, as the system's file
-        // manager does; a search, or the "+" picker, still asks where to go. A folder opened
-        // from a Drive search's results is a folder like any other.
-        let here = &s.panes[p].loc;
-        let search = match here {
-            Location::Found(_) | Location::DriveSearch(_) | Location::Server { find: Some(_), .. } => true,
-            Location::Drive { space: Space::Search(_), path, .. } => path.is_empty(),
-            _ => false,
-        };
-        let folder = !s.tabs[p].is_picker() && !search;
-        if s.settings.explorer_mode && folder {
-            tabs::open_new_tab(s, p, here.clone());
-        } else {
-            tabs::open_picker(s, p);
+    // One tab for a key held down, not one per repeat.
+    if ev.is_command('t') && ev.mods.shift {
+        if !tx.key_repeat() {
+            tabs::reopen_closed(s, p);
         }
+        return true;
+    }
+    if ev.is_command('t') {
+        new_tab(s, p);
         return true;
     }
     if ev.is_command('w') && !s.tabs[p].is_picker() {
@@ -3906,8 +3969,17 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             return owns;
         }
+        // Right after a press on a tab, F2 renames that tab while it's the one in view, not the
+        // file selected in the list.
         Key::Function(2) => {
-            actions::ask_rename(s, p, tx);
+            let in_view = s.tabs[p].active.and_then(|i| s.tabs[p].items.get(i)).map(|t| t.id);
+            match s.tab_armed.filter(|&(q, id)| q == p && in_view == Some(id)) {
+                Some((_, id)) => tabs::start_rename(s, p, id),
+                None => {
+                    s.tab_armed = None;
+                    actions::ask_rename(s, p, tx);
+                }
+            }
             return true;
         }
         // The address, to edit, as in Explorer. Alt+F4 stays the window's close: Rune hands it
@@ -5062,6 +5134,33 @@ fn explorer_mode_scene(s: &mut State, layout: settings::PaneLayout) {
     tabs::open_new_tab(s, 0, Location::Mock(vec!["Projetos".into()]));
 }
 
+/// A tab dragged in file explorer mode's title bar: the tabs of `tab_scene`, the third of the
+/// left pane named "Relatórios", in `layout`. The drag itself is replayed with `--script` and
+/// captured with `--at mark:mid`, as
+/// `[{"t":0.5,"type":"drag","key":"tab-sel-0-3","to":"tab-plus-1","dur":2.0},{"t":2.45,"type":"mark","name":"mid"}]`
+/// (to the other pane's "+"; `"to":"title-more"` toward the window's buttons, or `"dx":0,"dy":220`
+/// down over the files).
+fn tab_drag_scene(s: &mut State, layout: settings::PaneLayout) {
+    tab_scene(s, true);
+    s.settings.pane_layout = layout;
+    s.tabs[0].items[2].name = Some("Relatórios".into());
+}
+
+/// The tabs' scenes: two panes on mock folders, three tabs on the left one and two on the right,
+/// the second on the left in view; their strips in the title bar when `title` (file explorer
+/// mode).
+fn tab_scene(s: &mut State, title: bool) {
+    s.settings.explorer_mode = title;
+    s.settings.pane_layout = settings::PaneLayout::Two;
+    for p in 0..2 {
+        switch(s, p, Location::Mock(vec!["Teste 50.000 arquivos".into()]));
+    }
+    tabs::open_new_tab(s, 0, Location::Mock(vec!["Projetos".into()]));
+    tabs::open_new_tab(s, 0, Location::Mock(vec!["Fotos".into()]));
+    tabs::open_new_tab(s, 1, Location::Mock(vec!["Documentos".into()]));
+    tabs::select_tab(s, 0, 1);
+}
+
 /// The scenes' server: `rclone serve webdav <folder> --addr 127.0.0.1:28095`.
 fn server_scene(s: &mut State, find: Option<&str>) {
     let server = openexplorer_remote::Server {
@@ -5522,6 +5621,31 @@ fn main() {
             ("explorer-mode", |s| explorer_mode_scene(s, settings::PaneLayout::Two)),
             ("explorer-mode-one", |s| explorer_mode_scene(s, settings::PaneLayout::One)),
             ("explorer-mode-four", |s| explorer_mode_scene(s, settings::PaneLayout::Four)),
+            // A tab's right-click menu, on the left pane's second tab, in the panes' own strips
+            // and in the title bar; its name typed (Rename tab); and the name kept.
+            ("tabs", |s| tab_scene(s, false)),
+            ("tabs-title", |s| tab_scene(s, true)),
+            ("tab-drag-title", |s| tab_drag_scene(s, settings::PaneLayout::Two)),
+            ("tab-drag-title-one", |s| tab_drag_scene(s, settings::PaneLayout::One)),
+            ("tab-menu", |s| {
+                tab_scene(s, false);
+                s.tab_menu = Some((0, s.tabs[0].items[1].id, rune::PointerPress { x: 190.0, y: 112.0 }));
+            }),
+            ("tab-menu-title", |s| {
+                tab_scene(s, true);
+                s.tab_menu = Some((0, s.tabs[0].items[1].id, rune::PointerPress { x: 190.0, y: 24.0 }));
+            }),
+            ("tab-rename", |s| {
+                tab_scene(s, false);
+                tabs::start_rename(s, 0, s.tabs[0].items[1].id);
+                if let Some((_, _, edit)) = &mut s.tab_rename {
+                    *edit = rune::TextEdit::new("Relatórios 2026");
+                }
+            }),
+            ("tab-named", |s| {
+                tab_scene(s, true);
+                tabs::rename_tab(s, 0, 1, "Relatórios 2026");
+            }),
             // Its ⋯ menu open.
             ("explorer-mode-more", |s| {
                 explorer_mode_scene(s, settings::PaneLayout::Two);
@@ -9198,6 +9322,337 @@ mod tests {
         assert!((moved - page(visible)).abs() < 0.5, "paged {moved}, the rows in view make {} (with the header {})", page(visible), page(viewport[3]));
     }
 
+    /// A tab dragged along its strip changes place and comes into view; dragged onto the other
+    /// pane's strip it goes there; Esc on the way leaves it where it was; a press still only picks
+    /// a tab. The same in the panes' strips and in the title bar (file explorer mode), where the
+    /// drag doesn't move the window. Nothing of it is a drag of files.
+    #[test]
+    fn a_dragged_tab_changes_place_or_pane() {
+        for title in [false, true] {
+            let mut s = init();
+            tab_scene(&mut s, title);
+            let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+            let settle = |rt: &mut rune::Runtime<State>| {
+                for _ in 0..10 {
+                    rt.frame(1.0 / 60.0);
+                }
+            };
+            settle(&mut rt);
+            let ids = |rt: &mut rune::Runtime<State>, p: usize| {
+                let mut v = (Vec::new(), None);
+                rt.update(|s, _| v = (s.tabs[p].items.iter().map(|t| t.id).collect(), s.tabs[p].active));
+                v
+            };
+            let centre = |rt: &rune::Runtime<State>, key: &str| {
+                let r = rt.presented(key).unwrap_or_else(|| panic!("{key} shows")).0;
+                (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+            };
+            // Pressed, moved to `to` in steps, and let go there, unless `escape` first.
+            let drag = |rt: &mut rune::Runtime<State>, from: (f32, f32), to: (f32, f32), escape: bool| {
+                rt.pointer_move(from.0, from.1);
+                rt.pointer_down(from.0, from.1);
+                rt.frame(1.0 / 60.0);
+                for i in 1..=10 {
+                    let f = i as f32 / 10.0;
+                    rt.pointer_move(from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
+                    rt.frame(1.0 / 60.0);
+                }
+                if escape {
+                    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+                    rt.frame(1.0 / 60.0);
+                }
+                rt.pointer_up(to.0, to.1);
+                settle(rt);
+            };
+            let shown = |rt: &mut rune::Runtime<State>, p: usize| {
+                let mut loc = None;
+                rt.update(|s, _| loc = Some(s.panes[p].loc.clone()));
+                loc.unwrap()
+            };
+            let fotos = Location::Mock(vec!["Fotos".into()]);
+            assert_eq!(ids(&mut rt, 0), (vec![1, 2, 3], Some(1)), "title {title}");
+
+            // A press picks the first tab and moves nothing.
+            let (x, y) = centre(&rt, "tab-sel-0-1");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(&mut rt);
+            assert_eq!(ids(&mut rt, 0), (vec![1, 2, 3], Some(0)), "title {title}");
+
+            // Dragged left of the first tab, the third comes first, and into view.
+            let (first, third) = (centre(&rt, "tab-sel-0-1"), centre(&rt, "tab-sel-0-3"));
+            drag(&mut rt, third, (first.0 - 30.0, first.1), false);
+            assert_eq!(ids(&mut rt, 0), (vec![3, 1, 2], Some(0)), "title {title}");
+            assert_eq!(shown(&mut rt, 0), fotos);
+            assert_eq!(rt.take_titlebar_action(), None, "title {title}: the window didn't move");
+
+            // Esc on the way: nothing changes.
+            let (first, last) = (centre(&rt, "tab-sel-0-3"), centre(&rt, "tab-sel-0-2"));
+            drag(&mut rt, first, (last.0 + 30.0, last.1), true);
+            assert_eq!(ids(&mut rt, 0), (vec![3, 1, 2], Some(0)), "title {title}");
+
+            // Out of the window, away from the strips, and let go there: nothing changes, and
+            // the drag is over (no tab left lifted).
+            let (x, y) = centre(&rt, "tab-sel-0-1");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.frame(1.0 / 60.0);
+            for i in 1..=10 {
+                rt.pointer_move(x, y - 12.0 * i as f32);
+                rt.frame(1.0 / 60.0);
+            }
+            rt.pointer_leave();
+            rt.pointer_up(x, y - 150.0);
+            settle(&mut rt);
+            let mut dragging = true;
+            rt.update(|s, _| dragging = s.tab_drag.is_some());
+            assert!(!dragging, "title {title}");
+            assert_eq!(ids(&mut rt, 0).0, vec![3, 1, 2], "title {title}");
+            // Picked by that press, the first tab is in view.
+            rt.update(|s, _| crate::tabs::select_tab(s, 0, 0));
+            settle(&mut rt);
+
+            // Onto the right pane's strip, at its end: it leaves the left one, with its folder,
+            // and shows there; the left pane shows its next tab.
+            let (tab, plus) = (centre(&rt, "tab-sel-0-3"), centre(&rt, "tab-plus-1"));
+            drag(&mut rt, tab, plus, false);
+            assert_eq!(ids(&mut rt, 0), (vec![1, 2], Some(0)), "title {title}");
+            let (right, active) = ids(&mut rt, 1);
+            assert_eq!((right.len(), active), (3, Some(2)), "title {title}: {right:?}");
+            assert_eq!(shown(&mut rt, 1), fotos);
+            assert_ne!(shown(&mut rt, 0), fotos);
+            let mut files = Some((0, Vec::new()));
+            rt.update(|s, _| files = s.last_drag.clone());
+            assert!(files.is_none(), "a tab is no drag of files");
+        }
+    }
+
+    /// File explorer mode, the tabs in the title bar: a dragged tab shows whole under the pointer
+    /// all the way, over the other pane's strip and over the panes below (a strip clips its own
+    /// tabs), never over Visualizar, ⋯ and the window's buttons; and the strip it would land in
+    /// makes no more room than it has, so its "+" stays in view.
+    #[test]
+    fn a_tab_dragged_in_the_title_bar_of_two_panes_shows_whole_and_keeps_its_buttons_clear() {
+        drag_a_tab_in_the_title_bar(settings::PaneLayout::Two);
+    }
+
+    #[test]
+    fn a_tab_dragged_in_the_title_bar_of_one_pane_shows_whole_and_keeps_its_buttons_clear() {
+        drag_a_tab_in_the_title_bar(settings::PaneLayout::One);
+    }
+
+    fn drag_a_tab_in_the_title_bar(layout: settings::PaneLayout) {
+        {
+            let mut s = init();
+            tab_scene(&mut s, true);
+            s.settings.pane_layout = layout;
+            s.tabs[0].items[2].name = Some("Arrastada".into());
+            // A third tab on the right: its strip has less room left than a tab, as on a screen
+            // where the window's buttons take their part of the title bar.
+            tabs::open_new_tab(&mut s, 1, Location::Mock(vec!["Contratos".into()]));
+            let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+            let settle = |rt: &mut rune::Runtime<State>| {
+                for _ in 0..10 {
+                    rt.frame(1.0 / 60.0);
+                }
+            };
+            settle(&mut rt);
+            let centre = |rt: &rune::Runtime<State>, key: &str| {
+                let r = rt.presented(key).unwrap_or_else(|| panic!("{key} shows")).0;
+                (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+            };
+            // What of an element is seen: its rect cut by every ancestor that clips, and the
+            // window.
+            let seen = |els: &[rune::ElementInfo], e: &rune::ElementInfo| {
+                let mut r = [e.rect[0], e.rect[1], e.rect[0] + e.rect[2], e.rect[1] + e.rect[3]];
+                let cuts = els.iter().filter(|a| a.clips && !a.exiting && e.path.starts_with(&format!("{}/", a.path))).map(|a| a.rect);
+                for c in cuts.chain([[0.0, 0.0, 1280.0, 800.0]]) {
+                    r = [r[0].max(c[0]), r[1].max(c[1]), r[2].min(c[0] + c[2]), r[3].min(c[1] + c[3])];
+                }
+                if r[2] <= r[0] || r[3] <= r[1] { [r[0], r[1], 0.0, 0.0] } else { [r[0], r[1], r[2] - r[0], r[3] - r[1]] }
+            };
+            // The dragged tab's name as seen (the most of it any drawn copy shows), how wide it
+            // is, and the tab around it (its widest ancestor a tab's size).
+            let name_seen = |rt: &rune::Runtime<State>| {
+                let els = rt.elements();
+                els.iter()
+                    .filter(|e| !e.exiting && e.opacity > 0.5 && e.text.as_deref() == Some("Arrastada"))
+                    .map(|e| {
+                        let tab = els
+                            .iter()
+                            .filter(|a| !a.exiting && e.path.starts_with(&format!("{}/", a.path)) && a.rect[2] < 260.0 && a.rect[3] <= 34.0)
+                            .map(|a| a.rect)
+                            .max_by(|a, b| a[2].total_cmp(&b[2]))
+                            .unwrap_or(e.rect);
+                        (seen(&els, e), e.text_size.map_or(0.0, |t| t[0]), tab)
+                    })
+                    .max_by(|a, b| a.0[2].total_cmp(&b.0[2]))
+                    .expect("the tab's name is drawn")
+            };
+            let whole = |rt: &rune::Runtime<State>, key: &str| {
+                let els = rt.elements();
+                let e = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} shows"));
+                (seen(&els, e)[2] - e.rect[2]).abs() < 0.5
+            };
+            let apart = |a: [f32; 4], b: [f32; 4]| {
+                a[2] <= 0.0 || a[0] + a[2] <= b[0] + 0.5 || b[0] + b[2] <= a[0] + 0.5 || a[1] + a[3] <= b[1] + 0.5 || b[1] + b[3] <= a[1] + 0.5
+            };
+            let controls = rt.presented("title-controls").expect("the title bar's buttons").0;
+            let shown_panes = layout.count();
+            // Where the last strip's "+" is before the drag; on the right, less room after it
+            // than a tab takes.
+            let last_plus = format!("tab-plus-{}", shown_panes - 1);
+            let end = centre(&rt, &last_plus);
+            if shown_panes == 2 {
+                let (strip, plus, tab) = (rt.presented("title-pane-1").expect("the right strip").0, rt.presented(&last_plus).expect("+").0, rt.presented("tab-0-3").expect("the tab").0);
+                let free = strip[0] + strip[2] - (plus[0] + plus[2]) - controls[2];
+                assert!(free < tab[2], "{free} free after the right strip's + is less than a tab ({})", tab[2]);
+            }
+
+            // Pressed, then moved in steps to each place and held there.
+            let start = centre(&rt, "tab-sel-0-3");
+            rt.pointer_move(start.0, start.1);
+            rt.pointer_down(start.0, start.1);
+            rt.frame(1.0 / 60.0);
+            let mut at = start;
+            let mut go = |rt: &mut rune::Runtime<State>, to: (f32, f32)| {
+                for i in 1..=10 {
+                    let f = i as f32 / 10.0;
+                    rt.pointer_move(at.0 + (to.0 - at.0) * f, at.1 + (to.1 - at.1) * f);
+                    rt.frame(1.0 / 60.0);
+                }
+                at = to;
+                settle(rt);
+            };
+
+            // Off its own strip: over the other pane's strip, or down over the files.
+            let away = if shown_panes == 2 { centre(&rt, "tab-sel-1-2") } else { (start.0, start.1 + 200.0) };
+            go(&mut rt, away);
+            let (name, width, _) = name_seen(&rt);
+            assert!(width > 0.0 && name[2] >= width - 0.5, "{layout:?}: the whole name shows, {name:?} of {width}");
+            assert!((name[0] + name[2] / 2.0 - away.0).abs() < 120.0, "{layout:?}: under the pointer, {name:?} at {away:?}");
+
+            // Landing at the end of a strip: every "+" stays whole, clear of the buttons.
+            go(&mut rt, end);
+            for p in 0..shown_panes {
+                let plus = rt.presented(&format!("tab-plus-{p}")).expect("+").0;
+                assert!(whole(&rt, &format!("tab-plus-{p}")) && apart(plus, controls), "{layout:?}: pane {p}'s + shows whole, {plus:?}");
+            }
+            let (name, width, tab) = name_seen(&rt);
+            assert!(name[2] >= width - 0.5 && apart(tab, controls), "{layout:?}: {name:?} in {tab:?}");
+
+            // Over ⋯: the tab stops short of the buttons, which stay uncovered.
+            let more = centre(&rt, "title-more");
+            go(&mut rt, more);
+            let (name, width, tab) = name_seen(&rt);
+            assert!(name[2] >= width - 0.5 && apart(tab, controls), "{layout:?}: {tab:?} stays off the buttons {controls:?}");
+            rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+            rt.pointer_up(at.0, at.1);
+            settle(&mut rt);
+        }
+    }
+
+    /// F2 right after a press on a tab turns its name into a field, which takes the keyboard;
+    /// Enter keeps the name typed, the pane gets the keys back. After a press in the pane's list,
+    /// F2 is the files' again. A right-click on a tab opens its menu, whose items act on that
+    /// tab: Close other tabs keeps it alone.
+    #[test]
+    fn f2_after_a_press_on_a_tab_and_its_menu() {
+        let mut s = init();
+        tab_scene(&mut s, false);
+        let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        let settle = |rt: &mut rune::Runtime<State>| {
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        settle(&mut rt);
+        let centre = |rt: &rune::Runtime<State>, key: &str| {
+            let r = rt.presented(key).unwrap_or_else(|| panic!("{key} shows")).0;
+            (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+        };
+        let press = |rt: &mut rune::Runtime<State>, (x, y): (f32, f32)| {
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(rt);
+        };
+        let f2 = KeyEvent { key: Key::Function(2), mods: Mods::default() };
+        let renaming = |rt: &mut rune::Runtime<State>| {
+            let mut at = (None, None);
+            rt.update(|s, tx| at = (s.tab_rename.as_ref().map(|r| (r.0, r.1)), tx.focused().map(str::to_string)));
+            at
+        };
+
+        let tab = centre(&rt, "tab-sel-0-3");
+        press(&mut rt, tab);
+        rt.key(f2.clone());
+        settle(&mut rt);
+        let (tab, focus) = renaming(&mut rt);
+        assert_eq!(tab, Some((0, 3)));
+        assert!(focus.is_some_and(|f| f.ends_with("tab-name-0")), "the field takes the keyboard");
+        rt.update(|s, _| s.tab_rename.as_mut().unwrap().2 = rune::TextEdit::new("Relatórios"));
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        settle(&mut rt);
+        let mut name = None;
+        rt.update(|s, _| name = s.tabs[0].items[2].name.clone());
+        assert_eq!(name.as_deref(), Some("Relatórios"));
+        assert_eq!(renaming(&mut rt), (None, Some(pane_key(0))));
+        // The tab shows its name.
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.path.contains("tab-sel-0-3") && e.text.as_deref() == Some("Relatórios")));
+
+        // Pressed, then left by Ctrl+Tab: F2 doesn't rename the tab no longer in view.
+        let tab = centre(&rt, "tab-sel-0-3");
+        press(&mut rt, tab);
+        // (A headless window has no window-wide keys: Ctrl+Tab's step, as `tab_keys` takes it.)
+        rt.update(|s, _| tabs::step_tab(s, 0, 1));
+        settle(&mut rt);
+        rt.key(f2.clone());
+        settle(&mut rt);
+        assert_eq!(renaming(&mut rt).0, None);
+
+        // Pressed, then a press in the list: F2 is the files' (nothing selected, so nothing to
+        // rename).
+        let tab = centre(&rt, "tab-sel-0-3");
+        press(&mut rt, tab);
+        let list = rt.presented(&pane_key(0)).expect("the pane").0;
+        press(&mut rt, (list[0] + list[2] - 60.0, list[1] + list[3] - 60.0));
+        rt.key(f2.clone());
+        settle(&mut rt);
+        assert_eq!(renaming(&mut rt).0, None);
+
+        // Pressed, then an arrow down to a file: F2 is the file's, not the tab's (a mock folder
+        // answers that its files can't be renamed here).
+        let tab = centre(&rt, "tab-sel-0-3");
+        press(&mut rt, tab);
+        rt.key(KeyEvent { key: Key::Down, mods: Mods::default() });
+        settle(&mut rt);
+        rt.update(|s, _| s.status.clear());
+        rt.key(f2);
+        settle(&mut rt);
+        assert_eq!(renaming(&mut rt).0, None);
+        let mut answer = (0, String::new(), String::new());
+        rt.update(|s, _| answer = (actions::selected(s, 0).len(), s.status.clone(), actions::why_not(&s.panes[0].loc)));
+        assert_eq!(answer.0, 1, "the arrow picked a file");
+        assert_eq!(answer.1, answer.2, "F2 went to the file");
+
+        // Right-click on the first tab, then Close other tabs.
+        let (x, y) = centre(&rt, "tab-sel-0-1");
+        rt.pointer_move(x, y);
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(&mut rt);
+        let mut menu = None;
+        rt.update(|s, _| menu = s.tab_menu.map(|m| (m.0, m.1)));
+        assert_eq!(menu, Some((0, 1)));
+        let item = rt.elements().iter().find(|e| !e.exiting && e.text.as_deref() == Some("Fechar as outras abas")).expect("Close other tabs").rect;
+        press(&mut rt, (item[0] + item[2] / 2.0, item[1] + item[3] / 2.0));
+        let mut left = (Vec::new(), None, true);
+        rt.update(|s, _| left = (s.tabs[0].items.iter().map(|t| t.id).collect(), s.tabs[0].active, s.tab_menu.is_some()));
+        assert_eq!(left, (vec![1], Some(0), false));
+    }
+
     /// File explorer mode (Opções, Experimental): the row of Explorar, Contas, Sincronizar and
     /// Agendar goes, and each top pane's tabs sit in the title bar, at the window's top, right
     /// over the pane (same left edge and width, the pane starting where the strip ends); the
@@ -10755,17 +11210,21 @@ mod tests {
         s.main_tab = MainTab::Explore;
         // Nor under a menu or the quit question: what they do would land on another tab.
         let at = rune::PointerPress { x: 400.0, y: 240.0 };
-        let covers: [fn(&mut State, rune::PointerPress); 5] = [
+        let covers: [fn(&mut State, rune::PointerPress); 7] = [
             |s, at| s.menu = Some((1, at)),
             |s, at| s.tree_menu = tree::node_of(s, &s.panes[1].loc.clone()).map(|node| (1, node, true, false, at)),
             |s, at| s.address_menu = Some((1, at)),
             |s, at| s.address_field_menu = Some((1, at)),
             |s, _| s.quit_asked = true,
+            // A tab's menu, and its name being typed.
+            |s, at| s.tab_menu = Some((0, 1, at)),
+            |s, _| s.tab_rename = Some((0, 1, rune::TextEdit::new("Nome"))),
         ];
         for cover in covers {
             cover(&mut s, at);
             assert!(!main_key_capture(&mut s, &ctrl_tab, &mut tx));
             (s.menu, s.tree_menu, s.address_menu, s.address_field_menu, s.quit_asked) = (None, None, None, None, false);
+            (s.tab_menu, s.tab_rename) = (None, None);
         }
         assert_eq!((shown(&s), s.tabs[0].items.len()), ((Some(0), first), 1));
     }
@@ -10788,6 +11247,10 @@ mod tests {
         assert_eq!((s.tabs[1].items.len(), s.active), (2, 1));
         assert!(main_key_capture(&mut s, &ev(Key::Command('w'), cmd), &mut tx));
         assert_eq!((s.tabs[1].items.len(), s.panes[1].loc.clone()), (1, x.clone()), "Ctrl+W closed the new tab");
+        // Ctrl+Shift+T opens it again, where it was; Ctrl+W closes it once more.
+        assert!(main_key_capture(&mut s, &ev(Key::Command('t'), Mods { shift: true, ..cmd }), &mut tx));
+        assert_eq!((s.tabs[1].items.len(), s.tabs[1].active, s.panes[1].loc.clone()), (2, Some(1), ab.clone()), "Ctrl+Shift+T reopened it");
+        assert!(main_key_capture(&mut s, &ev(Key::Command('w'), cmd), &mut tx));
         assert!(main_key_capture(&mut s, &ev(Key::Command('t'), cmd), &mut tx));
         assert!(s.tabs[1].is_picker(), "Ctrl+T opened the picker");
         tabs::cancel_picker(&mut s, 1);
