@@ -2312,7 +2312,7 @@ pub(crate) fn spaced(menu: rune_kit::Menu) -> rune_kit::Menu {
 pub(crate) fn menu_kit(k: &Kit) -> Kit {
     let mut m = k.clone();
     m.radius.md = 12.0;
-    m.metrics.popup_row = Some(rune_kit::PopupRowMetrics { height: 28.0, radius: 7.0 });
+    m.metrics.popup_row = Some(rune_kit::PopupRowMetrics { height: 28.0, radius: 7.0, selected_fill: None });
     m.c.layer_01 = popup_fill(k);
     // The border is this at half strength: as faint as the pop-ups' line.
     m.c.std_border = if k.dark { rune::oklch(0.42, 0.0, 0.0) } else { rune::oklch(0.84, 0.0, 0.0) };

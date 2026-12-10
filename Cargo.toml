@@ -15,19 +15,15 @@ rune-kit = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 # preferred languages.
 rune-i18n = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 
-# Rune builds against patched winit, wgpu-hal, parley_engine and accesskit_windows. A dependency's
+# Rune builds against patched winit, wgpu-hal, parley_engine, sctk-adwaita and naga. A dependency's
 # [patch] doesn't reach us, so an app repeats Rune's table from the same branch (Rune README,
 # "Depending on Rune"). When Rune adds an entry to its root Cargo.toml's [patch.crates-io], add it here.
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 parley_engine = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 wgpu-hal = { git = "https://github.com/anomalyco/rune", branch = "dev" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", branch = "dev" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 sctk-adwaita = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 naga = { git = "https://github.com/anomalyco/rune", branch = "dev" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", branch = "dev" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 
 [profile.dev]
 # File and line numbers in backtraces and panics, without full variable debug info: the
