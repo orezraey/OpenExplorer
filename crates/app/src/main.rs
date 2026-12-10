@@ -478,6 +478,7 @@ struct State {
     main_dirty: bool,
     account_synced_font: Option<settings::TextFont>,
     account_synced_render: Option<settings::TextRender>,
+    account_synced_wheel: Option<settings::WheelScroll>,
     /// State of the independent "Renomear em massa" window when open.
     batch_rename: Option<Box<batch_rename::BatchRename>>,
     batch_rename_win: Option<rune::AppHandle<State>>,
@@ -486,6 +487,7 @@ struct State {
     batch_rename_closes: u32,
     batch_rename_synced_font: Option<settings::TextFont>,
     batch_rename_synced_render: Option<settings::TextRender>,
+    batch_rename_synced_wheel: Option<settings::WheelScroll>,
     rule_editor_win: Option<rune::AppHandle<State>>,
     rule_editor_dirty: bool,
     rule_editor_shown: bool,
@@ -493,6 +495,7 @@ struct State {
     rule_editor_closes: u32,
     rule_editor_synced_font: Option<settings::TextFont>,
     rule_editor_synced_render: Option<settings::TextRender>,
+    rule_editor_synced_wheel: Option<settings::WheelScroll>,
     /// Sincronizar's Procurar pasta window, which shows pane [`layout::PICKER_PANE`].
     picker_win: Option<rune::AppHandle<State>>,
     picker_dirty: bool,
@@ -501,6 +504,7 @@ struct State {
     picker_closes: u32,
     picker_synced_font: Option<settings::TextFont>,
     picker_synced_render: Option<settings::TextRender>,
+    picker_synced_wheel: Option<settings::WheelScroll>,
     /// The title Procurar pasta's window was given, which names the side it chooses for.
     picker_title: Option<&'static str>,
     /// The main window's active pane, given back when Procurar pasta's stops being the active one.
@@ -865,6 +869,7 @@ impl State {
             main_dirty: false,
             account_synced_font: None,
             account_synced_render: None,
+            account_synced_wheel: None,
             batch_rename: None,
             batch_rename_win: None,
             batch_rename_dirty: false,
@@ -872,6 +877,7 @@ impl State {
             batch_rename_closes: 0,
             batch_rename_synced_font: None,
             batch_rename_synced_render: None,
+            batch_rename_synced_wheel: None,
             rule_editor_win: None,
             rule_editor_dirty: false,
             rule_editor_shown: false,
@@ -879,6 +885,7 @@ impl State {
             rule_editor_closes: 0,
             rule_editor_synced_font: None,
             rule_editor_synced_render: None,
+            rule_editor_synced_wheel: None,
             picker_win: None,
             picker_dirty: false,
             picker_shown: false,
@@ -886,6 +893,7 @@ impl State {
             picker_closes: 0,
             picker_synced_font: None,
             picker_synced_render: None,
+            picker_synced_wheel: None,
             picker_title: None,
             main_active: 0,
             dialog_in_picker: false,
@@ -1403,6 +1411,7 @@ fn init() -> State {
         main_dirty: false,
         account_synced_font: None,
         account_synced_render: None,
+        account_synced_wheel: None,
         batch_rename: None,
         batch_rename_win: None,
         batch_rename_dirty: false,
@@ -1410,6 +1419,7 @@ fn init() -> State {
         batch_rename_closes: 0,
         batch_rename_synced_font: None,
         batch_rename_synced_render: None,
+        batch_rename_synced_wheel: None,
         rule_editor_win: None,
         rule_editor_dirty: false,
         rule_editor_shown: false,
@@ -1417,6 +1427,7 @@ fn init() -> State {
         rule_editor_closes: 0,
         rule_editor_synced_font: None,
         rule_editor_synced_render: None,
+        rule_editor_synced_wheel: None,
         picker_win: None,
         picker_dirty: false,
         picker_shown: false,
@@ -1424,6 +1435,7 @@ fn init() -> State {
         picker_closes: 0,
         picker_synced_font: None,
         picker_synced_render: None,
+        picker_synced_wheel: None,
         picker_title: None,
         main_active: 0,
         dialog_in_picker: false,
@@ -1531,6 +1543,7 @@ fn poll_account_window(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.account_synced_render = Some(s.settings.text_render);
         tx.set_font_smoothing(s.settings.text_render.smoothing());
     }
+    sync_wheel(&mut s.account_synced_wheel, s.settings.wheel_scroll, tx);
     // The title the taskbar and Alt+Tab show follows the one drawn in the window.
     let editing = s.account_form.as_ref().is_some_and(|f| f.editing.is_some());
     if s.account_titled != Some(editing) {
@@ -1617,6 +1630,7 @@ fn poll_batch_rename_window(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         s.batch_rename_synced_render = Some(s.settings.text_render);
         tx.set_font_smoothing(s.settings.text_render.smoothing());
     }
+    sync_wheel(&mut s.batch_rename_synced_wheel, s.settings.wheel_scroll, tx);
     // Posters decode for this window's screen.
     s.posters.set_scale(tx.scale());
     // A meta tag computed in the background changes the preview.
@@ -1785,6 +1799,7 @@ fn poll_rule_editor_window(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         s.rule_editor_synced_render = Some(s.settings.text_render);
         tx.set_font_smoothing(s.settings.text_render.smoothing());
     }
+    sync_wheel(&mut s.rule_editor_synced_wheel, s.settings.wheel_scroll, tx);
     std::mem::take(&mut s.rule_editor_dirty)
 }
 
@@ -2520,6 +2535,7 @@ fn poll_picker_window(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.picker_synced_render = Some(s.settings.text_render);
         tx.set_font_smoothing(s.settings.text_render.smoothing());
     }
+    sync_wheel(&mut s.picker_synced_wheel, s.settings.wheel_scroll, tx);
     let mut changed = std::mem::take(&mut s.picker_dirty);
     // What its actions say shows here too, and goes when its time is up.
     changed |= notice(s, now, &mut |text, how| tx.announce(text, how));
@@ -5659,6 +5675,12 @@ fn main() {
                 view.menu = Some("theme");
                 s.dialog = Some(actions::Dialog::Options(Box::new(view)));
             }),
+            // Animações with the mouse wheel's choices open.
+            ("options-wheel-menu", |s| {
+                let mut view = settings::OptionsView::open(settings::OptionsTab::Animations, &s.settings);
+                view.menu = Some("wheel");
+                s.dialog = Some(actions::Dialog::Options(Box::new(view)));
+            }),
             ("options-transfers", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Transfers, &s.settings))))),
             ("options-experimental", |s| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Experimental, &s.settings))))),
             // Opções › Geral at its end, where Sobre holds Licenças de terceiros.
@@ -6325,7 +6347,8 @@ fn main() {
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
-    .wheel_curve(WHEEL)
+    .wheel_glide(initial.wheel_scroll.glides())
+    .wheel_curve(initial.wheel_scroll.curve())
     .font_smoothing(initial.text_render.smoothing())
     .turn_scope(enter_turn, leave_turn)
     // Linux has no system pop-up menu: the fields' menu is drawn in the window, as in the main
@@ -6355,7 +6378,8 @@ fn main() {
             if s.is_placeholder { SHARED_STATE.with(|c| c.borrow().as_ref().is_none_or(preview::settled)) } else { preview::settled(s) }
         })
         .titlebar(rune::Titlebar::new(34.0))
-        .wheel_curve(WHEEL)
+        .wheel_glide(initial.wheel_scroll.glides())
+        .wheel_curve(initial.wheel_scroll.curve())
         .font_smoothing(initial.text_render.smoothing())
         .args(rune_args(cli.args.into_iter()))
         .turn_scope(enter_main_turn, leave_main_turn)
@@ -6517,7 +6541,8 @@ fn main() {
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
-    .wheel_curve(WHEEL)
+    .wheel_glide(initial.wheel_scroll.glides())
+    .wheel_curve(initial.wheel_scroll.curve())
     .font_smoothing(initial.text_render.smoothing())
     .turn_scope(enter_turn, leave_turn)
     .on_close(|s, _| {
@@ -6581,7 +6606,8 @@ fn main() {
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
-    .wheel_curve(WHEEL)
+    .wheel_glide(initial.wheel_scroll.glides())
+    .wheel_curve(initial.wheel_scroll.curve())
     .font_smoothing(initial.text_render.smoothing())
     .turn_scope(enter_turn, leave_turn)
     .on_window(rule_editor_window_created)
@@ -6605,7 +6631,8 @@ fn main() {
     })
     .windowless()
     .titlebar(rune::Titlebar::new(36.0))
-    .wheel_curve(WHEEL)
+    .wheel_glide(initial.wheel_scroll.glides())
+    .wheel_curve(initial.wheel_scroll.curve())
     .font_smoothing(initial.text_render.smoothing())
     .turn_scope(enter_picker_turn, leave_picker_turn)
     .on_window(picker_window_created)
@@ -6738,11 +6765,16 @@ fn drives_ring_scene(s: &mut State) {
     s.layout.tree[1] = 150.0;
 }
 
-/// How a mouse-wheel notch glides in every window: off at once and slowing to a stop (a
-/// critically damped 0.24 s spring, 10% of a notch in about 21 ms and half in 65), not Rune's
-/// default ease-in-out, whose slow start blurs rows that look alike. Rune's own notch path, so the
-/// hover leaves a row that moves away and a held press doesn't click after the scroll.
-const WHEEL: rune::WheelCurve = rune::WheelCurve::FastStart;
+/// Hands Opções' wheel choice to a window that hasn't taken it yet. Notches go through Rune's own
+/// path whatever is chosen, so the hover leaves a row that moves away and a held press doesn't
+/// click after the scroll; none of the choices is Rune's default ease-in-out, whose slow start
+/// blurs rows that look alike.
+fn sync_wheel(synced: &mut Option<settings::WheelScroll>, now: settings::WheelScroll, tx: &mut Tx) {
+    if *synced != Some(now) {
+        *synced = Some(now);
+        now.apply(tx);
+    }
+}
 
 /// Rune's flags: what the command line says, with scroll bars always shown on Windows unless
 /// it says otherwise. Rune follows the system's scroll bar setting on macOS and Windows (where
@@ -9371,17 +9403,176 @@ mod tests {
         assert!(rest[0] <= viewport[0] + total && rest[0] + rest[2] >= head[0] - 0.5, "from the columns to the gutter: {rest:?}, columns end at {}, gutter at {head:?}", viewport[0] + total);
     }
 
+    /// Each wheel choice moves a list by its share of a notch in the first 60 Hz frame after it,
+    /// down Details and sideways in List: about a third with the fast glide (as RustyFiles'
+    /// does), 7 % with the previous one, all of it with the glide off; and the whole notch once
+    /// the glide ends.
+    #[test]
+    fn each_wheel_choice_moves_its_share_of_a_notch_in_the_first_frame() {
+        use settings::WheelScroll;
+        let share = |spring: rune::Spring| spring.sample(0.0, 0.0, 1.0, 1.0 / 60.0).0;
+        for wheel in WheelScroll::ALL {
+            let mut s = init();
+            s.cache = cache::Cache::memory_only();
+            s.panes[0].set_entries(Ok(entries(0, 1500)));
+            let scroll = s.views[0].scroll.clone();
+            let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+            // As Opções sets it.
+            rt.update(|s, tx| {
+                s.settings.wheel_scroll = wheel;
+                wheel.apply(tx);
+            });
+            let frames = |rt: &mut rune::Runtime<State>, n: usize| {
+                for _ in 0..n {
+                    rt.frame(1.0 / 60.0);
+                }
+            };
+            for list in [model::ViewMode::Details, model::ViewMode::List] {
+                rt.update(|s, _| s.panes[0].view_mode = list);
+                frames(&mut rt, 6);
+                let mut rect = [0.0; 4];
+                rt.update(|s, _| rect = s.views[0].rect);
+                let along = |at: lasso::Scroll| if list == model::ViewMode::List { at.x } else { at.y };
+                let at = along(scroll.get());
+                rt.wheel_event(rune::WheelEvent::new(0.0, -100.0).at(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0).notch(true));
+                frames(&mut rt, 1);
+                let first = along(scroll.get()) - at;
+                frames(&mut rt, 60);
+                let whole = along(scroll.get()) - at;
+                assert!(whole > 50.0, "{wheel:?} in {list:?}: a notch went {whole}");
+                let got = first / whole;
+                match wheel {
+                    WheelScroll::Fast => assert!(got > 0.3 && (got - share(settings::FAST_WHEEL)).abs() < 0.02, "{list:?}: the fast glide moved {got} of a notch"),
+                    WheelScroll::Smooth => assert!(got < 0.1 && (got - share(rune::WheelCurve::FAST_START_SPRING)).abs() < 0.02, "{list:?}: the previous glide moved {got} of a notch"),
+                    WheelScroll::Off => assert!(got > 0.999, "{list:?}: with no glide a notch moved {got} of itself"),
+                }
+            }
+        }
+    }
+
+    /// Picked in Opções › Animações as a user picks it (the field, then the choice in its menu),
+    /// each wheel choice moves the main window's list by its share of a notch in the first
+    /// frame after it. Off comes first: the window starts on Rune's own ease, which moves
+    /// nothing in that frame.
+    #[test]
+    fn a_wheel_choice_picked_in_options_moves_the_list_at_once() {
+        use settings::WheelScroll;
+        let share = |spring: rune::Spring| spring.sample(0.0, 0.0, 1.0, 1.0 / 60.0).0;
+        let mut s = init();
+        s.cache = cache::Cache::memory_only();
+        s.settings = settings::Settings::default();
+        s.panes[0].set_entries(Ok(entries(0, 1500)));
+        let scroll = s.views[0].scroll.clone();
+        let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+        let frames = |rt: &mut rune::Runtime<State>, n: usize| {
+            for _ in 0..n {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        let click = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            frames(rt, 2);
+        };
+        frames(&mut rt, 6);
+        for wheel in [WheelScroll::Off, WheelScroll::Smooth, WheelScroll::Fast] {
+            rt.update(|s, _| s.dialog = Some(actions::Dialog::Options(Box::new(settings::OptionsView::open(settings::OptionsTab::Animations, &s.settings)))));
+            frames(&mut rt, 2);
+            click(&mut rt, "wheel-trigger");
+            click(&mut rt, &format!("wheel-{wheel:?}"));
+            let mut chosen = None;
+            rt.update(|s, _| {
+                chosen = Some(s.settings.wheel_scroll);
+                s.dialog = None;
+            });
+            assert_eq!(chosen, Some(wheel));
+            frames(&mut rt, 6);
+            let mut rect = [0.0; 4];
+            rt.update(|s, _| rect = s.views[0].rect);
+            let at = scroll.get().y;
+            rt.wheel_event(rune::WheelEvent::new(0.0, -100.0).at(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0).notch(true));
+            frames(&mut rt, 1);
+            let first = scroll.get().y - at;
+            frames(&mut rt, 60);
+            let whole = scroll.get().y - at;
+            assert!(whole > 50.0, "{wheel:?}: a notch went {whole}");
+            let got = first / whole;
+            match wheel {
+                WheelScroll::Fast => assert!(got > 0.3 && (got - share(settings::FAST_WHEEL)).abs() < 0.02, "the fast glide moved {got} of a notch"),
+                WheelScroll::Smooth => assert!(got < 0.1 && (got - share(rune::WheelCurve::FAST_START_SPRING)).abs() < 0.02, "the previous glide moved {got} of a notch"),
+                WheelScroll::Off => assert!(got > 0.999, "with no glide a notch moved {got} of itself"),
+            }
+        }
+    }
+
+    /// The numbers behind the wheel's choices, as Rune moves a list: the share of a notch in the
+    /// first frame at 60 and 144 Hz, and the time to half of it, to 95 % and to where it lands
+    /// (Rune's rule: 0.1 pt from the end, slower than 4 pt/s), stepped 1 ms at a time. Run it with
+    /// `cargo test -p openexplorer -- --ignored --exact --nocapture tests::wheel_curve_numbers`.
+    #[test]
+    #[ignore = "measurement"]
+    fn wheel_curve_numbers() {
+        use settings::WheelScroll;
+        let notch = |wheel: WheelScroll, step: f64, frames: usize| {
+            let mut s = init();
+            s.panes[0].set_entries(Ok(entries(0, 1500)));
+            let scroll = s.views[0].scroll.clone();
+            let mut rt = rune::Runtime::new(s, ui::view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
+            rt.update(|_, tx| wheel.apply(tx));
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+            let mut rect = [0.0; 4];
+            rt.update(|s, _| rect = s.views[0].rect);
+            let at = scroll.get().y;
+            rt.wheel_event(rune::WheelEvent::new(0.0, -100.0).at(rect[0] + 100.0, rect[1] + 200.0).notch(true));
+            (0..frames)
+                .map(|_| {
+                    rt.frame(step);
+                    f64::from(scroll.get().y - at)
+                })
+                .collect::<Vec<_>>()
+        };
+        for wheel in WheelScroll::ALL {
+            let ys = notch(wheel, 0.001, 1000);
+            let whole = *ys.last().unwrap();
+            let ms = |part: f64| ys.iter().position(|y| *y >= part * whole).map_or(0, |i| i + 1);
+            let lands = ys.iter().rposition(|y| *y != whole).map_or(0, |i| i + 2);
+            let at60 = notch(wheel, 1.0 / 60.0, 1)[0] / whole;
+            let at144 = notch(wheel, 1.0 / 144.0, 1)[0] / whole;
+            println!(
+                "{wheel:?}: a notch of {whole:.1} pt; first frame {:.1} % at 60 Hz, {:.1} % at 144 Hz; half in {} ms, 95 % in {} ms, lands in {} ms",
+                at60 * 100.0,
+                at144 * 100.0,
+                ms(0.5),
+                ms(0.95),
+                lands
+            );
+        }
+    }
+
     /// What scrolling Details costs on the frames that bring new rows in: Rune mounts them
     /// without running the view (a remount, not a rebuild) when the lists whose rows move allow
-    /// it. 2 000 items in
-    /// both panes, notches 40 ms apart at 240 Hz, 10 runs of 6 notches. Run it with
+    /// it. 2 000 items in both panes, notches 40 ms apart at 240 Hz, 10 runs of 6 notches for each
+    /// of the wheel's choices, taken in turn. Run it with
     /// `cargo test --release -p openexplorer -- --ignored --exact --nocapture tests::wheel_rows_entering_cost`.
     #[test]
     #[ignore = "benchmark"]
     fn wheel_rows_entering_cost() {
+        use settings::WheelScroll;
         static VIEWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let (mut entering, mut others, mut views, mut rebuilds, mut remounts) = (Vec::new(), Vec::new(), 0, 0, 0);
-        for _ in 0..10 {
+        #[derive(Default)]
+        struct Cost {
+            entering: Vec<f64>,
+            others: Vec<f64>,
+            views: usize,
+            rebuilds: u64,
+            remounts: u64,
+        }
+        let mut costs: [Cost; 3] = Default::default();
+        for run in 0..30 {
+            let (wheel, c) = (WheelScroll::ALL[run % 3], &mut costs[run % 3]);
             let mut s = init();
             for p in 0..2 {
                 s.panes[p].set_entries(Ok(entries(0, 2000)));
@@ -9392,6 +9583,7 @@ mod tests {
             };
             let mut rt = rune::Runtime::new(s, view, (1600.0, 1000.0), rune::Env::new(false, 1.0));
             rt.check_live_only(false);
+            rt.update(|_, tx| wheel.apply(tx));
             for _ in 0..6 {
                 rt.frame(1.0 / 60.0);
             }
@@ -9408,23 +9600,28 @@ mod tests {
                 let started = std::time::Instant::now();
                 rt.frame(1.0 / 240.0);
                 let cost = started.elapsed().as_secs_f64() * 1e6;
-                if rt.stats.commits > c0 { entering.push(cost) } else { others.push(cost) }
+                if rt.stats.commits > c0 { c.entering.push(cost) } else { c.others.push(cost) }
             }
-            views += VIEWS.load(std::sync::atomic::Ordering::Relaxed) - v0;
-            rebuilds += rt.stats.rebuilds - r0;
-            remounts += rt.stats.remounts - m0;
+            c.views += VIEWS.load(std::sync::atomic::Ordering::Relaxed) - v0;
+            c.rebuilds += rt.stats.rebuilds - r0;
+            c.remounts += rt.stats.remounts - m0;
         }
         let median = |v: &mut Vec<f64>| {
             v.sort_by(f64::total_cmp);
-            v[v.len() / 2]
+            v.get(v.len() / 2).copied().unwrap_or(0.0)
         };
-        println!(
-            "Details, rows entering: {} frames, median {:.0} µs, worst {:.0} µs; {views} view runs, {rebuilds} rebuilds, {remounts} remounts; other frames median {:.0} µs",
-            entering.len(),
-            median(&mut entering),
-            entering.last().copied().unwrap_or(0.0),
-            median(&mut others)
-        );
+        for (wheel, c) in WheelScroll::ALL.iter().zip(&mut costs) {
+            println!(
+                "{wheel:?}: Details, rows entering: {} frames, median {:.0} µs, worst {:.0} µs; {} view runs, {} rebuilds, {} remounts; other frames median {:.0} µs",
+                c.entering.len(),
+                median(&mut c.entering),
+                c.entering.last().copied().unwrap_or(0.0),
+                c.views,
+                c.rebuilds,
+                c.remounts,
+                median(&mut c.others)
+            );
+        }
     }
 
     /// Transferring local files into a folder with collisions prompts via Dialog::Conflict,

@@ -148,6 +148,64 @@ impl TextRender {
     }
 }
 
+/// How a notch of a mouse wheel moves a list, in every window. A touchpad's or a free-spinning
+/// wheel's points move it at once whatever is chosen (Rune applies them directly).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WheelScroll {
+    /// The glide the app had before this choice: a critically damped 0.24 s spring (Rune's
+    /// `FastStart`), 7 % of a notch in the first 60 Hz frame and half of it in 64 ms.
+    Smooth,
+    /// No glide: each notch lands in the frame it comes.
+    Off,
+    /// [`FAST_WHEEL`]: a third of a notch in the first frame, as fast as RustyFiles' glide.
+    /// (serde wants that variant last.)
+    #[default]
+    #[serde(other)]
+    Fast,
+}
+
+/// An overdamped spring (ζ = 2.5) that follows the exponential ease-out RustyFiles gives a
+/// notch on Windows (τ = 40 ms) to within a few points of a notch in every frame: 33 % of it in
+/// the first 60 Hz frame, half in 28 ms, 95 % in 116 ms. A critically damped spring as quick at
+/// the start stops short (95 % in about 68 ms); one with the same half time starts at 26 %.
+pub const FAST_WHEEL: rune::Spring = rune::Spring::new(0.05, -0.6);
+
+impl WheelScroll {
+    pub const ALL: [WheelScroll; 3] = [WheelScroll::Fast, WheelScroll::Smooth, WheelScroll::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WheelScroll::Fast => t!("settings.wheel_fast"),
+            WheelScroll::Smooth => t!("settings.wheel_smooth"),
+            WheelScroll::Off => t!("settings.wheel_off"),
+        }
+    }
+
+    /// Whether a notch glides at all.
+    pub fn glides(self) -> bool {
+        self != WheelScroll::Off
+    }
+
+    /// The spring a notch glides on (Off never uses it).
+    pub fn spring(self) -> rune::Spring {
+        match self {
+            WheelScroll::Smooth => rune::WheelCurve::FAST_START_SPRING,
+            WheelScroll::Fast | WheelScroll::Off => FAST_WHEEL,
+        }
+    }
+
+    pub fn curve(self) -> rune::WheelCurve {
+        rune::WheelCurve::Spring(self.spring())
+    }
+
+    /// Hands the choice to a window: its next notches follow it (Off also lands a glide under way;
+    /// a glide under way keeps its spring until the next notch).
+    pub fn apply(self, tx: &mut rune::Tx) {
+        tx.set_wheel_glide(self.glides());
+        tx.set_wheel_curve(self.curve());
+    }
+}
+
 /// Transfers at once: at least one, at most this many.
 pub const MAX_AT_ONCE: u8 = 10;
 
@@ -318,6 +376,8 @@ pub struct Settings {
     pub animate_selection: bool,
     /// Subtle alternating row stripes (zebra stripes) in the file list.
     pub zebra_stripes: bool,
+    /// How a mouse wheel's notch moves a list.
+    pub wheel_scroll: WheelScroll,
     /// Experimental (Windows): the window's content keeps up with a drag of its left or top
     /// edge (Rune's `ResizeSync::On`), from the next start.
     pub resize_sync: bool,
@@ -381,6 +441,7 @@ impl Default for Settings {
             animate_zoom: true,
             animate_selection: true,
             zebra_stripes: true,
+            wheel_scroll: WheelScroll::Fast,
             resize_sync: false,
             acrylic: false,
             explorer_mode: false,
@@ -644,6 +705,21 @@ mod tests {
         assert_eq!((later.theme, later.mica, later.material), (Theme::Dark, true, Material::Mica));
         let back: Settings = serde_json::from_str(&serde_json::to_string(&Settings { material: Material::Acrylic, ..Settings::default() }).unwrap()).unwrap();
         assert_eq!(back.material, Material::Acrylic);
+    }
+
+    /// The wheel's choice comes back as saved; a file from before it, or with a choice this
+    /// version doesn't know, reads as the fast glide without losing the rest.
+    #[test]
+    fn the_wheel_choice_is_saved_and_read_back() {
+        assert_eq!(Settings::default().wheel_scroll, WheelScroll::Fast);
+        for w in WheelScroll::ALL {
+            let back: Settings = serde_json::from_str(&serde_json::to_string(&Settings { wheel_scroll: w, ..Settings::default() }).unwrap()).unwrap();
+            assert_eq!(back.wheel_scroll, w);
+        }
+        let old: Settings = serde_json::from_str(r#"{"theme": "Dark"}"#).unwrap();
+        assert_eq!((old.theme, old.wheel_scroll), (Theme::Dark, WheelScroll::Fast));
+        let later: Settings = serde_json::from_str(r#"{"theme": "Dark", "wheel_scroll": "Bouncy"}"#).unwrap();
+        assert_eq!((later.theme, later.wheel_scroll), (Theme::Dark, WheelScroll::Fast));
     }
 
     #[test]
