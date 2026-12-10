@@ -158,6 +158,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(address_menu)
         .child(address_field_menu)
         .child(tab_menu)
+        .children(tab_ghost(s, &k))
         // The mouse's side buttons anywhere else in Explorar: Voltar and Avançar in the active
         // pane (over a pane, its own handler took them first).
         .on_button(|s: &mut State, button, _: &mut Tx| crate::side_button_in_window(s, button))
@@ -4781,7 +4782,7 @@ fn explorer_titlebar(s: &State, k: &Kit, insets: rune::ChromeInsets, layer: &mut
             band = band.child(el().w(40.0).h_full());
         }
         let border = pane_border(s, k, p);
-        let slot = TitleSlot { height, lead: if i == 0 { insets.leading } else { 0.0 } };
+        let slot = TitleSlot { height, lead: if i == 0 { insets.leading } else { 0.0 }, first: i == 0 };
         // Tabs past the strip's width are cut off rather than pushing on what follows them.
         let strip = row().w(0.0).grow(1.0).min_w(0.0).h_full().clip_rounded(0.0).child(tab_strip(s, k, p, border, Some(slot)));
         let mut over_pane = row().key(format!("title-pane-{p}")).w(0.0).grow(1.0).min_w(0.0).h_full().child(strip);
@@ -4791,6 +4792,11 @@ fn explorer_titlebar(s: &State, k: &Kit, insets: rune::ChromeInsets, layer: &mut
             over_pane = over_pane.child(
                 row()
                     .key("title-controls")
+                    // Visualizar, ⋯ and the window's buttons, which a dragged tab keeps clear of.
+                    .on_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut Tx| {
+                        s.title_clear[1] = r;
+                        tx.live_only();
+                    })
                     .h_full()
                     .gap(2.0)
                     .center_y()
@@ -5898,6 +5904,9 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
         ([if edge { 0.0 } else { 6.0 }, 6.0, 0.0, 0.0], [1.0, 1.0, 0.0, if edge { 0.0 } else { 1.0 }])
     };
     let height = title.as_ref().map_or(30.0, |t| t.height);
+    // The first strip in the title bar with no room for the window's buttons (macOS full screen,
+    // or another system): nothing on the leading side for a dragged tab to keep clear of.
+    let no_lead = title.as_ref().is_some_and(|t| t.first && t.lead <= 0.0);
 
     let mut strip = row()
         .key(format!("pane-tabs-{p}"))
@@ -5908,12 +5917,21 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
         // Where this strip is, for a tab dragged over it. Only a drag reads it.
         .on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
             s.strip_rects[p] = r;
+            if no_lead {
+                s.title_clear[0] = [0.0; 4];
+            }
             tx.live_only();
         });
     // In the title bar, clear of the window's own controls on the leading side (macOS), the
     // pane's top line running under them.
     if let Some(t) = title.as_ref().filter(|t| t.lead > 0.0) {
-        strip = strip.child(el().w(t.lead).h(height).border_sides([0.0, 0.0, 1.0, 0.0], pane_border));
+        strip = strip.child(el().w(t.lead).h(height).border_sides([0.0, 0.0, 1.0, 0.0], pane_border).on_layout_tx(
+            // The window's buttons on this side, which a dragged tab keeps clear of.
+            |s: &mut State, r: [f32; 4], tx: &mut Tx| {
+                s.title_clear[0] = r;
+                tx.live_only();
+            },
+        ));
     }
 
     let drag = s.tab_drag.as_ref().filter(|d| d.moved);
@@ -5921,7 +5939,7 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
     // made for it begins. The line rides on the tab that slid aside (or "+"), set back by the
     // slide, so it stays in view when a narrow strip cuts off what slid past its end.
     let landing = drag.filter(|d| d.from != p).and_then(|d| d.to).filter(|&(q, _)| q == p).map(|(_, at)| at);
-    let room = drag.and_then(|d| d.rects.get(&(d.from, d.id))).map_or(0.0, |r| r[2]);
+    let room = drag.map_or(0.0, |d| d.room(p));
     let mark = || el().key(format!("tab-mark-{p}")).absolute(-1.0 - room, 4.0).size(2.0, 22.0).radius(1.0).fill(k.c.text_accent);
 
     for (idx, slot) in tabs.items.iter().enumerate() {
@@ -6020,19 +6038,9 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
                 tx.live_only();
             });
         match drag {
-            // The tab dragged follows the pointer, raised over its strip, level with it while
-            // over it.
-            Some(d) if d.from == p && d.id == id => {
-                let dy = if d.to.is_some_and(|(q, _)| q == p) { 0.0 } else { d.dy };
-                tab = tab
-                    .raise()
-                    .fill(k.c.bg_base)
-                    .border(1.0, k.alpha(k.c.text_accent, 0.55))
-                    .corners([6.0; 4])
-                    .box_shadow(rune::Shadow { y: 2.0, blur: 6.0, color: k.dark_a(0.28), ..Default::default() })
-                    .offset(d.dx, dy)
-                    .offset_motion(Anim::INSTANT);
-            }
+            // The tab dragged leaves its place empty: a copy of it follows the pointer above the
+            // whole window (`tab_ghost`), which no strip cuts off.
+            Some(d) if d.from == p && d.id == id => tab = tab.opacity(0.0),
             // The others slide aside to make room where it would land.
             Some(d) => tab = tab.offset(d.slide(tabs, p, id), 0.0).animated_changes().motion(crate::anim::ui_spring()),
             None => {}
@@ -6107,6 +6115,11 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
         })
     };
 
+    // Where "+" is, for a tab dragged from another pane: the strip's free room starts after it.
+    let plus = plus.on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
+        s.plus_rects[p] = r;
+        tx.live_only();
+    });
     let plus = if landing.is_some_and(|at| at >= tabs.items.len()) { plus.child(mark()) } else { plus };
     // "+" makes room too, a tab dragged from another pane landing anywhere in this strip.
     // While a tab is dragged it glides as the tabs do, back too when the tab leaves the strip.
@@ -6115,6 +6128,44 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
         None => plus,
     };
     strip.child(plus).child(trailing)
+}
+
+/// The tab being dragged, drawn above the whole window where `TabDrag::ghost` puts it: a strip
+/// clips its own tabs (in the title bar, at the window's buttons), so the tab itself stays in
+/// its place, unseen, and this copy of it follows the pointer anywhere. It takes no input: the
+/// drag stays with the tab pressed.
+fn tab_ghost(s: &State, k: &Kit) -> Option<El> {
+    let d = s.tab_drag.as_ref().filter(|d| d.moved)?;
+    let [x, y, w, h] = d.ghost()?;
+    let tabs = &s.tabs[d.from];
+    let idx = tabs.index_of(d.id)?;
+    let (icon_key, glyph, folder) = crate::tabs::tab_header(s, tabs.location_of(&s.panes[d.from], idx));
+    let label = tabs.items[idx].name.clone().unwrap_or(folder);
+    Some(
+        row()
+            .key("tab-ghost")
+            .absolute(x, y)
+            .size(w, h)
+            .center_y()
+            .fill(k.c.bg_base)
+            .border(1.0, k.alpha(k.c.text_accent, 0.55))
+            .corners([6.0; 4])
+            .box_shadow(rune::Shadow { y: 2.0, blur: 6.0, color: k.dark_a(0.28), ..Default::default() })
+            .inert()
+            // Laid out as the tab is (`tab_strip`): its name, then its close button.
+            .child(
+                row()
+                    .h_full()
+                    .pl(10.0)
+                    .pr(4.0)
+                    .gap(6.0)
+                    .center_y()
+                    .min_w(0.0)
+                    .child(shell_icon(s, icon_key.as_ref(), glyph, 15.0))
+                    .child(text(label).font(k.ty.text_small).color(k.c.text_base).truncate().max_w(160.0).min_w(0.0)),
+            )
+            .child(row().size(18.0, 18.0).mr(5.0).center().child(icon(k.glyph.close, 10.0).color(k.c.icon_muted))),
+    )
 }
 
 /// Closes every menu, for one about to open.
@@ -6145,6 +6196,8 @@ fn tab_drag(s: &mut State, p: usize, id: u64, d: &Drag, tx: &mut Tx) {
                 to: None,
                 rects: s.tab_rects.clone(),
                 strips: s.strip_rects,
+                pluses: s.plus_rects,
+                keep_clear: if s.settings.explorer_mode { s.title_clear } else { [[0.0; 4]; 2] },
             });
         }
         Phase::Move => {
@@ -6227,6 +6280,8 @@ fn tab_name_field(k: &Kit, p: usize, edit: &rune::TextEdit) -> El {
 struct TitleSlot {
     height: f32,
     lead: f32,
+    /// The strip at the window's leading edge, where `lead` is.
+    first: bool,
 }
 
 /// The "+" new-tab view inside pane `p`: provider filter, search box, "Registrar conta",

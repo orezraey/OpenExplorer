@@ -300,6 +300,10 @@ struct State {
     /// out: what a dragged tab is measured against.
     tab_rects: HashMap<(usize, u64), [f32; 4]>,
     strip_rects: [[f32; 4]; MAX_PANES],
+    /// Each strip's "+", and in file explorer mode the title bar's ends a dragged tab keeps
+    /// clear of (see `tabs::TabDrag`). Only a drag reads them.
+    plus_rects: [[f32; 4]; MAX_PANES],
+    title_clear: [[f32; 4]; 2],
     /// Tabs closed in this window, newest last, for Reopen closed tab (Ctrl+Shift+T).
     closed_tabs: Vec<tabs::ClosedTab>,
     /// A tab's right-click menu: its pane, its id and where it opened.
@@ -806,6 +810,8 @@ impl State {
             tab_drag: None,
             tab_rects: HashMap::new(),
             strip_rects: Default::default(),
+            plus_rects: Default::default(),
+            title_clear: Default::default(),
             closed_tabs: Vec::new(),
             tab_menu: None,
             tab_rename: None,
@@ -1355,6 +1361,8 @@ fn init() -> State {
         tab_drag: None,
         tab_rects: HashMap::new(),
         strip_rects: Default::default(),
+        plus_rects: Default::default(),
+        title_clear: Default::default(),
         closed_tabs: Vec::new(),
         tab_menu: None,
         tab_rename: None,
@@ -5126,6 +5134,18 @@ fn explorer_mode_scene(s: &mut State, layout: settings::PaneLayout) {
     tabs::open_new_tab(s, 0, Location::Mock(vec!["Projetos".into()]));
 }
 
+/// A tab dragged in file explorer mode's title bar: the tabs of `tab_scene`, the third of the
+/// left pane named "Relatórios", in `layout`. The drag itself is replayed with `--script` and
+/// captured with `--at mark:mid`, as
+/// `[{"t":0.5,"type":"drag","key":"tab-sel-0-3","to":"tab-plus-1","dur":2.0},{"t":2.45,"type":"mark","name":"mid"}]`
+/// (to the other pane's "+"; `"to":"title-more"` toward the window's buttons, or `"dx":0,"dy":220`
+/// down over the files).
+fn tab_drag_scene(s: &mut State, layout: settings::PaneLayout) {
+    tab_scene(s, true);
+    s.settings.pane_layout = layout;
+    s.tabs[0].items[2].name = Some("Relatórios".into());
+}
+
 /// The tabs' scenes: two panes on mock folders, three tabs on the left one and two on the right,
 /// the second on the left in view; their strips in the title bar when `title` (file explorer
 /// mode).
@@ -5605,6 +5625,8 @@ fn main() {
             // and in the title bar; its name typed (Rename tab); and the name kept.
             ("tabs", |s| tab_scene(s, false)),
             ("tabs-title", |s| tab_scene(s, true)),
+            ("tab-drag-title", |s| tab_drag_scene(s, settings::PaneLayout::Two)),
+            ("tab-drag-title-one", |s| tab_drag_scene(s, settings::PaneLayout::One)),
             ("tab-menu", |s| {
                 tab_scene(s, false);
                 s.tab_menu = Some((0, s.tabs[0].items[1].id, rune::PointerPress { x: 190.0, y: 112.0 }));
@@ -9403,6 +9425,131 @@ mod tests {
             let mut files = Some((0, Vec::new()));
             rt.update(|s, _| files = s.last_drag.clone());
             assert!(files.is_none(), "a tab is no drag of files");
+        }
+    }
+
+    /// File explorer mode, the tabs in the title bar: a dragged tab shows whole under the pointer
+    /// all the way, over the other pane's strip and over the panes below (a strip clips its own
+    /// tabs), never over Visualizar, ⋯ and the window's buttons; and the strip it would land in
+    /// makes no more room than it has, so its "+" stays in view.
+    #[test]
+    fn a_tab_dragged_in_the_title_bar_of_two_panes_shows_whole_and_keeps_its_buttons_clear() {
+        drag_a_tab_in_the_title_bar(settings::PaneLayout::Two);
+    }
+
+    #[test]
+    fn a_tab_dragged_in_the_title_bar_of_one_pane_shows_whole_and_keeps_its_buttons_clear() {
+        drag_a_tab_in_the_title_bar(settings::PaneLayout::One);
+    }
+
+    fn drag_a_tab_in_the_title_bar(layout: settings::PaneLayout) {
+        {
+            let mut s = init();
+            tab_scene(&mut s, true);
+            s.settings.pane_layout = layout;
+            s.tabs[0].items[2].name = Some("Arrastada".into());
+            // A third tab on the right: its strip has less room left than a tab, as on a screen
+            // where the window's buttons take their part of the title bar.
+            tabs::open_new_tab(&mut s, 1, Location::Mock(vec!["Contratos".into()]));
+            let mut rt = rune::Runtime::new(s, ui::view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+            let settle = |rt: &mut rune::Runtime<State>| {
+                for _ in 0..10 {
+                    rt.frame(1.0 / 60.0);
+                }
+            };
+            settle(&mut rt);
+            let centre = |rt: &rune::Runtime<State>, key: &str| {
+                let r = rt.presented(key).unwrap_or_else(|| panic!("{key} shows")).0;
+                (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+            };
+            // What of an element is seen: its rect cut by every ancestor that clips, and the
+            // window.
+            let seen = |els: &[rune::ElementInfo], e: &rune::ElementInfo| {
+                let mut r = [e.rect[0], e.rect[1], e.rect[0] + e.rect[2], e.rect[1] + e.rect[3]];
+                let cuts = els.iter().filter(|a| a.clips && !a.exiting && e.path.starts_with(&format!("{}/", a.path))).map(|a| a.rect);
+                for c in cuts.chain([[0.0, 0.0, 1280.0, 800.0]]) {
+                    r = [r[0].max(c[0]), r[1].max(c[1]), r[2].min(c[0] + c[2]), r[3].min(c[1] + c[3])];
+                }
+                if r[2] <= r[0] || r[3] <= r[1] { [r[0], r[1], 0.0, 0.0] } else { [r[0], r[1], r[2] - r[0], r[3] - r[1]] }
+            };
+            // The dragged tab's name as seen (the most of it any drawn copy shows), how wide it
+            // is, and the tab around it (its widest ancestor a tab's size).
+            let name_seen = |rt: &rune::Runtime<State>| {
+                let els = rt.elements();
+                els.iter()
+                    .filter(|e| !e.exiting && e.opacity > 0.5 && e.text.as_deref() == Some("Arrastada"))
+                    .map(|e| {
+                        let tab = els
+                            .iter()
+                            .filter(|a| !a.exiting && e.path.starts_with(&format!("{}/", a.path)) && a.rect[2] < 260.0 && a.rect[3] <= 34.0)
+                            .map(|a| a.rect)
+                            .max_by(|a, b| a[2].total_cmp(&b[2]))
+                            .unwrap_or(e.rect);
+                        (seen(&els, e), e.text_size.map_or(0.0, |t| t[0]), tab)
+                    })
+                    .max_by(|a, b| a.0[2].total_cmp(&b.0[2]))
+                    .expect("the tab's name is drawn")
+            };
+            let whole = |rt: &rune::Runtime<State>, key: &str| {
+                let els = rt.elements();
+                let e = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} shows"));
+                (seen(&els, e)[2] - e.rect[2]).abs() < 0.5
+            };
+            let apart = |a: [f32; 4], b: [f32; 4]| {
+                a[2] <= 0.0 || a[0] + a[2] <= b[0] + 0.5 || b[0] + b[2] <= a[0] + 0.5 || a[1] + a[3] <= b[1] + 0.5 || b[1] + b[3] <= a[1] + 0.5
+            };
+            let controls = rt.presented("title-controls").expect("the title bar's buttons").0;
+            let shown_panes = layout.count();
+            // Where the last strip's "+" is before the drag; on the right, less room after it
+            // than a tab takes.
+            let last_plus = format!("tab-plus-{}", shown_panes - 1);
+            let end = centre(&rt, &last_plus);
+            if shown_panes == 2 {
+                let (strip, plus, tab) = (rt.presented("title-pane-1").expect("the right strip").0, rt.presented(&last_plus).expect("+").0, rt.presented("tab-0-3").expect("the tab").0);
+                let free = strip[0] + strip[2] - (plus[0] + plus[2]) - controls[2];
+                assert!(free < tab[2], "{free} free after the right strip's + is less than a tab ({})", tab[2]);
+            }
+
+            // Pressed, then moved in steps to each place and held there.
+            let start = centre(&rt, "tab-sel-0-3");
+            rt.pointer_move(start.0, start.1);
+            rt.pointer_down(start.0, start.1);
+            rt.frame(1.0 / 60.0);
+            let mut at = start;
+            let mut go = |rt: &mut rune::Runtime<State>, to: (f32, f32)| {
+                for i in 1..=10 {
+                    let f = i as f32 / 10.0;
+                    rt.pointer_move(at.0 + (to.0 - at.0) * f, at.1 + (to.1 - at.1) * f);
+                    rt.frame(1.0 / 60.0);
+                }
+                at = to;
+                settle(rt);
+            };
+
+            // Off its own strip: over the other pane's strip, or down over the files.
+            let away = if shown_panes == 2 { centre(&rt, "tab-sel-1-2") } else { (start.0, start.1 + 200.0) };
+            go(&mut rt, away);
+            let (name, width, _) = name_seen(&rt);
+            assert!(width > 0.0 && name[2] >= width - 0.5, "{layout:?}: the whole name shows, {name:?} of {width}");
+            assert!((name[0] + name[2] / 2.0 - away.0).abs() < 120.0, "{layout:?}: under the pointer, {name:?} at {away:?}");
+
+            // Landing at the end of a strip: every "+" stays whole, clear of the buttons.
+            go(&mut rt, end);
+            for p in 0..shown_panes {
+                let plus = rt.presented(&format!("tab-plus-{p}")).expect("+").0;
+                assert!(whole(&rt, &format!("tab-plus-{p}")) && apart(plus, controls), "{layout:?}: pane {p}'s + shows whole, {plus:?}");
+            }
+            let (name, width, tab) = name_seen(&rt);
+            assert!(name[2] >= width - 0.5 && apart(tab, controls), "{layout:?}: {name:?} in {tab:?}");
+
+            // Over ⋯: the tab stops short of the buttons, which stay uncovered.
+            let more = centre(&rt, "title-more");
+            go(&mut rt, more);
+            let (name, width, tab) = name_seen(&rt);
+            assert!(name[2] >= width - 0.5 && apart(tab, controls), "{layout:?}: {tab:?} stays off the buttons {controls:?}");
+            rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+            rt.pointer_up(at.0, at.1);
+            settle(&mut rt);
         }
     }
 

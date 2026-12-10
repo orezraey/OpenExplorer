@@ -71,6 +71,12 @@ pub struct TabDrag {
     /// neighbours' sliding don't move the marks it's measured against.
     pub rects: std::collections::HashMap<(usize, u64), [f32; 4]>,
     pub strips: [[f32; 4]; crate::layout::MAX_PANES],
+    /// Each strip's "+", whose right edge is where the strip's free room starts.
+    pub pluses: [[f32; 4]; crate::layout::MAX_PANES],
+    /// In file explorer mode, the title bar's ends the tab never covers: the window's buttons
+    /// on the leading side (macOS) and Visualizar, ⋯ and the window's buttons on the trailing
+    /// side. Empty (zero width) otherwise.
+    pub keep_clear: [[f32; 4]; 2],
 }
 
 /// How far above or below a strip a dragged tab still lands in it, in points.
@@ -102,15 +108,50 @@ impl TabDrag {
         })
     }
 
+    /// The room the tab makes in pane `p`'s strip, in points: its width in its own strip; in
+    /// another's, no more than the strip has free after its "+", so nothing slides out of view
+    /// (in the title bar a strip ends at the window's buttons).
+    pub fn room(&self, p: usize) -> f32 {
+        let w = self.rects.get(&(self.from, self.id)).map_or(0.0, |r| r[2]);
+        if p == self.from {
+            return w;
+        }
+        let (strip, plus) = (self.strips[p], self.pluses[p]);
+        let free = strip[0] + strip[2] - (plus[0] + plus[2]);
+        w.min(free.max(0.0))
+    }
+
+    /// Where the dragged tab shows now, `[x, y, w, h]` in window points: under the pointer,
+    /// level with the strip it would land in, and never over the title bar's ends it keeps
+    /// clear of (see `keep_clear`).
+    pub fn ghost(&self) -> Option<[f32; 4]> {
+        let r = *self.rects.get(&(self.from, self.id))?;
+        let mut x = r[0] + self.dx;
+        let y = match self.to {
+            Some((q, _)) => self.strips[q][1] + self.strips[q][3] - r[3],
+            None => r[1] + self.dy,
+        };
+        let beside = |c: [f32; 4]| c[2] > 0.0 && y < c[1] + c[3] && y + r[3] > c[1];
+        let [lead, trail] = self.keep_clear;
+        if beside(trail) {
+            x = x.min(trail[0] - r[2]);
+        }
+        if beside(lead) {
+            x = x.max(lead[0] + lead[2]);
+        }
+        Some([x, y, r[2], r[3]])
+    }
+
     /// How far tab `id` of pane `p` slides aside to make room, in points: the dragged tab's
     /// width, toward where it left, for the tabs between its place and where it would land in
-    /// its own strip; in another pane's strip, right, for the tabs from where it would land.
+    /// its own strip; in another pane's strip, right by its `room`, for the tabs from where it
+    /// would land.
     pub fn slide(&self, tabs: &PaneTabs, p: usize, id: u64) -> f32 {
         let Some((_, at)) = self.to.filter(|&(q, _)| q == p && self.moved) else { return 0.0 };
         let Some(i) = tabs.index_of(id) else { return 0.0 };
         let w = self.rects.get(&(self.from, self.id)).map_or(0.0, |r| r[2]);
         if p != self.from {
-            return if i >= at { w } else { 0.0 };
+            return if i >= at { self.room(p) } else { 0.0 };
         }
         let Some(from) = tabs.index_of(self.id) else { return 0.0 };
         if from < i && i <= at {
@@ -986,7 +1027,7 @@ mod tests {
         strips[0] = [0.0, 0.0, 500.0, 30.0];
         strips[1] = [600.0, 0.0, 500.0, 30.0];
         let c = s.tabs[0].items[2].id;
-        let drag = |dx: f32, dy: f32| TabDrag { from: 0, id: c, dx, dy, moved: true, to: None, rects: rects.clone(), strips };
+        let drag = |dx: f32, dy: f32| TabDrag { from: 0, id: c, dx, dy, moved: true, to: None, rects: rects.clone(), strips, pluses: [[0.0; 4]; crate::layout::MAX_PANES], keep_clear: [[0.0; 4]; 2] };
         // C's centre is at 250: left past B's (150) it goes before B, past A's (50) first.
         assert_eq!(drag(-60.0, 0.0).landing(&s.tabs, 2), Some((0, 2)));
         assert_eq!(drag(-110.0, 0.0).landing(&s.tabs, 2), Some((0, 1)));
