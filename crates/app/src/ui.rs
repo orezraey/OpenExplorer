@@ -295,6 +295,7 @@ fn reset_settings(s: &mut State, tx: &mut Tx) {
     let (sans, mono) = s.settings.font.families();
     tx.set_font_families(sans, mono);
     tx.set_font_smoothing(s.settings.text_render.smoothing());
+    s.settings.wheel_scroll.apply(tx);
     if was_hidden != s.settings.show_hidden {
         reload_hidden_views(s);
     }
@@ -1385,6 +1386,21 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 |s| change_settings(s, |c| c.animations = !c.animations),
             ));
 
+            // The wheel isn't one of the animations the master switch turns off: its card never
+            // dims with them.
+            let wheels = crate::settings::WheelScroll::ALL
+                .iter()
+                .map(|&w| {
+                    OptChoice::new(format!("wheel-{w:?}"), w.label(), st.wheel_scroll == w, move |s: &mut State, tx: &mut Tx| {
+                        change_settings(s, |c| c.wheel_scroll = w);
+                        w.apply(tx);
+                    })
+                })
+                .collect();
+            let wheel_title = t!("ui.mouse_wheel_scrolling");
+            let wheel_menu = opt_dropdown(k, "wheel", wheel_title, menu_open("wheel"), wheels, &mut menus);
+            let wheel_card = card_box("card-anim-wheel").child(control_row("row-wheel", wheel_title, t!("ui.how_a_list_glides_with_each"), wheel_menu));
+
             let effects_card = card_box("card-anim-effects")
                 .opacity(if st.animations { 1.0 } else { 0.55 })
                 .child(switch_row(
@@ -1434,6 +1450,7 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
 
             opt_page(k, "page-animations", t!("common.animations"))
                 .child(opt_group(k, None, master_card, None))
+                .child(opt_group(k, Some(t!("ui.scrolling")), wheel_card, None))
                 .child(opt_group(k, Some(t!("ui.effects")), effects_card, None))
                 .child(opt_group(k, Some(t!("ui.file_list")), visual_card, None))
         }
@@ -1862,6 +1879,8 @@ fn tab_terms(tab: crate::settings::OptionsTab) -> Vec<&'static str> {
         ],
         OptionsTab::Animations => vec![
             t!("ui.enable_animations"),
+            t!("ui.scrolling"),
+            t!("ui.mouse_wheel_scrolling"),
             t!("ui.effects"),
             t!("ui.fluid_hover_highlight"),
             t!("ui.copy_cut_icon_animation_ctrl"),
@@ -8654,6 +8673,7 @@ fn list(s: &State, k: &Kit, p: usize) -> El {
 /// the way there (or haven't moved yet this frame). A wheel at an end it can't go past is left to
 /// Rune.
 fn wheel_sideways(s: &mut State, p: usize, e: rune::WheelEvent, tx: &mut Tx) -> bool {
+    let wheel = s.settings.wheel_scroll;
     let view = &mut s.views[p];
     let at = view.scroll.get();
     let now = std::time::Instant::now();
@@ -8671,8 +8691,11 @@ fn wheel_sideways(s: &mut State, p: usize, e: rune::WheelEvent, tx: &mut Tx) -> 
         return false;
     }
     view.wheel_x = Some((at.x, to, now));
+    // A notch is the hand's, glide or not: the hover leaves a column that moves away and a held
+    // press doesn't click after the scroll. With the glide off it lands in the frame it comes.
     if e.notch {
-        tx.scroll_to_with_hand(list_key(p), to, 0.0, rune::WheelCurve::FAST_START_SPRING);
+        let spring = if wheel.glides() { wheel.spring() } else { rune::Spring::NONE };
+        tx.scroll_to_with_hand(list_key(p), to, 0.0, spring);
     } else {
         tx.scroll_to_instant(list_key(p), to, 0.0);
     }
