@@ -32,6 +32,112 @@ pub struct TabSlot {
     pub searched: String,
     /// Selected Google Drive search scope for this tab.
     pub search_scope: crate::model::DriveSearchScope,
+    /// The name given to this tab (Rename tab), shown instead of its folder's wherever it goes,
+    /// until cleared. Kept while the app is open: tabs aren't saved between runs.
+    pub name: Option<String>,
+}
+
+impl TabSlot {
+    fn new(id: u64, pane: Option<Pane>, search_scope: crate::model::DriveSearchScope) -> Self {
+        Self { id, pane, search: String::new(), searched: String::new(), search_scope, name: None }
+    }
+}
+
+/// A tab closed in this window, which Ctrl+Shift+T (Reopen closed tab) opens again: its folder,
+/// its name and where it was. Its history and search don't come back.
+pub struct ClosedTab {
+    pub loc: Location,
+    pub name: Option<String>,
+    pub at: usize,
+}
+
+/// How many closed tabs Reopen closed tab keeps, newest last.
+const CLOSED_KEPT: usize = 20;
+
+/// A tab being dragged along its strip or to another pane's: an arrangement of the window, never
+/// a drag of files (nothing leaves the app, nothing is copied).
+pub struct TabDrag {
+    pub from: usize,
+    pub id: u64,
+    /// How far the pointer went since the press, in points.
+    pub dx: f32,
+    pub dy: f32,
+    /// Past the slop: a press that didn't go that far is a click.
+    pub moved: bool,
+    /// Where the tab would land if let go now: a pane and its place in that pane's strip,
+    /// counted without the tab itself.
+    pub to: Option<(usize, usize)>,
+    /// The tabs' and strips' places as the press began, so the tab's own movement and its
+    /// neighbours' sliding don't move the marks it's measured against.
+    pub rects: std::collections::HashMap<(usize, u64), [f32; 4]>,
+    pub strips: [[f32; 4]; crate::layout::MAX_PANES],
+}
+
+/// How far above or below a strip a dragged tab still lands in it, in points.
+const STRIP_SLACK: f32 = 14.0;
+
+impl TabDrag {
+    /// The dragged tab's centre now.
+    fn centre(&self) -> Option<[f32; 2]> {
+        let r = self.rects.get(&(self.from, self.id))?;
+        Some([r[0] + r[2] / 2.0 + self.dx, r[1] + r[3] / 2.0 + self.dy])
+    }
+
+    /// Where the tab lands if let go now, in the first `shown` panes' strips: the pane whose
+    /// strip its centre is over, and how many of that strip's other tabs are left of it.
+    pub fn landing(&self, tabs: &[PaneTabs], shown: usize) -> Option<(usize, usize)> {
+        let [x, y] = self.centre()?;
+        (0..shown.min(tabs.len())).find_map(|q| {
+            let [left, top, w, h] = self.strips[q];
+            let over = w > 0.0 && x >= left && x <= left + w && y >= top - STRIP_SLACK && y <= top + h + STRIP_SLACK;
+            over.then(|| {
+                let before = tabs[q]
+                    .items
+                    .iter()
+                    .filter(|t| !(q == self.from && t.id == self.id))
+                    .filter(|t| self.rects.get(&(q, t.id)).is_some_and(|r| r[0] + r[2] / 2.0 < x))
+                    .count();
+                (q, before)
+            })
+        })
+    }
+
+    /// How far tab `id` of pane `p` slides aside to make room, in points: the dragged tab's
+    /// width, toward where it left, for the tabs between its place and where it would land in
+    /// its own strip; in another pane's strip, right, for the tabs from where it would land.
+    pub fn slide(&self, tabs: &PaneTabs, p: usize, id: u64) -> f32 {
+        let Some((_, at)) = self.to.filter(|&(q, _)| q == p && self.moved) else { return 0.0 };
+        let Some(i) = tabs.index_of(id) else { return 0.0 };
+        let w = self.rects.get(&(self.from, self.id)).map_or(0.0, |r| r[2]);
+        if p != self.from {
+            return if i >= at { w } else { 0.0 };
+        }
+        let Some(from) = tabs.index_of(self.id) else { return 0.0 };
+        if from < i && i <= at {
+            -w
+        } else if at <= i && i < from {
+            w
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Lets go of the tab dragged in `drag`: moved where it landed, or copied there with Ctrl held
+/// over another pane's strip; anywhere else it stays where it was.
+pub fn drop_tab(s: &mut State, drag: TabDrag, copy: bool) {
+    let Some((to, at)) = drag.to.filter(|_| drag.moved) else { return };
+    let Some(idx) = s.tabs[drag.from].index_of(drag.id) else { return };
+    if copy && to != drag.from {
+        let loc = s.tabs[drag.from].location_of(&s.panes[drag.from], idx).clone();
+        let name = s.tabs[drag.from].items[idx].name.clone();
+        open_tab_at(s, to, loc, at);
+        if let Some(i) = s.tabs[to].active {
+            s.tabs[to].items[i].name = name;
+        }
+    } else {
+        move_tab_to_pane(s, drag.from, idx, to, at);
+    }
 }
 
 /// State of the "+" new-tab picker inside a pane.
@@ -70,7 +176,7 @@ impl PaneTabs {
     /// Starts with a single active tab whose `Pane` lives in `s.panes[p]`.
     pub fn initial() -> Self {
         Self {
-            items: vec![TabSlot { id: 1, pane: None, search: String::new(), searched: String::new(), search_scope: crate::model::DriveSearchScope::Here }],
+            items: vec![TabSlot::new(1, None, crate::model::DriveSearchScope::Here)],
             active: Some(0),
             last_active: Some(0),
             picker: PickerState::default(),
@@ -86,6 +192,11 @@ impl PaneTabs {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    /// Where the tab `id` is in this pane's strip.
+    pub fn index_of(&self, id: u64) -> Option<usize> {
+        self.items.iter().position(|t| t.id == id)
     }
 
     /// The [`Location`] of tab `idx` in pane `p`.
@@ -274,11 +385,17 @@ pub fn cancel_picker(s: &mut State, p: usize) {
 
 /// Opens `loc` in a brand-new tab on pane `p` and makes it active.
 pub fn open_new_tab(s: &mut State, p: usize, loc: Location) {
+    let at = s.tabs[p].items.len();
+    open_tab_at(s, p, loc, at);
+}
+
+/// Opens `loc` in a brand-new tab at place `idx` of pane `p`'s strip and makes it active.
+fn open_tab_at(s: &mut State, p: usize, loc: Location, idx: usize) {
     s.active = p;
     reset_transient(s, p);
     stash_active(s, p);
     let id = s.tabs[p].alloc_id();
-    let idx = s.tabs[p].items.len();
+    let idx = idx.min(s.tabs[p].items.len());
     let scope = match &loc {
         Location::DriveSearch(_) => crate::model::DriveSearchScope::AllAccounts,
         Location::Drive { space: crate::model::Space::Search(q), path, .. } if path.is_empty() => {
@@ -290,7 +407,7 @@ pub fn open_new_tab(s: &mut State, p: usize, loc: Location) {
         }
         _ => crate::model::DriveSearchScope::Here,
     };
-    s.tabs[p].items.push(TabSlot { id, pane: None, search: String::new(), searched: String::new(), search_scope: scope });
+    s.tabs[p].items.insert(idx, TabSlot::new(id, None, scope));
     s.tabs[p].active = Some(idx);
     s.tabs[p].last_active = Some(idx);
     s.tabs[p].picker.filter_open = false;
@@ -309,7 +426,7 @@ pub fn open_tab_behind(s: &mut State, p: usize, loc: Location) {
     let id = s.tabs[p].alloc_id();
     let mut pane = Pane::new(loc);
     pane.loading = true;
-    s.tabs[p].items.push(TabSlot { id, pane: Some(pane), search: String::new(), searched: String::new(), search_scope: crate::model::DriveSearchScope::Here });
+    s.tabs[p].items.push(TabSlot::new(id, Some(pane), crate::model::DriveSearchScope::Here));
 }
 
 /// Goes `by` tabs along pane `p`'s, round from the last to the first (Ctrl+Tab, Ctrl+Shift+Tab).
@@ -327,29 +444,39 @@ pub fn step_tab(s: &mut State, p: usize, by: isize) {
     select_tab(s, p, to);
 }
 
-/// Closes tab `idx` on pane `p`.
+/// Closes tab `idx` on pane `p`, which Reopen closed tab can bring back.
 /// If it was the last tab, the pane switches to the "+" new-tab picker.
 pub fn close_tab(s: &mut State, p: usize, idx: usize) {
     s.active = p;
+    let Some(slot) = take_tab(s, p, idx) else { return };
+    let Some(pane) = slot.pane else { return };
+    s.closed_tabs.push(ClosedTab { loc: pane.loc, name: slot.name, at: idx });
+    if s.closed_tabs.len() > CLOSED_KEPT {
+        s.closed_tabs.remove(0);
+    }
+}
+
+/// Takes tab `idx` out of pane `p`'s strip, its pane with it, as closing it does: the next tab
+/// comes into view, or the "+" picker when it was the last.
+fn take_tab(s: &mut State, p: usize, idx: usize) -> Option<TabSlot> {
     if idx >= s.tabs[p].items.len() {
-        return;
+        return None;
     }
     let was_active = s.tabs[p].active == Some(idx);
     if was_active {
         reset_transient(s, p);
-        s.tabs[p].items.remove(idx);
-        s.tabs[p].active = None;
+        stash_active(s, p);
+        let slot = s.tabs[p].items.remove(idx);
         if s.tabs[p].items.is_empty() {
             s.tabs[p].last_active = None;
-            s.panes[p] = Pane::new(Location::Mock(Vec::new()));
             s.search_scope[p] = crate::model::DriveSearchScope::Here;
-            set_search(s, p, String::new(), String::new());
-            return;
+            return Some(slot);
         }
         let next = idx.min(s.tabs[p].items.len() - 1);
         bring_in(s, p, next);
+        Some(slot)
     } else {
-        s.tabs[p].items.remove(idx);
+        let slot = s.tabs[p].items.remove(idx);
         if let Some(active) = s.tabs[p].active
             && idx < active
         {
@@ -362,6 +489,138 @@ pub fn close_tab(s: &mut State, p: usize, idx: usize) {
                 s.tabs[p].last_active = Some(last - 1);
             }
         }
+        Some(slot)
+    }
+}
+
+/// Moves pane `p`'s tab `from` to place `to` of the same strip (counted once it's out of its
+/// own), the tab in view staying in view.
+pub fn move_tab(s: &mut State, p: usize, from: usize, to: usize) {
+    let tabs = &mut s.tabs[p];
+    if from >= tabs.items.len() {
+        return;
+    }
+    let to = to.min(tabs.items.len() - 1);
+    if from == to {
+        return;
+    }
+    let id = |tabs: &PaneTabs, i: Option<usize>| i.and_then(|i| tabs.items.get(i)).map(|t| t.id);
+    let (active, last) = (id(tabs, tabs.active), id(tabs, tabs.last_active));
+    let slot = tabs.items.remove(from);
+    tabs.items.insert(to, slot);
+    tabs.active = active.and_then(|id| tabs.index_of(id));
+    tabs.last_active = last.and_then(|id| tabs.index_of(id));
+}
+
+/// Moves pane `from`'s tab `idx` to place `at` of pane `to`'s strip, where it comes into view
+/// with its folder, history, search and name, as Explorer moves a tab between windows. Pane
+/// `from` shows its next tab, or the "+" picker when that was its last. The same pane is
+/// [`move_tab`].
+pub fn move_tab_to_pane(s: &mut State, from: usize, idx: usize, to: usize, at: usize) {
+    if from == to {
+        return move_tab(s, from, idx, at);
+    }
+    let Some(mut slot) = take_tab(s, from, idx) else { return };
+    // Ids count per pane: the tab takes one of its new pane's.
+    slot.id = s.tabs[to].alloc_id();
+    s.active = to;
+    reset_transient(s, to);
+    stash_active(s, to);
+    let at = at.min(s.tabs[to].items.len());
+    s.tabs[to].items.insert(at, slot);
+    bring_in(s, to, at);
+}
+
+/// Opens tab `idx`'s folder again in a new tab right after it, with its name, and shows it, as
+/// Explorer's Duplicate tab. It starts with no history.
+pub fn duplicate_tab(s: &mut State, p: usize, idx: usize) {
+    if idx >= s.tabs[p].items.len() {
+        return;
+    }
+    let loc = s.tabs[p].location_of(&s.panes[p], idx).clone();
+    let name = s.tabs[p].items[idx].name.clone();
+    open_tab_at(s, p, loc, idx + 1);
+    if let Some(slot) = s.tabs[p].items.get_mut(idx + 1) {
+        slot.name = name;
+    }
+}
+
+/// Which of pane `p`'s tabs Close other tabs, Close tabs to the left and Close tabs to the right
+/// close, from tab `idx`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Others {
+    All,
+    Left,
+    Right,
+}
+
+/// Closes pane `p`'s tabs but `idx` on the side `which` says, leaving tab `idx` in view. Each
+/// can be reopened, the nearest first.
+pub fn close_others(s: &mut State, p: usize, idx: usize, which: Others) {
+    let n = s.tabs[p].items.len();
+    if idx >= n {
+        return;
+    }
+    select_tab(s, p, idx);
+    // From the far ends in, so the tabs next to the kept one are the last closed, the first
+    // back, each where it was.
+    let (left, right) = match which {
+        Others::All => (idx, n - idx - 1),
+        Others::Left => (idx, 0),
+        Others::Right => (0, n - idx - 1),
+    };
+    for _ in 0..left {
+        close_tab(s, p, 0);
+    }
+    let keep = idx - left;
+    for i in (keep + 1..keep + 1 + right).rev() {
+        close_tab(s, p, i);
+    }
+}
+
+/// Ctrl+Shift+T: the tab closed last in this window opens again in pane `p`, where it was in
+/// the strip, with its name.
+pub fn reopen_closed(s: &mut State, p: usize) {
+    let Some(closed) = s.closed_tabs.pop() else { return };
+    open_tab_at(s, p, closed.loc, closed.at);
+    if let Some(i) = s.tabs[p].active {
+        s.tabs[p].items[i].name = closed.name;
+    }
+}
+
+/// Turns tab `id` of pane `p`'s name into a field (Rename tab, F2 after a press on the tab),
+/// holding the name it shows, all selected.
+pub fn start_rename(s: &mut State, p: usize, id: u64) {
+    let Some(idx) = s.tabs[p].index_of(id) else { return };
+    let label = match &s.tabs[p].items[idx].name {
+        Some(name) => name.clone(),
+        None => tab_header(s, s.tabs[p].location_of(&s.panes[p], idx)).2,
+    };
+    s.tab_menu = None;
+    let mut edit = rune::TextEdit::new(label.clone());
+    edit.set_selection(0, label.len());
+    s.tab_rename = Some((p, id, edit));
+}
+
+/// Enter in the tab's name field, or a press outside it: the tab takes the name typed.
+pub fn commit_rename(s: &mut State) {
+    let Some((p, id, edit)) = s.tab_rename.take() else { return };
+    // The folder's own name, left as it was, gives the tab no name of its own.
+    let Some(idx) = s.tabs[p].index_of(id) else { return };
+    let own = tab_header(s, s.tabs[p].location_of(&s.panes[p], idx)).2;
+    let typed = edit.text.trim();
+    if s.tabs[p].items[idx].name.is_none() && typed == own {
+        return;
+    }
+    rename_tab(s, p, idx, typed);
+}
+
+/// Gives pane `p`'s tab `idx` the name `name`, shown instead of its folder's; an empty one
+/// (only spaces) clears it, and the tab shows its folder's name again.
+pub fn rename_tab(s: &mut State, p: usize, idx: usize, name: &str) {
+    if let Some(slot) = s.tabs[p].items.get_mut(idx) {
+        let name = name.trim();
+        slot.name = (!name.is_empty()).then(|| name.to_string());
     }
 }
 
@@ -386,6 +645,7 @@ pub fn purge_locations(s: &mut State, gone: impl Fn(&Location) -> bool, fallback
             }
         }
     }
+    s.closed_tabs.retain(|c| !gone(&c.loc));
 }
 
 /// Where `loc` goes when folder `from` is renamed to `to`, or deleted (`to` is `None`: up to the
@@ -467,6 +727,11 @@ pub fn repoint(s: &mut State, from: &Location, to: Option<&Location>) {
                 pane.go(loc);
                 pane.loading = true;
             }
+        }
+    }
+    for closed in &mut s.closed_tabs {
+        if let Some(loc) = moved(&closed.loc, from, to) {
+            closed.loc = loc;
         }
     }
 }
@@ -582,6 +847,191 @@ mod tests {
         assert_eq!(s.search[0].text, "fotos 2024");
         assert_eq!(s.searched[0], "fotos");
         assert!(s.typed[0].0 == "fotos 2024" && s.typed[0].1 > 0.0, "due at once: {:?}", s.typed[0]);
+    }
+
+    fn mock(name: &str) -> Location {
+        Location::Mock(vec![name.into()])
+    }
+
+    /// Pane 0 with tabs A, B, C (ids 1, 2, 3) and B in view; pane 1 with tab D (id 1).
+    fn three_tabs() -> State {
+        let mut s = State::placeholder();
+        s.tabs = std::array::from_fn(|_| PaneTabs::initial());
+        s.panes[0] = Pane::new(mock("A"));
+        s.panes[1] = Pane::new(mock("D"));
+        open_new_tab(&mut s, 0, mock("B"));
+        open_new_tab(&mut s, 0, mock("C"));
+        select_tab(&mut s, 0, 1);
+        s
+    }
+
+    fn order(s: &State, p: usize) -> Vec<Location> {
+        (0..s.tabs[p].items.len()).map(|i| s.tabs[p].location_of(&s.panes[p], i).clone()).collect()
+    }
+
+    #[test]
+    fn a_tab_moved_along_its_strip_keeps_the_one_in_view() {
+        // The tab in view after, at and before the one moved; and the "+" picker showing.
+        for (from, to, want) in [(0, 2, ["B", "C", "A"]), (1, 0, ["B", "A", "C"]), (2, 0, ["C", "A", "B"]), (1, 2, ["A", "C", "B"])] {
+            let mut s = three_tabs();
+            move_tab(&mut s, 0, from, to);
+            assert_eq!(order(&s, 0), want.map(mock), "{from} to {to}");
+            assert_eq!(s.panes[0].loc, mock("B"), "{from} to {to}: B stays in view");
+            assert_eq!(s.tabs[0].location_of(&s.panes[0], s.tabs[0].active.unwrap()), &mock("B"));
+        }
+        let mut s = three_tabs();
+        open_picker(&mut s, 0);
+        move_tab(&mut s, 0, 1, 0);
+        assert!(s.tabs[0].is_picker());
+        // Esc goes back to B, wherever it is now.
+        cancel_picker(&mut s, 0);
+        assert_eq!(s.panes[0].loc, mock("B"));
+        assert_eq!(s.tabs[0].active, Some(0));
+    }
+
+    #[test]
+    fn a_tab_moved_to_another_pane_takes_its_folder_and_name() {
+        let mut s = three_tabs();
+        rename_tab(&mut s, 0, 1, "Relatórios");
+        s.panes[0].back = vec![mock("Antes")];
+        move_tab_to_pane(&mut s, 0, 1, 1, 0);
+        assert_eq!(order(&s, 0), [mock("A"), mock("C")]);
+        assert_eq!(order(&s, 1), [mock("B"), mock("D")]);
+        assert_eq!((s.active, s.tabs[1].active), (1, Some(0)));
+        let moved = &s.tabs[1].items[0];
+        assert_eq!(moved.name.as_deref(), Some("Relatórios"));
+        assert_eq!((s.panes[1].loc.clone(), s.panes[1].back.clone()), (mock("B"), vec![mock("Antes")]), "its history comes along");
+        // Ids count per pane: it took a new one there.
+        assert_ne!(moved.id, s.tabs[1].items[1].id);
+        // The left pane shows its next tab.
+        assert_eq!(s.panes[0].loc, mock("C"));
+        // A pane's last tab moved away leaves it on the "+" picker.
+        move_tab_to_pane(&mut s, 1, 1, 0, 2);
+        move_tab_to_pane(&mut s, 1, 0, 0, 0);
+        assert!(s.tabs[1].is_picker() && s.tabs[1].items.is_empty());
+        assert_eq!(order(&s, 0), [mock("B"), mock("A"), mock("C"), mock("D")]);
+        assert_eq!(s.panes[0].loc, mock("B"));
+    }
+
+    #[test]
+    fn duplicate_close_others_and_reopen() {
+        let mut s = three_tabs();
+        rename_tab(&mut s, 0, 0, "Início");
+        duplicate_tab(&mut s, 0, 0);
+        assert_eq!(order(&s, 0), [mock("A"), mock("A"), mock("B"), mock("C")]);
+        assert_eq!((s.tabs[0].active, s.tabs[0].items[1].name.as_deref()), (Some(1), Some("Início")));
+
+        let mut s = three_tabs();
+        close_others(&mut s, 0, 1, Others::Right);
+        assert_eq!(order(&s, 0), [mock("A"), mock("B")]);
+        close_others(&mut s, 0, 1, Others::Left);
+        assert_eq!(order(&s, 0), [mock("B")]);
+        // Each comes back where it was, the last closed first.
+        reopen_closed(&mut s, 0);
+        assert_eq!(order(&s, 0), [mock("A"), mock("B")]);
+        assert_eq!(s.panes[0].loc, mock("A"));
+        reopen_closed(&mut s, 0);
+        assert_eq!(order(&s, 0), [mock("A"), mock("B"), mock("C")]);
+        reopen_closed(&mut s, 0);
+        assert_eq!(order(&s, 0).len(), 3, "nothing more to reopen");
+
+        // Close other tabs keeps the one right-clicked, in view, though another was.
+        let mut s = three_tabs();
+        rename_tab(&mut s, 0, 2, "Fim");
+        close_others(&mut s, 0, 2, Others::All);
+        assert_eq!((order(&s, 0), s.panes[0].loc.clone()), (vec![mock("C")], mock("C")));
+        close_tab(&mut s, 0, 0);
+        reopen_closed(&mut s, 0);
+        assert_eq!(s.tabs[0].items[0].name.as_deref(), Some("Fim"), "a reopened tab keeps its name");
+    }
+
+    #[test]
+    fn a_tab_keeps_its_name_until_cleared() {
+        let mut s = three_tabs();
+        let id = s.tabs[0].items[1].id;
+        start_rename(&mut s, 0, id);
+        // The field starts on the folder's own name; left as it is, the tab takes no name.
+        let shown = tab_header(&s, &s.panes[0].loc).2;
+        assert_eq!(s.tab_rename.as_ref().map(|r| r.2.text.clone()), Some(shown));
+        commit_rename(&mut s);
+        assert_eq!((s.tab_rename.is_none(), s.tabs[0].items[1].name.clone()), (true, None));
+
+        start_rename(&mut s, 0, id);
+        s.tab_rename.as_mut().unwrap().2 = rune::TextEdit::new("  Relatórios ");
+        commit_rename(&mut s);
+        assert_eq!(s.tabs[0].items[1].name.as_deref(), Some("Relatórios"));
+        // Kept wherever the tab goes, and when it's left and back.
+        s.panes[0].go(mock("Outra"));
+        select_tab(&mut s, 0, 0);
+        select_tab(&mut s, 0, 1);
+        assert_eq!(s.tabs[0].items[1].name.as_deref(), Some("Relatórios"));
+        // Cleared by an empty name.
+        start_rename(&mut s, 0, id);
+        assert_eq!(s.tab_rename.as_ref().map(|r| r.2.text.as_str()), Some("Relatórios"));
+        s.tab_rename.as_mut().unwrap().2 = rune::TextEdit::new(" ");
+        commit_rename(&mut s);
+        assert_eq!(s.tabs[0].items[1].name, None);
+    }
+
+    #[test]
+    fn a_dragged_tab_lands_by_its_centre() {
+        let s = three_tabs();
+        // Tabs 100 wide from x 0 in pane 0's strip (y 0..30), pane 1's from x 600.
+        let mut rects = std::collections::HashMap::new();
+        for (i, t) in s.tabs[0].items.iter().enumerate() {
+            rects.insert((0, t.id), [i as f32 * 100.0, 0.0, 100.0, 30.0]);
+        }
+        rects.insert((1, s.tabs[1].items[0].id), [600.0, 0.0, 100.0, 30.0]);
+        let mut strips = [[0.0; 4]; crate::layout::MAX_PANES];
+        strips[0] = [0.0, 0.0, 500.0, 30.0];
+        strips[1] = [600.0, 0.0, 500.0, 30.0];
+        let c = s.tabs[0].items[2].id;
+        let drag = |dx: f32, dy: f32| TabDrag { from: 0, id: c, dx, dy, moved: true, to: None, rects: rects.clone(), strips };
+        // C's centre is at 250: left past B's (150) it goes before B, past A's (50) first.
+        assert_eq!(drag(-60.0, 0.0).landing(&s.tabs, 2), Some((0, 2)));
+        assert_eq!(drag(-110.0, 0.0).landing(&s.tabs, 2), Some((0, 1)));
+        assert_eq!(drag(-210.0, 4.0).landing(&s.tabs, 2), Some((0, 0)));
+        // Over pane 1's strip, before or after its tab; a pane not shown takes nothing.
+        assert_eq!(drag(380.0, 0.0).landing(&s.tabs, 2), Some((1, 0)));
+        assert_eq!(drag(480.0, 10.0).landing(&s.tabs, 2), Some((1, 1)));
+        assert_eq!(drag(480.0, 0.0).landing(&s.tabs, 1), None);
+        // Well below the strips: nowhere.
+        assert_eq!(drag(-110.0, 80.0).landing(&s.tabs, 2), None);
+
+        // While C would go first, A and B slide one tab right; B alone when it goes before B.
+        let mut d = drag(-210.0, 0.0);
+        d.to = d.landing(&s.tabs, 2);
+        let slides: Vec<f32> = s.tabs[0].items.iter().map(|t| d.slide(&s.tabs[0], 0, t.id)).collect();
+        assert_eq!(slides, [100.0, 100.0, 0.0]);
+        let mut d = drag(-110.0, 0.0);
+        d.to = d.landing(&s.tabs, 2);
+        let slides: Vec<f32> = s.tabs[0].items.iter().map(|t| d.slide(&s.tabs[0], 0, t.id)).collect();
+        assert_eq!(slides, [0.0, 100.0, 0.0]);
+        // Over another pane, nothing slides here; there, its tabs from where it lands slide right.
+        let mut d = drag(380.0, 0.0);
+        d.to = d.landing(&s.tabs, 2);
+        assert!(s.tabs[0].items.iter().all(|t| d.slide(&s.tabs[0], 0, t.id) == 0.0));
+        assert_eq!(d.slide(&s.tabs[1], 1, s.tabs[1].items[0].id), 100.0);
+        let mut after = drag(480.0, 0.0);
+        after.to = after.landing(&s.tabs, 2);
+        assert_eq!(after.slide(&s.tabs[1], 1, s.tabs[1].items[0].id), 0.0);
+
+        // Let go: moved there; with Ctrl over another pane, a copy, the tab staying.
+        let mut s2 = three_tabs();
+        drop_tab(&mut s2, d, false);
+        assert_eq!((order(&s2, 0).len(), order(&s2, 1)), (2, vec![mock("C"), mock("D")]));
+        let mut s3 = three_tabs();
+        let mut d = drag(480.0, 0.0);
+        d.to = d.landing(&s3.tabs, 2);
+        drop_tab(&mut s3, d, true);
+        assert_eq!((order(&s3, 0), order(&s3, 1)), (vec![mock("A"), mock("B"), mock("C")], vec![mock("D"), mock("C")]));
+        // A press that never moved moves nothing.
+        let mut s4 = three_tabs();
+        let mut d = drag(-210.0, 0.0);
+        d.to = d.landing(&s4.tabs, 2);
+        d.moved = false;
+        drop_tab(&mut s4, d, false);
+        assert_eq!(order(&s4, 0), [mock("A"), mock("B"), mock("C")]);
     }
 
     #[test]

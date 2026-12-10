@@ -119,6 +119,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let tree_menu = tree_context(s, &k, false, &mut layer);
     let queue_menu = transfer_context(s, &k, &mut layer);
     let address_menu = address_context(s, &k, false, &mut layer);
+    let tab_menu = tab_context(s, &k, &mut layer);
     let address_field_menu = address_field_context(s, &k, false, &mut layer);
     // The window's size, so Opções, Registrar conta and the task editor always fit inside
     // short windows from the very first frame they open, and Opções grows with a large one.
@@ -156,6 +157,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(queue_menu)
         .child(address_menu)
         .child(address_field_menu)
+        .child(tab_menu)
         // The mouse's side buttons anywhere else in Explorar: Voltar and Avançar in the active
         // pane (over a pane, its own handler took them first).
         .on_button(|s: &mut State, button, _: &mut Tx| crate::side_button_in_window(s, button))
@@ -2371,6 +2373,68 @@ pub(crate) fn address_context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<
         .separator()
         .item(item(t!("ui.edit_address"), &icons::M_RENAME, "Ctrl+L", |s, p, _| actions::edit_address(s, p)))
         .build(&menu_kit(k), layer)
+}
+
+/// A tab's right-click menu, as Explorer's and Files': new, duplicate, rename, move, open in
+/// another window, close and reopen tabs. Each acts on the tab right-clicked, not the one in
+/// view.
+pub(crate) fn tab_context(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    use crate::tabs::Others;
+    let anchor = el().key("tab-menu-anchor").size(0.0, 0.0);
+    let Some((p, id, at)) = s.tab_menu else { return anchor };
+    let Some(idx) = s.tabs[p].index_of(id) else { return anchor };
+    let n = s.tabs[p].items.len();
+    let item = |label: &str, glyph: &'static Icon, keys: &str, enabled: bool, f: fn(&mut State, usize, usize, &mut Tx)| {
+        MenuItem::new(label).icon(glyph).shortcut(keys).disabled(!enabled).on_select_tx(move |s: &mut State, tx: &mut Tx| {
+            s.tab_menu = None;
+            if let Some(idx) = s.tabs[p].index_of(id) {
+                f(s, p, idx, tx);
+            }
+            if s.tab_rename.is_none() {
+                tx.focus(pane_key(p), false);
+            }
+        })
+    };
+    // The other pane, in two side by side: with four, which is "the other" isn't clear (a drag
+    // takes a tab to any of them).
+    let other = (s.settings.pane_layout == crate::settings::PaneLayout::Two).then_some(1 - p);
+    let local = matches!(s.tabs[p].location_of(&s.panes[p], idx), Location::Local(_));
+    let mut menu = spaced(menu_at("tab-menu", anchor, at, |s, _| s.tab_menu = None))
+        .min_width(250.0)
+        .item(item(t!("ui.new_tab"), &icons::PLUS, "Ctrl+T", true, |s, p, _, _| crate::new_tab(s, p)))
+        .item(item(t!("ui.duplicate_tab"), &icons::M_COPY, "", true, |s, p, i, _| crate::tabs::duplicate_tab(s, p, i)))
+        .item(item(t!("ui.rename_tab"), &icons::M_RENAME, "F2", true, |s, p, i, _| {
+            let id = s.tabs[p].items[i].id;
+            crate::tabs::start_rename(s, p, id);
+        }));
+    if s.tabs[p].items[idx].name.is_some() {
+        menu = menu.item(item(t!("ui.use_the_folder_name"), &icons::M_CLEAR_NAME, "", true, |s, p, i, _| crate::tabs::rename_tab(s, p, i, "")));
+    }
+    menu = menu.separator();
+    if let Some(q) = other {
+        menu = menu.item(
+            MenuItem::new(t!("ui.move_to_the_other_pane")).icon(&icons::SYNC_SWAP).on_select_tx(move |s: &mut State, tx: &mut Tx| {
+                s.tab_menu = None;
+                if let Some(idx) = s.tabs[p].index_of(id) {
+                    let at = s.tabs[q].items.len();
+                    crate::tabs::move_tab_to_pane(s, p, idx, q, at);
+                    tx.focus(pane_key(q), false);
+                }
+            }),
+        );
+    }
+    menu.item(item(t!("ui.open_in_new_window"), &icons::M_NEW_WINDOW, "", local, |s, p, i, _| {
+        let loc = s.tabs[p].location_of(&s.panes[p], i).clone();
+        crate::open_window_on(s, &loc);
+    }))
+    .separator()
+    .item(item(t!("ui.close_tab"), &icons::M_CLOSE, "Ctrl+W", true, |s, p, i, _| crate::tabs::close_tab(s, p, i)))
+    .item(item(t!("ui.close_other_tabs"), &icons::M_CLOSE_OTHERS, "", n > 1, |s, p, i, _| crate::tabs::close_others(s, p, i, Others::All)))
+    .item(item(t!("ui.close_tabs_to_the_left"), &icons::M_CLOSE_LEFT, "", idx > 0, |s, p, i, _| crate::tabs::close_others(s, p, i, Others::Left)))
+    .item(item(t!("ui.close_tabs_to_the_right"), &icons::M_CLOSE_RIGHT, "", idx + 1 < n, |s, p, i, _| crate::tabs::close_others(s, p, i, Others::Right)))
+    .separator()
+    .item(item(t!("ui.reopen_closed_tab"), &icons::M_RESTORE, "Ctrl+Shift+T", !s.closed_tabs.is_empty(), |s, p, _, _| crate::tabs::reopen_closed(s, p)))
+    .build(&menu_kit(k), layer)
 }
 
 /// The address field's right-click menu while it is edited: Recortar, Copiar, Colar, Colar e ir
@@ -4589,6 +4653,7 @@ fn view_button(s: &State, k: &Kit, layer: &mut Vec<El>, compact: bool) -> El {
             s.menu = None;
             s.tree_menu = None;
             s.address_menu = None;
+            s.tab_menu = None;
             s.view_mode_menu = None;
             s.search_scope_menu = None;
             s.more_menu_open = false;
@@ -4773,6 +4838,7 @@ fn more_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             s.menu = None;
             s.tree_menu = None;
             s.address_menu = None;
+            s.tab_menu = None;
             s.view_mode_menu = None;
             s.search_scope_menu = None;
             s.view_menu_open = false;
@@ -5838,22 +5904,42 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
         .w_full()
         .h(height)
         .items_end()
-        .min_w(0.0);
+        .min_w(0.0)
+        // Where this strip is, for a tab dragged over it. Only a drag reads it.
+        .on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
+            s.strip_rects[p] = r;
+            tx.live_only();
+        });
     // In the title bar, clear of the window's own controls on the leading side (macOS), the
     // pane's top line running under them.
     if let Some(t) = title.as_ref().filter(|t| t.lead > 0.0) {
         strip = strip.child(el().w(t.lead).h(height).border_sides([0.0, 0.0, 1.0, 0.0], pane_border));
     }
 
+    let drag = s.tab_drag.as_ref().filter(|d| d.moved);
+    // Where a tab dragged from another pane would land in this strip: a line where the room
+    // made for it begins. The line rides on the tab that slid aside (or "+"), set back by the
+    // slide, so it stays in view when a narrow strip cuts off what slid past its end.
+    let landing = drag.filter(|d| d.from != p).and_then(|d| d.to).filter(|&(q, _)| q == p).map(|(_, at)| at);
+    let room = drag.and_then(|d| d.rects.get(&(d.from, d.id))).map_or(0.0, |r| r[2]);
+    let mark = || el().key(format!("tab-mark-{p}")).absolute(-1.0 - room, 4.0).size(2.0, 22.0).radius(1.0).fill(k.c.text_accent);
+
     for (idx, slot) in tabs.items.iter().enumerate() {
+        let id = slot.id;
         let is_active = tabs.active == Some(idx);
         let loc = tabs.location_of(&s.panes[p], idx);
-        let (icon_key, glyph, label) = crate::tabs::tab_header(s, loc);
+        let (icon_key, glyph, folder) = crate::tabs::tab_header(s, loc);
+        let label = slot.name.clone().unwrap_or_else(|| folder.clone());
 
         let fg = if is_active { k.c.text_base } else { k.c.text_muted };
+        let renaming = s.tab_rename.as_ref().filter(|(q, i, _)| *q == p && *i == id).map(|(_, _, edit)| edit);
+        let name: El = match renaming {
+            Some(edit) => tab_name_field(k, p, edit),
+            None => text(label.clone()).font(k.ty.text_small).color(fg).truncate().max_w(160.0).min_w(0.0),
+        };
 
-        let select_area = row()
-            .key(format!("tab-sel-{p}-{}", slot.id))
+        let mut select_area = row()
+            .key(format!("tab-sel-{p}-{id}"))
             .role("tab")
             .label(label.clone())
             .checked(is_active)
@@ -5862,17 +5948,30 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
             .pr(4.0)
             .gap(6.0)
             .center_y()
-            .cursor(Cursor::Pointer)
+            .cursor(if drag.is_some_and(|d| d.from == p && d.id == id) { Cursor::Grabbing } else { Cursor::Pointer })
             // Tabs take no focus: the pane holds the keys (Ctrl+T, Ctrl+W, F5…), so it gets it.
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 crate::tabs::select_tab(s, p, idx);
+                s.tab_armed = Some((p, id));
                 tx.focus(pane_key(p), false);
             })
+            .on_secondary_press(move |s: &mut State, at: rune::PointerPress, tx: &mut Tx| {
+                close_menus(s);
+                s.tab_armed = Some((p, id));
+                s.tab_menu = Some((p, id, at));
+                tx.focus(pane_key(p), false);
+            })
+            // Dragged along the strip it changes place; over another pane's strip it goes there.
+            .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| tab_drag(s, p, id, d, tx))
             .child(shell_icon(s, icon_key.as_ref(), glyph, 15.0))
-            .child(text(label).font(k.ty.text_small).color(fg).truncate().max_w(160.0).min_w(0.0));
+            .child(name);
+        // A tab with a name of its own tells the folder it shows.
+        if slot.name.is_some() {
+            select_area = select_area.help(folder);
+        }
 
         let close_btn = row()
-            .key(format!("tab-close-{p}-{}", slot.id))
+            .key(format!("tab-close-{p}-{id}"))
             .role("button")
             .label(t!("ui.close_tab"))
             .help(t!("ui.close_tab"))
@@ -5889,10 +5988,10 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
             })
             .child(icon(k.glyph.close, 10.0).color(if is_active { k.c.icon_muted } else { k.c.icon_faint }));
 
-        let tab = if is_active {
+        let mut tab = if is_active {
             let (corners, sides) = open_look(idx == 0);
             row()
-                .key(format!("tab-{p}-{}", slot.id))
+                .key(format!("tab-{p}-{id}"))
                 .h(30.0)
                 .center_y()
                 .corners(corners)
@@ -5902,7 +6001,7 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
                 .child(close_btn)
         } else {
             row()
-                .key(format!("tab-{p}-{}", slot.id))
+                .key(format!("tab-{p}-{id}"))
                 .h(30.0)
                 .center_y()
                 .corners(top_corners)
@@ -5913,7 +6012,34 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
                 .child(close_btn)
         };
         // A middle click closes the tab, as in Explorer and browsers.
-        let tab = tab.on_middle_press(move |s: &mut State, _: &mut Tx| crate::tabs::close_tab(s, p, idx));
+        tab = tab
+            .on_middle_press(move |s: &mut State, _: &mut Tx| crate::tabs::close_tab(s, p, idx))
+            // Where the tab is, for a tab dragged over this strip. Only a drag reads it.
+            .on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
+                s.tab_rects.insert((p, id), r);
+                tx.live_only();
+            });
+        match drag {
+            // The tab dragged follows the pointer, raised over its strip, level with it while
+            // over it.
+            Some(d) if d.from == p && d.id == id => {
+                let dy = if d.to.is_some_and(|(q, _)| q == p) { 0.0 } else { d.dy };
+                tab = tab
+                    .raise()
+                    .fill(k.c.bg_base)
+                    .border(1.0, k.alpha(k.c.text_accent, 0.55))
+                    .corners([6.0; 4])
+                    .box_shadow(rune::Shadow { y: 2.0, blur: 6.0, color: k.dark_a(0.28), ..Default::default() })
+                    .offset(d.dx, dy)
+                    .offset_motion(Anim::INSTANT);
+            }
+            // The others slide aside to make room where it would land.
+            Some(d) => tab = tab.offset(d.slide(tabs, p, id), 0.0).animated_changes().motion(crate::anim::ui_spring()),
+            None => {}
+        }
+        if landing == Some(idx) {
+            tab = tab.child(mark());
+        }
 
         strip = strip.child(tab);
     }
@@ -5981,7 +6107,119 @@ fn tab_strip(s: &State, k: &Kit, p: usize, pane_border: Color, title: Option<Tit
         })
     };
 
+    let plus = if landing.is_some_and(|at| at >= tabs.items.len()) { plus.child(mark()) } else { plus };
+    // "+" makes room too, a tab dragged from another pane landing anywhere in this strip.
+    // While a tab is dragged it glides as the tabs do, back too when the tab leaves the strip.
+    let plus = match drag {
+        Some(_) => plus.offset(if landing.is_some() { room } else { 0.0 }, 0.0).animated_changes().motion(crate::anim::ui_spring()),
+        None => plus,
+    };
     strip.child(plus).child(trailing)
+}
+
+/// Closes every menu, for one about to open.
+fn close_menus(s: &mut State) {
+    crate::tabs::close_picker_filter(s);
+    s.menu = None;
+    s.tree_menu = None;
+    s.address_menu = None;
+    s.tab_menu = None;
+    s.view_mode_menu = None;
+    s.search_scope_menu = None;
+    s.view_menu_open = false;
+    s.more_menu_open = false;
+}
+
+/// A tab dragged by `d`: past the click's slop it comes into view and follows the pointer; let
+/// go over a strip it moves there (a copy with Ctrl held over another pane's); Esc, or a let go
+/// anywhere else, leaves it where it was. Never a drag of files: nothing leaves the window.
+fn tab_drag(s: &mut State, p: usize, id: u64, d: &Drag, tx: &mut Tx) {
+    match d.phase {
+        Phase::Down => {
+            s.tab_drag = Some(crate::tabs::TabDrag {
+                from: p,
+                id,
+                dx: 0.0,
+                dy: 0.0,
+                moved: false,
+                to: None,
+                rects: s.tab_rects.clone(),
+                strips: s.strip_rects,
+            });
+        }
+        Phase::Move => {
+            let shown = s.settings.pane_layout.count();
+            let Some(drag) = s.tab_drag.as_mut().filter(|t| t.from == p && t.id == id) else { return };
+            if !drag.moved && d.dx.abs() < 5.0 && d.dy.abs() < 5.0 {
+                return;
+            }
+            let first = !drag.moved;
+            drag.moved = true;
+            drag.dx = d.dx;
+            drag.dy = d.dy;
+            drag.to = drag.landing(&s.tabs, shown);
+            if first {
+                s.tab_menu = None;
+                s.tab_armed = Some((p, id));
+                if let Some(idx) = s.tabs[p].index_of(id) {
+                    crate::tabs::select_tab(s, p, idx);
+                }
+            }
+        }
+        Phase::Up => {
+            let Some(drag) = s.tab_drag.take() else { return };
+            if d.cancelled() || !drag.moved {
+                return;
+            }
+            let to = drag.to.map_or(p, |(q, _)| q);
+            crate::tabs::drop_tab(s, drag, tx.mods().ctrl);
+            if s.tab_armed.is_some_and(|(q, _)| q == p) && to != p {
+                s.tab_armed = None;
+            }
+            tx.focus(pane_key(to), false);
+        }
+    }
+}
+
+/// The field a tab's name is typed in (Rename tab): Enter or a press outside keeps the name,
+/// Esc leaves the tab as it was. An empty name gives the tab back its folder's.
+fn tab_name_field(k: &Kit, p: usize, edit: &rune::TextEdit) -> El {
+    let field = rune::text_input(edit, k.ty.text_small)
+        .single_line()
+        .key(format!("tab-name-{p}"))
+        .label(t!("ui.tab_name"))
+        .w(140.0)
+        .color(k.c.text_base)
+        .caret(k.c.text_base, k.alpha(k.c.text_accent, 0.3))
+        // Gone (the field shows no more), the edit lands in a field no one shows.
+        .on_edit(|s: &mut State| match &mut s.tab_rename {
+            Some(r) => &mut r.2,
+            None => &mut s.name_edit,
+        })
+        .on_submit(move |s: &mut State, tx: &mut Tx| {
+            crate::tabs::commit_rename(s);
+            tx.focus(pane_key(p), false);
+        })
+        .on_input_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            if ev.key == rune::Key::Escape {
+                s.tab_rename = None;
+                tx.focus(pane_key(p), false);
+                true
+            } else {
+                false
+            }
+        })
+        .autofocus();
+    row()
+        .key(format!("tab-name-box-{p}"))
+        .h(20.0)
+        .px(4.0)
+        .center_y()
+        .radius(5.0)
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_focus)
+        .child(field)
+        .modal(true, crate::tabs::commit_rename)
 }
 
 /// What a tab strip in the title bar needs (file explorer mode): the bar's height and the room
@@ -6438,6 +6676,13 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
         .clip_rounded(0.0)
         .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| key(s, p, ev, tx))
         .on_press(move |s: &mut State| s.active = p)
+        // A press anywhere in the pane under its tabs gives F2 back to its files.
+        .on_any_press(move |s: &mut State, _, at: rune::PointerEvent, _: &mut Tx| {
+            let inside = at.x >= 0.0 && at.y >= 0.0 && at.x <= at.w && at.y <= at.h;
+            if inside && s.tab_armed.is_some_and(|(q, _)| q == p) {
+                s.tab_armed = None;
+            }
+        })
         // The mouse's side buttons go back and forward in the tab's history; over the "+"
         // picker they do nothing, rather than reach the other pane.
         .on_button(move |s: &mut State, button, _: &mut Tx| crate::side_button(s, p, button))
@@ -6600,6 +6845,7 @@ fn pane_actions(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
             s.menu = None;
             s.tree_menu = None;
             s.address_menu = None;
+            s.tab_menu = None;
             s.search_scope_menu = None;
             s.view_mode_menu = next;
         })
@@ -7047,6 +7293,7 @@ fn search_box(s: &State, k: &Kit, p: usize, layer: &mut Vec<El>) -> El {
             s.menu = None;
             s.tree_menu = None;
             s.address_menu = None;
+            s.tab_menu = None;
             s.search_scope_menu = next;
         })
         .child(icon(scope_icon, 13.0).color(k.c.text_base))

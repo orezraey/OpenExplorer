@@ -156,6 +156,10 @@ fn show_opened(s: &mut State, but: usize) {
             crate::switch(s, p, to);
         }
     }
+    // A closed tab reopens there too.
+    for closed in &mut s.closed_tabs {
+        closed.loc = opened_in(&list, closed.loc.clone());
+    }
 }
 
 /// The step of `loc`'s path that is its encrypted folder, which the path bar marks with a
