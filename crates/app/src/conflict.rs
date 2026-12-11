@@ -178,11 +178,16 @@ pub fn numbered_name(name: &str, is_dir: bool, is_taken: impl Fn(&str) -> bool) 
     (2..).map(|k| format!("{stem} ({k}){ext}")).find(|n| !is_taken(n)).expect("some number is free")
 }
 
+/// Whether any directory entry (file, folder, or symlink — including a dangling symlink) exists at `path`.
+pub(crate) fn path_occupied(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
 /// Picks a free numbered path in `dir` that does not exist on disk and fails `extra_taken`.
 pub fn numbered_local(dir: &Path, name: &str, is_dir: bool, extra_taken: &dyn Fn(&Path) -> bool) -> PathBuf {
     let candidate = numbered_name(name, is_dir, |n| {
         let p = dir.join(n);
-        p.exists() || extra_taken(&p)
+        path_occupied(&p) || extra_taken(&p)
     });
     dir.join(candidate)
 }
@@ -216,8 +221,8 @@ impl Resolver {
         }
     }
 
-    /// Creates a resolver with a pre-selected policy (for tests without a UI loop).
-    #[cfg(test)]
+    /// Creates a resolver with a pre-selected policy (used for pre-confirmed operations such as
+    /// plugin moves with `KeepBoth`, and for tests without a UI loop).
     pub fn fixed(choice: Choice) -> Resolver {
         Resolver {
             op: Op::Copy,

@@ -2724,30 +2724,39 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
             let plugin_name = plugin.name().to_string();
             let cmds = plugin.commands();
             for (ci, cmd) in cmds.iter().enumerate() {
-                if cmd.view.is_none() {
+                let has_view = cmd.view.is_some();
+                let has_run = cmd.run.is_some();
+                if !has_view && !has_run {
                     continue;
                 }
                 if !added_sep {
                     menu = menu.separator();
                     added_sep = true;
                 }
-                let active = s.panes[p].plugin_view == Some((pi, ci, s.panes[p].moves));
-                menu = menu.item(
-                    MenuItem::new(cmd.label.clone())
-                        .icon(&icons::M_PLUGIN)
-                        .shortcut(plugin_name.clone())
-                        .checked(active)
-                        .on_select_tx(move |s: &mut State, _tx: &mut Tx| {
-                            s.menu = None;
-                            let cur = Some((pi, ci, s.panes[p].moves));
-                            if s.panes[p].plugin_view == cur {
-                                s.panes[p].plugin_view = None;
-                            } else {
-                                s.panes[p].plugin_view = cur;
-                            }
-                            crate::sync_plugin_roots(s);
-                        }),
-                );
+                let item = MenuItem::new(cmd.label.clone()).icon(&icons::M_PLUGIN).shortcut(plugin_name.clone());
+                let item = if has_view {
+                    let active = s.panes[p].plugin_view == Some((pi, ci, s.panes[p].moves));
+                    item.checked(active).on_select_tx(move |s: &mut State, _tx: &mut Tx| {
+                        s.menu = None;
+                        let cur = Some((pi, ci, s.panes[p].moves));
+                        if s.panes[p].plugin_view == cur {
+                            s.panes[p].plugin_view = None;
+                        } else {
+                            s.panes[p].plugin_view = cur;
+                        }
+                        crate::sync_plugin_roots(s);
+                    })
+                } else {
+                    item.on_select_tx(move |s: &mut State, tx: &mut Tx| {
+                        s.menu = None;
+                        if let Location::Local(dir) = s.panes[p].loc.clone()
+                            && let Err(err) = s.plugins.run_command(pi, ci, &dir, Some(tx))
+                        {
+                            s.status = err;
+                        }
+                    })
+                };
+                menu = menu.item(item);
             }
         }
     }
@@ -2785,6 +2794,100 @@ fn quit_question(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let keep = Button::new(t!("ui.keep_transferring")).variant(ButtonVariant::Neutral).on_press(actions::keep_running).build(k).default_button().cursor(Cursor::Pointer);
     let go = danger_button_tx(k, "quit-anyway", go, actions::quit_anyway);
     small_dialog(k, "quit", title, &note, &icons::DOWNLOAD, k.c.warning.fg, Vec::new(), el(), vec![keep, go], 420.0, actions::keep_running, layer);
+}
+
+/// Confirmation dialog for `@openexplorer.move(paths, to)`, showing the destination folder,
+/// summary count, and up to four source subfolders with file counts (Option B).
+fn plugin_move_dialog(k: &Kit, prompt: &crate::plugins::MovePrompt, layer: &mut Vec<El>) {
+    let count = prompt.file_count;
+    let folder = prompt
+        .dst
+        .file_name()
+        .map(|n| shown(&n.to_string_lossy()))
+        .unwrap_or_else(|| prompt.dst.display().to_string());
+    let title = tn!("plugins.move_confirm_title", count, number = ui_count(count), folder = folder.clone());
+    let note = tn!(
+        "plugins.move_confirm_note",
+        count,
+        plugin = prompt.plugin_name,
+        number = ui_count(count),
+        folder = folder
+    );
+    let mut extra = Vec::new();
+    if !prompt.folders.is_empty() {
+        let mut card = opt_card(k, "plugin-move-folders");
+        for (i, (name, n)) in prompt.folders.iter().take(4).enumerate() {
+            if i > 0 {
+                card = card.child(opt_divider(k));
+            }
+            card = card.child(
+                row()
+                    .w_full()
+                    .h(30.0)
+                    .px(12.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(icon(&icons::FOLDER, 14.0))
+                    .child(
+                        text(shown(name))
+                            .font(k.ty.text_xsmall)
+                            .color(k.c.text_base)
+                            .truncate()
+                            .grow(1.0)
+                            .w(0.0)
+                            .min_w(0.0),
+                    )
+                    .child(
+                        text(tn!("plugins.folder_file_count", *n, number = ui_count(*n)))
+                            .font(k.ty.text_xsmall)
+                            .color(k.c.text_muted),
+                    ),
+            );
+        }
+        if prompt.folders.len() > 4 {
+            let more = prompt.folders.len() - 4;
+            card = card.child(opt_divider(k)).child(
+                row()
+                    .w_full()
+                    .h(28.0)
+                    .px(12.0)
+                    .center_y()
+                    .child(
+                        text(tn!("plugins.and_more_folders", more, number = ui_count(more)))
+                            .font(k.ty.text_xsmall)
+                            .color(k.c.text_muted),
+                    ),
+            );
+        }
+        extra.push(card);
+    }
+    let cancel = Button::new(t!("common.cancel"))
+        .variant(ButtonVariant::Neutral)
+        .on_press(actions::cancel_plugin_move)
+        .build(k)
+        .cursor(Cursor::Pointer)
+        .key("plugin-move-cancel");
+    let confirm = Button::new(t!("common.move"))
+        .variant(ButtonVariant::Submit)
+        .on_press(actions::confirm_plugin_move)
+        .build(k)
+        .default_button()
+        .cursor(Cursor::Pointer)
+        .key("plugin-move-confirm");
+    small_dialog(
+        k,
+        "plugin-move",
+        &title,
+        &note,
+        &icons::M_PLUGIN,
+        k.c.text_accent,
+        extra,
+        el(),
+        vec![cancel, confirm],
+        420.0,
+        actions::cancel_plugin_move,
+        layer,
+    );
 }
 
 /// A small dialog in the app's look: a round badge (`glyph` on a tint of `ink`) by the title
@@ -2941,6 +3044,7 @@ pub(crate) fn dialog(s: &State, k: &Kit, window: Option<[f32; 2]>, backdrop: boo
         Dialog::Properties(p) => props_dialog(s, k, p, layer),
         Dialog::Options(opt) => options_dialog(s, k, opt, window, backdrop, layer),
         Dialog::Conflict(prompt) => conflict_dialog(k, prompt, layer),
+        Dialog::PluginMove(prompt) => plugin_move_dialog(k, prompt, layer),
         Dialog::Share(sh) => crate::sharing::share_dialog(s, k, sh, layer),
         Dialog::MakePublic(m) => crate::sharing::public_dialog(k, m, layer),
         Dialog::MegaLink(m) => crate::mega::link_dialog(k, m, layer),

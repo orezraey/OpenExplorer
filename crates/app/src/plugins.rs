@@ -6,19 +6,19 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 use rune::{El, Image, ImageCache, SurfaceFit, Tx, Waker, el};
-use rune_psychoscript::{Data, HostNode, JsError, JsFn, JsObj, LogLevel, Script, ScriptOptions, Sources};
+use rune_psychoscript::{Completer, Data, HostNode, JsError, JsFn, JsObj, LogLevel, Script, ScriptOptions, Sources};
 
 use crate::State;
-#[cfg(test)]
 use crate::model::Location;
 
 /// One command exported by a plugin.
@@ -27,6 +27,7 @@ pub struct PluginCommand {
     pub id: String,
     pub label: String,
     pub view: Option<JsFn>,
+    pub run: Option<JsFn>,
 }
 
 #[derive(Default)]
@@ -40,6 +41,7 @@ pub struct Plugin {
     pub id: String,
     script: Script,
     meta: Rc<RefCell<LoadedMeta>>,
+    action_roots: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl Plugin {
@@ -50,6 +52,71 @@ impl Plugin {
     pub fn commands(&self) -> Ref<'_, [PluginCommand]> {
         Ref::map(self.meta.borrow(), |m| m.commands.as_slice())
     }
+}
+
+/// Confirmation prompt sent to the UI when a plugin requests `@openexplorer.move(paths, to)`.
+pub struct MovePrompt {
+    pub plugin_name: String,
+    pub file_count: usize,
+    pub sources: Vec<PathBuf>,
+    pub dst: PathBuf,
+    pub folders: Vec<(String, usize)>,
+    pub reload: Vec<Location>,
+    completer: Option<Completer>,
+}
+
+impl MovePrompt {
+    /// Builds a preview prompt for headless UI scenes without touching real files or VM completers.
+    pub fn preview(plugin_name: String, dst: PathBuf, file_count: usize, folders: Vec<(String, usize)>) -> Self {
+        MovePrompt {
+            plugin_name,
+            file_count,
+            sources: Vec::new(),
+            dst,
+            folders,
+            reload: Vec::new(),
+            completer: None,
+        }
+    }
+
+    /// Whether the plugin VM or promise was torn down before the user answered.
+    pub fn is_stale(&self) -> bool {
+        self.completer.as_ref().is_some_and(|c| !c.is_live())
+    }
+
+    /// Resolves `@openexplorer.move(...)` with `{ queued: n }`.
+    pub fn settle_queued(&mut self, queued: usize) {
+        if let Some(c) = self.completer.take() {
+            c.complete(move_result_queued(queued));
+        }
+    }
+
+    /// Resolves `@openexplorer.move(...)` with `{ cancelled: true }`.
+    pub fn settle_cancelled(&mut self) {
+        if let Some(c) = self.completer.take() {
+            c.complete(move_result_cancelled());
+        }
+    }
+}
+
+impl Drop for MovePrompt {
+    fn drop(&mut self) {
+        if let Some(c) = self.completer.take() {
+            c.complete(move_result_cancelled());
+        }
+    }
+}
+
+fn move_result_queued(queued: usize) -> Data {
+    let mut map = BTreeMap::new();
+    map.insert("queued".into(), Data::Integer(i64::try_from(queued).unwrap_or(i64::MAX)));
+    Data::Map(map)
+}
+
+fn move_result_cancelled() -> Data {
+    let mut map = BTreeMap::new();
+    map.insert("cancelled".into(), Data::Bool(true));
+    Data::Map(map)
 }
 
 #[derive(Clone)]
@@ -71,9 +138,11 @@ pub struct Plugins {
     verified_images: Arc<Mutex<HashMap<(u64, String), VerifyState>>>,
     images: Option<Rc<ImageCache>>,
     waker: Option<Waker>,
+    outbox: Option<Sender<crate::Msg>>,
     pending_dir: Option<PathBuf>,
     pending_ops: Arc<AtomicUsize>,
     pending_images: Rc<RefCell<Vec<Image>>>,
+    last_error: Arc<Mutex<Option<String>>>,
 }
 
 impl Plugins {
@@ -99,16 +168,24 @@ impl Plugins {
     }
 
     /// Starts plugins from `pending_dir` if set, otherwise `default_dir`.
-    pub fn start_with_default(&mut self, default_dir: PathBuf, images: Rc<ImageCache>, waker: Waker) {
+    pub fn start_with_default(
+        &mut self,
+        default_dir: PathBuf,
+        images: Rc<ImageCache>,
+        waker: Waker,
+        outbox: Option<Sender<crate::Msg>>,
+    ) {
         let dir = self.pending_dir.take().unwrap_or(default_dir);
-        self.start(&dir, images, waker);
+        self.start(&dir, images, waker, outbox);
     }
 
-    /// Loads every `<dir>/<id>/init.js` plugin and attaches `images` and `waker`.
-    pub fn start(&mut self, dir: &Path, images: Rc<ImageCache>, waker: Waker) {
+    /// Loads every `<dir>/<id>/init.js` plugin and attaches `images`, `waker` and `outbox`.
+    pub fn start(&mut self, dir: &Path, images: Rc<ImageCache>, waker: Waker, outbox: Option<Sender<crate::Msg>>) {
         self.images = Some(images);
         self.waker = Some(waker);
+        self.outbox = outbox;
         self.plugins.clear();
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if !dir.is_dir() {
             return;
         }
@@ -146,9 +223,14 @@ impl Plugins {
             commands: Vec::new(),
         }));
         let meta_ref = meta_out.clone();
+        let meta_move = meta_out.clone();
         let fallback_name = id.to_string();
+        let action_roots = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let action_roots_host = action_roots.clone();
         let roots_host = self.allowed_roots.clone();
         let ops_counter = self.pending_ops.clone();
+        let outbox_host = self.outbox.clone();
+        let waker_host = self.waker.clone();
         let roots_node = self.allowed_roots.clone();
         let gen_node = self.roots_gen.clone();
         let verify_ver_node = self.verify_ver.clone();
@@ -158,28 +240,38 @@ impl Plugins {
         let images_node = self.images.clone();
         let pending_imgs = self.pending_images.clone();
         let log_id = id.to_string();
+        let last_err_log = self.last_error.clone();
+        let waker_log = self.waker.clone();
 
         let opts = ScriptOptions::new()
             .on_log(move |level, msg| {
                 if matches!(level, LogLevel::Warn | LogLevel::Error) {
                     openexplorer_gdrive::log(&format!("plugin {log_id}: {msg}"));
                 }
+                if level == LogLevel::Error {
+                    *last_err_log.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{log_id}: {msg}"));
+                    if let Some(waker) = &waker_log {
+                        waker();
+                    }
+                }
             })
             .setup(move |host| {
                 let roots_list = roots_host.clone();
+                let ar_list = action_roots_host.clone();
                 let ops_list = ops_counter.clone();
                 let list_fn = host.async_function("list", move |ctx, args, done| {
                     let Some(raw_path) = args.first().copied().and_then(|v| ctx.as_str(v)) else {
                         return Err(JsError::type_error("list(path): expected string path"));
                     };
-                    let roots = roots_list.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let roots = effective_roots(&roots_list, &ar_list);
                     let guard = PendingGuard::new(&ops_list);
                     rune_psychoscript::spawn_blocking(move || {
-                        let _guard = guard;
                         if !done.is_live() {
                             return;
                         }
-                        match list_dir_confined(Path::new(&raw_path), &roots) {
+                        let res = list_dir_confined(Path::new(&raw_path), &roots);
+                        drop(guard);
+                        match res {
                             Ok(items) => done.complete(Data::List(items)),
                             Err(err) => done.reject(err),
                         }
@@ -188,19 +280,21 @@ impl Plugins {
                 })?;
 
                 let roots_walk = roots_host.clone();
+                let ar_walk = action_roots_host.clone();
                 let ops_walk = ops_counter.clone();
                 let walk_fn = host.async_function("walk", move |ctx, args, done| {
                     let Some(raw_path) = args.first().copied().and_then(|v| ctx.as_str(v)) else {
                         return Err(JsError::type_error("walk(path): expected string path"));
                     };
-                    let roots = roots_walk.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let roots = effective_roots(&roots_walk, &ar_walk);
                     let guard = PendingGuard::new(&ops_walk);
                     rune_psychoscript::spawn_blocking(move || {
-                        let _guard = guard;
                         if !done.is_live() {
                             return;
                         }
-                        match walk_dir_confined(Path::new(&raw_path), &roots, || done.is_live()) {
+                        let res = walk_dir_confined(Path::new(&raw_path), &roots, || done.is_live());
+                        drop(guard);
+                        match res {
                             Ok(items) => done.complete(Data::List(items)),
                             Err(err) => done.reject(err),
                         }
@@ -208,9 +302,97 @@ impl Plugins {
                     Ok(())
                 })?;
 
+                let roots_move = roots_host.clone();
+                let ar_move = action_roots_host.clone();
+                let ops_move = ops_counter.clone();
+                let outbox_move = outbox_host.clone();
+                let waker_move = waker_host.clone();
+                let meta_for_move = meta_move.clone();
+                let move_fn = host.async_function("move", move |ctx, args, done| {
+                    let Some(arr_val) = args.first().copied() else {
+                        return Err(JsError::type_error("move(paths, to): expected array of string paths and string destination"));
+                    };
+                    let Some(len) = ctx.array_len(arr_val) else {
+                        return Err(JsError::type_error("move(paths, to): expected array of string paths"));
+                    };
+                    let Some(raw_to) = args.get(1).copied().and_then(|v| ctx.as_str(v)) else {
+                        return Err(JsError::type_error("move(paths, to): expected string destination"));
+                    };
+                    if raw_to.trim().is_empty() {
+                        return Err(JsError::type_error("move(paths, to): expected non-empty destination path"));
+                    }
+                    let mut raw_paths = Vec::with_capacity(len);
+                    for i in 0..len {
+                        let Some(elem) = ctx.array_get(arr_val, i) else {
+                            return Err(JsError::type_error("move(paths, to): expected array of string paths"));
+                        };
+                        let Some(s) = ctx.as_str(elem) else {
+                            return Err(JsError::type_error("move(paths, to): every path must be a string"));
+                        };
+                        if s.trim().is_empty() {
+                            return Err(JsError::type_error("move(paths, to): paths must not be empty"));
+                        }
+                        raw_paths.push(s);
+                    }
+                    let plugin_name = meta_for_move.borrow().name.clone();
+                    let roots = effective_roots(&roots_move, &ar_move);
+                    let outbox_bg = outbox_move.clone();
+                    let waker_bg = waker_move.clone();
+                    let guard = PendingGuard::new(&ops_move);
+                    rune_psychoscript::spawn_blocking(move || {
+                        if !done.is_live() {
+                            return;
+                        }
+                        match validate_move_request(&raw_paths, &raw_to, &roots) {
+                            Ok(v) if v.sources.is_empty() => {
+                                drop(guard);
+                                done.complete(move_result_queued(0));
+                            }
+                            Ok(v) => {
+                                let Some(outbox) = outbox_bg else {
+                                    drop(guard);
+                                    done.reject("host unavailable");
+                                    return;
+                                };
+                                let count = v.sources.len();
+                                let prompt = MovePrompt {
+                                    plugin_name,
+                                    file_count: count,
+                                    sources: v.sources,
+                                    dst: v.dst,
+                                    folders: v.folders,
+                                    reload: v.reload,
+                                    completer: Some(done),
+                                };
+                                match outbox.send(crate::Msg::PluginMove(Box::new(prompt))) {
+                                    Ok(()) => {
+                                        drop(guard);
+                                        if let Some(waker) = &waker_bg {
+                                            waker();
+                                        }
+                                    }
+                                    Err(std::sync::mpsc::SendError(crate::Msg::PluginMove(mut rejected))) => {
+                                        drop(guard);
+                                        if let Some(c) = rejected.completer.take() {
+                                            c.reject("host unavailable");
+                                        }
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            Err(err) => {
+                                drop(guard);
+                                done.reject(err);
+                            }
+                        }
+                    });
+                    Ok(())
+                })?;
+
                 let list_k = host.ctx().key("list");
                 let walk_k = host.ctx().key("walk");
-                let mod_obj = host.ctx().new_object_with(&[(list_k, list_fn), (walk_k, walk_fn)]);
+                let move_k = host.ctx().key("move");
+                let mod_obj = host.ctx().new_object_with(&[(list_k, list_fn), (walk_k, walk_fn), (move_k, move_fn)]);
                 host.register_module("@openexplorer", mod_obj);
                 Ok(())
             })
@@ -232,7 +414,8 @@ impl Plugins {
                             let Some(cmd_id) = item.get_str(ctx, "id") else { continue };
                             let Some(label) = item.get_str(ctx, "label") else { continue };
                             let view = item.get_fn(ctx, "view");
-                            next.commands.push(PluginCommand { id: cmd_id, label, view });
+                            let run = item.get_fn(ctx, "run");
+                            next.commands.push(PluginCommand { id: cmd_id, label, view, run });
                         }
                     }
                 }
@@ -256,7 +439,7 @@ impl Plugins {
                     if !check_confined_lexical(Path::new(&raw_path), &roots) {
                         return Ok(node);
                     }
-                    let roots_ver = gen_node.load(Ordering::Relaxed);
+                    let roots_ver = gen_node.load(Ordering::Acquire);
                     let key = (roots_ver, raw_path.clone());
                     let state = {
                         let mut map = verified_node.lock().unwrap_or_else(|e| e.into_inner());
@@ -290,18 +473,23 @@ impl Plugins {
                             let waker_bg = waker_node.clone();
                             let guard = PendingGuard::new(&ops_node);
                             rune_psychoscript::spawn_blocking(move || {
-                                let _guard = guard;
                                 let result = verify_image_path(Path::new(&raw_path), &roots);
-                                if gen_bg.load(Ordering::Relaxed) == roots_ver {
-                                    let next = match result {
-                                        Ok(canon) => VerifyState::Allowed(canon),
-                                        Err(_) => VerifyState::Denied,
-                                    };
-                                    verified_bg.lock().unwrap_or_else(|e| e.into_inner()).insert(key, next);
-                                    ver_bg.fetch_add(1, Ordering::Relaxed);
-                                    if let Some(waker) = &waker_bg {
-                                        waker();
+                                let mut inserted = false;
+                                {
+                                    let mut map = verified_bg.lock().unwrap_or_else(|e| e.into_inner());
+                                    if gen_bg.load(Ordering::Acquire) == roots_ver {
+                                        let next = match result {
+                                            Ok(canon) => VerifyState::Allowed(canon),
+                                            Err(_) => VerifyState::Denied,
+                                        };
+                                        map.insert(key, next);
+                                        ver_bg.fetch_add(1, Ordering::Release);
+                                        inserted = true;
                                     }
+                                }
+                                drop(guard);
+                                if inserted && let Some(waker) = &waker_bg {
+                                    waker();
                                 }
                             });
                         }
@@ -322,26 +510,126 @@ impl Plugins {
             id: id.to_string(),
             script,
             meta: meta_out,
+            action_roots,
         })
     }
 
-    /// Updates the allowed filesystem roots to `roots`, resetting per-root caches when changed.
-    pub fn sync_roots(&self, roots: Vec<PathBuf>) {
+    /// Returns the latest unhandled async runtime error reported by any plugin script, if any.
+    pub fn take_error(&self) -> Option<String> {
+        self.last_error.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Collects all currently permitted roots (active views + active open command folders).
+    pub fn current_roots(&self) -> Vec<PathBuf> {
+        let mut roots = self.allowed_roots.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for plugin in &self.plugins {
+            let ars = plugin.action_roots.lock().unwrap_or_else(|e| e.into_inner());
+            for ar in ars.iter() {
+                if !roots.iter().any(|r| r == ar) {
+                    roots.push(ar.clone());
+                }
+            }
+        }
+        roots
+    }
+
+    /// Re-validates a previously queued `MovePrompt` right before starting `local_transfer`
+    /// so TOCTOU swaps or closed-folder moves cannot bypass symlink or root confinement.
+    pub fn revalidate_move(&self, sources: &[PathBuf], dst: &Path) -> Result<Vec<PathBuf>, String> {
+        let roots = self.current_roots();
+        let clean_to = normalize_lexical(dst)
+            .ok_or_else(|| "path traversal (`..`) is not allowed".to_string())?;
+        let to_meta = std::fs::symlink_metadata(&clean_to).map_err(|e| e.to_string())?;
+        if to_meta.file_type().is_symlink() || !to_meta.is_dir() {
+            return Err("destination folder is no longer valid".into());
+        }
+        let canon_to = check_confined_no_symlinks(&clean_to, &roots)?;
+        let mut live_sources = Vec::with_capacity(sources.len());
+        let mut seen = HashSet::new();
+        for src in sources {
+            let Some(clean_src) = normalize_lexical(src) else {
+                continue;
+            };
+            let Ok(meta) = std::fs::symlink_metadata(&clean_src) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            let Ok(canon_src) = check_confined_no_symlinks(&clean_src, &roots) else {
+                continue;
+            };
+            let Some(parent) = clean_src.parent() else {
+                continue;
+            };
+            let Ok(canon_parent) = check_confined_no_symlinks(parent, &roots) else {
+                continue;
+            };
+            if canon_parent != canon_to && seen.insert(canon_src) {
+                live_sources.push(clean_src);
+            }
+        }
+        Ok(live_sources)
+    }
+
+    /// Updates the allowed filesystem roots to `roots` for custom views, clearing any plugin's
+    /// temporary action roots whose folders are no longer open in a local Explore pane.
+    pub fn sync_roots(&self, roots: Vec<PathBuf>, open_local_roots: &[PathBuf]) {
+        for plugin in &self.plugins {
+            let mut ars = plugin.action_roots.lock().unwrap_or_else(|e| e.into_inner());
+            ars.retain(|dir| open_local_roots.iter().any(|open| open == dir));
+        }
         let mut cur = self.allowed_roots.lock().unwrap_or_else(|e| e.into_inner());
         if *cur == roots {
             return;
         }
         *cur = roots;
         drop(cur);
-        self.roots_gen.fetch_add(1, Ordering::Relaxed);
+        self.roots_gen.fetch_add(1, Ordering::Release);
         self.verified_images.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.pending_images.borrow_mut().clear();
+    }
+
+    /// Runs plugin `pi`, command `ci`'s action function `run(folder)` on local `folder`.
+    pub fn run_command(&self, pi: usize, ci: usize, folder: &Path, tx: Option<&mut Tx>) -> Result<(), String> {
+        let Some(plugin) = self.plugins.get(pi) else {
+            return Err("plugin not found".into());
+        };
+        let run_fn = {
+            let meta = plugin.meta.borrow();
+            meta.commands.get(ci).and_then(|c| c.run.clone())
+        };
+        let Some(run_fn) = run_fn else {
+            return Err("plugin command has no run handler".into());
+        };
+        let folder_buf = folder.to_path_buf();
+        let added = {
+            let mut ars = plugin.action_roots.lock().unwrap_or_else(|e| e.into_inner());
+            if !ars.iter().any(|r| r == &folder_buf) {
+                ars.push(folder_buf.clone());
+                true
+            } else {
+                false
+            }
+        };
+        let res = plugin
+            .script
+            .spawn_fn(&run_fn, &[Data::String(folder.to_string_lossy().into_owned())], tx)
+            .map_err(|e| e.message);
+        if res.is_err() && added {
+            plugin
+                .action_roots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|r| r != &folder_buf);
+        }
+        res
     }
 
     /// Advances plugin timers and async host completions; returns `true` when any script changed.
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.pending_images.borrow_mut().retain(|img| !img.is_ready());
-        let cur_verify = self.verify_ver.load(Ordering::Relaxed);
+        let cur_verify = self.verify_ver.load(Ordering::Acquire);
         let mut changed = cur_verify != self.polled_verify_ver;
         self.polled_verify_ver = cur_verify;
         for plugin in &self.plugins {
@@ -352,10 +640,10 @@ impl Plugins {
 
     /// Whether background `@openexplorer` work and requested cover decodes have settled (for `--settle`).
     pub fn settled(&self) -> bool {
-        if self.pending_ops.load(Ordering::Relaxed) > 0 {
+        if self.pending_ops.load(Ordering::Acquire) > 0 {
             return false;
         }
-        if self.rendered_verify_ver.get() != self.verify_ver.load(Ordering::Relaxed) {
+        if self.rendered_verify_ver.get() != self.verify_ver.load(Ordering::Acquire) {
             return false;
         }
         let mut imgs = self.pending_images.borrow_mut();
@@ -378,7 +666,7 @@ impl Plugins {
         let Some(view_fn) = view_fn else {
             return el().w_full().grow(1.0);
         };
-        let cur_verify = self.verify_ver.load(Ordering::Relaxed);
+        let cur_verify = self.verify_ver.load(Ordering::Acquire);
         self.rendered_verify_ver.set(cur_verify);
         let ver = mix_version(
             plugin.script.version(),
@@ -404,14 +692,14 @@ struct PendingGuard(Arc<AtomicUsize>);
 
 impl PendingGuard {
     fn new(counter: &Arc<AtomicUsize>) -> Self {
-        counter.fetch_add(1, Ordering::Relaxed);
+        counter.fetch_add(1, Ordering::Release);
         PendingGuard(counter.clone())
     }
 }
 
 impl Drop for PendingGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.0.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -426,6 +714,114 @@ fn mix_version(script_ver: u64, folder: &Path, cmd_idx: usize, listing_ver: u64,
     listing_ver.hash(&mut h);
     verify_ver.hash(&mut h);
     script_ver ^ h.finish().rotate_left(17)
+}
+
+pub(crate) fn effective_roots(
+    shared: &Arc<Mutex<Vec<PathBuf>>>,
+    action_roots: &Arc<Mutex<Vec<PathBuf>>>,
+) -> Vec<PathBuf> {
+    let mut roots = shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let ars = action_roots.lock().unwrap_or_else(|e| e.into_inner());
+    for ar in ars.iter() {
+        if !roots.iter().any(|r| r == ar) {
+            roots.push(ar.clone());
+        }
+    }
+    roots
+}
+
+pub(crate) struct ValidatedMove {
+    pub sources: Vec<PathBuf>,
+    pub dst: PathBuf,
+    pub folders: Vec<(String, usize)>,
+    pub reload: Vec<Location>,
+}
+
+pub(crate) fn validate_move_request(
+    raw_paths: &[String],
+    raw_to: &str,
+    roots: &[PathBuf],
+) -> Result<ValidatedMove, String> {
+    let raw_to_path = Path::new(raw_to);
+    if !raw_to_path.is_absolute() {
+        return Err("destination path must be absolute".into());
+    }
+    let clean_to = normalize_lexical(raw_to_path)
+        .ok_or_else(|| "path traversal (`..`) is not allowed".to_string())?;
+    let to_meta = std::fs::symlink_metadata(&clean_to).map_err(|e| e.to_string())?;
+    if to_meta.file_type().is_symlink() {
+        return Err("symlinks cannot be used as a move destination".into());
+    }
+    if !to_meta.is_dir() {
+        return Err("destination path must be an existing folder".into());
+    }
+    let canon_to = check_confined_no_symlinks(&clean_to, roots)?;
+
+    if raw_paths.is_empty() {
+        return Ok(ValidatedMove {
+            sources: Vec::new(),
+            dst: clean_to,
+            folders: Vec::new(),
+            reload: Vec::new(),
+        });
+    }
+
+    let mut sources = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut folder_counts: HashMap<String, usize> = HashMap::new();
+    let mut reload_paths: Vec<PathBuf> = vec![clean_to.clone()];
+    let mut reload_seen: HashSet<PathBuf> = HashSet::from([canon_to.clone()]);
+
+    for raw_src in raw_paths {
+        let src_path = Path::new(raw_src);
+        if !src_path.is_absolute() {
+            return Err("source path must be absolute".into());
+        }
+        let clean_src = normalize_lexical(src_path)
+            .ok_or_else(|| "path traversal (`..`) is not allowed".to_string())?;
+        let meta = std::fs::symlink_metadata(&clean_src).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err("symlinks cannot be moved by plugins".into());
+        }
+        if !meta.is_file() {
+            return Err("only regular files can be moved by plugins".into());
+        }
+        let parent = clean_src
+            .parent()
+            .ok_or_else(|| "source path has no parent folder".to_string())?;
+        let canon_parent = check_confined_no_symlinks(parent, roots)?;
+        let canon_src = check_confined_no_symlinks(&clean_src, roots)?;
+        if !seen.insert(canon_src) {
+            continue;
+        }
+        if canon_parent == canon_to {
+            continue;
+        }
+        let label = canon_parent
+            .strip_prefix(&canon_to)
+            .ok()
+            .and_then(|rel| rel.components().next())
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .or_else(|| parent.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| parent.display().to_string());
+        *folder_counts.entry(label).or_default() += 1;
+        if reload_seen.insert(canon_parent) {
+            reload_paths.push(parent.to_path_buf());
+        }
+        sources.push(clean_src);
+    }
+
+    let mut folders: Vec<(String, usize)> = folder_counts.into_iter().collect();
+    folders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let reload = reload_paths.into_iter().map(Location::Local).collect();
+
+    Ok(ValidatedMove {
+        sources,
+        dst: clean_to,
+        folders,
+        reload,
+    })
 }
 
 /// Target point size passed to `ImageCache::file_scaled` so high-res covers decode down to the
@@ -456,17 +852,52 @@ fn is_within_root(candidate: &Path, root: &Path) -> bool {
     true
 }
 
-/// Normalizes a path without touching disk, rejecting any `..` (`ParentDir`) traversal.
+/// Normalizes a path without touching disk, rejecting `..` traversal and Windows verbatim/device prefixes (`\\?\`, `\\.\`).
 fn normalize_lexical(path: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
             Component::ParentDir => return None,
             Component::CurDir => {}
+            Component::Prefix(p)
+                if matches!(
+                    p.kind(),
+                    Prefix::Verbatim(_)
+                        | Prefix::VerbatimUNC(_, _)
+                        | Prefix::VerbatimDisk(_)
+                        | Prefix::DeviceNS(_)
+                ) =>
+            {
+                return None;
+            }
             other => out.push(other.as_os_str()),
         }
     }
     (!out.as_os_str().is_empty()).then_some(out)
+}
+
+/// Verifies `clean_path` sits inside a root both canonically and lexically with no intermediate symlinks.
+fn check_confined_no_symlinks(clean_path: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
+    let canon = check_confined_disk(clean_path, roots)?;
+    for root in roots {
+        if let Some(norm_root) = normalize_lexical(root)
+            && is_within_root(clean_path, &norm_root)
+        {
+            let root_comps = norm_root.components().count();
+            let mut cur = PathBuf::new();
+            for (i, comp) in clean_path.components().enumerate() {
+                cur.push(comp.as_os_str());
+                if i >= root_comps {
+                    let meta = std::fs::symlink_metadata(&cur).map_err(|e| e.to_string())?;
+                    if meta.file_type().is_symlink() {
+                        return Err("symlinks are not allowed in plugin paths".into());
+                    }
+                }
+            }
+            return Ok(canon);
+        }
+    }
+    Err("path is outside allowed plugin roots".into())
 }
 
 /// Zero-I/O lexical pre-check for `ui.image` on the UI thread (full symlink safety is checked off-thread).
@@ -634,7 +1065,7 @@ module.exports = {
         .unwrap();
 
         let mut plugins = Plugins::default();
-        plugins.start(&tmp, dummy_cache(), Arc::new(|| {}));
+        plugins.start(&tmp, dummy_cache(), Arc::new(|| {}), None);
         assert_eq!(plugins.plugins.len(), 1);
         let p = &plugins.plugins[0];
         assert_eq!(p.id, "hello");
@@ -735,11 +1166,11 @@ module.exports = {
         std::fs::write(games_dir.join("Ember Keep").join("cover.png"), png).unwrap();
 
         let mut s = State::placeholder();
-        s.plugins.start(&repo_plugins, dummy_cache(), Arc::new(|| {}));
+        s.plugins.start(&repo_plugins, dummy_cache(), Arc::new(|| {}), None);
         let gi = s.plugins.index_of("games").expect("games plugin");
         s.panes[0].go(Location::Local(games_dir.clone()));
         s.panes[0].plugin_view = Some((gi, 0, s.panes[0].moves));
-        s.plugins.sync_roots(vec![games_dir]);
+        s.plugins.sync_roots(vec![games_dir.clone()], &[games_dir]);
 
         fn render_test_pane(s: &State, cx: &mut rune::Cx<State>) -> El {
             let Some((pi, ci, _)) = s.panes[0].plugin_view else {
@@ -787,6 +1218,390 @@ module.exports = {
             .values()
             .any(|v| matches!(v, VerifyState::Allowed(_)));
         assert!(verified_allowed, "Ember Keep cover.png should be verified and allowed");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn make_dangling_link(link: &Path, scratch: &Path) {
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_file(scratch.join("missing"), link).is_ok() {
+                return;
+            }
+            let target = scratch.join("dangling-target");
+            std::fs::create_dir_all(&target).unwrap();
+            make_dir_link(&target, link);
+            std::fs::remove_dir(&target).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(scratch.join("missing"), link).expect("create dangling symlink");
+    }
+
+    fn pump_state_until(s: &mut State, timeout_secs: u64, mut pred: impl FnMut(&State) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        let mut now = 0.0;
+        while Instant::now() < deadline {
+            let _ = crate::poll(s, now, &mut Tx::default());
+            if pred(s) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            now += 0.01;
+        }
+        panic!("timed out waiting for state condition (status: {:?})", s.status);
+    }
+
+    #[test]
+    fn flatten_sample_plugin_moves_nested_files_with_keep_both_and_undo() {
+        let repo_plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        assert!(repo_plugins.join("flatten").join("init.js").is_file());
+
+        let tmp = make_temp_dir("flatten-sample");
+        let root = tmp.join("Games");
+        let scratch = tmp.join("scratch");
+        std::fs::create_dir_all(root.join("A")).unwrap();
+        std::fs::create_dir_all(root.join("B")).unwrap();
+        std::fs::create_dir_all(root.join("C")).unwrap();
+        std::fs::create_dir_all(root.join("D")).unwrap();
+        std::fs::create_dir_all(root.join("E")).unwrap();
+        std::fs::create_dir_all(root.join("foo")).unwrap();
+        std::fs::create_dir_all(&scratch).unwrap();
+
+        std::fs::write(root.join("top.txt"), "already-top").unwrap();
+        std::fs::write(root.join("A").join("cover.jpg"), "from-A").unwrap();
+        std::fs::write(root.join("B").join("cover.jpg"), "from-B").unwrap();
+        std::fs::write(root.join("foo").join("foo"), "inside-foo").unwrap();
+        std::fs::write(root.join("C").join("Readme.txt"), "r1").unwrap();
+        std::fs::write(root.join("D").join("README.txt"), "r2").unwrap();
+        std::fs::write(root.join("E").join("broken.txt"), "real-file").unwrap();
+
+        let dangling = root.join("broken.txt");
+        make_dangling_link(&dangling, &scratch);
+        assert!(
+            std::fs::symlink_metadata(&dangling).is_ok() && !dangling.exists(),
+            "dangling link must exist as a symlink whose target is absent"
+        );
+
+        let mut s = State::placeholder();
+        s.is_placeholder = false;
+        s.plugins
+            .start(&repo_plugins, dummy_cache(), Arc::new(|| {}), Some(s.outbox.clone()));
+        let fi = s.plugins.index_of("flatten").expect("flatten plugin");
+        s.panes[0].go(Location::Local(root.clone()));
+        crate::sync_plugin_roots(&s);
+
+        s.plugins
+            .run_command(fi, 0, &root, None)
+            .expect("spawn flatten command");
+        pump_state_until(&mut s, 5, |st| matches!(st.dialog, Some(crate::actions::Dialog::PluginMove(_))));
+
+        if let Some(crate::actions::Dialog::PluginMove(prompt)) = &s.dialog {
+            assert_eq!(prompt.plugin_name, "Flatten");
+            assert_eq!(prompt.dst, root);
+            assert_eq!(prompt.file_count, 6);
+            assert!(prompt.sources.iter().all(|p| !p.to_string_lossy().starts_with(r"\\?\")));
+            assert!(!prompt.sources.iter().any(|p| p == &root.join("top.txt")));
+            assert_eq!(prompt.folders.len(), 6);
+            assert!(prompt.folders.iter().all(|(_, n)| *n == 1));
+        } else {
+            panic!("expected Dialog::PluginMove");
+        }
+
+        crate::actions::confirm_plugin_move(&mut s);
+        pump_state_until(&mut s, 10, |st| {
+            !crate::actions::transfers_running(st) && st.undo.lens() == (1, 0)
+        });
+
+        assert_eq!(std::fs::read_to_string(root.join("top.txt")).unwrap(), "already-top");
+        assert_eq!(std::fs::read_to_string(root.join("cover.jpg")).unwrap(), "from-A");
+        assert_eq!(std::fs::read_to_string(root.join("cover (2).jpg")).unwrap(), "from-B");
+        assert!(root.join("foo").is_dir(), "subfolder `foo` must remain a directory");
+        assert_eq!(std::fs::read_to_string(root.join("foo (2)")).unwrap(), "inside-foo");
+
+        if crate::ops::IGNORES_CASE {
+            assert_eq!(std::fs::read_to_string(root.join("Readme.txt")).unwrap(), "r1");
+            assert_eq!(std::fs::read_to_string(root.join("README (2).txt")).unwrap(), "r2");
+        } else {
+            assert_eq!(std::fs::read_to_string(root.join("Readme.txt")).unwrap(), "r1");
+            assert_eq!(std::fs::read_to_string(root.join("README.txt")).unwrap(), "r2");
+        }
+
+        // Dangling link must remain untouched and NOT be overwritten by E/broken.txt.
+        assert!(
+            std::fs::symlink_metadata(&dangling)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false),
+            "dangling link at broken.txt was overwritten!"
+        );
+        assert_eq!(std::fs::read_to_string(root.join("broken (2).txt")).unwrap(), "real-file");
+
+        // Empty subfolders remain untouched (flatten does not delete folders).
+        for sub in ["A", "B", "C", "D", "E", "foo"] {
+            assert!(root.join(sub).is_dir(), "empty subfolder {sub} should still exist");
+        }
+
+        // Undo returns every moved file back to its original subfolder.
+        crate::undo::undo(&mut s, false);
+        pump_state_until(&mut s, 10, |st| st.undo.lens() == (0, 1));
+
+        assert_eq!(std::fs::read_to_string(root.join("A").join("cover.jpg")).unwrap(), "from-A");
+        assert_eq!(std::fs::read_to_string(root.join("B").join("cover.jpg")).unwrap(), "from-B");
+        assert_eq!(std::fs::read_to_string(root.join("foo").join("foo")).unwrap(), "inside-foo");
+        assert_eq!(std::fs::read_to_string(root.join("C").join("Readme.txt")).unwrap(), "r1");
+        assert_eq!(std::fs::read_to_string(root.join("D").join("README.txt")).unwrap(), "r2");
+        assert_eq!(std::fs::read_to_string(root.join("E").join("broken.txt")).unwrap(), "real-file");
+        assert!(!root.join("cover.jpg").exists());
+        assert!(!root.join("cover (2).jpg").exists());
+        assert!(!root.join("foo (2)").exists());
+        assert!(!root.join("broken (2).txt").exists());
+        assert!(
+            std::fs::symlink_metadata(&dangling)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn move_validation_rejects_symlinks_traversal_and_outside_roots() {
+        let tmp = make_temp_dir("move-validate");
+        let root = tmp.join("root");
+        let root2 = tmp.join("root2");
+        let outside = tmp.join("outside");
+        std::fs::create_dir_all(root.join("PackA").join("DLC")).unwrap();
+        std::fs::create_dir_all(root.join("PackB")).unwrap();
+        std::fs::create_dir_all(&root2).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("top.txt"), b"top").unwrap();
+        std::fs::write(root.join("PackA").join("DLC").join("1.bin"), b"1").unwrap();
+        std::fs::write(root.join("PackA").join("2.bin"), b"2").unwrap();
+        std::fs::write(root.join("PackB").join("3.bin"), b"3").unwrap();
+        std::fs::write(outside.join("secret.txt"), b"nope").unwrap();
+
+        let dir_link = root.join("sub_link");
+        make_dir_link(&outside, &dir_link);
+        assert!(std::fs::symlink_metadata(&dir_link).is_ok());
+
+        let inside_link = root.join("inside_link");
+        make_dir_link(&root.join("PackA"), &inside_link);
+        assert!(std::fs::symlink_metadata(&inside_link).is_ok());
+
+        #[cfg(unix)]
+        {
+            let file_link = root.join("PackB").join("link.bin");
+            std::os::unix::fs::symlink(root.join("PackA").join("2.bin"), &file_link).unwrap();
+            assert!(
+                validate_move_request(
+                    &[file_link.to_string_lossy().into_owned()],
+                    &root.to_string_lossy(),
+                    std::slice::from_ref(&root),
+                )
+                .is_err()
+            );
+        }
+
+        let roots = vec![root.clone()];
+        let to = root.to_string_lossy().into_owned();
+        let ok_file = root.join("PackA").join("2.bin").to_string_lossy().into_owned();
+
+        // Symlink / junction source rejected, and intermediate symlink inside root rejected too.
+        assert!(validate_move_request(&[dir_link.to_string_lossy().into_owned()], &to, &roots).is_err());
+        assert!(
+            validate_move_request(
+                &[inside_link.join("2.bin").to_string_lossy().into_owned()],
+                &to,
+                &roots,
+            )
+            .is_err()
+        );
+        // Directory source rejected.
+        assert!(validate_move_request(&[root.join("PackA").to_string_lossy().into_owned()], &to, &roots).is_err());
+        // Relative source or destination rejected.
+        assert!(validate_move_request(&["PackA/2.bin".into()], &to, &roots).is_err());
+        assert!(validate_move_request(std::slice::from_ref(&ok_file), ".", &roots).is_err());
+        // Empty paths still validates destination.
+        assert!(validate_move_request(&[], &outside.to_string_lossy(), &roots).is_err());
+        assert!(validate_move_request(&[], &to, &roots).unwrap().sources.is_empty());
+        // Path traversal `..` rejected in source and destination.
+        assert!(
+            validate_move_request(
+                &[root.join("..").join("outside").join("secret.txt").to_string_lossy().into_owned()],
+                &to,
+                &roots,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_move_request(
+                std::slice::from_ref(&ok_file),
+                &root.join("..").join("outside").to_string_lossy(),
+                &roots,
+            )
+            .is_err()
+        );
+        #[cfg(windows)]
+        {
+            let verbatim = format!(r"\\?\{}", ok_file);
+            assert!(validate_move_request(&[verbatim], &to, &roots).is_err());
+        }
+        // Outside root rejected.
+        assert!(
+            validate_move_request(&[outside.join("secret.txt").to_string_lossy().into_owned()], &to, &roots).is_err()
+        );
+        assert!(
+            validate_move_request(std::slice::from_ref(&ok_file), &outside.to_string_lossy(), &roots).is_err()
+        );
+        // Symlink / junction destination rejected even when pointing inside root.
+        assert!(
+            validate_move_request(std::slice::from_ref(&ok_file), &inside_link.to_string_lossy(), &roots).is_err()
+        );
+        // Deduplicates sources, skips files already directly in `dst`, groups nested dirs and sorts desc.
+        let grouped = validate_move_request(
+            &[
+                root.join("top.txt").to_string_lossy().into_owned(),
+                root.join("PackA").join("DLC").join("1.bin").to_string_lossy().into_owned(),
+                ok_file.clone(),
+                ok_file.replace('\\', "/"),
+                root.join("PackB").join("3.bin").to_string_lossy().into_owned(),
+            ],
+            &to,
+            &roots,
+        )
+        .expect("grouped move");
+        assert_eq!(grouped.sources.len(), 3);
+        assert_eq!(grouped.folders, vec![("PackA".into(), 2), ("PackB".into(), 1)]);
+
+        // Concurrent action_roots track multiple open folders and clear only removed ones.
+        let plugin_dir = tmp.join("plugins");
+        let p_dir = plugin_dir.join("dummy");
+        std::fs::create_dir_all(&p_dir).unwrap();
+        std::fs::write(
+            p_dir.join("init.js"),
+            r#"module.exports = { name: "Dummy", commands: [{ id: "go", label: "Go", async run(f) { throw new Error("boom"); } }] };"#,
+        )
+        .unwrap();
+        let mut plugins = Plugins::default();
+        plugins.start(&plugin_dir, dummy_cache(), Arc::new(|| {}), None);
+        plugins.run_command(0, 0, &root, None).expect("run dummy 1");
+        plugins.run_command(0, 0, &root2, None).expect("run dummy 2");
+        assert_eq!(plugins.plugins[0].action_roots.lock().unwrap().len(), 2);
+        plugins.sync_roots(vec![], std::slice::from_ref(&root));
+        assert_eq!(*plugins.plugins[0].action_roots.lock().unwrap(), vec![root]);
+        plugins.sync_roots(vec![], &[]);
+        assert!(plugins.plugins[0].action_roots.lock().unwrap().is_empty());
+
+        let mut tx = Tx::default();
+        let _ = plugins.poll(0.05, &mut tx);
+        let err = plugins.take_error().expect("async run error surfaced");
+        assert!(err.contains("boom"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn plugin_move_dialog_renders_and_truncates_folders_past_four() {
+        for dark in [false, true] {
+            let mut s = State::placeholder();
+            s.is_placeholder = false;
+            s.settings.theme = if dark {
+                crate::settings::Theme::Dark
+            } else {
+                crate::settings::Theme::Light
+            };
+            crate::plugins_flatten_confirm_scene(&mut s);
+            let mut rt = rune::Runtime::new(s, crate::ui::view, (1280.0, 800.0), rune::Env::new(dark, 1.0));
+            for _ in 0..3 {
+                rt.frame(1.0 / 60.0);
+            }
+            for key in ["plugin-move-dialog", "plugin-move-folders", "plugin-move-cancel", "plugin-move-confirm"] {
+                let found = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key} (dark={dark})"));
+                assert!(found.rect[2] > 0.0 && found.rect[3] > 0.0, "{key} has empty rect: {:?}", found.rect);
+            }
+        }
+    }
+
+    #[test]
+    fn plugin_move_dialog_queues_behind_open_dialog_and_settles_on_cancel_and_confirm() {
+        let tmp = make_temp_dir("move-dialog");
+        let root = tmp.join("root");
+        let plugin_dir = tmp.join("plugins");
+        let p_dir = plugin_dir.join("mover");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&p_dir).unwrap();
+        std::fs::write(root.join("sub").join("item.txt"), b"hello").unwrap();
+        std::fs::write(
+            p_dir.join("init.js"),
+            r#"const oe = require("@openexplorer");
+let lastResult = null;
+module.exports = {
+    name: "Mover",
+    commands: [
+        {
+            id: "go",
+            label: "Move",
+            async run(folder) {
+                const entries = await oe.walk(folder);
+                const paths = entries.map(e => folder + (folder.includes("\\") ? "\\" : "/") + e.path.replace("/", folder.includes("\\") ? "\\" : "/"));
+                lastResult = await oe.move(paths, folder);
+            }
+        }
+    ],
+    getLast() { return lastResult; }
+};
+"#,
+        )
+        .unwrap();
+
+        let mut s = State::placeholder();
+        s.is_placeholder = false;
+        s.plugins
+            .start(&plugin_dir, dummy_cache(), Arc::new(|| {}), Some(s.outbox.clone()));
+        s.panes[0].go(Location::Local(root.clone()));
+        crate::sync_plugin_roots(&s);
+
+        let get_last_fn = s.plugins.plugins[0]
+            .script
+            .module()
+            .and_then(|m| {
+                s.plugins.plugins[0]
+                    .script
+                    .with_ctx(|ctx| m.get_fn(ctx, "getLast"))
+                    .flatten()
+            })
+            .expect("getLast fn");
+
+        // Block s.dialog with another dialog, then trigger plugin move: it must queue in plugin_move_waiting.
+        s.dialog = Some(crate::actions::Dialog::EmptyTrash { email: "test".into() });
+        s.plugins.run_command(0, 0, &root, None).expect("run mover");
+        pump_state_until(&mut s, 5, |st| !st.plugin_move_waiting.is_empty());
+        assert!(matches!(s.dialog, Some(crate::actions::Dialog::EmptyTrash { .. })));
+
+        // Closing the active dialog promotes the waiting plugin move prompt.
+        s.dialog = None;
+        pump_state_until(&mut s, 5, |st| matches!(st.dialog, Some(crate::actions::Dialog::PluginMove(_))));
+
+        // Cancelling settles the JS promise with { cancelled: true } and leaves the file unmoved.
+        crate::actions::cancel_plugin_move(&mut s);
+        pump_state_until(&mut s, 5, |st| {
+            let res = st.plugins.plugins[0].script.eval_fn(&get_last_fn, &[]).unwrap_or(Data::Nil);
+            res.get("cancelled").as_bool() == Some(true)
+        });
+        assert!(root.join("sub").join("item.txt").is_file());
+
+        // Trigger again with no dialog open, then confirm: settles with { queued: 1 } and moves the file.
+        s.plugins.run_command(0, 0, &root, None).expect("run mover 2");
+        pump_state_until(&mut s, 5, |st| matches!(st.dialog, Some(crate::actions::Dialog::PluginMove(_))));
+        crate::actions::confirm_plugin_move(&mut s);
+        pump_state_until(&mut s, 10, |st| {
+            let res = st.plugins.plugins[0].script.eval_fn(&get_last_fn, &[]).unwrap_or(Data::Nil);
+            res.get("queued").as_i64() == Some(1) && !crate::actions::transfers_running(st)
+        });
+        assert!(root.join("item.txt").is_file());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

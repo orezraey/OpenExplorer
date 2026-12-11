@@ -170,6 +170,8 @@ pub enum Dialog {
     Options(Box<crate::settings::OptionsView>),
     /// File/folder destination conflict prompt during any transfer.
     Conflict(Box<Prompt>),
+    /// Confirmation prompt before a community plugin moves files between local folders.
+    PluginMove(Box<crate::plugins::MovePrompt>),
     /// Compartilhar: who has access to a Drive item.
     Share(Box<crate::sharing::Share>),
     /// Copiar link on a private item: open it to anyone with the link first?
@@ -988,7 +990,7 @@ pub(crate) fn transfer_to(s: &mut State, mut mode: ClipMode, from: Location, ite
     match (&from, &to) {
         (Location::Local(_) | Location::Found(_), Location::Local(dst)) => {
             let sources = items.iter().filter_map(|e| from.local_path(e)).collect();
-            local_transfer(s, op, sources, dst.clone(), reload);
+            local_transfer(s, op, sources, dst.clone(), reload, None);
         }
         (Location::Local(_) | Location::Found(_), Location::Drive { .. }) => {
             let sources = items.iter().filter_map(|e| from.local_path(e)).collect();
@@ -1322,11 +1324,20 @@ pub(crate) fn rename_settled(loc: &Location) -> Option<Msg> {
 
 /// Copies or moves `sources` into the folder `dst` on a background thread, a row each in the
 /// transfer queue: first every size is added up, then each item goes, chunk by chunk.
-pub fn local_transfer(s: &mut State, op: Op, sources: Vec<PathBuf>, dst: PathBuf, reload: Vec<Location>) {
+pub fn local_transfer(
+    s: &mut State,
+    op: Op,
+    sources: Vec<PathBuf>,
+    dst: PathBuf,
+    reload: Vec<Location>,
+    resolver: Option<Resolver>,
+) {
     let to = End::local(&dst);
     let batch = transfers::queue(&mut s.transfers, s.waker.clone(), op, sources.iter().map(|p| (End::local(p), to.clone())));
-    let may_have_more = sources.len() > 1 || sources.iter().any(|p| p.is_dir());
-    let resolver = make_resolver(s, op, may_have_more, &batch);
+    let resolver = resolver.unwrap_or_else(|| {
+        let may_have_more = sources.len() > 1 || sources.iter().any(|p| p.is_dir());
+        make_resolver(s, op, may_have_more, &batch)
+    });
     // Copies where there's no Recycle Bin (a shared folder, WSL, a USB stick) aren't kept for Desfazer,
     // which would have to delete them for good.
     let recyclable = undo::has_recycle_bin(&dst);
@@ -1412,6 +1423,7 @@ pub fn answer_conflict(s: &mut State, choice: Option<Choice>) {
         let _ = tx.send(reply);
     }
     next_conflict(s);
+    next_plugin_move(s);
 }
 
 /// Opens the next queued conflict prompt once no dialog is open (skipping stale ones).
@@ -1420,6 +1432,69 @@ pub fn next_conflict(s: &mut State) {
         let Some(prompt) = s.conflict_waiting.pop_front() else { break };
         if !prompt.is_stale() {
             s.dialog = Some(Dialog::Conflict(Box::new(prompt)));
+        }
+    }
+}
+
+/// Shows a plugin move confirmation prompt immediately if no dialog is open, else queues it.
+pub fn enqueue_plugin_move(s: &mut State, prompt: crate::plugins::MovePrompt) {
+    if prompt.is_stale() {
+        return;
+    }
+    if s.dialog.is_none() {
+        s.dialog = Some(Dialog::PluginMove(Box::new(prompt)));
+    } else {
+        s.plugin_move_waiting.push_back(prompt);
+    }
+}
+
+/// Starts the queued plugin move with `KeepBoth`, resolves its JS Promise, and advances any waiting dialog.
+pub fn confirm_plugin_move(s: &mut State) {
+    let Some(Dialog::PluginMove(mut prompt)) = s.dialog.take() else { return };
+    if prompt.is_stale() {
+        next_conflict(s);
+        next_plugin_move(s);
+        return;
+    }
+    let raw_sources = std::mem::take(&mut prompt.sources);
+    let dst = prompt.dst.clone();
+    let reload = std::mem::take(&mut prompt.reload);
+    if !raw_sources.is_empty() {
+        match s.plugins.revalidate_move(&raw_sources, &dst) {
+            Ok(sources) => {
+                let n = sources.len();
+                if !sources.is_empty() {
+                    local_transfer(s, Op::Move, sources, dst, reload, Some(Resolver::fixed(Choice::KeepBoth)));
+                }
+                prompt.settle_queued(n);
+            }
+            Err(err) => {
+                crate::fail(s, err);
+                prompt.settle_cancelled();
+            }
+        }
+    } else {
+        prompt.settle_queued(0);
+    }
+    next_conflict(s);
+    next_plugin_move(s);
+}
+
+/// Cancels the open plugin move dialog, settles its JS Promise with `{ cancelled: true }`, and
+/// advances any waiting dialog.
+pub fn cancel_plugin_move(s: &mut State) {
+    let Some(Dialog::PluginMove(mut prompt)) = s.dialog.take() else { return };
+    prompt.settle_cancelled();
+    next_conflict(s);
+    next_plugin_move(s);
+}
+
+/// Opens the next queued plugin move prompt once no dialog is open (skipping stale ones).
+pub fn next_plugin_move(s: &mut State) {
+    while s.dialog.is_none() {
+        let Some(prompt) = s.plugin_move_waiting.pop_front() else { break };
+        if !prompt.is_stale() {
+            s.dialog = Some(Dialog::PluginMove(Box::new(prompt)));
         }
     }
 }

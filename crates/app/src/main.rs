@@ -134,6 +134,8 @@ enum Msg {
     Icon { key: sysicons::IconKey, rgba: Option<sysicons::IconBitmaps> },
     /// A transfer worker hit an existing destination item and is waiting for the user's choice.
     Conflict(Box<conflict::Prompt>),
+    /// A community plugin requested a local move confirmation dialog.
+    PluginMove(Box<plugins::MovePrompt>),
     /// An account's storage, for the status bar.
     Quota { email: String, result: Result<Quota, String> },
     /// What changed in `email`'s Drive since it was last asked (see [`watch`]).
@@ -331,6 +333,8 @@ struct State {
     acrylic: bool,
     /// Transfer conflict prompts waiting for the active dialog to close.
     conflict_waiting: std::collections::VecDeque<conflict::Prompt>,
+    /// Plugin move confirmations waiting for the active dialog to close.
+    plugin_move_waiting: std::collections::VecDeque<plugins::MovePrompt>,
     /// The name typed in Renomear or Nova pasta, or the e-mail typed in Compartilhar.
     name_edit: rune::TextEdit,
     /// The item being renamed in place, and its pane.
@@ -826,6 +830,7 @@ impl State {
             account_popup: None,
             acrylic: false,
             conflict_waiting: Default::default(),
+            plugin_move_waiting: Default::default(),
             name_edit: rune::TextEdit::new(""),
             renaming: None,
             search: std::array::from_fn(|_| rune::TextEdit::new("")),
@@ -1378,6 +1383,7 @@ fn init() -> State {
         account_popup: None,
         acrylic: settings.acrylic_window(),
         conflict_waiting: Default::default(),
+        plugin_move_waiting: Default::default(),
         name_edit: rune::TextEdit::new(""),
         renaming: None,
         search: std::array::from_fn(|_| rune::TextEdit::new("")),
@@ -1531,7 +1537,12 @@ fn setup(s: &mut State, waker: Waker) {
     s.waker = Some(combined.clone());
     if !rune::is_headless() || s.plugins.has_pending_dir() {
         let plugin_images = std::rc::Rc::new(rune::ImageCache::new(combined.clone()));
-        s.plugins.start_with_default(openexplorer_gdrive::config_dir().join("plugins"), plugin_images, combined.clone());
+        s.plugins.start_with_default(
+            openexplorer_gdrive::config_dir().join("plugins"),
+            plugin_images,
+            combined.clone(),
+            Some(s.outbox.clone()),
+        );
         if s.panes[0].has_active_plugin_view()
             && let Some(gi) = s.plugins.index_of("games")
         {
@@ -2044,6 +2055,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = std::mem::take(&mut s.main_dirty) | icons_came;
     sync_plugin_roots(s);
     changed |= s.plugins.poll(now, tx);
+    if let Some(err) = s.plugins.take_error() {
+        fail(s, err);
+        changed = true;
+    }
     // What came for Procurar pasta's window (its pane's listing, its tree's folders, icons) is
     // taken in here: it's woken to draw it.
     let mut for_picker = icons_came;
@@ -2389,6 +2404,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Msg::Prop { id, update } => actions::props_update(s, id, update),
             Msg::Icon { key, rgba } => s.icons.arrived(key, rgba),
             Msg::Conflict(prompt) => actions::enqueue_conflict(s, *prompt),
+            Msg::PluginMove(prompt) => actions::enqueue_plugin_move(s, *prompt),
             Msg::LoggedIn { pane, attempt, result } => {
                 let current = s.login == Some(attempt);
                 if current {
@@ -2513,14 +2529,20 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if autoscroll::tick(&mut s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), ui::HEADER_H, now, tx) {
         changed |= drag_scrolled(s);
     }
-    // Dismiss a conflict dialog if its worker was cancelled externally.
-    if matches!(&s.dialog, Some(actions::Dialog::Conflict(p)) if p.is_stale()) {
+    // Dismiss a conflict or plugin move dialog if its worker/script was cancelled externally.
+    if matches!(&s.dialog, Some(actions::Dialog::Conflict(p)) if p.is_stale())
+        || matches!(&s.dialog, Some(actions::Dialog::PluginMove(p)) if p.is_stale())
+    {
         s.dialog = None;
         changed = true;
     }
-    // A transfer conflict prompt waiting for another dialog to close.
+    // A transfer conflict or plugin move prompt waiting for another dialog to close.
     if s.dialog.is_none() && !s.conflict_waiting.is_empty() {
         actions::next_conflict(s);
+        changed = true;
+    }
+    if s.dialog.is_none() && !s.plugin_move_waiting.is_empty() {
+        actions::next_plugin_move(s);
         changed = true;
     }
     if for_picker && s.picker_shown {
@@ -2938,24 +2960,25 @@ pub(crate) fn set_pane_layout(s: &mut State, layout: settings::PaneLayout) {
 /// Keeps plugin filesystem confinement aligned with the local folders whose plugin views are
 /// currently visible on screen.
 pub(crate) fn sync_plugin_roots(s: &State) {
-    let roots = if s.main_tab == MainTab::Explore {
+    let (view_roots, open_local_roots) = if s.main_tab == MainTab::Explore {
         let count = s.settings.pane_layout.count();
-        (0..count)
-            .filter_map(|p| {
-                if !s.tabs[p].is_picker()
-                    && s.panes[p].has_active_plugin_view()
-                    && let Location::Local(dir) = &s.panes[p].loc
-                {
-                    Some(dir.clone())
-                } else {
-                    None
+        let mut views = Vec::new();
+        let mut locals = Vec::new();
+        for p in 0..count {
+            if !s.tabs[p].is_picker()
+                && let Location::Local(dir) = &s.panes[p].loc
+            {
+                locals.push(dir.clone());
+                if s.panes[p].has_active_plugin_view() {
+                    views.push(dir.clone());
                 }
-            })
-            .collect()
+            }
+        }
+        (views, locals)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
-    s.plugins.sync_roots(roots);
+    s.plugins.sync_roots(view_roots, &open_local_roots);
 }
 
 /// Sets the file display mode (Extra large / Large / Medium icons, List, Details) for pane `p`.
@@ -5175,7 +5198,7 @@ pub(crate) fn dropped_into(s: &mut State, p: usize, to: Location, files: &[PathB
             let sources: Vec<PathBuf> = files.iter().filter(|f| f.parent() != Some(dir.as_path())).cloned().collect();
             if !sources.is_empty() {
                 let op = if moving { transfers::Op::Move } else { transfers::Op::Copy };
-                actions::local_transfer(s, op, sources, dir.clone(), reload);
+                actions::local_transfer(s, op, sources, dir.clone(), reload, None);
             }
             return;
         }
@@ -5566,6 +5589,33 @@ fn plugins_games_scene(s: &mut State) {
     s.panes[0].free = Some(684_500_000_000);
     s.plugins.set_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
     s.panes[0].plugin_view = Some((0, 0, s.panes[0].moves));
+}
+
+fn plugins_flatten_confirm_scene(s: &mut State) {
+    showcase::main_scene(s);
+    s.transfers.clear();
+    let folders = vec![
+        ("Ember Keep".into(), 31),
+        ("Hollow Peaks".into(), 24),
+        ("Neon Drift".into(), 19),
+        ("Tidebound".into(), 12),
+        ("Frostline".into(), 9),
+        ("Moss & Iron".into(), 8),
+        ("Paper Knights".into(), 6),
+        ("Quiet Orbit".into(), 5),
+        ("Lantern Road".into(), 4),
+        ("Cinder Vale".into(), 3),
+        ("Copper Harbor".into(), 2),
+        ("Starfall Watch".into(), 2),
+        ("Echo Ridge".into(), 2),
+        ("Ashwood".into(), 1),
+    ];
+    s.dialog = Some(actions::Dialog::PluginMove(Box::new(plugins::MovePrompt::preview(
+        "Flatten".into(),
+        PathBuf::from("Games"),
+        128,
+        folders,
+    ))));
 }
 
 /// A folder of sample files in %TEMP% (a README, a Rust file, a spreadsheet as CSV, notes, a
@@ -6564,6 +6614,7 @@ fn main() {
                 s.dialog = Some(actions::Dialog::Update);
             }),
             ("plugins-games", plugins_games_scene),
+            ("plugins-flatten-confirm", plugins_flatten_confirm_scene),
         ],
         ..AppSpec::new("Open Explorer", (1280.0, 760.0), init, ui::view)
     };
@@ -10362,7 +10413,7 @@ mod tests {
         std::fs::write(dst_dir.join("b.txt"), "old-b").unwrap();
 
         let sources = vec![src_dir.join("a.txt"), src_dir.join("b.txt")];
-        actions::local_transfer(&mut s, transfers::Op::Copy, sources, dst_dir.clone(), vec![]);
+        actions::local_transfer(&mut s, transfers::Op::Copy, sources, dst_dir.clone(), vec![], None);
 
         let start = std::time::Instant::now();
         let mut prompts = 0usize;
