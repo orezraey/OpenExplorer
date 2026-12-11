@@ -195,6 +195,8 @@ enum Msg {
     Update(updater::Answer),
     /// Remote plugin catalog fetch or verified plugin install finished.
     PluginCatalog(plugin_catalog::Answer),
+    /// Host navigate / open request emitted by `@openexplorer.navigate` or `@openexplorer.open`.
+    PluginAction(Box<plugins::PluginAction>),
     /// Shared drive id -> name map learned when listing or searching a Drive account.
     /// An account's shared drives by id: their names, and what its role lets it do there.
     SharedDrives { email: String, names: HashMap<String, String>, roles: HashMap<String, openexplorer_gdrive::DriveCapabilities> },
@@ -2412,6 +2414,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Msg::Conflict(prompt) => actions::enqueue_conflict(s, *prompt),
             Msg::PluginMove(prompt) => actions::enqueue_plugin_move(s, *prompt),
             Msg::PluginCatalog(answer) => plugin_catalog::arrived(s, answer),
+            Msg::PluginAction(action) => handle_plugin_action(s, *action),
             Msg::LoggedIn { pane, attempt, result } => {
                 let current = s.login == Some(attempt);
                 if current {
@@ -3582,6 +3585,87 @@ fn navigate(s: &mut State, p: usize, loc: Location) {
     pane.back.push(from);
     pane.forward.clear();
     switch(s, p, loc);
+}
+
+fn handle_plugin_action(s: &mut State, mut action: plugins::PluginAction) {
+    if !action.is_live() {
+        action.settle_err("cancelled");
+        return;
+    }
+    if s.dialog.is_some() {
+        action.settle_err("a dialog is open");
+        return;
+    }
+    let plugin_id = action.plugin_id().to_string();
+    if !s.plugins.is_plugin_enabled(&plugin_id) {
+        action.settle_err("plugin is disabled");
+        return;
+    }
+    let roots = s.plugins.roots_for_plugin(&plugin_id);
+    match &action {
+        plugins::PluginAction::Navigate { path, .. } => {
+            let clean = match plugins::check_action_confined_path(path, &roots, true) {
+                Ok(p) => p,
+                Err(e) => {
+                    action.settle_err(&e);
+                    return;
+                }
+            };
+            let Ok(canon_target) = std::fs::canonicalize(&clean) else {
+                action.settle_err("folder unavailable");
+                return;
+            };
+            let pane_count = s.settings.pane_layout.count().min(MAX_PANES);
+            let visible = |p: usize| p < pane_count && !s.tabs[p].is_picker();
+            let matches_pane = |p: usize| {
+                if let Location::Local(cur) = &s.panes[p].loc
+                    && let Ok(canon_cur) = std::fs::canonicalize(cur)
+                {
+                    canon_target.starts_with(&canon_cur)
+                } else {
+                    false
+                }
+            };
+            let target_pane = (visible(s.active)
+                && s.panes[s.active].has_active_plugin_view()
+                && matches_pane(s.active))
+            .then_some(s.active)
+            .or_else(|| {
+                (0..pane_count).find(|&p| visible(p) && s.panes[p].has_active_plugin_view() && matches_pane(p))
+            })
+            .or_else(|| (visible(s.active) && matches_pane(s.active)).then_some(s.active));
+            let Some(p) = target_pane else {
+                action.settle_err("target folder is no longer open");
+                return;
+            };
+            let expected = Location::Local(clean.clone());
+            navigate(s, p, Location::Local(clean));
+            if s.panes[p].loc == expected {
+                s.panes[p].plugin_view = None;
+                sync_plugin_roots(s);
+                action.settle_ok();
+            } else {
+                action.settle_err("navigation blocked");
+            }
+        }
+        plugins::PluginAction::Open { path, .. } => {
+            if !s.plugins.plugin_allows_open(&plugin_id) {
+                action.settle_err("permission required: openFiles");
+                return;
+            }
+            let clean = match plugins::check_action_confined_path(path, &roots, false) {
+                Ok(p) => p,
+                Err(e) => {
+                    action.settle_err(&e);
+                    return;
+                }
+            };
+            match crate::ops::open(&clean) {
+                Ok(()) => action.settle_ok(),
+                Err(e) => action.settle_err(&e),
+            }
+        }
+    }
 }
 
 fn go_back(s: &mut State, p: usize) {
@@ -5492,8 +5576,10 @@ fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
         plugins::PreviewPlugin {
             id: "games",
             name: "Games",
-            version: Some("1.0"),
+            version: Some("1.1"),
             description: Some("Mostra subpastas de jogos como grade de capas ajustável (cover.png / cover.jpg)"),
+            permissions: Default::default(),
+            granted: Default::default(),
             enabled: true,
             error: None,
         },
@@ -5502,6 +5588,8 @@ fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
             name: "Flatten",
             version: Some("1.0"),
             description: Some("Move os arquivos das subpastas para a pasta atual com confirmação"),
+            permissions: Default::default(),
+            granted: Default::default(),
             enabled: true,
             error: None,
         },
@@ -5513,7 +5601,7 @@ fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
             plugin_catalog::CatalogPlugin {
                 id: "games".into(),
                 name: "Games".into(),
-                version: "1.0".into(),
+                version: "1.1".into(),
                 author: "Open Explorer".into(),
                 official: true,
                 kind: plugin_catalog::PluginKind::View,
@@ -5522,7 +5610,8 @@ fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
                     "pt-BR".into(),
                     "Mostra subpastas de jogos como grade de capas ajustável (Medium / Large)".into(),
                 )]),
-                size_bytes: 8_412,
+                size_bytes: 8_900,
+                permissions: Default::default(),
                 files: Vec::new(),
             },
             plugin_catalog::CatalogPlugin {
@@ -5538,13 +5627,14 @@ fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
                     "Move arquivos de subpastas para a pasta atual com diálogo de confirmação".into(),
                 )]),
                 size_bytes: 1_006,
+                permissions: Default::default(),
                 files: Vec::new(),
             },
             plugin_catalog::CatalogPlugin {
                 id: "comic-reader".into(),
                 name: "Comic Reader".into(),
                 version: "1.2".into(),
-                author: "Community".into(),
+                author: "Ana".into(),
                 official: false,
                 kind: plugin_catalog::PluginKind::View,
                 description: "Display comic and manga folder covers with page counts".into(),
@@ -5553,13 +5643,18 @@ fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
                     "Visualização de pastas com capas de mangás/HQs e contagem de páginas".into(),
                 )]),
                 size_bytes: 4_200,
+                permissions: plugins::PluginPermissions {
+                    read_files: true,
+                    open_files: false,
+                    network: Vec::new(),
+                },
                 files: Vec::new(),
             },
             plugin_catalog::CatalogPlugin {
                 id: "folder-notes".into(),
                 name: "Folder Notes".into(),
                 version: "0.9".into(),
-                author: "Community".into(),
+                author: "Mikael".into(),
                 official: false,
                 kind: plugin_catalog::PluginKind::View,
                 description: "Show README or quick folder notes at the top of a folder".into(),
@@ -5568,6 +5663,11 @@ fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
                     "Painel leve exibindo o README ou notas rápidas dentro da pasta".into(),
                 )]),
                 size_bytes: 3_150,
+                permissions: plugins::PluginPermissions {
+                    read_files: true,
+                    open_files: false,
+                    network: Vec::new(),
+                },
                 files: Vec::new(),
             },
         ],
@@ -5575,6 +5675,53 @@ fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
     let mut v = settings::OptionsView::open(settings::OptionsTab::Plugins, &s.settings);
     v.plugins.subtab = subtab;
     s.dialog = Some(actions::Dialog::Options(Box::new(v)));
+}
+
+pub(crate) fn plugins_permissions_scene(s: &mut State) {
+    plugins_options_scene(s, plugin_catalog::SubTab::Installed);
+    let steam_declared = plugins::PluginPermissions {
+        read_files: true,
+        open_files: true,
+        network: vec![
+            "store.steampowered.com".into(),
+            "cdn.akamai.steamstatic.com".into(),
+        ],
+    };
+    let steam_granted = plugins::PluginPermissions {
+        read_files: true,
+        open_files: false,
+        network: vec!["store.steampowered.com".into()],
+    };
+    s.plugins.set_preview_plugins(vec![
+        plugins::PreviewPlugin {
+            id: "games",
+            name: "Games",
+            version: Some("1.1"),
+            description: Some("Mostra subpastas de jogos como grade de capas ajustável e lembra o tamanho escolhido"),
+            permissions: Default::default(),
+            granted: Default::default(),
+            enabled: true,
+            error: None,
+        },
+        plugins::PreviewPlugin {
+            id: "steam-covers",
+            name: "Steam Covers",
+            version: Some("1.0"),
+            description: Some("Busca capas de jogos automaticamente na loja da Steam para subpastas sem imagem"),
+            permissions: steam_declared.clone(),
+            granted: steam_granted.clone(),
+            enabled: true,
+            error: None,
+        },
+    ]);
+    if let Some(actions::Dialog::Options(opt)) = &mut s.dialog {
+        opt.plugins.perm_dialog = Some(plugin_catalog::PermissionsDialog::for_installed(
+            "steam-covers".into(),
+            "Steam Covers".into(),
+            steam_declared,
+            steam_granted,
+        ));
+    }
 }
 
 fn plugins_games_scene(s: &mut State) {
@@ -6339,6 +6486,7 @@ fn main() {
             }),
             ("options-plugins-installed", |s| plugins_options_scene(s, plugin_catalog::SubTab::Installed)),
             ("options-plugins-catalog", |s| plugins_options_scene(s, plugin_catalog::SubTab::Catalog)),
+            ("options-plugins-permissions", plugins_permissions_scene),
             // The address being edited, all selected.
             ("address", |s| actions::edit_address(s, 0)),
             // Drive names holding `/`, shown with `／` in the path bar, the list and the rename

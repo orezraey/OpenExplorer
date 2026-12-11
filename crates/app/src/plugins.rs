@@ -8,12 +8,13 @@ use std::cell::{Cell, Ref, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use openexplorer_i18n::t;
 use rune::{El, Image, ImageCache, SurfaceFit, Tx, Waker, el};
@@ -23,10 +24,132 @@ use serde::{Deserialize, Serialize};
 use crate::State;
 use crate::model::Location;
 
+const MAX_READ_TEXT_BYTES: usize = 256 * 1024;
+const MAX_FETCH_BYTES: usize = 1024 * 1024;
+const MAX_FETCH_REQ_BODY_BYTES: usize = 256 * 1024;
+const MAX_FETCH_HOPS: usize = 3;
+const MAX_STORAGE_BYTES: usize = 64 * 1024;
+const MAX_STORAGE_KEYS: usize = 64;
+const MAX_STORAGE_DEPTH: usize = 32;
+const MAX_NETWORK_HOSTS: usize = 16;
+
+/// Where a runnable plugin command appears in a pane's context menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommandScope {
+    /// Only when right-clicking the open folder itself (no selected items).
+    #[default]
+    Folder,
+    /// Only when one or more items are selected.
+    Selection,
+    /// Both on empty folder background and with selected items.
+    Any,
+}
+
+/// Validates a lowercase hostname allowed in `permissions.network` (no wildcards, ports, paths, or private/local hosts).
+pub fn is_safe_network_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    #[cfg(test)]
+    if host == "127.0.0.1" {
+        return true;
+    }
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.parse::<IpAddr>().is_ok()
+    {
+        return false;
+    }
+    if !host.contains('.') || host.contains('*') || host.contains(':') || host.contains('/') || host.contains('@') {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+    })
+}
+
+/// Capabilities explicitly declared by a plugin and individually approved/revoked by the user.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PluginPermissions {
+    pub read_files: bool,
+    pub open_files: bool,
+    pub network: Vec<String>,
+}
+
+impl PluginPermissions {
+    pub fn normalized(&self) -> Self {
+        let mut net: Vec<String> = self
+            .network
+            .iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| is_safe_network_host(h))
+            .collect();
+        net.sort();
+        net.dedup();
+        net.truncate(MAX_NETWORK_HOSTS);
+        Self {
+            read_files: self.read_files,
+            open_files: self.open_files,
+            network: net,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.read_files && !self.open_files && self.network.is_empty()
+    }
+
+    pub fn count(&self) -> usize {
+        usize::from(self.read_files) + usize::from(self.open_files) + self.network.len()
+    }
+
+    /// Capabilities in `self` that are not currently granted in `granted`.
+    pub fn pending_against(&self, granted: &Self) -> Self {
+        let grant_set: HashSet<&str> = granted.network.iter().map(String::as_str).collect();
+        Self {
+            read_files: self.read_files && !granted.read_files,
+            open_files: self.open_files && !granted.open_files,
+            network: self
+                .network
+                .iter()
+                .filter(|h| !grant_set.contains(h.as_str()))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// Capabilities both declared in `self` and approved in `granted`.
+    pub fn effective_against(&self, granted: &Self) -> Self {
+        let grant_set: HashSet<&str> = granted.network.iter().map(String::as_str).collect();
+        Self {
+            read_files: self.read_files && granted.read_files,
+            open_files: self.open_files && granted.open_files,
+            network: self
+                .network
+                .iter()
+                .filter(|h| grant_set.contains(h.as_str()))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    pub fn is_network_allowed(&self, host: &str) -> bool {
+        let low = host.trim().to_ascii_lowercase();
+        self.network.iter().any(|h| h == &low)
+    }
+}
+
 /// One command exported by a plugin.
 pub struct PluginCommand {
     pub id: String,
     pub label: String,
+    pub scope: CommandScope,
     pub view: Option<JsFn>,
     pub run: Option<JsFn>,
 }
@@ -36,6 +159,7 @@ struct LoadedMeta {
     name: String,
     version: Option<String>,
     description: Option<String>,
+    permissions: PluginPermissions,
     commands: Vec<PluginCommand>,
 }
 
@@ -46,6 +170,8 @@ struct CachedMeta {
     version: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    permissions: PluginPermissions,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -53,10 +179,55 @@ struct CachedMeta {
 struct StoredPluginState {
     disabled: BTreeSet<String>,
     meta: HashMap<String, CachedMeta>,
+    granted: HashMap<String, PluginPermissions>,
 }
 
 static STATE_SAVE_NONCE: AtomicU64 = AtomicU64::new(1);
 const MAX_STATE_BYTES: u64 = 1024 * 1024;
+
+fn is_safe_plugin_folder_name(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('.')
+        && id != ".."
+        && !id.ends_with([' ', '.'])
+        && !id.contains(['/', '\\', ':', '\0'])
+        && !id.chars().any(char::is_control)
+        && !crate::plugin_catalog::is_windows_reserved(id)
+}
+
+fn atomic_write_bytes(path: &Path, bytes: &[u8], sync_to_disk: bool) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| "invalid storage path".to_string())?;
+    if let Ok(meta) = std::fs::symlink_metadata(parent)
+        && (meta.file_type().is_symlink() || !meta.is_dir())
+    {
+        return Err("storage directory must not be a symlink".into());
+    }
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let meta = std::fs::symlink_metadata(parent).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("storage directory must not be a symlink".into());
+    }
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("plugin-data.json");
+    let nonce = STATE_SAVE_NONCE.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{fname}.{}.{nonce}.tmp", std::process::id()));
+    use std::io::Write as _;
+    let res = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            if sync_to_disk {
+                f.sync_all()?;
+            }
+            Ok(())
+        })
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res.map_err(|e| e.to_string())
+}
 
 impl StoredPluginState {
     fn load(path: &Path) -> Self {
@@ -73,30 +244,8 @@ impl StoredPluginState {
     }
 
     fn save(&self, path: &Path) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let Ok(json) = serde_json::to_string_pretty(self) else {
-            return;
-        };
-        let Some(parent) = path.parent() else {
-            return;
-        };
-        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("plugins-state.json");
-        let nonce = STATE_SAVE_NONCE.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".{fname}.{}.{nonce}.tmp", std::process::id()));
-        use std::io::Write as _;
-        let res = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .and_then(|mut f| {
-                f.write_all(json.as_bytes())?;
-                f.sync_all()
-            })
-            .and_then(|()| std::fs::rename(&tmp, path));
-        if res.is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = atomic_write_bytes(path, json.as_bytes(), true);
         }
     }
 }
@@ -108,6 +257,8 @@ pub struct Plugin {
     script: Option<Script>,
     meta: Rc<RefCell<LoadedMeta>>,
     action_roots: Arc<Mutex<Vec<PathBuf>>>,
+    declared_perms: Arc<Mutex<PluginPermissions>>,
+    granted_perms: Arc<Mutex<PluginPermissions>>,
     enabled: bool,
     static_error: Option<String>,
 }
@@ -133,6 +284,19 @@ impl Plugin {
         self.meta.borrow().description.clone()
     }
 
+    pub fn declared_permissions(&self) -> PluginPermissions {
+        self.declared_perms.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn granted_permissions(&self) -> PluginPermissions {
+        self.granted_perms.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn pending_permissions(&self) -> PluginPermissions {
+        self.declared_permissions()
+            .pending_against(&self.granted_permissions())
+    }
+
     pub fn error(&self) -> Option<String> {
         if let Some(err) = &self.static_error {
             return Some(err.clone());
@@ -141,6 +305,66 @@ impl Plugin {
             .as_ref()
             .and_then(|s| s.error())
             .map(|e| e.message)
+    }
+}
+
+/// Host navigation / open action sent from `@openexplorer.navigate` / `@openexplorer.open`.
+pub(crate) enum PluginAction {
+    Navigate {
+        plugin_id: String,
+        path: PathBuf,
+        completer: Option<Completer>,
+        guard: Option<PendingGuard>,
+    },
+    Open {
+        plugin_id: String,
+        path: PathBuf,
+        completer: Option<Completer>,
+        guard: Option<PendingGuard>,
+    },
+}
+
+impl PluginAction {
+    pub(crate) fn plugin_id(&self) -> &str {
+        match self {
+            PluginAction::Navigate { plugin_id, .. } | PluginAction::Open { plugin_id, .. } => plugin_id,
+        }
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        match self {
+            PluginAction::Navigate { completer, .. } | PluginAction::Open { completer, .. } => {
+                completer.as_ref().is_none_or(Completer::is_live)
+            }
+        }
+    }
+
+    pub(crate) fn settle_ok(&mut self) {
+        match self {
+            PluginAction::Navigate { completer, guard, .. } | PluginAction::Open { completer, guard, .. } => {
+                if let Some(c) = completer.take() {
+                    c.complete(Data::Bool(true));
+                }
+                let _ = guard.take();
+            }
+        }
+    }
+
+    pub(crate) fn settle_err(&mut self, err: &str) {
+        match self {
+            PluginAction::Navigate { completer, guard, .. } | PluginAction::Open { completer, guard, .. } => {
+                if let Some(c) = completer.take() {
+                    c.reject(err);
+                }
+                let _ = guard.take();
+            }
+        }
+    }
+}
+
+impl Drop for PluginAction {
+    fn drop(&mut self) {
+        self.settle_err("cancelled");
     }
 }
 
@@ -244,6 +468,8 @@ pub struct PreviewPlugin<'a> {
     pub name: &'a str,
     pub version: Option<&'a str>,
     pub description: Option<&'a str>,
+    pub permissions: PluginPermissions,
+    pub granted: PluginPermissions,
     pub enabled: bool,
     pub error: Option<&'a str>,
 }
@@ -300,19 +526,26 @@ impl Plugins {
         self.state = StoredPluginState::default();
         self.plugins = items
             .into_iter()
-            .map(|item| Plugin {
-                id: item.id.to_string(),
-                dir: PathBuf::new(),
-                script: None,
-                meta: Rc::new(RefCell::new(LoadedMeta {
-                    name: item.name.to_string(),
-                    version: item.version.map(str::to_string),
-                    description: item.description.map(str::to_string),
-                    commands: Vec::new(),
-                })),
-                action_roots: Arc::new(Mutex::new(Vec::new())),
-                enabled: item.enabled,
-                static_error: item.error.map(str::to_string),
+            .map(|item| {
+                let declared = item.permissions.normalized();
+                let granted = declared.effective_against(&item.granted.normalized());
+                Plugin {
+                    id: item.id.to_string(),
+                    dir: PathBuf::new(),
+                    script: None,
+                    meta: Rc::new(RefCell::new(LoadedMeta {
+                        name: item.name.to_string(),
+                        version: item.version.map(str::to_string),
+                        description: item.description.map(str::to_string),
+                        permissions: declared.clone(),
+                        commands: Vec::new(),
+                    })),
+                    action_roots: Arc::new(Mutex::new(Vec::new())),
+                    declared_perms: Arc::new(Mutex::new(declared)),
+                    granted_perms: Arc::new(Mutex::new(granted)),
+                    enabled: item.enabled,
+                    static_error: item.error.map(str::to_string),
+                }
             })
             .collect();
     }
@@ -372,7 +605,7 @@ impl Plugins {
             .flatten()
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') {
+                if !is_safe_plugin_folder_name(&name) {
                     return None;
                 }
                 let p = e.path();
@@ -397,31 +630,52 @@ impl Plugins {
                     name: if c.name.is_empty() { id.clone() } else { c.name },
                     version: c.version,
                     description: c.description,
+                    permissions: c.permissions.normalized(),
                     commands: Vec::new(),
                 },
                 None => LoadedMeta {
                     name: id.clone(),
                     version: None,
                     description: None,
+                    permissions: PluginPermissions::default(),
                     commands: Vec::new(),
                 },
             };
+            let initial_perms = initial.permissions.clone();
+            let granted_raw = self.state.granted.get(&id).cloned().unwrap_or_default().normalized();
+            let declared_perms = Arc::new(Mutex::new(initial_perms.clone()));
+            let granted_perms = Arc::new(Mutex::new(initial_perms.effective_against(&granted_raw)));
             let meta_out = Rc::new(RefCell::new(initial));
             let action_roots = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
             let (script, static_error) = if enabled {
-                match self.load_script(&id, &folder, &meta_out, &action_roots) {
+                match self.load_script(&id, &folder, &meta_out, &action_roots, &declared_perms, &granted_perms) {
                     Ok(s) => {
                         let m = meta_out.borrow();
+                        let fresh_perms = m.permissions.clone();
                         let fresh = CachedMeta {
                             name: m.name.clone(),
                             version: m.version.clone(),
                             description: m.description.clone(),
+                            permissions: fresh_perms.clone(),
                         };
                         let stale = self.state.meta.get(&id).is_none_or(|prev| {
-                            prev.name != fresh.name || prev.version != fresh.version || prev.description != fresh.description
+                            prev.name != fresh.name
+                                || prev.version != fresh.version
+                                || prev.description != fresh.description
+                                || prev.permissions != fresh.permissions
                         });
                         if stale {
                             self.state.meta.insert(id.clone(), fresh);
+                            meta_changed = true;
+                        }
+                        let trimmed = fresh_perms.effective_against(&granted_raw);
+                        *granted_perms.lock().unwrap_or_else(|e| e.into_inner()) = trimmed.clone();
+                        if trimmed != granted_raw {
+                            if trimmed.is_empty() {
+                                self.state.granted.remove(&id);
+                            } else {
+                                self.state.granted.insert(id.clone(), trimmed);
+                            }
                             meta_changed = true;
                         }
                         (Some(s), None)
@@ -437,6 +691,8 @@ impl Plugins {
                 script,
                 meta: meta_out,
                 action_roots,
+                declared_perms,
+                granted_perms,
                 enabled,
                 static_error,
             });
@@ -446,12 +702,22 @@ impl Plugins {
         }
     }
 
+    fn storage_file(&self, id: &str) -> Option<PathBuf> {
+        if !is_safe_plugin_folder_name(id) {
+            return None;
+        }
+        let base = self.state_path.as_deref()?.parent()?;
+        Some(base.join("plugins-storage").join(format!("{id}.json")))
+    }
+
     fn load_script(
         &self,
         id: &str,
         folder: &Path,
         meta_out: &Rc<RefCell<LoadedMeta>>,
         action_roots: &Arc<Mutex<Vec<PathBuf>>>,
+        declared_perms: &Arc<Mutex<PluginPermissions>>,
+        granted_perms: &Arc<Mutex<PluginPermissions>>,
     ) -> Result<Script, String> {
         let sources = Sources::from_dir(folder).map_err(|err| {
             openexplorer_gdrive::log(&format!("plugin {id}: failed to read sources: {err}"));
@@ -460,7 +726,18 @@ impl Plugins {
         let meta_ref = meta_out.clone();
         let meta_move = meta_out.clone();
         let fallback_name = id.to_string();
+        let plugin_id_open = id.to_string();
+        let plugin_id_nav = id.to_string();
         let action_roots_host = action_roots.clone();
+        let declared_host = declared_perms.clone();
+        let declared_start = declared_perms.clone();
+        let granted_host = granted_perms.clone();
+        let storage_path = self.storage_file(id);
+        let initial_storage = storage_path
+            .as_deref()
+            .map(load_plugin_storage)
+            .unwrap_or_default();
+        let storage_map = Arc::new(Mutex::new(initial_storage));
         let roots_host = self.allowed_roots.clone();
         let ops_counter = self.pending_ops.clone();
         let outbox_host = self.outbox.clone();
@@ -504,11 +781,11 @@ impl Plugins {
                             return;
                         }
                         let res = list_dir_confined(Path::new(&raw_path), &roots);
-                        drop(guard);
                         match res {
                             Ok(items) => done.complete(Data::List(items)),
                             Err(err) => done.reject(err),
                         }
+                        drop(guard);
                     });
                     Ok(())
                 })?;
@@ -527,11 +804,11 @@ impl Plugins {
                             return;
                         }
                         let res = walk_dir_confined(Path::new(&raw_path), &roots, || done.is_live());
-                        drop(guard);
                         match res {
                             Ok(items) => done.complete(Data::List(items)),
                             Err(err) => done.reject(err),
                         }
+                        drop(guard);
                     });
                     Ok(())
                 })?;
@@ -623,10 +900,255 @@ impl Plugins {
                     Ok(())
                 })?;
 
+                let roots_read = roots_host.clone();
+                let ar_read = action_roots_host.clone();
+                let ops_read = ops_counter.clone();
+                let dec_read = declared_host.clone();
+                let gr_read = granted_host.clone();
+                let read_text_fn = host.async_function("readText", move |ctx, args, done| {
+                    let Some(raw_path) = args.first().copied().and_then(|v| ctx.as_str(v)) else {
+                        return Err(JsError::type_error("readText(path): expected string path"));
+                    };
+                    if !effective_perms(&dec_read, &gr_read).read_files {
+                        done.reject("permission required: readFiles");
+                        return Ok(());
+                    }
+                    let roots = effective_roots(&roots_read, &ar_read);
+                    let dec_bg = dec_read.clone();
+                    let gr_bg = gr_read.clone();
+                    let guard = PendingGuard::new(&ops_read);
+                    rune_psychoscript::spawn_blocking(move || {
+                        if !done.is_live() {
+                            return;
+                        }
+                        if !effective_perms(&dec_bg, &gr_bg).read_files {
+                            done.reject("permission required: readFiles");
+                            drop(guard);
+                            return;
+                        }
+                        let res = read_text_confined(Path::new(&raw_path), &roots);
+                        if !effective_perms(&dec_bg, &gr_bg).read_files {
+                            done.reject("permission required: readFiles");
+                            drop(guard);
+                            return;
+                        }
+                        match res {
+                            Ok(text) => done.complete(Data::String(text)),
+                            Err(err) => done.reject(err),
+                        }
+                        drop(guard);
+                    });
+                    Ok(())
+                })?;
+
+                let roots_open = roots_host.clone();
+                let ar_open = action_roots_host.clone();
+                let ops_open = ops_counter.clone();
+                let outbox_open = outbox_host.clone();
+                let waker_open = waker_host.clone();
+                let dec_open = declared_host.clone();
+                let gr_open = granted_host.clone();
+                let id_open = plugin_id_open.clone();
+                let open_fn = host.async_function("open", move |ctx, args, done| {
+                    let Some(raw_path) = args.first().copied().and_then(|v| ctx.as_str(v)) else {
+                        return Err(JsError::type_error("open(path): expected string path"));
+                    };
+                    if !effective_perms(&dec_open, &gr_open).open_files {
+                        done.reject("permission required: openFiles");
+                        return Ok(());
+                    }
+                    let roots = effective_roots(&roots_open, &ar_open);
+                    let dec_bg = dec_open.clone();
+                    let gr_bg = gr_open.clone();
+                    let id_bg = id_open.clone();
+                    let outbox_bg = outbox_open.clone();
+                    let waker_bg = waker_open.clone();
+                    let guard = PendingGuard::new(&ops_open);
+                    rune_psychoscript::spawn_blocking(move || {
+                        if !done.is_live() {
+                            return;
+                        }
+                        if !effective_perms(&dec_bg, &gr_bg).open_files {
+                            done.reject("permission required: openFiles");
+                            drop(guard);
+                            return;
+                        }
+                        match check_action_confined_path(Path::new(&raw_path), &roots, false) {
+                            Ok(path) => {
+                                send_plugin_action(
+                                    outbox_bg,
+                                    waker_bg,
+                                    PluginAction::Open {
+                                        plugin_id: id_bg,
+                                        path,
+                                        completer: Some(done),
+                                        guard: Some(guard),
+                                    },
+                                );
+                            }
+                            Err(err) => {
+                                done.reject(err);
+                                drop(guard);
+                            }
+                        }
+                    });
+                    Ok(())
+                })?;
+
+                let roots_nav = roots_host.clone();
+                let ar_nav = action_roots_host.clone();
+                let ops_nav = ops_counter.clone();
+                let outbox_nav = outbox_host.clone();
+                let waker_nav = waker_host.clone();
+                let id_nav = plugin_id_nav.clone();
+                let navigate_fn = host.async_function("navigate", move |ctx, args, done| {
+                    let Some(raw_path) = args.first().copied().and_then(|v| ctx.as_str(v)) else {
+                        return Err(JsError::type_error("navigate(path): expected string path"));
+                    };
+                    let roots = effective_roots(&roots_nav, &ar_nav);
+                    let id_bg = id_nav.clone();
+                    let outbox_bg = outbox_nav.clone();
+                    let waker_bg = waker_nav.clone();
+                    let guard = PendingGuard::new(&ops_nav);
+                    rune_psychoscript::spawn_blocking(move || {
+                        if !done.is_live() {
+                            return;
+                        }
+                        match check_action_confined_path(Path::new(&raw_path), &roots, true) {
+                            Ok(path) => {
+                                send_plugin_action(
+                                    outbox_bg,
+                                    waker_bg,
+                                    PluginAction::Navigate {
+                                        plugin_id: id_bg,
+                                        path,
+                                        completer: Some(done),
+                                        guard: Some(guard),
+                                    },
+                                );
+                            }
+                            Err(err) => {
+                                done.reject(err);
+                                drop(guard);
+                            }
+                        }
+                    });
+                    Ok(())
+                })?;
+
+                let ops_fetch = ops_counter.clone();
+                let dec_fetch = declared_host.clone();
+                let gr_fetch = granted_host.clone();
+                let fetch_fn = host.async_function("fetch", move |ctx, args, done| {
+                    let Some(raw_url) = args.first().copied().and_then(|v| ctx.as_str(v)) else {
+                        return Err(JsError::type_error("fetch(url, options?): expected string url"));
+                    };
+                    let opts = parse_fetch_options(ctx, args.get(1).copied())?;
+                    let dec_bg = dec_fetch.clone();
+                    let gr_bg = gr_fetch.clone();
+                    let guard = PendingGuard::new(&ops_fetch);
+                    rune_psychoscript::spawn_blocking(move || {
+                        if !done.is_live() {
+                            return;
+                        }
+                        let res = fetch_confined(&raw_url, opts, || effective_perms(&dec_bg, &gr_bg));
+                        match res {
+                            Ok(data) => done.complete(data),
+                            Err(err) => done.reject(err),
+                        }
+                        drop(guard);
+                    });
+                    Ok(())
+                })?;
+
+                let st_get = storage_map.clone();
+                let storage_get_fn = host.ctx().new_local_fn("get", move |ctx, args| {
+                    let Some(key) = ctx.as_str(args.get(0)) else {
+                        return Err(ctx.type_error("storage.get(key): expected string key"));
+                    };
+                    let map = st_get.lock().unwrap_or_else(|e| e.into_inner());
+                    match map.get(&key) {
+                        Some(v) => Ok(json_to_data(v, 0).to_val(ctx)),
+                        None => Ok(rune_psychoscript::bridge::Val::UNDEFINED),
+                    }
+                });
+
+                let st_set = storage_map.clone();
+                let path_set = storage_path.clone();
+                let storage_set_fn = host.ctx().new_local_fn("set", move |ctx, args| {
+                    let Some(key) = ctx.as_str(args.get(0)) else {
+                        return Err(ctx.type_error("storage.set(key, val): expected string key"));
+                    };
+                    if key.is_empty() || key.len() > 64 || key.chars().any(char::is_control) {
+                        return Err(ctx.type_error("storage.set(key, val): invalid key"));
+                    }
+                    let mut budget = MAX_STORAGE_BYTES * 2;
+                    let json_val = data_to_json(&Data::from_val(ctx, args.get(1)), 0, &mut budget)
+                        .map_err(|e| ctx.error(&e))?;
+                    let mut guard = st_set.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut next = guard.clone();
+                    next.insert(key, json_val);
+                    if next.len() > MAX_STORAGE_KEYS {
+                        return Err(ctx.error("plugin storage key limit exceeded"));
+                    }
+                    let serialized = serde_json::to_vec(&next).map_err(|e| ctx.error(&e.to_string()))?;
+                    if serialized.len() > MAX_STORAGE_BYTES {
+                        return Err(ctx.error("plugin storage size limit exceeded"));
+                    }
+                    if let Some(p) = &path_set {
+                        atomic_write_bytes(p, &serialized, false).map_err(|e| ctx.error(&e))?;
+                    }
+                    *guard = next;
+                    Ok(rune_psychoscript::bridge::Val::UNDEFINED)
+                });
+
+                let st_rm = storage_map.clone();
+                let path_rm = storage_path.clone();
+                let storage_rm_fn = host.ctx().new_local_fn("remove", move |ctx, args| {
+                    let Some(key) = ctx.as_str(args.get(0)) else {
+                        return Err(ctx.type_error("storage.remove(key): expected string key"));
+                    };
+                    let mut guard = st_rm.lock().unwrap_or_else(|e| e.into_inner());
+                    if !guard.contains_key(&key) {
+                        return Ok(rune_psychoscript::bridge::Val::UNDEFINED);
+                    }
+                    let mut next = guard.clone();
+                    next.remove(&key);
+                    let serialized = serde_json::to_vec(&next).map_err(|e| ctx.error(&e.to_string()))?;
+                    if let Some(p) = &path_rm {
+                        atomic_write_bytes(p, &serialized, false).map_err(|e| ctx.error(&e))?;
+                    }
+                    *guard = next;
+                    Ok(rune_psychoscript::bridge::Val::UNDEFINED)
+                });
+
+                let get_k = host.ctx().key("get");
+                let set_k = host.ctx().key("set");
+                let rm_k = host.ctx().key("remove");
+                let storage_obj = host.ctx().new_object_with(&[
+                    (get_k, storage_get_fn),
+                    (set_k, storage_set_fn),
+                    (rm_k, storage_rm_fn),
+                ]);
+
                 let list_k = host.ctx().key("list");
                 let walk_k = host.ctx().key("walk");
                 let move_k = host.ctx().key("move");
-                let mod_obj = host.ctx().new_object_with(&[(list_k, list_fn), (walk_k, walk_fn), (move_k, move_fn)]);
+                let read_text_k = host.ctx().key("readText");
+                let open_k = host.ctx().key("open");
+                let nav_k = host.ctx().key("navigate");
+                let fetch_k = host.ctx().key("fetch");
+                let storage_k = host.ctx().key("storage");
+                let mod_obj = host.ctx().new_object_with(&[
+                    (list_k, list_fn),
+                    (walk_k, walk_fn),
+                    (move_k, move_fn),
+                    (read_text_k, read_text_fn),
+                    (open_k, open_fn),
+                    (nav_k, navigate_fn),
+                    (fetch_k, fetch_fn),
+                    (storage_k, storage_obj),
+                ]);
                 host.register_module("@openexplorer", mod_obj);
                 Ok(())
             })
@@ -635,6 +1157,7 @@ impl Plugins {
                     name: fallback_name.clone(),
                     version: None,
                     description: None,
+                    permissions: PluginPermissions::default(),
                     commands: Vec::new(),
                 };
                 if let Some(obj) = JsObj::pin(ctx, mod_val) {
@@ -643,6 +1166,34 @@ impl Plugins {
                     }
                     next.version = obj.get_str(ctx, "version").filter(|s| !s.trim().is_empty());
                     next.description = obj.get_str(ctx, "description").filter(|s| !s.trim().is_empty());
+                    if let Some(perms_val) = obj.get(ctx, "permissions")
+                        && let Some(perms_obj) = JsObj::pin(ctx, perms_val)
+                    {
+                        let read_files = perms_obj
+                            .get(ctx, "readFiles")
+                            .is_some_and(|v| Data::from_val(ctx, v).as_bool() == Some(true));
+                        let open_files = perms_obj
+                            .get(ctx, "openFiles")
+                            .is_some_and(|v| Data::from_val(ctx, v).as_bool() == Some(true));
+                        let mut network = Vec::new();
+                        if let Some(net_val) = perms_obj.get(ctx, "network")
+                            && let Some(len) = ctx.array_len(net_val)
+                        {
+                            for i in 0..len.min(MAX_NETWORK_HOSTS * 2) {
+                                if let Some(elem) = ctx.array_get(net_val, i)
+                                    && let Some(s) = ctx.as_str(elem)
+                                {
+                                    network.push(s);
+                                }
+                            }
+                        }
+                        next.permissions = PluginPermissions {
+                            read_files,
+                            open_files,
+                            network,
+                        }
+                        .normalized();
+                    }
                     if let Some(arr) = obj.get(ctx, "commands")
                         && let Some(len) = ctx.array_len(arr)
                     {
@@ -651,12 +1202,24 @@ impl Plugins {
                             let Some(item) = JsObj::pin(ctx, item_val) else { continue };
                             let Some(cmd_id) = item.get_str(ctx, "id") else { continue };
                             let Some(label) = item.get_str(ctx, "label") else { continue };
+                            let scope = match item.get_str(ctx, "scope").as_deref() {
+                                Some("selection") => CommandScope::Selection,
+                                Some("any") => CommandScope::Any,
+                                _ => CommandScope::Folder,
+                            };
                             let view = item.get_fn(ctx, "view");
                             let run = item.get_fn(ctx, "run");
-                            next.commands.push(PluginCommand { id: cmd_id, label, view, run });
+                            next.commands.push(PluginCommand {
+                                id: cmd_id,
+                                label,
+                                scope,
+                                view,
+                                run,
+                            });
                         }
                     }
                 }
+                *declared_start.lock().unwrap_or_else(|e| e.into_inner()) = next.permissions.clone();
                 *meta_ref.borrow_mut() = next;
                 Ok(())
             })
@@ -748,16 +1311,90 @@ impl Plugins {
     }
 
     /// Updates cached metadata for `id` so disabled plugins updated from the catalog immediately
-    /// reflect their new version and description before being re-enabled.
-    pub fn cache_catalog_meta(&mut self, id: &str, name: &str, version: &str, description: &str) {
+    /// reflect their new version, description, and declared permissions before being re-enabled.
+    #[cfg(test)]
+    pub fn cache_catalog_meta(
+        &mut self,
+        id: &str,
+        name: &str,
+        version: &str,
+        description: &str,
+        permissions: PluginPermissions,
+    ) {
         self.state.meta.insert(
             id.to_string(),
             CachedMeta {
                 name: name.to_string(),
                 version: (!version.trim().is_empty()).then(|| version.to_string()),
                 description: (!description.trim().is_empty()).then(|| description.to_string()),
+                permissions: permissions.normalized(),
             },
         );
+        self.save_state();
+    }
+
+    /// Updates user-granted permissions for plugin `id` immediately without restarting its VM.
+    pub fn set_permissions(&mut self, id: &str, approved: PluginPermissions) {
+        let mut norm = approved.normalized();
+        if let Some(pi) = self.index_of(id) {
+            let declared = self.plugins[pi].declared_permissions();
+            norm = declared.effective_against(&norm);
+            *self.plugins[pi]
+                .granted_perms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = norm.clone();
+        }
+        if norm.is_empty() {
+            self.state.granted.remove(id);
+        } else {
+            self.state.granted.insert(id.to_string(), norm);
+        }
+        self.save_state();
+    }
+
+    /// Applies verified catalog metadata and approved permissions, reloads plugins from disk,
+    /// trims grants against declared permissions, and persists plugin state in one pass.
+    pub fn finish_catalog_install(
+        &mut self,
+        id: &str,
+        name: &str,
+        version: &str,
+        description: &str,
+        permissions: PluginPermissions,
+        approved: Option<PluginPermissions>,
+    ) {
+        self.state.meta.insert(
+            id.to_string(),
+            CachedMeta {
+                name: name.to_string(),
+                version: (!version.trim().is_empty()).then(|| version.to_string()),
+                description: (!description.trim().is_empty()).then(|| description.to_string()),
+                permissions: permissions.normalized(),
+            },
+        );
+        if let Some(perms) = approved {
+            let norm = perms.normalized();
+            if norm.is_empty() {
+                self.state.granted.remove(id);
+            } else {
+                self.state.granted.insert(id.to_string(), norm);
+            }
+        }
+        self.reload();
+        if let Some(pi) = self.index_of(id) {
+            let declared = self.plugins[pi].declared_permissions();
+            let current = self.plugins[pi].granted_permissions();
+            let trimmed = declared.effective_against(&current);
+            *self.plugins[pi]
+                .granted_perms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = trimmed.clone();
+            if trimmed.is_empty() {
+                self.state.granted.remove(id);
+            } else {
+                self.state.granted.insert(id.to_string(), trimmed);
+            }
+        }
         self.save_state();
     }
 
@@ -803,6 +1440,7 @@ impl Plugins {
                     name: m.name.clone(),
                     version: m.version.clone(),
                     description: m.description.clone(),
+                    permissions: m.permissions.clone(),
                 }
             };
             self.state.meta.insert(id.to_string(), cached);
@@ -815,17 +1453,34 @@ impl Plugins {
             return Err(t!("plugins.err_folder_missing").into());
         }
         self.state.disabled.remove(id);
+        self.plugins[pi].script = None;
+        self.plugins[pi].action_roots.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let meta_rc = self.plugins[pi].meta.clone();
         let roots_rc = self.plugins[pi].action_roots.clone();
-        let (script, static_error) = match self.load_script(id, &dir, &meta_rc, &roots_rc) {
+        let dec_rc = self.plugins[pi].declared_perms.clone();
+        let gr_rc = self.plugins[pi].granted_perms.clone();
+        *dec_rc.lock().unwrap_or_else(|e| e.into_inner()) = PluginPermissions::default();
+        *gr_rc.lock().unwrap_or_else(|e| e.into_inner()) = PluginPermissions::default();
+        let granted_raw = self.state.granted.get(id).cloned().unwrap_or_default().normalized();
+        let (script, static_error) = match self.load_script(id, &dir, &meta_rc, &roots_rc, &dec_rc, &gr_rc) {
             Ok(s) => {
                 let m = meta_rc.borrow();
+                let trimmed = m.permissions.effective_against(&granted_raw);
+                *gr_rc.lock().unwrap_or_else(|e| e.into_inner()) = trimmed.clone();
+                if trimmed != granted_raw {
+                    if trimmed.is_empty() {
+                        self.state.granted.remove(id);
+                    } else {
+                        self.state.granted.insert(id.to_string(), trimmed);
+                    }
+                }
                 self.state.meta.insert(
                     id.to_string(),
                     CachedMeta {
                         name: m.name.clone(),
                         version: m.version.clone(),
                         description: m.description.clone(),
+                        permissions: m.permissions.clone(),
                     },
                 );
                 (Some(s), None)
@@ -842,13 +1497,7 @@ impl Plugins {
 
     /// Removes plugin `id` from disk (refusing symlinks) and unloads its VM.
     pub fn uninstall(&mut self, id: &str) -> Result<String, String> {
-        let safe_name = !id.is_empty()
-            && !id.starts_with('.')
-            && id != ".."
-            && !id.contains(['/', '\\', ':', '\0'])
-            && !id.chars().any(char::is_control)
-            && !crate::plugin_catalog::is_windows_reserved(id);
-        if !safe_name {
+        if !is_safe_plugin_folder_name(id) {
             return Err(t!("plugins.err_invalid_id").into());
         }
         let dir = self.dir();
@@ -871,6 +1520,10 @@ impl Plugins {
         self.plugins.retain(|p| p.id != id);
         self.state.disabled.remove(id);
         self.state.meta.remove(id);
+        self.state.granted.remove(id);
+        if let Some(sf) = self.storage_file(id) {
+            let _ = std::fs::remove_file(sf);
+        }
         self.save_state();
         Ok(name)
     }
@@ -920,6 +1573,33 @@ impl Plugins {
     /// Returns the latest unhandled async runtime error reported by any plugin script, if any.
     pub fn take_error(&self) -> Option<String> {
         self.last_error.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Whether plugin `id` currently exists and is enabled.
+    pub fn is_plugin_enabled(&self, id: &str) -> bool {
+        self.index_of(id).is_some_and(|pi| self.plugins[pi].enabled)
+    }
+
+    /// Whether plugin `id` is currently enabled and holds effective `openFiles` permission.
+    pub fn plugin_allows_open(&self, id: &str) -> bool {
+        self.index_of(id).is_some_and(|pi| {
+            let p = &self.plugins[pi];
+            p.enabled && effective_perms(&p.declared_perms, &p.granted_perms).open_files
+        })
+    }
+
+    /// Collects permitted roots for a specific plugin (`allowed_roots` + its own `action_roots`).
+    pub fn roots_for_plugin(&self, id: &str) -> Vec<PathBuf> {
+        let mut roots = self.allowed_roots.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(pi) = self.index_of(id) {
+            let ars = self.plugins[pi].action_roots.lock().unwrap_or_else(|e| e.into_inner());
+            for ar in ars.iter() {
+                if !roots.iter().any(|r| r == ar) {
+                    roots.push(ar.clone());
+                }
+            }
+        }
+        roots
     }
 
     /// Collects all currently permitted roots (active views + active open command folders).
@@ -993,8 +1673,15 @@ impl Plugins {
         self.pending_images.borrow_mut().clear();
     }
 
-    /// Runs plugin `pi`, command `ci`'s action function `run(folder)` on local `folder`.
-    pub fn run_command(&self, pi: usize, ci: usize, folder: &Path, tx: Option<&mut Tx>) -> Result<(), String> {
+    /// Runs plugin `pi`, command `ci`'s action function `run(folder, selection)` on local `folder`.
+    pub fn run_command(
+        &self,
+        pi: usize,
+        ci: usize,
+        folder: &Path,
+        selection: &[PathBuf],
+        tx: Option<&mut Tx>,
+    ) -> Result<(), String> {
         let Some(plugin) = self.plugins.get(pi) else {
             return Err("plugin not found".into());
         };
@@ -1021,8 +1708,18 @@ impl Plugins {
                 false
             }
         };
+        let sel_list = Data::List(
+            selection
+                .iter()
+                .map(|p| Data::String(p.to_string_lossy().into_owned()))
+                .collect(),
+        );
         let res = script
-            .spawn_fn(&run_fn, &[Data::String(folder.to_string_lossy().into_owned())], tx)
+            .spawn_fn(
+                &run_fn,
+                &[Data::String(folder.to_string_lossy().into_owned()), sel_list],
+                tx,
+            )
             .map_err(|e| e.message);
         if res.is_err() && added {
             plugin
@@ -1106,7 +1803,7 @@ impl Plugins {
     }
 }
 
-struct PendingGuard(Arc<AtomicUsize>);
+pub(crate) struct PendingGuard(Arc<AtomicUsize>);
 
 impl PendingGuard {
     fn new(counter: &Arc<AtomicUsize>) -> Self {
@@ -1423,6 +2120,522 @@ pub(crate) fn walk_dir_confined(path: &Path, roots: &[PathBuf], live: impl Fn() 
     Ok(rows.into_iter().map(|(_, d)| d).collect())
 }
 
+fn effective_perms(
+    declared: &Arc<Mutex<PluginPermissions>>,
+    granted: &Arc<Mutex<PluginPermissions>>,
+) -> PluginPermissions {
+    let dec = declared.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let gr = granted.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    dec.effective_against(&gr)
+}
+
+fn data_to_json(d: &Data, depth: usize, budget: &mut usize) -> Result<serde_json::Value, String> {
+    use serde_json::Value as J;
+    if depth > MAX_STORAGE_DEPTH {
+        return Err("plugin storage value exceeds maximum nesting depth".into());
+    }
+    let charge = |budget: &mut usize, cost: usize| -> Result<(), String> {
+        *budget = budget
+            .checked_sub(cost)
+            .ok_or_else(|| "plugin storage size limit exceeded".to_string())?;
+        Ok(())
+    };
+    charge(budget, 4)?;
+    match d {
+        Data::Nil => Ok(J::Null),
+        Data::Bool(b) => Ok(J::Bool(*b)),
+        Data::Integer(i) => Ok(J::from(*i)),
+        Data::Number(n) => Ok(serde_json::Number::from_f64(*n).map_or(J::Null, J::Number)),
+        Data::String(s) => {
+            charge(budget, s.len())?;
+            Ok(J::String(s.clone()))
+        }
+        Data::Bytes(b) => {
+            charge(budget, b.len() * 4)?;
+            Ok(J::Array(b.iter().map(|&x| J::from(x)).collect()))
+        }
+        Data::List(items) => {
+            let mut arr = Vec::with_capacity(items.len().min(1024));
+            for item in items {
+                arr.push(data_to_json(item, depth + 1, budget)?);
+            }
+            Ok(J::Array(arr))
+        }
+        Data::Map(fields) => {
+            let mut obj = serde_json::Map::new();
+            for (k, v) in fields {
+                charge(budget, k.len())?;
+                obj.insert(k.clone(), data_to_json(v, depth + 1, budget)?);
+            }
+            Ok(J::Object(obj))
+        }
+    }
+}
+
+fn json_to_data(v: &serde_json::Value, depth: usize) -> Data {
+    use serde_json::Value as J;
+    if depth > MAX_STORAGE_DEPTH {
+        return Data::Nil;
+    }
+    match v {
+        J::Null => Data::Nil,
+        J::Bool(b) => Data::Bool(*b),
+        J::Number(n) => n
+            .as_i64()
+            .map_or_else(|| Data::Number(n.as_f64().unwrap_or(0.0)), Data::Integer),
+        J::String(s) => Data::String(s.clone()),
+        J::Array(items) => Data::List(items.iter().map(|x| json_to_data(x, depth + 1)).collect()),
+        J::Object(fields) => Data::Map(
+            fields
+                .iter()
+                .map(|(k, val)| (k.clone(), json_to_data(val, depth + 1)))
+                .collect(),
+        ),
+    }
+}
+
+fn load_plugin_storage(path: &Path) -> BTreeMap<String, serde_json::Value> {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return BTreeMap::new();
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_STORAGE_BYTES as u64 {
+        return BTreeMap::new();
+    }
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn check_action_confined_path(path: &Path, roots: &[PathBuf], need_dir: bool) -> Result<PathBuf, String> {
+    let clean = normalize_lexical(path).ok_or_else(|| "path traversal (`..`) is not allowed".to_string())?;
+    if !clean.is_absolute() {
+        return Err("expected an absolute path".into());
+    }
+    let meta = std::fs::symlink_metadata(&clean).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() {
+        return Err("symlinks are not allowed in plugin paths".into());
+    }
+    if need_dir && !meta.is_dir() {
+        return Err("expected a folder path".into());
+    }
+    check_confined_no_symlinks(&clean, roots)?;
+    Ok(clean)
+}
+
+fn read_text_confined(path: &Path, roots: &[PathBuf]) -> Result<String, String> {
+    let clean = normalize_lexical(path).ok_or_else(|| "path traversal (`..`) is not allowed".to_string())?;
+    if !clean.is_absolute() {
+        return Err("expected an absolute path".into());
+    }
+    let meta = std::fs::symlink_metadata(&clean).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("readText requires a regular non-symlink file".into());
+    }
+    if meta.len() > MAX_READ_TEXT_BYTES as u64 {
+        return Err("file exceeds 256 KB readText limit".into());
+    }
+    let canon = check_confined_no_symlinks(&clean, roots)?;
+    use std::io::Read as _;
+    let file = std::fs::File::open(&canon).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("readText requires a regular non-symlink file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_READ_TEXT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_READ_TEXT_BYTES {
+        return Err("file exceeds 256 KB readText limit".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "file is not valid UTF-8 text".into())
+}
+
+fn send_plugin_action(
+    outbox: Option<Sender<crate::Msg>>,
+    waker: Option<Waker>,
+    mut action: PluginAction,
+) {
+    let Some(outbox) = outbox else {
+        action.settle_err("host unavailable");
+        return;
+    };
+    match outbox.send(crate::Msg::PluginAction(Box::new(action))) {
+        Ok(()) => {
+            if let Some(w) = &waker {
+                w();
+            }
+        }
+        Err(std::sync::mpsc::SendError(crate::Msg::PluginAction(mut rejected))) => {
+            rejected.settle_err("host unavailable");
+        }
+        Err(_) => {}
+    }
+}
+
+#[derive(Clone)]
+struct FetchOptions {
+    method: String,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+}
+
+const MAX_FETCH_HEADER_KEY_BYTES: usize = 128;
+const MAX_FETCH_HEADER_VAL_BYTES: usize = 8192;
+
+fn is_forbidden_fetch_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "proxy-connection"
+            | "upgrade"
+            | "te"
+            | "trailer"
+            | "keep-alive"
+            | "proxy-authorization"
+    )
+}
+
+fn parse_fetch_options(
+    ctx: &mut rune_psychoscript::bridge::HostCtx<'_>,
+    val: Option<rune_psychoscript::bridge::Val>,
+) -> Result<FetchOptions, JsError> {
+    let mut out = FetchOptions {
+        method: "GET".into(),
+        headers: Vec::new(),
+        body: None,
+    };
+    let Some(v) = val else {
+        return Ok(out);
+    };
+    if v.is_nullish() {
+        return Ok(out);
+    }
+    if !ctx.is_plain_object(v) {
+        return Err(JsError::type_error("fetch options must be an object"));
+    }
+    if let Some(m_val) = ctx.obj_get_str(v, "method")
+        && !m_val.is_nullish()
+    {
+        let Some(m) = ctx.as_str(m_val) else {
+            return Err(JsError::type_error("fetch method must be a string"));
+        };
+        let upper = m.trim().to_ascii_uppercase();
+        if !matches!(upper.as_str(), "GET" | "HEAD" | "POST") {
+            return Err(JsError::type_error("fetch supports GET, HEAD, or POST only"));
+        }
+        out.method = upper;
+    }
+    if let Some(h_val) = ctx.obj_get_str(v, "headers")
+        && !h_val.is_nullish()
+    {
+        if !ctx.is_plain_object(h_val) {
+            return Err(JsError::type_error("fetch headers must be an object"));
+        }
+        let mut bad: Option<&'static str> = None;
+        ctx.obj_for_each(h_val, |k, item| {
+            if bad.is_some() {
+                return;
+            }
+            if out.headers.len() >= 16 {
+                bad = Some("too many fetch headers (max 16)");
+                return;
+            }
+            let Some(val_str) = ctx.as_str(item) else {
+                bad = Some("fetch header values must be strings");
+                return;
+            };
+            if k.is_empty()
+                || k.len() > MAX_FETCH_HEADER_KEY_BYTES
+                || val_str.len() > MAX_FETCH_HEADER_VAL_BYTES
+                || k.chars().any(|c| c.is_control() || c.is_whitespace() || c == ':')
+                || val_str.chars().any(char::is_control)
+                || is_forbidden_fetch_header(k)
+            {
+                bad = Some("invalid or disallowed fetch header");
+                return;
+            }
+            out.headers.push((k.to_string(), val_str));
+        });
+        if let Some(msg) = bad {
+            return Err(JsError::type_error(msg));
+        }
+    }
+    if let Some(b_val) = ctx.obj_get_str(v, "body")
+        && !b_val.is_nullish()
+    {
+        let Some(b) = ctx.as_str(b_val) else {
+            return Err(JsError::type_error("fetch body must be a string"));
+        };
+        if b.len() > MAX_FETCH_REQ_BODY_BYTES {
+            return Err(JsError::type_error("fetch body exceeds 256 KB limit"));
+        }
+        if matches!(out.method.as_str(), "GET" | "HEAD") {
+            return Err(JsError::type_error("GET and HEAD requests cannot carry a body"));
+        }
+        out.body = Some(b);
+    }
+    Ok(out)
+}
+
+fn parse_fetch_origin(url: &str) -> Result<(String, u16, bool), String> {
+    if url.is_empty() || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("invalid fetch URL".into());
+    }
+    let (rest, is_test_local) = if let Some(r) = url.strip_prefix("https://") {
+        (r, false)
+    } else {
+        #[cfg(test)]
+        if let Some(r) = url.strip_prefix("http://127.0.0.1:") {
+            (r, true)
+        } else {
+            return Err("fetch requires an https:// URL".into());
+        }
+        #[cfg(not(test))]
+        return Err("fetch requires an https:// URL".into());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err("invalid fetch URL authority".into());
+    }
+    if is_test_local {
+        if authority.is_empty() || !authority.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("invalid local test port".into());
+        }
+        let port = authority.parse::<u16>().map_err(|_| "invalid local test port".to_string())?;
+        return Ok(("127.0.0.1".into(), port, true));
+    }
+    let (host, port_opt) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if let Some(port) = port_opt
+        && port != "443"
+    {
+        return Err("fetch only allows standard HTTPS port 443".into());
+    }
+    let host_low = host.to_ascii_lowercase();
+    if !is_safe_network_host(&host_low) {
+        return Err("fetch host is not allowed".into());
+    }
+    Ok((host_low, 443, false))
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || a == 0
+                || a >= 240
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 192 && b == 0 && (c == 0 || c == 2))
+                || (a == 192 && b == 88 && c == 99)
+                || (a == 198 && (b == 18 || b == 19))
+                || (a == 198 && b == 51 && c == 100)
+                || (a == 203 && b == 0 && c == 113))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let segs = v6.segments();
+            (segs[0] & 0xe000) == 0x2000
+                && !(segs[0] == 0x2001 && segs[1] == 0)
+                && !(segs[0] == 0x2001 && segs[1] == 2 && segs[2] == 0)
+                && !(segs[0] == 0x2001 && (segs[1] & 0xfff0) == 0x0010)
+                && !(segs[0] == 0x2001 && segs[1] == 0x0db8)
+                && segs[0] != 0x2002
+        }
+    }
+}
+
+#[cfg(not(test))]
+#[derive(Debug, Default)]
+struct PublicIpResolver;
+
+#[cfg(not(test))]
+impl ureq::unversioned::resolver::Resolver for PublicIpResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let addrs = ureq::unversioned::resolver::DefaultResolver::default().resolve(uri, config, timeout)?;
+        let mut safe = self.empty();
+        for addr in &*addrs {
+            if !is_public_ip(addr.ip()) {
+                return Err(ureq::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "network target resolved to a non-public address",
+                )));
+            }
+            safe.push(*addr);
+        }
+        if safe.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(safe)
+    }
+}
+
+fn resolve_redirect_url(base: &str, location: &str) -> Result<String, String> {
+    let loc = location.trim();
+    if loc.starts_with("https://") || loc.starts_with("http://") {
+        return Ok(loc.to_string());
+    }
+    let scheme_end = base.find("://").ok_or_else(|| "invalid base URL".to_string())? + 3;
+    let authority_end = base[scheme_end..]
+        .find(['/', '?', '#'])
+        .map_or(base.len(), |i| scheme_end + i);
+    let origin = &base[..authority_end];
+    if loc.starts_with("//") {
+        let scheme = &base[..scheme_end - 3];
+        return Ok(format!("{scheme}:{loc}"));
+    }
+    if loc.starts_with('/') {
+        return Ok(format!("{origin}{loc}"));
+    }
+    let path_end = base[authority_end..]
+        .find(['?', '#'])
+        .map_or(base.len(), |i| authority_end + i);
+    let base_path = &base[..path_end];
+    let prefix = base_path[..authority_end.max(base_path.rfind('/').unwrap_or(authority_end))].trim_end_matches('/');
+    Ok(format!("{prefix}/{loc}"))
+}
+
+fn is_sensitive_cross_origin_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization" | "cookie" | "proxy-authorization" | "x-api-key"
+    )
+}
+
+fn is_body_descriptor_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "content-type" | "content-encoding" | "content-language" | "content-location"
+    )
+}
+
+fn fetch_confined(url: &str, opts: FetchOptions, perms_fn: impl Fn() -> PluginPermissions) -> Result<Data, String> {
+    let mut cur_url = url.to_string();
+    let mut cur_method = opts.method;
+    let mut cur_body = opts.body;
+    let mut cur_headers = opts.headers;
+    let agent: ureq::Agent = {
+        let builder = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .max_redirects(0)
+            .proxy(None)
+            .http_status_as_error(false);
+        #[cfg(not(test))]
+        {
+            use ureq::unversioned::transport::{Connector, RustlsConnector, TcpConnector};
+            let config = builder.https_only(true).build();
+            let connector = ().chain(TcpConnector::default()).chain(RustlsConnector::default());
+            ureq::Agent::with_parts(config, connector, PublicIpResolver)
+        }
+        #[cfg(test)]
+        {
+            builder.build().into()
+        }
+    };
+
+    for hop in 0..=MAX_FETCH_HOPS {
+        let (host, port, _is_test_local) = parse_fetch_origin(&cur_url)?;
+        if !perms_fn().is_network_allowed(&host) {
+            return Err(format!("permission required: network ({host})"));
+        }
+
+        let mut resp = match cur_method.as_str() {
+            "HEAD" => {
+                let mut req = agent.head(&cur_url);
+                for (k, v) in &cur_headers {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+                req.call().map_err(|e| e.to_string())?
+            }
+            "POST" => {
+                let mut req = agent.post(&cur_url);
+                for (k, v) in &cur_headers {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+                req.send(cur_body.as_deref().unwrap_or("")).map_err(|e| e.to_string())?
+            }
+            _ => {
+                let mut req = agent.get(&cur_url);
+                for (k, v) in &cur_headers {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+                req.call().map_err(|e| e.to_string())?
+            }
+        };
+
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) else {
+                return Err(format!("HTTP {status} redirect missing location"));
+            };
+            if hop >= MAX_FETCH_HOPS {
+                return Err("too many redirects".into());
+            }
+            let next_url = resolve_redirect_url(&cur_url, loc)?;
+            let (next_host, next_port, _) = parse_fetch_origin(&next_url)?;
+            if next_host != host || next_port != port {
+                cur_headers.retain(|(k, _)| !is_sensitive_cross_origin_header(k));
+                if matches!(status, 307 | 308) && cur_body.is_some() {
+                    return Err("cross-origin redirect with request body is not allowed".into());
+                }
+            }
+            cur_url = next_url;
+            if matches!(status, 301..=303) {
+                cur_method = "GET".into();
+                cur_body = None;
+                cur_headers.retain(|(k, _)| !is_body_descriptor_header(k));
+            }
+            continue;
+        }
+
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let bytes = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_FETCH_BYTES as u64 + 1)
+            .read_to_vec()
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_FETCH_BYTES {
+            return Err("fetch response exceeds 1 MB limit".into());
+        }
+        if !perms_fn().is_network_allowed(&host) {
+            return Err(format!("permission required: network ({host})"));
+        }
+
+        let mut map = BTreeMap::new();
+        map.insert("ok".into(), Data::Bool((200..300).contains(&status)));
+        map.insert("status".into(), Data::Integer(i64::from(status)));
+        map.insert("contentType".into(), Data::String(content_type));
+        map.insert("text".into(), Data::String(String::from_utf8_lossy(&bytes).into_owned()));
+        return Ok(Data::Map(map));
+    }
+    Err("too many redirects".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1584,7 +2797,9 @@ module.exports = {
         std::fs::write(games_dir.join("Ember Keep").join("cover.png"), png).unwrap();
 
         let mut s = State::placeholder();
-        s.plugins.start(&repo_plugins, dummy_cache(), Arc::new(|| {}), None);
+        let state_path = tmp.join("plugins-state.json");
+        s.plugins.set_state_path(state_path.clone());
+        s.plugins.start(&repo_plugins, dummy_cache(), Arc::new(|| {}), Some(s.outbox.clone()));
         let gi = s.plugins.index_of("games").expect("games plugin");
         s.panes[0].go(Location::Local(games_dir.clone()));
         s.panes[0].plugin_view = Some((gi, 0, s.panes[0].moves));
@@ -1636,6 +2851,34 @@ module.exports = {
             .values()
             .any(|v| matches!(v, VerifyState::Allowed(_)));
         assert!(verified_allowed, "Ember Keep cover.png should be verified and allowed");
+
+        // Clicking size-medium persists coverSize in oe.storage.
+        rt.click("size-medium");
+        rt.frame(1.0 / 60.0);
+        let stored = std::fs::read_to_string(tmp.join("plugins-storage").join("games.json")).expect("games storage json");
+        assert!(stored.contains("\"coverSize\":\"medium\""), "{stored}");
+
+        // First click selects the game tile; second click triggers oe.navigate(game.path).
+        rt.click("game-Ember Keep");
+        rt.frame(1.0 / 60.0);
+        rt.click("game-Ember Keep");
+        rt.frame(1.0 / 60.0);
+        let deadline_nav = Instant::now() + Duration::from_secs(3);
+        let mut got_nav = false;
+        while Instant::now() < deadline_nav && !got_nav {
+            rt.update(|s, tx| {
+                let _ = s.plugins.poll(0.05, tx);
+            });
+            while let Ok(msg) = rt.state.inbox.try_recv() {
+                if let crate::Msg::PluginAction(act) = msg
+                    && matches!(&*act, PluginAction::Navigate { path, .. } if path.ends_with("Ember Keep"))
+                {
+                    got_nav = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(got_nav, "double click/second click on selected game must emit PluginAction::Navigate");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -1709,7 +2952,7 @@ module.exports = {
         crate::sync_plugin_roots(&s);
 
         s.plugins
-            .run_command(fi, 0, &root, None)
+            .run_command(fi, 0, &root, &[], None)
             .expect("spawn flatten command");
         pump_state_until(&mut s, 5, |st| matches!(st.dialog, Some(crate::actions::Dialog::PluginMove(_))));
 
@@ -1901,8 +3144,8 @@ module.exports = {
         .unwrap();
         let mut plugins = Plugins::default();
         plugins.start(&plugin_dir, dummy_cache(), Arc::new(|| {}), None);
-        plugins.run_command(0, 0, &root, None).expect("run dummy 1");
-        plugins.run_command(0, 0, &root2, None).expect("run dummy 2");
+        plugins.run_command(0, 0, &root, &[], None).expect("run dummy 1");
+        plugins.run_command(0, 0, &root2, &[], None).expect("run dummy 2");
         assert_eq!(plugins.plugins[0].action_roots.lock().unwrap().len(), 2);
         plugins.sync_roots(vec![], std::slice::from_ref(&root));
         assert_eq!(*plugins.plugins[0].action_roots.lock().unwrap(), vec![root]);
@@ -1993,7 +3236,7 @@ module.exports = {
 
         // Block s.dialog with another dialog, then trigger plugin move: it must queue in plugin_move_waiting.
         s.dialog = Some(crate::actions::Dialog::EmptyTrash { email: "test".into() });
-        s.plugins.run_command(0, 0, &root, None).expect("run mover");
+        s.plugins.run_command(0, 0, &root, &[], None).expect("run mover");
         pump_state_until(&mut s, 5, |st| !st.plugin_move_waiting.is_empty());
         assert!(matches!(s.dialog, Some(crate::actions::Dialog::EmptyTrash { .. })));
 
@@ -2014,7 +3257,7 @@ module.exports = {
         assert!(root.join("sub").join("item.txt").is_file());
 
         // Trigger again with no dialog open, then confirm: settles with { queued: 1 } and moves the file.
-        s.plugins.run_command(0, 0, &root, None).expect("run mover 2");
+        s.plugins.run_command(0, 0, &root, &[], None).expect("run mover 2");
         pump_state_until(&mut s, 5, |st| matches!(st.dialog, Some(crate::actions::Dialog::PluginMove(_))));
         crate::actions::confirm_plugin_move(&mut s);
         pump_state_until(&mut s, 10, |st| {
@@ -2101,10 +3344,539 @@ module.exports = {{
         // Disabling beta makes find_command return None, run_command return Err, and clears both active and inactive tab views.
         plugins.set_enabled("beta", false).unwrap();
         assert!(plugins.find_command("beta", "v").is_none());
-        assert!(plugins.run_command(new_bi, 0, &tmp, None).is_err());
+        assert!(plugins.run_command(new_bi, 0, &tmp, &[], None).is_err());
         plugins.reconcile_views(None, &mut s.panes, &mut s.tabs);
         assert!(s.panes[0].plugin_view.is_none());
         assert!(s.tabs[0].items.last().unwrap().pane.as_ref().unwrap().plugin_view.is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn permissions_validation_persistence_and_live_toggle() {
+        assert!(is_safe_network_host("store.steampowered.com"));
+        assert!(!is_safe_network_host("*.steampowered.com"));
+        assert!(!is_safe_network_host("localhost"));
+        assert!(!is_safe_network_host("foo.local"));
+        assert!(!is_safe_network_host("169.254.169.254"));
+        assert!(!is_safe_network_host("10.0.0.1"));
+        assert!(!is_safe_network_host("example.com:8080"));
+        assert!(!is_public_ip("127.0.0.1".parse().unwrap()));
+        assert!(!is_public_ip("10.1.2.3".parse().unwrap()));
+        assert!(!is_public_ip("169.254.169.254".parse().unwrap()));
+        assert!(!is_public_ip("100.64.0.1".parse().unwrap()));
+        assert!(is_public_ip("8.8.8.8".parse().unwrap()));
+
+        let tmp = make_temp_dir("perms-persist");
+        let plugins_dir = tmp.join("plugins");
+        let p_dir = plugins_dir.join("reader");
+        std::fs::create_dir_all(&p_dir).unwrap();
+        std::fs::write(
+            p_dir.join("init.js"),
+            r#"module.exports = {
+    name: "Reader",
+    permissions: {
+        readFiles: true,
+        openFiles: true,
+        network: ["STORE.STEAMPOWERED.COM", "localhost", "*.bad.com"]
+    },
+    commands: [{ id: "go", label: "Go", run() {} }]
+};"#,
+        )
+        .unwrap();
+
+        let state_path = tmp.join("plugins-state.json");
+        let dummy_cache = || Rc::new(rune::ImageCache::new(Arc::new(|| {})));
+        let mut plugins = Plugins::default();
+        plugins.set_state_path(state_path.clone());
+        plugins.start(&plugins_dir, dummy_cache(), Arc::new(|| {}), None);
+
+        let dec = plugins.plugins[0].declared_permissions();
+        assert!(dec.read_files);
+        assert!(dec.open_files);
+        assert_eq!(dec.network, vec!["store.steampowered.com".to_string()]);
+        assert_eq!(plugins.plugins[0].pending_permissions(), dec);
+
+        // Live toggle grants read_files and store.steampowered.com without VM restart.
+        let partial = PluginPermissions {
+            read_files: true,
+            open_files: false,
+            network: vec!["store.steampowered.com".into(), "extra.com".into()],
+        };
+        plugins.set_permissions("reader", partial);
+        let gr = plugins.plugins[0].granted_permissions();
+        assert!(gr.read_files);
+        assert!(!gr.open_files);
+        assert_eq!(gr.network, vec!["store.steampowered.com".to_string()]);
+        assert_eq!(
+            plugins.plugins[0].pending_permissions(),
+            PluginPermissions {
+                read_files: false,
+                open_files: true,
+                network: Vec::new(),
+            }
+        );
+
+        // Restart preserves grants.
+        let mut restarted = Plugins::default();
+        restarted.set_state_path(state_path);
+        restarted.start(&plugins_dir, dummy_cache(), Arc::new(|| {}), None);
+        assert_eq!(restarted.plugins[0].granted_permissions(), gr);
+
+        // Uninstall clears grant and storage file cleanly.
+        let storage_file = tmp.join("plugins-storage").join("reader.json");
+        std::fs::create_dir_all(storage_file.parent().unwrap()).unwrap();
+        std::fs::write(&storage_file, b"{}").unwrap();
+        restarted.uninstall("reader").unwrap();
+        assert!(!storage_file.exists());
+        assert!(!restarted.state.granted.contains_key("reader"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn api_read_text_open_navigate_storage_and_selection() {
+        let tmp = make_temp_dir("apis-expanded");
+        let root = tmp.join("root");
+        let sub = root.join("sub");
+        let outside = tmp.join("outside.txt");
+        let plugins_dir = tmp.join("plugins");
+        let p_dir = plugins_dir.join("apicheck");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&p_dir).unwrap();
+        std::fs::write(root.join("note.txt"), b"hello open explorer").unwrap();
+        std::fs::write(root.join("big.txt"), vec![b'a'; MAX_READ_TEXT_BYTES + 1]).unwrap();
+        std::fs::write(&outside, b"secret").unwrap();
+
+        std::fs::write(
+            p_dir.join("init.js"),
+            r#"const oe = require("@openexplorer");
+let log = { runs: 0, readErr: null, text: null, openErr: null, navOk: null, bigErr: null, outErr: null, sel: null, stored: null };
+module.exports = {
+    name: "ApiCheck",
+    permissions: { readFiles: true, openFiles: true },
+    commands: [
+        {
+            id: "test",
+            label: "Test",
+            scope: "any",
+            async run(folder, selection) {
+                log.readErr = null;
+                log.text = null;
+                log.bigErr = null;
+                log.outErr = null;
+                log.openErr = null;
+                try {
+                    log.sel = selection;
+                    oe.storage.set("k", { a: 42 });
+                    log.stored = oe.storage.get("k");
+                    try {
+                        log.text = await oe.readText(folder + (folder.includes("\\") ? "\\" : "/") + "note.txt");
+                    } catch (e) {
+                        log.readErr = String(e && e.message ? e.message : e);
+                    }
+                    try {
+                        await oe.readText(folder + (folder.includes("\\") ? "\\" : "/") + "big.txt");
+                    } catch (e) {
+                        log.bigErr = String(e && e.message ? e.message : e);
+                    }
+                    try {
+                        await oe.readText(folder + (folder.includes("\\") ? "\\..\\" : "/../") + "outside.txt");
+                    } catch (e) {
+                        log.outErr = String(e && e.message ? e.message : e);
+                    }
+                    try {
+                        await oe.open(folder + (folder.includes("\\") ? "\\" : "/") + "note.txt");
+                    } catch (e) {
+                        log.openErr = String(e && e.message ? e.message : e);
+                    }
+                } finally {
+                    log.runs += 1;
+                }
+            }
+        },
+        {
+            id: "nav",
+            label: "Nav",
+            async run(folder) {
+                log.navOk = await oe.navigate(folder + (folder.includes("\\") ? "\\" : "/") + "sub");
+            }
+        }
+    ],
+    getLog() { return log; }
+};"#,
+        )
+        .unwrap();
+
+        let state_path = tmp.join("plugins-state.json");
+        let mut s = State::placeholder();
+        s.is_placeholder = false;
+        s.plugins.set_state_path(state_path.clone());
+        s.plugins
+            .start(&plugins_dir, dummy_cache(), Arc::new(|| {}), Some(s.outbox.clone()));
+        s.panes[0].go(Location::Local(root.clone()));
+        crate::sync_plugin_roots(&s);
+
+        let get_log = s.plugins.plugins[0]
+            .script
+            .as_ref()
+            .and_then(|sc| sc.module().and_then(|m| sc.with_ctx(|ctx| m.get_fn(ctx, "getLog")).flatten()))
+            .expect("getLog");
+
+        // Without granted permissions, readText and open reject, while storage & selection succeed.
+        s.plugins
+            .run_command(0, 0, &root, &[root.join("note.txt")], None)
+            .expect("run api test denied");
+        pump_state_until(&mut s, 5, |st| {
+            let v = st.plugins.plugins[0].script.as_ref().and_then(|sc| sc.eval_fn(&get_log, &[]).ok()).unwrap_or(Data::Nil);
+            v.get("runs").as_i64() == Some(1)
+        });
+        let v1 = s.plugins.plugins[0].script.as_ref().unwrap().eval_fn(&get_log, &[]).unwrap();
+        assert!(v1.get("readErr").as_str().unwrap().contains("permission required"));
+        assert!(v1.get("openErr").as_str().unwrap().contains("permission required"));
+        assert_eq!(v1.get("stored").get("a").as_i64(), Some(42));
+
+        // Grant readFiles (leave openFiles false), verify readText succeeds while big/outside fail.
+        s.plugins.set_permissions(
+            "apicheck",
+            PluginPermissions { read_files: true, open_files: false, network: Vec::new() },
+        );
+        s.plugins
+            .run_command(0, 0, &root, &[root.join("note.txt")], None)
+            .expect("run api test granted");
+        pump_state_until(&mut s, 5, |st| {
+            let v = st.plugins.plugins[0].script.as_ref().and_then(|sc| sc.eval_fn(&get_log, &[]).ok()).unwrap_or(Data::Nil);
+            v.get("runs").as_i64() == Some(2)
+        });
+        let v2 = s.plugins.plugins[0].script.as_ref().unwrap().eval_fn(&get_log, &[]).unwrap();
+        assert_eq!(v2.get("text").as_str(), Some("hello open explorer"));
+        assert!(v2.get("bigErr").as_str().is_some_and(|m| m.contains("256 KB")));
+        assert!(v2.get("outErr").as_str().is_some());
+
+        // Navigate command moves pane[0] into `sub` when PluginAction arrives via inbox.
+        s.plugins.run_command(0, 1, &root, &[], None).expect("run nav");
+        let sub_canon = std::fs::canonicalize(&sub).unwrap();
+        pump_state_until(&mut s, 5, |st| {
+            let loc_ok = matches!(
+                &st.panes[0].loc,
+                Location::Local(p) if std::fs::canonicalize(p).ok().as_ref() == Some(&sub_canon)
+            );
+            let nav_ok = st.plugins.plugins[0]
+                .script
+                .as_ref()
+                .and_then(|sc| sc.eval_fn(&get_log, &[]).ok())
+                .and_then(|v| v.get("navOk").as_bool())
+                == Some(true);
+            loc_ok && nav_ok
+        });
+        let v3 = s.plugins.plugins[0].script.as_ref().unwrap().eval_fn(&get_log, &[]).unwrap();
+        assert_eq!(v3.get("navOk").as_bool(), Some(true));
+
+        // Storage persisted across restart.
+        let mut restarted = Plugins::default();
+        restarted.set_state_path(state_path);
+        restarted.start(&plugins_dir, dummy_cache(), Arc::new(|| {}), None);
+        let get_log2 = restarted.plugins[0]
+            .script
+            .as_ref()
+            .and_then(|sc| sc.module().and_then(|m| sc.with_ctx(|ctx| m.get_fn(ctx, "getLog")).flatten()))
+            .expect("getLog2");
+        restarted.run_command(0, 0, &root, &[], None).unwrap();
+        let v4 = restarted.plugins[0].script.as_ref().unwrap().eval_fn(&get_log2, &[]).unwrap();
+        assert_eq!(v4.get("stored").get("a").as_i64(), Some(42));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn api_fetch_respects_permissions_redirects_and_limits() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("/");
+                if path == "/ok" {
+                    let body = b"{\"ok\":true}";
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(body);
+                } else if path == "/redir-evil" {
+                    let head = "HTTP/1.1 302 Found\r\nLocation: https://evil.example.com/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(head.as_bytes());
+                } else {
+                    let body = vec![b'x'; MAX_FETCH_BYTES + 10];
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body);
+                }
+            }
+        });
+
+        let perms_none = PluginPermissions::default();
+        assert!(
+            fetch_confined(
+                &format!("http://127.0.0.1:{port}/ok"),
+                FetchOptions { method: "GET".into(), headers: Vec::new(), body: None },
+                || perms_none.clone(),
+            )
+            .is_err()
+        );
+
+        let perms_local = PluginPermissions {
+            read_files: false,
+            open_files: false,
+            network: vec!["127.0.0.1".into()],
+        };
+        let ok = fetch_confined(
+            &format!("http://127.0.0.1:{port}/ok"),
+            FetchOptions { method: "GET".into(), headers: Vec::new(), body: None },
+            || perms_local.clone(),
+        )
+        .expect("allowed local fetch");
+        assert_eq!(ok.get("ok").as_bool(), Some(true));
+        assert_eq!(ok.get("status").as_i64(), Some(200));
+        assert_eq!(ok.get("text").as_str(), Some("{\"ok\":true}"));
+
+        // Redirect to unapproved domain must fail cleanly.
+        let redir_err = fetch_confined(
+            &format!("http://127.0.0.1:{port}/redir-evil"),
+            FetchOptions { method: "GET".into(), headers: Vec::new(), body: None },
+            || perms_local.clone(),
+        )
+        .unwrap_err();
+        assert!(redir_err.contains("permission required"), "{redir_err}");
+
+        // Oversized response must fail cleanly.
+        let big_err = fetch_confined(
+            &format!("http://127.0.0.1:{port}/big"),
+            FetchOptions { method: "GET".into(), headers: Vec::new(), body: None },
+            || perms_local.clone(),
+        )
+        .unwrap_err();
+        assert!(
+            big_err.contains("1 MB") || big_err.contains("limit"),
+            "{big_err}"
+        );
+
+        let _ = server.join();
+    }
+
+    #[test]
+    fn network_hardening_ip_filters_redirects_headers_and_action_revalidation() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        // 1. Special-use / tunneling IPv4 & IPv6 blocks are rejected by is_public_ip.
+        for bad_ip in [
+            "::127.0.0.1",
+            "64:ff9b::169.254.169.254",
+            "2002:7f00:0001::",
+            "2001::1",
+            "2001:db8::1",
+            "fec0::1",
+            "192.0.0.1",
+            "240.0.0.1",
+        ] {
+            let addr: IpAddr = bad_ip.parse().unwrap();
+            assert!(!is_public_ip(addr), "should block non-public IP {bad_ip}");
+        }
+        assert!(is_public_ip("1.1.1.1".parse().unwrap()));
+        assert!(is_public_ip("2606:4700:4700::1111".parse().unwrap()));
+
+        // 2. resolve_redirect_url ignores slashes inside query/fragment strings.
+        assert_eq!(
+            resolve_redirect_url("https://api.example.com/v1/items?cb=https://a/b#x/y", "next.json").unwrap(),
+            "https://api.example.com/v1/next.json"
+        );
+        assert_eq!(
+            resolve_redirect_url("https://api.example.com?cb=https://a/b", "next.json").unwrap(),
+            "https://api.example.com/next.json"
+        );
+
+        // 3. Forbidden hop-by-hop headers are rejected.
+        for h in ["te", "Trailer", "Keep-Alive", "Proxy-Authorization", "Host", "Content-Length"] {
+            assert!(is_forbidden_fetch_header(h), "should forbid header {h}");
+        }
+
+        // 4. Cross-origin redirect strips Authorization/Cookie and Content-Type on 302->GET, and blocks 307 POST.
+        fn read_http_req(stream: &mut std::net::TcpStream) -> String {
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 2048];
+            let header_end = loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    return String::from_utf8_lossy(&raw).into_owned();
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let head_str = String::from_utf8_lossy(&raw[..header_end]).to_ascii_lowercase();
+            let content_len: usize = head_str
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:")?.trim().parse().ok())
+                .unwrap_or(0);
+            while raw.len() < header_end + content_len {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+            }
+            String::from_utf8_lossy(&raw).into_owned()
+        }
+
+        let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_port = target_listener.local_addr().unwrap().port();
+        let target_srv = std::thread::spawn(move || {
+            let mut captured = String::new();
+            if let Some(Ok(mut stream)) = target_listener.incoming().next() {
+                captured = read_http_req(&mut stream);
+                let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+            captured
+        });
+
+        let redir_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let redir_port = redir_listener.local_addr().unwrap().port();
+        let redir_srv = std::thread::spawn(move || {
+            for stream in redir_listener.incoming().take(2) {
+                let Ok(mut stream) = stream else { break };
+                let req = read_http_req(&mut stream);
+                let path = req.split_whitespace().nth(1).unwrap_or("/");
+                let status = if path == "/307" { "307 Temporary Redirect" } else { "302 Found" };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nLocation: http://127.0.0.1:{target_port}/landed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+        });
+
+        let perms_local = PluginPermissions {
+            read_files: false,
+            open_files: false,
+            network: vec!["127.0.0.1".into()],
+        };
+        let ok = fetch_confined(
+            &format!("http://127.0.0.1:{redir_port}/302"),
+            FetchOptions {
+                method: "POST".into(),
+                headers: vec![
+                    ("Authorization".into(), "Bearer secret".into()),
+                    ("Cookie".into(), "sid=abc".into()),
+                    ("Content-Type".into(), "application/json".into()),
+                    ("X-Custom".into(), "keep".into()),
+                ],
+                body: Some("{\"a\":1}".into()),
+            },
+            || perms_local.clone(),
+        )
+        .expect("302 cross-origin redirect succeeds without leaking credentials");
+        assert_eq!(ok.get("text").as_str(), Some("ok"));
+        let landed_req = target_srv.join().unwrap().to_ascii_lowercase();
+        assert!(!landed_req.contains("authorization:"), "auth leaked: {landed_req}");
+        assert!(!landed_req.contains("cookie:"), "cookie leaked: {landed_req}");
+        assert!(!landed_req.contains("content-type:"), "content-type leaked on 302 GET downgrade: {land_req}", land_req = landed_req);
+        assert!(landed_req.contains("x-custom: keep"), "{landed_req}");
+
+        let err_307 = fetch_confined(
+            &format!("http://127.0.0.1:{redir_port}/307"),
+            FetchOptions {
+                method: "POST".into(),
+                headers: Vec::new(),
+                body: Some("secret".into()),
+            },
+            || perms_local.clone(),
+        )
+        .unwrap_err();
+        assert!(err_307.contains("cross-origin"), "{err_307}");
+        let _ = redir_srv.join();
+
+        // 5. data_to_json rejects deeply nested structures instead of overflowing the stack.
+        let mut deep = Data::Integer(1);
+        for _ in 0..40 {
+            deep = Data::List(vec![deep]);
+        }
+        let mut budget = MAX_STORAGE_BYTES * 2;
+        assert!(data_to_json(&deep, 0, &mut budget).is_err());
+
+        // 6. handle_plugin_action rejects revoked openFiles, disabled plugins, and open dialogs.
+        let tmp = make_temp_dir("action-recheck");
+        let root = tmp.join("root");
+        let plugins_dir = tmp.join("plugins");
+        let p_dir = plugins_dir.join("act");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&p_dir).unwrap();
+        std::fs::write(root.join("note.txt"), b"hi").unwrap();
+        std::fs::write(
+            p_dir.join("init.js"),
+            r#"module.exports = { name: "Act", permissions: { openFiles: true }, commands: [] };"#,
+        )
+        .unwrap();
+
+        let mut s = State::placeholder();
+        s.is_placeholder = false;
+        s.plugins.start(&plugins_dir, dummy_cache(), Arc::new(|| {}), Some(s.outbox.clone()));
+        s.panes[0].go(Location::Local(root.clone()));
+        crate::sync_plugin_roots(&s);
+
+        // Open permission is missing: rejected.
+        crate::handle_plugin_action(
+            &mut s,
+            PluginAction::Open {
+                plugin_id: "act".into(),
+                path: root.join("note.txt"),
+                completer: None,
+                guard: None,
+            },
+        );
+        // Disable plugin -> Navigate rejected.
+        s.plugins.set_enabled("act", false).unwrap();
+        crate::handle_plugin_action(
+            &mut s,
+            PluginAction::Navigate {
+                plugin_id: "act".into(),
+                path: root.clone(),
+                completer: None,
+                guard: None,
+            },
+        );
+        // Re-enable plugin -> still open root, dialog open rejects Navigate and leaves loc unchanged.
+        s.plugins.set_enabled("act", true).unwrap();
+        s.dialog = Some(crate::actions::Dialog::Options(Box::new(
+            crate::settings::OptionsView::open(crate::settings::OptionsTab::General, &s.settings),
+        )));
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        crate::handle_plugin_action(
+            &mut s,
+            PluginAction::Navigate {
+                plugin_id: "act".into(),
+                path: sub,
+                completer: None,
+                guard: None,
+            },
+        );
+        assert!(matches!(&s.panes[0].loc, Location::Local(p) if p == &root));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

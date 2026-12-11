@@ -114,6 +114,8 @@ pub struct CatalogPlugin {
     #[serde(default)]
     pub size_bytes: u64,
     #[serde(default)]
+    pub permissions: crate::plugins::PluginPermissions,
+    #[serde(default)]
     pub files: Vec<CatalogFile>,
 }
 
@@ -168,12 +170,92 @@ pub struct CatalogStore {
     pub last_install_error: Option<(String, String)>,
 }
 
+/// What clicking Save / Allow & Install in [`PermissionsDialog`] applies to.
+#[derive(Clone, Debug)]
+pub enum PermissionsTarget {
+    Installed { id: String },
+    CatalogInstall { entry: Box<CatalogPlugin> },
+}
+
+/// Opção C modal state for reviewing and toggling individual plugin permissions.
+#[derive(Clone, Debug)]
+pub struct PermissionsDialog {
+    pub target: PermissionsTarget,
+    pub name: String,
+    pub declared: crate::plugins::PluginPermissions,
+    pub draft: crate::plugins::PluginPermissions,
+    pub initially_pending: crate::plugins::PluginPermissions,
+}
+
+impl PermissionsDialog {
+    pub fn for_installed(
+        id: String,
+        name: String,
+        declared: crate::plugins::PluginPermissions,
+        granted: crate::plugins::PluginPermissions,
+    ) -> Self {
+        let declared = declared.normalized();
+        let granted = declared.effective_against(&granted.normalized());
+        let initially_pending = declared.pending_against(&granted);
+        Self {
+            target: PermissionsTarget::Installed { id },
+            name,
+            declared,
+            draft: granted,
+            initially_pending,
+        }
+    }
+
+    pub fn for_catalog(
+        entry: CatalogPlugin,
+        installed: bool,
+        existing_declared: crate::plugins::PluginPermissions,
+        existing_granted: crate::plugins::PluginPermissions,
+    ) -> Self {
+        let declared = entry.permissions.normalized();
+        let granted = declared.effective_against(&existing_granted.normalized());
+        let initially_pending = declared.pending_against(&granted);
+        // On fresh install, pre-select requested permissions; on update, only pre-select
+        // newly added permissions so capabilities the user previously revoked stay off.
+        let to_preselect = if installed {
+            declared.pending_against(&existing_declared.normalized())
+        } else {
+            initially_pending.clone()
+        };
+        let mut draft = granted;
+        if to_preselect.read_files {
+            draft.read_files = true;
+        }
+        if to_preselect.open_files {
+            draft.open_files = true;
+        }
+        for host in &to_preselect.network {
+            if !draft.is_network_allowed(host) {
+                draft.network.push(host.clone());
+            }
+        }
+        draft = declared.effective_against(&draft.normalized());
+        Self {
+            name: entry.name.clone(),
+            target: PermissionsTarget::CatalogInstall { entry: Box::new(entry) },
+            declared,
+            draft,
+            initially_pending,
+        }
+    }
+
+    pub fn is_install(&self) -> bool {
+        matches!(self.target, PermissionsTarget::CatalogInstall { .. })
+    }
+}
+
 /// Ephemeral UI state of the Opções › Plugins page kept on `OptionsView`.
 pub struct Page {
     pub subtab: SubTab,
     pub search: TextEdit,
     pub filter: CatalogFilter,
     pub confirm_remove: Option<String>,
+    pub perm_dialog: Option<PermissionsDialog>,
 }
 
 impl Default for Page {
@@ -183,6 +265,7 @@ impl Default for Page {
             search: TextEdit::new(""),
             filter: CatalogFilter::All,
             confirm_remove: None,
+            perm_dialog: None,
         }
     }
 }
@@ -198,6 +281,8 @@ pub enum Answer {
         name: String,
         version: String,
         description: String,
+        permissions: crate::plugins::PluginPermissions,
+        approved: Option<crate::plugins::PluginPermissions>,
         result: Result<(), String>,
     },
 }
@@ -348,6 +433,15 @@ pub(crate) fn validate_plugin_entry(entry: &CatalogPlugin) -> Result<(), String>
     if !has_init {
         return Err(t!("plugins.err_missing_init").into());
     }
+    if entry.permissions.network.len() > 16
+        || entry
+            .permissions
+            .network
+            .iter()
+            .any(|h| !crate::plugins::is_safe_network_host(&h.trim().to_ascii_lowercase()))
+    {
+        return Err(t!("plugins.err_invalid_entry").into());
+    }
     Ok(())
 }
 
@@ -363,6 +457,9 @@ pub fn parse_catalog(bytes: &[u8]) -> Result<Catalog, String> {
     let mut seen_ids = HashSet::new();
     cat.plugins
         .retain(|entry| validate_plugin_entry(entry).is_ok() && seen_ids.insert(entry.id.clone()));
+    for entry in &mut cat.plugins {
+        entry.permissions = entry.permissions.normalized();
+    }
     Ok(cat)
 }
 
@@ -562,7 +659,11 @@ pub fn fetch(s: &mut State, force: bool) {
 }
 
 /// Triggers an asynchronous verified download and installation of `entry`.
-pub fn install(s: &mut State, entry: CatalogPlugin) {
+pub fn install(
+    s: &mut State,
+    entry: CatalogPlugin,
+    approved: Option<crate::plugins::PluginPermissions>,
+) {
     if !s.plugin_catalog.installing.insert(entry.id.clone()) {
         return;
     }
@@ -572,10 +673,13 @@ pub fn install(s: &mut State, entry: CatalogPlugin) {
     let name = entry.name.clone();
     let version = entry.version.clone();
     let description = entry.localized_description().to_string();
+    let permissions = entry.permissions.normalized();
+    let approved_norm = approved.map(|p| permissions.effective_against(&p.normalized()));
     let fb_id = id.clone();
     let fb_name = name.clone();
     let fb_ver = version.clone();
     let fb_desc = description.clone();
+    let fb_perms = permissions.clone();
     let mut guard = WorkerGuard {
         out: Some(s.outbox.clone()),
         wake: s.waker.clone(),
@@ -584,6 +688,8 @@ pub fn install(s: &mut State, entry: CatalogPlugin) {
             name: fb_name,
             version: fb_ver,
             description: fb_desc,
+            permissions: fb_perms,
+            approved: None,
             result: Err(t!("plugins.err_invalid_entry").into()),
         }),
     };
@@ -594,6 +700,8 @@ pub fn install(s: &mut State, entry: CatalogPlugin) {
             name,
             version,
             description,
+            permissions,
+            approved: approved_norm,
             result,
         });
     });
@@ -610,27 +718,44 @@ pub fn arrived(s: &mut State, answer: Answer) {
                 Ok(cat) => CatalogState::Ready(cat),
                 Err(err) => CatalogState::Failed(err),
             };
+            if let Some(crate::actions::Dialog::Options(opt)) = &mut s.dialog
+                && opt.plugins.perm_dialog.as_ref().is_some_and(PermissionsDialog::is_install)
+            {
+                opt.plugins.perm_dialog = None;
+            }
         }
         Answer::Installed {
             id,
             name,
             version,
             description,
+            permissions,
+            approved,
             result,
         } => {
             s.plugin_catalog.installing.remove(&id);
             match result {
                 Ok(()) => {
                     s.plugin_catalog.last_install_error = None;
-                    if let Some(crate::actions::Dialog::Options(opt)) = &mut s.dialog
-                        && opt.plugins.confirm_remove.as_deref() == Some(id.as_str())
-                    {
-                        opt.plugins.confirm_remove = None;
-                    }
                     let snap = s.plugins.view_snapshot();
-                    s.plugins.cache_catalog_meta(&id, &name, &version, &description);
-                    s.plugins.reload();
+                    s.plugins.finish_catalog_install(&id, &name, &version, &description, permissions, approved);
                     s.plugins.reconcile_views(Some(&snap), &mut s.panes, &mut s.tabs);
+                    if let Some(crate::actions::Dialog::Options(opt)) = &mut s.dialog {
+                        if opt.plugins.confirm_remove.as_deref() == Some(id.as_str()) {
+                            opt.plugins.confirm_remove = None;
+                        }
+                        if let Some(pd) = &opt.plugins.perm_dialog {
+                            let clear = match &pd.target {
+                                PermissionsTarget::Installed { id: tid } => {
+                                    tid == &id || s.plugins.iter().all(|p| p.id != *tid)
+                                }
+                                PermissionsTarget::CatalogInstall { entry } => entry.id == id,
+                            };
+                            if clear {
+                                opt.plugins.perm_dialog = None;
+                            }
+                        }
+                    }
                     crate::sync_plugin_roots(s);
                     s.status = tr!("plugins.installed_notice", name = name);
                 }
@@ -725,6 +850,7 @@ mod tests {
             description: "Desc".into(),
             descriptions: HashMap::new(),
             size_bytes: 10,
+            permissions: Default::default(),
             files: vec![CatalogFile {
                 path: "init.js".into(),
                 url: "https://example.com/init.js".into(),
@@ -894,12 +1020,24 @@ module.exports = {
 
         // Disabled plugin cache_catalog_meta + reload updates metadata without enabling.
         restarted.set_enabled("hello", false).expect("disable hello 2");
-        restarted.cache_catalog_meta("hello", "Hello Plug", "1.3", "Updated desc");
+        restarted.cache_catalog_meta(
+            "hello",
+            "Hello Plug",
+            "1.3",
+            "Updated desc",
+            crate::plugins::PluginPermissions {
+                read_files: true,
+                open_files: false,
+                network: vec!["store.steampowered.com".into()],
+            },
+        );
         restarted.reload();
         let h2 = restarted.iter().next().unwrap();
         assert!(!h2.enabled());
         assert_eq!(h2.version().as_deref(), Some("1.3"));
         assert_eq!(h2.description().as_deref(), Some("Updated desc"));
+        assert!(h2.declared_permissions().read_files);
+        assert_eq!(h2.pending_permissions().network, vec!["store.steampowered.com".to_string()]);
 
         // Stale Fetched answer with older seq is ignored.
         let mut s = State::placeholder();
@@ -981,6 +1119,69 @@ module.exports = {
                 );
             }
         }
+
+        // Opção C permissions modal renders cleanly in Light, Dark, and narrow 900x700.
+        for (dark, size) in [(false, (1280.0, 800.0)), (true, (1280.0, 800.0)), (false, (900.0, 700.0))] {
+            let mut s = State::placeholder();
+            s.is_placeholder = false;
+            s.settings.theme = if dark {
+                crate::settings::Theme::Dark
+            } else {
+                crate::settings::Theme::Light
+            };
+            crate::plugins_permissions_scene(&mut s);
+            let mut rt = rune::Runtime::new(s, crate::ui::view, size, rune::Env::new(dark, 1.0));
+            for _ in 0..3 {
+                rt.frame(1.0 / 60.0);
+            }
+            for key in ["plugin-permissions-dialog", "plugin-perm-card", "plugin-perm-revoke-all", "plugin-perm-save"] {
+                let found = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key} (dark={dark}, size={size:?})"));
+                assert!(found.rect[2] > 0.0 && found.rect[3] > 0.0, "{key} empty rect: {:?}", found.rect);
+                assert!(
+                    found.rect[0] >= 0.0 && found.rect[0] + found.rect[2] <= size.0 + 1.0,
+                    "{key} overflows width {:?} at {:?}",
+                    found.rect,
+                    size
+                );
+            }
+        }
+
+        // Catalog update does not pre-select permissions that were previously declared and revoked.
+        let update_entry = CatalogPlugin {
+            id: "demo".into(),
+            name: "Demo".into(),
+            version: "1.1".into(),
+            author: "Test".into(),
+            official: true,
+            kind: PluginKind::View,
+            description: "Desc".into(),
+            descriptions: HashMap::new(),
+            size_bytes: 10,
+            permissions: crate::plugins::PluginPermissions {
+                read_files: true,
+                open_files: true,
+                network: vec!["api.example.com".into()],
+            },
+            files: vec![CatalogFile {
+                path: "init.js".into(),
+                url: "https://example.com/init.js".into(),
+                sha256: "a".repeat(64),
+            }],
+        };
+        let prev_declared = crate::plugins::PluginPermissions {
+            read_files: true,
+            open_files: false,
+            network: Vec::new(),
+        };
+        let prev_granted = crate::plugins::PluginPermissions::default();
+        let dlg = PermissionsDialog::for_catalog(update_entry, true, prev_declared, prev_granted);
+        assert!(!dlg.draft.read_files, "previously revoked readFiles must remain unchecked on update");
+        assert!(dlg.draft.open_files, "newly declared openFiles should pre-select on update");
+        assert_eq!(dlg.draft.network, vec!["api.example.com".to_string()]);
     }
 }
 

@@ -5,7 +5,7 @@
     {
       "id": "games",
       "name": "Games",
-      "version": "1.0",
+      "version": "1.1",
       "author": "Open Explorer",
       "official": true,
       "kind": "view",
@@ -13,12 +13,12 @@
       "descriptions": {
         "pt-BR": "Mostra subpastas de jogos como grade de capas ajustável (cover.png / cover.jpg)"
       },
-      "size_bytes": 8412,
+      "size_bytes": 8925,
       "files": [
         {
           "path": "init.js",
           "url": "https://raw.githubusercontent.com/orezraey/OpenExplorer/main/plugins/games/init.js",
-          "sha256": "331454384ac8497071d548a7e7c5b1ce339ad6b84e65876da50004c2d92b16ce"
+          "sha256": "6e83da66b77b1231fee4e3704c6a30b500d2413f6d136520c5095c0163d184c4"
         }
       ]
     },

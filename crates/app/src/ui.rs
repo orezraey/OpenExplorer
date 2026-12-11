@@ -318,6 +318,7 @@ fn set_options_tab(s: &mut State, tab: crate::settings::OptionsTab) {
         opt.tab = tab;
         opt.menu = None;
         opt.plugins.confirm_remove = None;
+        opt.plugins.perm_dialog = None;
         if tab == crate::settings::OptionsTab::Logs {
             opt.refresh_logs();
         }
@@ -1834,12 +1835,260 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
         width,
         body,
         |s: &mut State| match &mut s.dialog {
+            Some(Dialog::Options(opt)) if opt.tab == OptionsTab::Plugins && opt.plugins.perm_dialog.is_some() => {
+                opt.plugins.perm_dialog = None;
+            }
             Some(Dialog::Options(opt)) if opt.menu.is_some() => opt.menu = None,
             _ => close(s),
         },
         layer,
     );
     layer.extend(menus);
+    if opt.tab == OptionsTab::Plugins
+        && let Some(pd) = &opt.plugins.perm_dialog
+    {
+        let installing = matches!(
+            &pd.target,
+            crate::plugin_catalog::PermissionsTarget::CatalogInstall { entry }
+                if s.plugin_catalog.installing.contains(&entry.id)
+        );
+        plugin_permissions_dialog(k, pd, installing, window_h, layer);
+    }
+}
+
+fn plugin_permissions_dialog(
+    k: &Kit,
+    pd: &crate::plugin_catalog::PermissionsDialog,
+    installing: bool,
+    window_h: Option<f32>,
+    layer: &mut Vec<El>,
+) {
+    use crate::plugin_catalog::PermissionsTarget;
+    use rune_kit::ScrollBar as _;
+
+    let close_perm = |s: &mut State| {
+        if let Some(Dialog::Options(opt)) = &mut s.dialog {
+            opt.plugins.perm_dialog = None;
+        }
+    };
+    fn perm_row(
+        k: &Kit,
+        key: String,
+        glyph: &'static Icon,
+        title: String,
+        desc: String,
+        (pending, on): (bool, bool),
+        toggle: impl Fn(&mut State) + Clone + 'static,
+    ) -> El {
+        let icon_box = row()
+            .size(30.0, 30.0)
+            .center()
+            .radius(7.0)
+            .fill(if k.dark { k.alpha(k.c.text_base, 0.06) } else { k.c.bg_base })
+            .border(1.0, k.c.border_weak)
+            .child(icon(glyph, 14.0).color(k.c.icon_muted));
+        let mut title_line = row()
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .child(opt_row_title(k, &title));
+        if pending {
+            let (_, amber_fill, amber_ink) = tone(k, Tone::Orange);
+            title_line = title_line.child(
+                row()
+                    .h(19.0)
+                    .px(7.0)
+                    .center()
+                    .radius(10.0)
+                    .fill(amber_fill)
+                    .child(
+                        text(t!("plugins.perm_pending_badge"))
+                            .font(rune::TextStyle { weight: 500.0, ..k.ty.caption() })
+                            .color(amber_ink),
+                    ),
+            );
+        }
+        let words = col()
+            .grow(1.0)
+            .w(0.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(title_line)
+            .child(text(desc).font(k.ty.text_xsmall).color(k.c.text_muted).wrap().w_full().min_w(0.0));
+        row()
+            .key(format!("perm-row-{key}"))
+            .w_full()
+            .px(14.0)
+            .py(11.0)
+            .gap(11.0)
+            .center_y()
+            .hover(k.alpha(k.c.text_base, 0.025))
+            .cursor(Cursor::Pointer)
+            .on_press(toggle.clone())
+            .child(icon_box)
+            .child(words)
+            .child(opt_switch(k, format!("sw-perm-{key}"), &title, on, toggle))
+    }
+
+    let mut rows: Vec<El> = Vec::new();
+    if pd.declared.read_files {
+        rows.push(perm_row(
+            k,
+            "read-files".into(),
+            &icons::OPT_LOGS,
+            t!("plugins.perm_read_title").into(),
+            t!("plugins.perm_read_desc").into(),
+            (pd.initially_pending.read_files, pd.draft.read_files),
+            |s: &mut State| {
+                if let Some(Dialog::Options(opt)) = &mut s.dialog
+                    && let Some(d) = &mut opt.plugins.perm_dialog
+                {
+                    d.draft.read_files = !d.draft.read_files;
+                }
+            },
+        ));
+    }
+    if pd.declared.open_files {
+        rows.push(perm_row(
+            k,
+            "open-files".into(),
+            &icons::EXTERNAL_LINK,
+            t!("plugins.perm_open_title").into(),
+            t!("plugins.perm_open_desc").into(),
+            (pd.initially_pending.open_files, pd.draft.open_files),
+            |s: &mut State| {
+                if let Some(Dialog::Options(opt)) = &mut s.dialog
+                    && let Some(d) = &mut opt.plugins.perm_dialog
+                {
+                    d.draft.open_files = !d.draft.open_files;
+                }
+            },
+        ));
+    }
+    for host in &pd.declared.network {
+        let host_toggle = host.clone();
+        rows.push(perm_row(
+            k,
+            format!("net-{host}"),
+            &icons::GLOBE,
+            tr!("plugins.perm_network_title", host = host.as_str()),
+            t!("plugins.perm_network_desc").into(),
+            (pd.initially_pending.is_network_allowed(host), pd.draft.is_network_allowed(host)),
+            move |s: &mut State| {
+                if let Some(Dialog::Options(opt)) = &mut s.dialog
+                    && let Some(d) = &mut opt.plugins.perm_dialog
+                {
+                    if let Some(pos) = d.draft.network.iter().position(|h| h == &host_toggle) {
+                        d.draft.network.remove(pos);
+                    } else {
+                        d.draft.network.push(host_toggle.clone());
+                    }
+                }
+            },
+        ));
+    }
+
+    let mut list_col = col().w_full();
+    for (i, item) in rows.into_iter().enumerate() {
+        if i > 0 {
+            list_col = list_col.child(opt_divider(k));
+        }
+        list_col = list_col.child(item);
+    }
+    let card = opt_card(k, "plugin-perm-card").child(
+        col()
+            .w_full()
+            .max_h(window_h.map_or(340.0, |h| (h - 240.0).clamp(140.0, 340.0)))
+            .min_h(0.0)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(list_col)
+            .scroll_bar_styled(bar_style(k)),
+    );
+
+    let intro = if pd.is_install() {
+        t!("plugins.perm_intro_install")
+    } else {
+        t!("plugins.perm_intro")
+    };
+    let content = col()
+        .w_full()
+        .px(20.0)
+        .pt(8.0)
+        .pb(16.0)
+        .gap(12.0)
+        .child(text(intro).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
+        .child(card);
+
+    let revoke_btn = Button::new(t!("plugins.perm_revoke_all"))
+        .variant(ButtonVariant::Neutral)
+        .on_press(|s: &mut State| {
+            if let Some(Dialog::Options(opt)) = &mut s.dialog
+                && let Some(d) = &mut opt.plugins.perm_dialog
+            {
+                d.draft = Default::default();
+            }
+        })
+        .build(k)
+        .cursor(Cursor::Pointer)
+        .key("plugin-perm-revoke-all");
+    let cancel_btn = Button::new(t!("common.cancel"))
+        .variant(ButtonVariant::Neutral)
+        .on_press(close_perm)
+        .build(k)
+        .cursor(Cursor::Pointer);
+    let save_label = if pd.is_install() {
+        t!("plugins.perm_install")
+    } else {
+        t!("plugins.perm_save")
+    };
+    let save_btn = Button::new(save_label)
+        .variant(ButtonVariant::Submit)
+        .disabled(installing)
+        .on_press(|s: &mut State| {
+            let busy = match &s.dialog {
+                Some(Dialog::Options(opt)) => opt.plugins.perm_dialog.as_ref().is_some_and(|pd| {
+                    matches!(
+                        &pd.target,
+                        PermissionsTarget::CatalogInstall { entry } if s.plugin_catalog.installing.contains(&entry.id)
+                    )
+                }),
+                _ => true,
+            };
+            if busy {
+                return;
+            }
+            let taken = match &mut s.dialog {
+                Some(Dialog::Options(opt)) => opt.plugins.perm_dialog.take(),
+                _ => None,
+            };
+            let Some(pd) = taken else { return };
+            match pd.target {
+                PermissionsTarget::Installed { id } => {
+                    s.plugins.set_permissions(&id, pd.draft);
+                }
+                PermissionsTarget::CatalogInstall { entry } => {
+                    crate::plugin_catalog::install(s, *entry, Some(pd.draft));
+                }
+            }
+        })
+        .build(k)
+        .cursor(Cursor::Pointer)
+        .default_button()
+        .key("plugin-perm-save");
+
+    let title = tr!("plugins.perm_title", name = pd.name.as_str());
+    let foot = dialog_foot(revoke_btn, vec![cancel_btn, save_btn], k);
+    page_dialog(
+        k,
+        "plugin-permissions",
+        &title,
+        500.0,
+        dialog_head(k, &title, close_perm),
+        content,
+        foot,
+        close_perm,
+        layer,
+    );
 }
 
 /// The Opções sections that Pesquisar opções finds for `query`: those whose name, or the name of
@@ -1926,6 +2175,7 @@ fn tab_terms(tab: crate::settings::OptionsTab) -> Vec<&'static str> {
         OptionsTab::Plugins => vec![
             t!("plugins.installed_tab"),
             t!("plugins.catalog_tab"),
+            t!("plugins.perm_btn"),
             t!("plugins.reload"),
             t!("plugins.refresh_catalog"),
             t!("ui.open_folder"),
@@ -2087,6 +2337,7 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
             .on_press(|s: &mut State| {
                 if let Some(Dialog::Options(opt)) = &mut s.dialog {
                     opt.plugins.confirm_remove = None;
+                    opt.plugins.perm_dialog = None;
                 }
                 let snap = s.plugins.view_snapshot();
                 s.plugins.reload();
@@ -2138,6 +2389,7 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
                 if let Some(Dialog::Options(opt)) = &mut s.dialog {
                     opt.plugins.subtab = target;
                     opt.plugins.confirm_remove = None;
+                    opt.plugins.perm_dialog = None;
                     opt.menu = None;
                 }
                 if target == SubTab::Catalog {
@@ -2206,6 +2458,8 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
                             .on_press(|s: &mut State| {
                                 if let Some(Dialog::Options(opt)) = &mut s.dialog {
                                     opt.plugins.subtab = SubTab::Catalog;
+                                    opt.plugins.perm_dialog = None;
+                                    opt.menu = None;
                                 }
                                 crate::plugin_catalog::fetch(s, false);
                             })
@@ -2230,6 +2484,9 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
             let desc = plugin.description();
             let err = plugin.error();
             let enabled = plugin.enabled();
+            let declared = plugin.declared_permissions();
+            let granted = plugin.granted_permissions();
+            let pending = plugin.pending_permissions();
             let busy = s.plugin_catalog.installing.contains(&id);
             let confirming = !busy && page.confirm_remove.as_deref() == Some(id.as_str());
 
@@ -2254,6 +2511,21 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
                             text(t!("plugins.error_badge"))
                                 .font(rune::TextStyle { weight: 500.0, ..k.ty.caption() })
                                 .color(red_ink),
+                        ),
+                );
+            } else if pending.count() > 0 {
+                let (_, amber_fill, amber_ink) = tone(k, Tone::Orange);
+                title_line = title_line.child(
+                    row()
+                        .h(19.0)
+                        .px(8.0)
+                        .center()
+                        .radius(10.0)
+                        .fill(amber_fill)
+                        .child(
+                            text(t!("plugins.perm_pending_badge"))
+                                .font(rune::TextStyle { weight: 500.0, ..k.ty.caption() })
+                                .color(amber_ink),
                         ),
                 );
             }
@@ -2293,6 +2565,7 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
                             .on_press(move |s: &mut State| {
                                 if let Some(Dialog::Options(opt)) = &mut s.dialog {
                                     opt.plugins.confirm_remove = None;
+                                    opt.plugins.perm_dialog = None;
                                 }
                                 let snap = s.plugins.view_snapshot();
                                 match s.plugins.uninstall(&id_rm) {
@@ -2311,9 +2584,34 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
             } else {
                 let id_toggle = id.clone();
                 let id_ask = id.clone();
-                row()
-                    .gap(8.0)
-                    .center_y()
+                let mut ctrls = row().gap(8.0).center_y();
+                if !declared.is_empty() {
+                    let id_perm = id.clone();
+                    let name_perm = name.clone();
+                    let dec_perm = declared.clone();
+                    let gr_perm = granted.clone();
+                    let label = tr!("plugins.perm_btn_count", count = ui_count(declared.count()));
+                    ctrls = ctrls.child(
+                        Button::new(&label)
+                            .variant(ButtonVariant::Neutral)
+                            .on_press(move |s: &mut State| {
+                                if let Some(Dialog::Options(opt)) = &mut s.dialog {
+                                    opt.menu = None;
+                                    opt.plugins.confirm_remove = None;
+                                    opt.plugins.perm_dialog = Some(crate::plugin_catalog::PermissionsDialog::for_installed(
+                                        id_perm.clone(),
+                                        name_perm.clone(),
+                                        dec_perm.clone(),
+                                        gr_perm.clone(),
+                                    ));
+                                }
+                            })
+                            .build(k)
+                            .cursor(Cursor::Pointer)
+                            .key(format!("perm-plugin-{id}")),
+                    );
+                }
+                ctrls
                     .child(opt_switch(k, format!("sw-plugin-{id}"), &name, enabled, move |s: &mut State| {
                         let next = !enabled;
                         if let Err(e) = s.plugins.set_enabled(&id_toggle, next) {
@@ -2534,9 +2832,33 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
                     } else {
                         let label = if installed { t!("plugins.update") } else { t!("plugins.install") };
                         let entry_owned = (*entry).clone();
+                        let existing_plugin = s.plugins.iter().find(|p| p.id == entry.id);
+                        let existing_declared = existing_plugin
+                            .map(crate::plugins::Plugin::declared_permissions)
+                            .unwrap_or_default();
+                        let existing_granted = existing_plugin
+                            .map(crate::plugins::Plugin::granted_permissions)
+                            .unwrap_or_default();
+                        let needs_prompt = !entry.permissions.is_empty()
+                            && (!installed || !entry.permissions.pending_against(&existing_declared).is_empty());
                         Button::new(label)
                             .variant(ButtonVariant::Neutral)
-                            .on_press(move |s: &mut State| crate::plugin_catalog::install(s, entry_owned.clone()))
+                            .on_press(move |s: &mut State| {
+                                if needs_prompt {
+                                    if let Some(Dialog::Options(opt)) = &mut s.dialog {
+                                        opt.menu = None;
+                                        opt.plugins.confirm_remove = None;
+                                        opt.plugins.perm_dialog = Some(crate::plugin_catalog::PermissionsDialog::for_catalog(
+                                            entry_owned.clone(),
+                                            installed,
+                                            existing_declared.clone(),
+                                            existing_granted.clone(),
+                                        ));
+                                    }
+                                } else {
+                                    crate::plugin_catalog::install(s, entry_owned.clone(), None);
+                                }
+                            })
                             .build(k)
                             .cursor(Cursor::Pointer)
                             .key(format!("cat-install-{}", entry.id))
@@ -3273,10 +3595,10 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
         menu = menu.separator().item(item(Act::Properties, &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)));
     }
     if !picker
-        && n == 0
         && matches!(s.panes[p].loc, Location::Local(_))
         && !s.plugins.is_empty()
     {
+        use crate::plugins::CommandScope;
         let mut added_sep = false;
         for (pi, plugin) in s.plugins.iter().enumerate() {
             if !plugin.enabled() {
@@ -3288,7 +3610,11 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
             for (ci, cmd) in cmds.iter().enumerate() {
                 let has_view = cmd.view.is_some();
                 let has_run = cmd.run.is_some();
-                if !has_view && !has_run {
+                let show_view = has_view && n == 0;
+                let show_run = has_run
+                    && ((n == 0 && matches!(cmd.scope, CommandScope::Folder | CommandScope::Any))
+                        || (n > 0 && matches!(cmd.scope, CommandScope::Selection | CommandScope::Any)));
+                if !show_view && !show_run {
                     continue;
                 }
                 if !added_sep {
@@ -3298,7 +3624,7 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
                 let pid = plugin_id.clone();
                 let cid = cmd.id.clone();
                 let item = MenuItem::new(cmd.label.clone()).icon(&icons::M_PLUGIN).shortcut(plugin_name.clone());
-                let item = if has_view {
+                let item = if show_view {
                     let active = s.panes[p].plugin_view == Some((pi, ci, s.panes[p].moves));
                     item.checked(active).on_select_tx(move |s: &mut State, _tx: &mut Tx| {
                         s.menu = None;
@@ -3319,8 +3645,14 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
                         let Some((cur_pi, cur_ci)) = s.plugins.find_command(&pid, &cid) else {
                             return;
                         };
+                        let selection: Vec<PathBuf> = s.panes[p]
+                            .entries
+                            .iter()
+                            .filter(|e| s.panes[p].selected.contains(&e.id))
+                            .filter_map(|e| s.panes[p].loc.local_path(e))
+                            .collect();
                         if let Location::Local(dir) = s.panes[p].loc.clone()
-                            && let Err(err) = s.plugins.run_command(cur_pi, cur_ci, &dir, Some(tx))
+                            && let Err(err) = s.plugins.run_command(cur_pi, cur_ci, &dir, &selection, Some(tx))
                         {
                             s.status = err;
                         }

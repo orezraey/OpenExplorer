@@ -9,8 +9,9 @@ const SIZES = {
     medium: { label: "Medium", w: 84, h: 126, tileW: 96 },
 };
 
+const savedSize = oe.storage && typeof oe.storage.get === "function" ? oe.storage.get("coverSize") : null;
 const cache = new Map();
-let coverSize = "large";
+let coverSize = savedSize === "medium" || savedSize === "large" ? savedSize : "large";
 let selectedPath = null;
 
 function extOf(name) {
@@ -98,6 +99,9 @@ function sizeButton(key, active, dark) {
             hover: active ? "#1d4ed8" : "hover",
             onPress() {
                 coverSize = key;
+                if (oe.storage && typeof oe.storage.set === "function") {
+                    oe.storage.set("coverSize", key);
+                }
             },
         },
         [
@@ -157,7 +161,12 @@ function gameTile(game, spec, dark) {
             border: isSelected ? selBorder : undefined,
             borderWidth: isSelected ? 1 : 0,
             onPress() {
-                selectedPath = game.path;
+                if (selectedPath === game.path) {
+                    selectedPath = null;
+                    oe.navigate(game.path).catch(() => {});
+                } else {
+                    selectedPath = game.path;
+                }
             },
         },
         [
@@ -175,7 +184,7 @@ function gameTile(game, spec, dark) {
 
 module.exports = {
     name: "Games",
-    version: "1.0",
+    version: "1.1",
     description: "Show game subfolders as a resizable cover grid (cover.png / cover.jpg)",
     commands: [
         {
