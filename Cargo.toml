@@ -14,6 +14,8 @@ rune-kit = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 # The interface's languages: catalogs built from crates/i18n/locales, CLDR plurals, the system's
 # preferred languages.
 rune-i18n = { git = "https://github.com/anomalyco/rune", branch = "dev" }
+# Scripts in JavaScript/TypeScript run in a sandbox (PsychoScript, pure Rust): the start of plugins.
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 
 # Rune builds against patched winit, wgpu-hal, parley_engine and accesskit_windows. A dependency's
 # [patch] doesn't reach us, so an app repeats Rune's table from the same branch (Rune README,

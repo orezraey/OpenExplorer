@@ -80,6 +80,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.is_placeholder {
         return el();
     }
+    crate::sync_plugin_roots(s);
     let k = window_kit(s, cx, hover_motion(s));
     cx.caption_color(k.c.text_base);
     let title_leading = row()
@@ -2712,6 +2713,43 @@ pub(crate) fn context(s: &State, k: &Kit, picker: bool, layer: &mut Vec<El>) -> 
     }
     if n > 0 {
         menu = menu.separator().item(item(Act::Properties, &icons::M_PROPERTIES, "Alt+Enter", true, |s, p, _| actions::properties(s, p)));
+    }
+    if !picker
+        && n == 0
+        && matches!(s.panes[p].loc, Location::Local(_))
+        && !s.plugins.is_empty()
+    {
+        let mut added_sep = false;
+        for (pi, plugin) in s.plugins.iter().enumerate() {
+            let plugin_name = plugin.name().to_string();
+            let cmds = plugin.commands();
+            for (ci, cmd) in cmds.iter().enumerate() {
+                if cmd.view.is_none() {
+                    continue;
+                }
+                if !added_sep {
+                    menu = menu.separator();
+                    added_sep = true;
+                }
+                let active = s.panes[p].plugin_view == Some((pi, ci, s.panes[p].moves));
+                menu = menu.item(
+                    MenuItem::new(cmd.label.clone())
+                        .icon(&icons::M_PLUGIN)
+                        .shortcut(plugin_name.clone())
+                        .checked(active)
+                        .on_select_tx(move |s: &mut State, _tx: &mut Tx| {
+                            s.menu = None;
+                            let cur = Some((pi, ci, s.panes[p].moves));
+                            if s.panes[p].plugin_view == cur {
+                                s.panes[p].plugin_view = None;
+                            } else {
+                                s.panes[p].plugin_view = cur;
+                            }
+                            crate::sync_plugin_roots(s);
+                        }),
+                );
+            }
+        }
     }
     menu.build(&menu_kit(k), layer)
 }
@@ -6787,7 +6825,29 @@ pub(crate) fn pane(s: &State, k: &Kit, p: usize, backdrop: bool, layer: &mut Vec
                                 .child(el().w(1.0).h_full().fill(k.c.border_weak)),
                         );
                 }
-                body.child(solid(list(s, k, p)))
+                let view_el = if s.panes[p].has_active_plugin_view()
+                    && let Some((pi, ci, _)) = s.panes[p].plugin_view
+                    && let Location::Local(ref dir) = s.panes[p].loc
+                {
+                    col()
+                        .key("list")
+                        .w(0.0)
+                        .grow(1.0)
+                        .h_full()
+                        .min_w(0.0)
+                        .min_h(0.0)
+                        .on_press(move |s: &mut State| s.active = p)
+                        .on_secondary_press(move |s: &mut State, at: rune::PointerPress, tx: &mut Tx| {
+                            s.active = p;
+                            s.panes[p].selected.clear();
+                            tx.focus(pane_key(p), false);
+                            s.menu = Some((p, at));
+                        })
+                        .child(s.plugins.render_pane_view(p, pi, ci, dir, s.panes[p].version, k.dark))
+                } else {
+                    list(s, k, p)
+                };
+                body.child(solid(view_el))
             })
             .child(statusbar(s, k, p));
     }

@@ -9,6 +9,8 @@ edition.workspace = true
 rune = { workspace = true, features = ["avif", "jxl"] }
 # `markdown`: the release notes in the update window, and Markdown files in the preview.
 rune-kit = { workspace = true, features = ["markdown"] }
+# Plugins: sandboxed JavaScript/TypeScript scripts (`plugins.rs`).
+rune-psychoscript = { workspace = true }
 # The preview reads text files in UTF-16 and Windows-1252 too.
 encoding_rs = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

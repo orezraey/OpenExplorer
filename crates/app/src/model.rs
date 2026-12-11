@@ -397,7 +397,10 @@ pub struct Pane {
     /// time now, and list it again when another program changed what it holds. None while the
     /// listing wasn't read from the disk (another place, or rows put there by hand), and for a
     /// folder a server answers for (see [`crate::mounts::on_local_disk`]): Atualizar only there.
+    /// Time of the local folder when last listed, if read from disk.
     pub folder_time: Option<(PathBuf, Option<SystemTime>)>,
+    /// Active plugin view on this pane: `(plugin_index, command_index, pane_moves)`.
+    pub plugin_view: Option<(usize, usize, u64)>,
 }
 
 /// How a pane orders entries: folders first, as in Explorer, then by the column (`by`), ties
@@ -431,6 +434,13 @@ fn by_column(col: SortCol, a: &Entry, b: &Entry) -> Ordering {
 }
 
 impl Pane {
+    /// Whether this pane is currently showing a plugin's custom view for its local folder.
+    pub fn has_active_plugin_view(&self) -> bool {
+        self.plugin_view.is_some_and(|(_, _, moves)| moves == self.moves)
+            && self.error.is_none()
+            && matches!(self.loc, Location::Local(_))
+    }
+
     /// How the pane lays out its items: Este Computador's disks always as tiles with their
     /// free space, as Explorer shows them; any other folder as the pane's chosen mode.
     pub fn shown_mode(&self) -> ViewMode {
@@ -457,6 +467,7 @@ impl Pane {
             moves: 0,
             cursor_was: None,
             folder_time: None,
+            plugin_view: None,
         }
     }
 
@@ -477,6 +488,7 @@ impl Pane {
         self.reveal = None;
         self.cursor_was = None;
         self.moves += 1;
+        self.plugin_view = None;
         self.entries.clear();
         self.version += 1;
         self.folder_time = None;

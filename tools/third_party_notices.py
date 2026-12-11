@@ -208,8 +208,24 @@ def license_files(folder):
     return found
 
 
+def resolve_pointer(path, root):
+    """Git symlinks checked out on Windows are plain files containing a relative path;
+    follow one that stays inside the package's checkout root (or folder)."""
+    text = read_text(path)
+    if len(text) < 200 and "\n" not in text and text:
+        base = (root or path.parent).resolve()
+        try:
+            target = (path.parent / text).resolve()
+            if target.is_file() and target.is_relative_to(base):
+                return target
+        except OSError:
+            pass
+    return path
+
+
 def own_files(package):
     folder = package_dir(package)
+    root = checkout_root(package)
     files = license_files(folder)
     if package.get("license_file"):
         extra = (folder / package["license_file"]).resolve()
@@ -219,7 +235,7 @@ def own_files(package):
         path = folder / nested
         if path.is_file():
             files.append(path)
-    return files
+    return [resolve_pointer(f, root) for f in files]
 
 
 # --- license expressions ---------------------------------------------------------------------

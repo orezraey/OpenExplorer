@@ -45,6 +45,7 @@ mod settings;
 mod showcase;
 mod sharing;
 mod places;
+mod plugins;
 mod power;
 mod preview;
 mod preview_pdf;
@@ -541,6 +542,8 @@ struct State {
     previews: preview::Previews,
     /// Opções' Licenças de terceiros, open over it (see [`licenses`]).
     licenses: Option<licenses::Licenses>,
+    /// Loaded community JS plugins (`plugins/<id>/init.js`).
+    plugins: plugins::Plugins,
 }
 
 /// Receipt or error passed via `--update-receipt` / `--update-error` on relaunch after an update.
@@ -938,6 +941,7 @@ impl State {
             preview_zoom: Default::default(),
             previews: Default::default(),
             licenses: None,
+            plugins: Default::default(),
         }
     }
 
@@ -1489,6 +1493,7 @@ fn init() -> State {
         preview_zoom: Default::default(),
         previews: Default::default(),
         licenses: None,
+        plugins: Default::default(),
     };
     if let Some(notice) = STARTUP_UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         match notice {
@@ -1523,7 +1528,17 @@ fn setup(s: &mut State, waker: Waker) {
         }
     });
     s.posters.start(rune::ImageCache::new(combined.clone()));
-    s.waker = Some(combined);
+    s.waker = Some(combined.clone());
+    if !rune::is_headless() || s.plugins.has_pending_dir() {
+        let plugin_images = std::rc::Rc::new(rune::ImageCache::new(combined.clone()));
+        s.plugins.start_with_default(openexplorer_gdrive::config_dir().join("plugins"), plugin_images, combined.clone());
+        if s.panes[0].has_active_plugin_view()
+            && let Some(gi) = s.plugins.index_of("games")
+        {
+            s.panes[0].plugin_view = Some((gi, 0, s.panes[0].moves));
+        }
+        sync_plugin_roots(s);
+    }
     // A preview a scene opened, before there was a decoder.
     if s.preview.is_some() {
         preview::start(s);
@@ -2027,6 +2042,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.icons.set_big(big);
     let icons_came = s.icons.settle();
     let mut changed = std::mem::take(&mut s.main_dirty) | icons_came;
+    sync_plugin_roots(s);
+    changed |= s.plugins.poll(now, tx);
     // What came for Procurar pasta's window (its pane's listing, its tree's folders, icons) is
     // taken in here: it's woken to draw it.
     let mut for_picker = icons_came;
@@ -2915,6 +2932,30 @@ pub(crate) fn set_pane_layout(s: &mut State, layout: settings::PaneLayout) {
         s.lasso = None;
     }
     s.main_tab = MainTab::Explore;
+    sync_plugin_roots(s);
+}
+
+/// Keeps plugin filesystem confinement aligned with the local folders whose plugin views are
+/// currently visible on screen.
+pub(crate) fn sync_plugin_roots(s: &State) {
+    let roots = if s.main_tab == MainTab::Explore {
+        let count = s.settings.pane_layout.count();
+        (0..count)
+            .filter_map(|p| {
+                if !s.tabs[p].is_picker()
+                    && s.panes[p].has_active_plugin_view()
+                    && let Location::Local(dir) = &s.panes[p].loc
+                {
+                    Some(dir.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    s.plugins.sync_roots(roots);
 }
 
 /// Sets the file display mode (Extra large / Large / Medium icons, List, Details) for pane `p`.
@@ -2926,6 +2967,8 @@ pub(crate) fn set_view_mode(s: &mut State, p: usize, mode: model::ViewMode) {
         return;
     }
     s.panes[p].view_mode = mode;
+    s.panes[p].plugin_view = None;
+    sync_plugin_roots(s);
     if s.lasso.as_ref().is_some_and(|l| l.pane == p) {
         s.lasso = None;
     }
@@ -3476,6 +3519,7 @@ fn switch(s: &mut State, p: usize, loc: Location) {
     s.kbd_sel[p].stop();
     s.row_reorder[p].clear();
     s.panes[p].go(loc);
+    sync_plugin_roots(s);
     list(s, p, false);
     tree::follow(s, p);
 }
@@ -3921,6 +3965,104 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
         set_view_mode(s, p, view);
         return true;
     }
+    // While a plugin view replaces the file list, keep pane-level shortcuts working and never act
+    // on the hidden list selection.
+    if s.panes[p].has_active_plugin_view() {
+        return match &ev.key {
+            Key::ContextMenu | Key::Function(10) if menu_key(ev) => {
+                menu_from_keys(s, p, tx);
+                true
+            }
+            _ if ev.is_command('v') => {
+                actions::paste(s, p);
+                true
+            }
+            _ if ev.is_command('y') || (ev.is_command('z') && ev.mods.shift) => {
+                undo::undo(s, true);
+                true
+            }
+            _ if ev.is_command('z') => {
+                undo::undo(s, false);
+                true
+            }
+            _ if ev.is_command('n') && ev.mods.shift => {
+                actions::ask_new_folder(s, p, tx);
+                true
+            }
+            Key::Function(2) => {
+                let in_view = s.tabs[p].active.and_then(|i| s.tabs[p].items.get(i)).map(|t| t.id);
+                if let Some((_, id)) = s.tab_armed.filter(|&(q, id)| q == p && in_view == Some(id)) {
+                    tabs::start_rename(s, p, id);
+                    true
+                } else {
+                    false
+                }
+            }
+            Key::Function(4) if !ev.mods.alt => {
+                actions::edit_address(s, p);
+                true
+            }
+            Key::Function(5) => {
+                refresh(s, p);
+                true
+            }
+            _ if ev.is_command('l') => {
+                actions::edit_address(s, p);
+                true
+            }
+            Key::Text(t) if ev.mods.alt && t.eq_ignore_ascii_case("d") => {
+                actions::edit_address(s, p);
+                true
+            }
+            Key::BrowserBack => {
+                go_back(s, p);
+                true
+            }
+            Key::BrowserForward => {
+                go_forward(s, p);
+                true
+            }
+            Key::Left if ev.mods.alt => {
+                go_back(s, p);
+                true
+            }
+            Key::Right if ev.mods.alt => {
+                go_forward(s, p);
+                true
+            }
+            Key::Up if ev.mods.alt => {
+                go_up(s, p);
+                true
+            }
+            Key::Backspace => {
+                go_back(s, p);
+                true
+            }
+            Key::Tab if ev.mods.shift => {
+                tx.focus(ui::tree_key(p), true);
+                true
+            }
+            Key::Tab if p == PICKER_PANE => false,
+            Key::Tab => {
+                let count = s.settings.pane_layout.count();
+                if count > 1 {
+                    let next = (p + 1) % count;
+                    s.active = next;
+                    tx.focus(pane_key(next), true);
+                }
+                true
+            }
+            _ if (ev.is_command('f') || ev.is_command('e') || ev.key == Key::Function(3)) && !matches!(s.panes[p].loc, Location::Mock(_)) => {
+                tx.focus(ui::search_key(p), true);
+                true
+            }
+            _ if ev.is_command('r') => {
+                refresh(s, p);
+                true
+            }
+            _ => false,
+        };
+    }
     let to = match &ev.key {
         Key::ContextMenu | Key::Function(10) if menu_key(ev) => {
             menu_from_keys(s, p, tx);
@@ -4184,6 +4326,9 @@ fn menu_key(ev: &KeyEvent) -> bool {
 /// own handling of these keys never reaches the list's right-click handler.
 fn menu_from_keys(s: &mut State, p: usize, tx: &mut Tx) {
     s.active = p;
+    if s.panes[p].has_active_plugin_view() {
+        s.panes[p].selected.clear();
+    }
     let pane = &s.panes[p];
     let row = if pane.selected.is_empty() {
         None
@@ -5308,6 +5453,121 @@ fn about_scene(s: &mut State, licenses: bool, dark: bool) {
     }
 }
 
+/// Community plugins prototype scene: the left pane shows a temp folder of mock games via
+/// `plugins/games` (no real Desktop), and the right pane holds mock Drive from `showcase`.
+fn plugins_games_scene(s: &mut State) {
+    fn write_rgb_png(path: &std::path::Path, w: u32, h: u32, top: [u8; 3], bot: [u8; 3], accent: [u8; 3]) {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in data {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+        fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
+            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(body);
+            let mut crc_buf = Vec::with_capacity(4 + body.len());
+            crc_buf.extend_from_slice(tag);
+            crc_buf.extend_from_slice(body);
+            out.extend_from_slice(&crc32(&crc_buf).to_be_bytes());
+        }
+        let stride = 1 + (w as usize) * 3;
+        let mut raw = Vec::with_capacity(stride * (h as usize));
+        for y in 0..h {
+            raw.push(0);
+            let t = y as f32 / (h.saturating_sub(1).max(1) as f32);
+            let r0 = (top[0] as f32 * (1.0 - t) + bot[0] as f32 * t) as u8;
+            let g0 = (top[1] as f32 * (1.0 - t) + bot[1] as f32 * t) as u8;
+            let b0 = (top[2] as f32 * (1.0 - t) + bot[2] as f32 * t) as u8;
+            let band = y > h * 3 / 8 && y < h * 5 / 8;
+            for x in 0..w {
+                if band && x > w / 5 && x < w * 4 / 5 {
+                    raw.extend_from_slice(&accent);
+                } else {
+                    raw.extend_from_slice(&[r0, g0, b0]);
+                }
+            }
+        }
+        let mut zlib = vec![0x78, 0x01];
+        let mut pos = 0usize;
+        while pos < raw.len() {
+            let end = (pos + 65_535).min(raw.len());
+            let block = &raw[pos..end];
+            let last = u8::from(end == raw.len());
+            zlib.push(last);
+            let len = block.len() as u16;
+            zlib.extend_from_slice(&len.to_le_bytes());
+            zlib.extend_from_slice(&(!len).to_le_bytes());
+            zlib.extend_from_slice(block);
+            pos = end;
+        }
+        let (mut s1, mut s2) = (1u32, 0u32);
+        for &b in &raw {
+            s1 = (s1 + u32::from(b)) % 65_521;
+            s2 = (s2 + s1) % 65_521;
+        }
+        zlib.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+        let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        chunk(&mut png, b"IHDR", &ihdr);
+        chunk(&mut png, b"IDAT", &zlib);
+        chunk(&mut png, b"IEND", &[]);
+        let _ = std::fs::write(path, png);
+    }
+
+    showcase::main_scene(s);
+    s.transfers.clear();
+    s.show_tree[0] = false;
+
+    let dir = std::env::temp_dir().join("openexplorer-plugins-games-scene");
+    let _ = std::fs::remove_dir_all(&dir);
+    type CoverPalette = ([u8; 3], [u8; 3], [u8; 3]);
+    let games: [(&str, Option<CoverPalette>); 8] = [
+        ("Ember Keep", Some(([224, 96, 32], [68, 20, 12], [250, 198, 92]))),
+        ("Frostline", Some(([178, 222, 250], [64, 134, 210], [240, 248, 255]))),
+        ("Hollow Peaks", Some(([36, 58, 98], [180, 132, 82], [236, 212, 168]))),
+        ("Lantern Road", None),
+        ("Moss & Iron", Some(([68, 106, 54], [28, 46, 24], [164, 186, 138]))),
+        ("Neon Drift", Some(([38, 12, 68], [186, 36, 148], [64, 236, 224]))),
+        ("Paper Knights", Some(([236, 224, 196], [198, 182, 146], [162, 36, 32]))),
+        ("Quiet Orbit", Some(([18, 28, 52], [32, 60, 96], [220, 228, 242]))),
+    ];
+    let mut entries = Vec::new();
+    for (name, palette) in games {
+        let sub = dir.join(name);
+        let _ = std::fs::create_dir_all(&sub);
+        if let Some((top, bot, accent)) = palette {
+            write_rgb_png(&sub.join("cover.png"), 232, 348, top, bot, accent);
+        }
+        entries.push(Entry {
+            id: name.into(),
+            name: name.into(),
+            is_dir: true,
+            size: None,
+            modified: None,
+            target: None,
+            mime: None,
+            md5: None,
+            starred: false,
+            drive_origin: None,
+        });
+    }
+    s.panes[0].go(Location::Local(dir));
+    s.panes[0].set_entries(Ok(entries));
+    s.panes[0].free = Some(684_500_000_000);
+    s.plugins.set_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
+    s.panes[0].plugin_view = Some((0, 0, s.panes[0].moves));
+}
+
 /// A folder of sample files in %TEMP% (a README, a Rust file, a spreadsheet as CSV, notes, a
 /// picture, a 12-page manual and a PDF that needs a password), the left pane on it, and `name`
 /// in the preview.
@@ -6303,6 +6563,7 @@ fn main() {
                 });
                 s.dialog = Some(actions::Dialog::Update);
             }),
+            ("plugins-games", plugins_games_scene),
         ],
         ..AppSpec::new("Open Explorer", (1280.0, 760.0), init, ui::view)
     };
@@ -6499,7 +6760,11 @@ fn main() {
     let mut main_app = rune::App::new(main_spec)
         // A headless capture waits for the preview's picture to decode.
         .settle_ready(std::time::Duration::from_secs(5), |s: &State| {
-            if s.is_placeholder { SHARED_STATE.with(|c| c.borrow().as_ref().is_none_or(preview::settled)) } else { preview::settled(s) }
+            if s.is_placeholder {
+                SHARED_STATE.with(|c| c.borrow().as_ref().is_none_or(|st| preview::settled(st) && st.plugins.settled()))
+            } else {
+                preview::settled(s) && s.plugins.settled()
+            }
         })
         .titlebar(rune::Titlebar::new(34.0))
         .wheel_glide(initial.wheel_scroll.glides())
