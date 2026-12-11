@@ -175,6 +175,8 @@ function gameTile(game, spec, dark) {
 
 module.exports = {
     name: "Games",
+    version: "1.0",
+    description: "Show game subfolders as a resizable cover grid (cover.png / cover.jpg)",
     commands: [
         {
             id: "games",

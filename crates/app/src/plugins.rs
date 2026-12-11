@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::rc::Rc;
@@ -15,15 +15,16 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
+use openexplorer_i18n::t;
 use rune::{El, Image, ImageCache, SurfaceFit, Tx, Waker, el};
 use rune_psychoscript::{Completer, Data, HostNode, JsError, JsFn, JsObj, LogLevel, Script, ScriptOptions, Sources};
+use serde::{Deserialize, Serialize};
 
 use crate::State;
 use crate::model::Location;
 
 /// One command exported by a plugin.
 pub struct PluginCommand {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub id: String,
     pub label: String,
     pub view: Option<JsFn>,
@@ -33,15 +34,82 @@ pub struct PluginCommand {
 #[derive(Default)]
 struct LoadedMeta {
     name: String,
+    version: Option<String>,
+    description: Option<String>,
     commands: Vec<PluginCommand>,
 }
 
-/// One loaded community plugin (`<plugins_dir>/<id>/init.js`).
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct CachedMeta {
+    name: String,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct StoredPluginState {
+    disabled: BTreeSet<String>,
+    meta: HashMap<String, CachedMeta>,
+}
+
+static STATE_SAVE_NONCE: AtomicU64 = AtomicU64::new(1);
+const MAX_STATE_BYTES: u64 = 1024 * 1024;
+
+impl StoredPluginState {
+    fn load(path: &Path) -> Self {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return Self::default();
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_STATE_BYTES {
+            return Self::default();
+        }
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let Ok(json) = serde_json::to_string_pretty(self) else {
+            return;
+        };
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("plugins-state.json");
+        let nonce = STATE_SAVE_NONCE.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{fname}.{}.{nonce}.tmp", std::process::id()));
+        use std::io::Write as _;
+        let res = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .and_then(|mut f| {
+                f.write_all(json.as_bytes())?;
+                f.sync_all()
+            })
+            .and_then(|()| std::fs::rename(&tmp, path));
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+/// One loaded or disabled community plugin (`<plugins_dir>/<id>/init.js`).
 pub struct Plugin {
     pub id: String,
-    script: Script,
+    dir: PathBuf,
+    script: Option<Script>,
     meta: Rc<RefCell<LoadedMeta>>,
     action_roots: Arc<Mutex<Vec<PathBuf>>>,
+    enabled: bool,
+    static_error: Option<String>,
 }
 
 impl Plugin {
@@ -51,6 +119,28 @@ impl Plugin {
 
     pub fn commands(&self) -> Ref<'_, [PluginCommand]> {
         Ref::map(self.meta.borrow(), |m| m.commands.as_slice())
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn version(&self) -> Option<String> {
+        self.meta.borrow().version.clone()
+    }
+
+    pub fn description(&self) -> Option<String> {
+        self.meta.borrow().description.clone()
+    }
+
+    pub fn error(&self) -> Option<String> {
+        if let Some(err) = &self.static_error {
+            return Some(err.clone());
+        }
+        self.script
+            .as_ref()
+            .and_then(|s| s.error())
+            .map(|e| e.message)
     }
 }
 
@@ -139,15 +229,32 @@ pub struct Plugins {
     images: Option<Rc<ImageCache>>,
     waker: Option<Waker>,
     outbox: Option<Sender<crate::Msg>>,
+    dir: Option<PathBuf>,
+    state_path: Option<PathBuf>,
+    state: StoredPluginState,
     pending_dir: Option<PathBuf>,
     pending_ops: Arc<AtomicUsize>,
     pending_images: Rc<RefCell<Vec<Image>>>,
     last_error: Arc<Mutex<Option<String>>>,
 }
 
+/// Mock installed plugin entry for headless Opções scenes without touching disk or VMs.
+pub struct PreviewPlugin<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub version: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub enabled: bool,
+    pub error: Option<&'a str>,
+}
+
 impl Plugins {
     pub fn is_empty(&self) -> bool {
         self.plugins.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.plugins.len()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Plugin> {
@@ -156,6 +263,20 @@ impl Plugins {
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
         self.plugins.iter().position(|p| p.id == id)
+    }
+
+    pub fn is_installed(&self, id: &str) -> bool {
+        self.plugins.iter().any(|p| p.id == id)
+    }
+
+    pub fn installed_version(&self, id: &str) -> Option<String> {
+        self.plugins.iter().find(|p| p.id == id).and_then(Plugin::version)
+    }
+
+    pub fn dir(&self) -> PathBuf {
+        self.dir
+            .clone()
+            .unwrap_or_else(|| openexplorer_gdrive::config_dir().join("plugins"))
     }
 
     pub fn has_pending_dir(&self) -> bool {
@@ -167,7 +288,36 @@ impl Plugins {
         self.pending_dir = Some(dir);
     }
 
-    /// Starts plugins from `pending_dir` if set, otherwise `default_dir`.
+    #[cfg(test)]
+    pub(crate) fn set_state_path(&mut self, path: PathBuf) {
+        self.state_path = Some(path);
+    }
+
+    /// Populates mock installed plugins for headless Opções scenes without touching disk or VMs.
+    pub fn set_preview_plugins(&mut self, items: Vec<PreviewPlugin<'_>>) {
+        self.pending_dir = None;
+        self.state_path = None;
+        self.state = StoredPluginState::default();
+        self.plugins = items
+            .into_iter()
+            .map(|item| Plugin {
+                id: item.id.to_string(),
+                dir: PathBuf::new(),
+                script: None,
+                meta: Rc::new(RefCell::new(LoadedMeta {
+                    name: item.name.to_string(),
+                    version: item.version.map(str::to_string),
+                    description: item.description.map(str::to_string),
+                    commands: Vec::new(),
+                })),
+                action_roots: Arc::new(Mutex::new(Vec::new())),
+                enabled: item.enabled,
+                static_error: item.error.map(str::to_string),
+            })
+            .collect();
+    }
+
+    /// Starts plugins from `pending_dir` if set, otherwise `default_dir` + persisted state file.
     pub fn start_with_default(
         &mut self,
         default_dir: PathBuf,
@@ -175,15 +325,43 @@ impl Plugins {
         waker: Waker,
         outbox: Option<Sender<crate::Msg>>,
     ) {
-        let dir = self.pending_dir.take().unwrap_or(default_dir);
+        let dir = if let Some(custom) = self.pending_dir.take() {
+            self.state_path = None;
+            custom
+        } else {
+            self.state_path = Some(openexplorer_gdrive::config_dir().join("plugins-state.json"));
+            default_dir
+        };
         self.start(&dir, images, waker, outbox);
     }
 
     /// Loads every `<dir>/<id>/init.js` plugin and attaches `images`, `waker` and `outbox`.
     pub fn start(&mut self, dir: &Path, images: Rc<ImageCache>, waker: Waker, outbox: Option<Sender<crate::Msg>>) {
+        self.dir = Some(dir.to_path_buf());
         self.images = Some(images);
         self.waker = Some(waker);
         self.outbox = outbox;
+        self.state = self
+            .state_path
+            .as_deref()
+            .map(StoredPluginState::load)
+            .unwrap_or_default();
+        self.scan_dir(dir);
+    }
+
+    /// Re-scans the configured plugins directory, preserving enabled/disabled state.
+    pub fn reload(&mut self) {
+        let dir = self.dir();
+        self.scan_dir(&dir);
+    }
+
+    fn save_state(&self) {
+        if let Some(path) = &self.state_path {
+            self.state.save(path);
+        }
+    }
+
+    fn scan_dir(&mut self, dir: &Path) {
         self.plugins.clear();
         *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if !dir.is_dir() {
@@ -193,9 +371,16 @@ impl Plugins {
         let mut subdirs: Vec<(String, PathBuf)> = rd
             .flatten()
             .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    return None;
+                }
                 let p = e.path();
-                if p.is_dir() && p.join("init.js").is_file() {
-                    Some((e.file_name().to_string_lossy().into_owned(), p))
+                let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                    return None;
+                };
+                if !meta.file_type().is_symlink() && meta.is_dir() && p.join("init.js").is_file() {
+                    Some((name, p))
                 } else {
                     None
                 }
@@ -203,29 +388,78 @@ impl Plugins {
             .collect();
         subdirs.sort_by(|a, b| a.0.cmp(&b.0));
 
+        let mut meta_changed = false;
         for (id, folder) in subdirs {
-            if let Some(plugin) = self.load_one(&id, &folder) {
-                self.plugins.push(plugin);
-            }
+            let enabled = !self.state.disabled.contains(&id);
+            let cached = self.state.meta.get(&id).cloned();
+            let initial = match cached {
+                Some(c) => LoadedMeta {
+                    name: if c.name.is_empty() { id.clone() } else { c.name },
+                    version: c.version,
+                    description: c.description,
+                    commands: Vec::new(),
+                },
+                None => LoadedMeta {
+                    name: id.clone(),
+                    version: None,
+                    description: None,
+                    commands: Vec::new(),
+                },
+            };
+            let meta_out = Rc::new(RefCell::new(initial));
+            let action_roots = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+            let (script, static_error) = if enabled {
+                match self.load_script(&id, &folder, &meta_out, &action_roots) {
+                    Ok(s) => {
+                        let m = meta_out.borrow();
+                        let fresh = CachedMeta {
+                            name: m.name.clone(),
+                            version: m.version.clone(),
+                            description: m.description.clone(),
+                        };
+                        let stale = self.state.meta.get(&id).is_none_or(|prev| {
+                            prev.name != fresh.name || prev.version != fresh.version || prev.description != fresh.description
+                        });
+                        if stale {
+                            self.state.meta.insert(id.clone(), fresh);
+                            meta_changed = true;
+                        }
+                        (Some(s), None)
+                    }
+                    Err(err) => (None, Some(err)),
+                }
+            } else {
+                (None, None)
+            };
+            self.plugins.push(Plugin {
+                id,
+                dir: folder,
+                script,
+                meta: meta_out,
+                action_roots,
+                enabled,
+                static_error,
+            });
+        }
+        if meta_changed {
+            self.save_state();
         }
     }
 
-    fn load_one(&self, id: &str, folder: &Path) -> Option<Plugin> {
-        let sources = match Sources::from_dir(folder) {
-            Ok(s) => s,
-            Err(err) => {
-                openexplorer_gdrive::log(&format!("plugin {id}: failed to read sources: {err}"));
-                return None;
-            }
-        };
-        let meta_out = Rc::new(RefCell::new(LoadedMeta {
-            name: id.to_string(),
-            commands: Vec::new(),
-        }));
+    fn load_script(
+        &self,
+        id: &str,
+        folder: &Path,
+        meta_out: &Rc<RefCell<LoadedMeta>>,
+        action_roots: &Arc<Mutex<Vec<PathBuf>>>,
+    ) -> Result<Script, String> {
+        let sources = Sources::from_dir(folder).map_err(|err| {
+            openexplorer_gdrive::log(&format!("plugin {id}: failed to read sources: {err}"));
+            err.to_string()
+        })?;
         let meta_ref = meta_out.clone();
         let meta_move = meta_out.clone();
         let fallback_name = id.to_string();
-        let action_roots = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
         let action_roots_host = action_roots.clone();
         let roots_host = self.allowed_roots.clone();
         let ops_counter = self.pending_ops.clone();
@@ -399,12 +633,16 @@ impl Plugins {
             .start(move |ctx, mod_val, _| {
                 let mut next = LoadedMeta {
                     name: fallback_name.clone(),
+                    version: None,
+                    description: None,
                     commands: Vec::new(),
                 };
                 if let Some(obj) = JsObj::pin(ctx, mod_val) {
                     if let Some(name) = obj.get_str(ctx, "name").filter(|s| !s.trim().is_empty()) {
                         next.name = name;
                     }
+                    next.version = obj.get_str(ctx, "version").filter(|s| !s.trim().is_empty());
+                    next.description = obj.get_str(ctx, "description").filter(|s| !s.trim().is_empty());
                     if let Some(arr) = obj.get(ctx, "commands")
                         && let Some(len) = ctx.array_len(arr)
                     {
@@ -506,12 +744,177 @@ impl Plugins {
         if let Some(err) = script.error() {
             openexplorer_gdrive::log(&format!("plugin {id}: failed to start: {err}"));
         }
-        Some(Plugin {
-            id: id.to_string(),
-            script,
-            meta: meta_out,
-            action_roots,
-        })
+        Ok(script)
+    }
+
+    /// Updates cached metadata for `id` so disabled plugins updated from the catalog immediately
+    /// reflect their new version and description before being re-enabled.
+    pub fn cache_catalog_meta(&mut self, id: &str, name: &str, version: &str, description: &str) {
+        self.state.meta.insert(
+            id.to_string(),
+            CachedMeta {
+                name: name.to_string(),
+                version: (!version.trim().is_empty()).then(|| version.to_string()),
+                description: (!description.trim().is_empty()).then(|| description.to_string()),
+            },
+        );
+        self.save_state();
+    }
+
+    /// Snapshots `(plugin_id, command_ids)` before a reload or uninstall so active/inactive pane
+    /// views can be remapped accurately even when alphabetical indices shift.
+    pub fn view_snapshot(&self) -> Vec<(String, Vec<String>)> {
+        self.plugins
+            .iter()
+            .map(|p| {
+                let cmds = p.commands().iter().map(|c| c.id.clone()).collect();
+                (p.id.clone(), cmds)
+            })
+            .collect()
+    }
+
+    /// Resolves `(plugin_id, cmd_id)` to current `(pi, ci)` if that plugin exists and is enabled.
+    pub fn find_command(&self, plugin_id: &str, cmd_id: &str) -> Option<(usize, usize)> {
+        let pi = self.index_of(plugin_id)?;
+        let plugin = &self.plugins[pi];
+        if !plugin.enabled {
+            return None;
+        }
+        let ci = plugin.commands().iter().position(|c| c.id == cmd_id)?;
+        Some((pi, ci))
+    }
+
+    /// Enables or disables plugin `id`, tearing down or starting its JS VM and saving state.
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        let Some(pi) = self.index_of(id) else {
+            return Err(t!("plugins.err_not_found").into());
+        };
+        if !enabled {
+            self.state.disabled.insert(id.to_string());
+            let plugin = &mut self.plugins[pi];
+            plugin.enabled = false;
+            plugin.script = None;
+            plugin.static_error = None;
+            plugin.action_roots.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            let cached = {
+                let mut m = plugin.meta.borrow_mut();
+                m.commands.clear();
+                CachedMeta {
+                    name: m.name.clone(),
+                    version: m.version.clone(),
+                    description: m.description.clone(),
+                }
+            };
+            self.state.meta.insert(id.to_string(), cached);
+            self.save_state();
+            return Ok(());
+        }
+
+        let dir = self.plugins[pi].dir.clone();
+        if !dir.is_dir() {
+            return Err(t!("plugins.err_folder_missing").into());
+        }
+        self.state.disabled.remove(id);
+        let meta_rc = self.plugins[pi].meta.clone();
+        let roots_rc = self.plugins[pi].action_roots.clone();
+        let (script, static_error) = match self.load_script(id, &dir, &meta_rc, &roots_rc) {
+            Ok(s) => {
+                let m = meta_rc.borrow();
+                self.state.meta.insert(
+                    id.to_string(),
+                    CachedMeta {
+                        name: m.name.clone(),
+                        version: m.version.clone(),
+                        description: m.description.clone(),
+                    },
+                );
+                (Some(s), None)
+            }
+            Err(err) => (None, Some(err)),
+        };
+        let plugin = &mut self.plugins[pi];
+        plugin.enabled = true;
+        plugin.script = script;
+        plugin.static_error = static_error;
+        self.save_state();
+        Ok(())
+    }
+
+    /// Removes plugin `id` from disk (refusing symlinks) and unloads its VM.
+    pub fn uninstall(&mut self, id: &str) -> Result<String, String> {
+        let safe_name = !id.is_empty()
+            && !id.starts_with('.')
+            && id != ".."
+            && !id.contains(['/', '\\', ':', '\0'])
+            && !id.chars().any(char::is_control)
+            && !crate::plugin_catalog::is_windows_reserved(id);
+        if !safe_name {
+            return Err(t!("plugins.err_invalid_id").into());
+        }
+        let dir = self.dir();
+        if let Ok(meta) = std::fs::symlink_metadata(&dir)
+            && (meta.file_type().is_symlink() || !meta.is_dir())
+        {
+            return Err(t!("plugins.err_dir_not_dir").into());
+        }
+        let target = dir.join(id);
+        if let Ok(meta) = std::fs::symlink_metadata(&target) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(t!("plugins.err_remove_symlink").into());
+            }
+            std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+        }
+        let name = self
+            .index_of(id)
+            .map(|pi| self.plugins[pi].name().to_string())
+            .unwrap_or_else(|| id.to_string());
+        self.plugins.retain(|p| p.id != id);
+        self.state.disabled.remove(id);
+        self.state.meta.remove(id);
+        self.save_state();
+        Ok(name)
+    }
+
+    /// Reconciles `pane.plugin_view` on active panes and inactive tabs, remapping `(pi, ci)` across
+    /// alphabetical shifts when `prev` is supplied and clearing views whose command stopped existing.
+    pub fn reconcile_views(
+        &self,
+        prev: Option<&[(String, Vec<String>)]>,
+        panes: &mut [crate::model::Pane],
+        tabs: &mut [crate::tabs::PaneTabs],
+    ) {
+        let tab_panes = tabs
+            .iter_mut()
+            .flat_map(|t| t.items.iter_mut())
+            .filter_map(|slot| slot.pane.as_mut());
+        for pane in panes.iter_mut().chain(tab_panes) {
+            let Some((pi, ci, moves)) = pane.plugin_view else {
+                continue;
+            };
+            let next = match prev {
+                Some(snap) => snap.get(pi).and_then(|(pid, cmds)| {
+                    let cid = cmds.get(ci)?;
+                    let (new_pi, new_ci) = self.find_command(pid, cid)?;
+                    let valid = self.plugins[new_pi]
+                        .commands()
+                        .get(new_ci)
+                        .is_some_and(|c| c.view.is_some());
+                    valid.then_some((new_pi, new_ci, moves))
+                }),
+                None => self
+                    .plugins
+                    .get(pi)
+                    .is_some_and(|p| p.enabled && p.commands().get(ci).is_some_and(|c| c.view.is_some()))
+                    .then_some((pi, ci, moves)),
+            };
+            pane.plugin_view = next;
+        }
+    }
+
+    /// Clears `pane.plugin_view` on any pane whose active plugin command was disabled or removed.
+    #[cfg(test)]
+    pub fn reconcile_pane_views(&self, panes: &mut [crate::model::Pane]) {
+        self.reconcile_views(None, panes, &mut []);
     }
 
     /// Returns the latest unhandled async runtime error reported by any plugin script, if any.
@@ -595,6 +998,12 @@ impl Plugins {
         let Some(plugin) = self.plugins.get(pi) else {
             return Err("plugin not found".into());
         };
+        if !plugin.enabled {
+            return Err("plugin is disabled".into());
+        }
+        let Some(script) = &plugin.script else {
+            return Err("plugin failed to start".into());
+        };
         let run_fn = {
             let meta = plugin.meta.borrow();
             meta.commands.get(ci).and_then(|c| c.run.clone())
@@ -612,8 +1021,7 @@ impl Plugins {
                 false
             }
         };
-        let res = plugin
-            .script
+        let res = script
             .spawn_fn(&run_fn, &[Data::String(folder.to_string_lossy().into_owned())], tx)
             .map_err(|e| e.message);
         if res.is_err() && added {
@@ -633,7 +1041,11 @@ impl Plugins {
         let mut changed = cur_verify != self.polled_verify_ver;
         self.polled_verify_ver = cur_verify;
         for plugin in &self.plugins {
-            changed |= plugin.script.poll(now, tx);
+            if plugin.enabled
+                && let Some(script) = &plugin.script
+            {
+                changed |= script.poll(now, tx);
+            }
         }
         changed
     }
@@ -656,8 +1068,14 @@ impl Plugins {
         let Some(plugin) = self.plugins.get(pi) else {
             return el().w_full().grow(1.0);
         };
-        if let Some(err) = plugin.script.error() {
-            return wrap_pane_el(p, plugin.script.error_card::<State>(&err, dark));
+        if !plugin.enabled {
+            return el().w_full().grow(1.0);
+        }
+        let Some(script) = &plugin.script else {
+            return el().w_full().grow(1.0);
+        };
+        if let Some(err) = script.error() {
+            return wrap_pane_el(p, script.error_card::<State>(&err, dark));
         }
         let view_fn = {
             let meta = plugin.meta.borrow();
@@ -669,7 +1087,7 @@ impl Plugins {
         let cur_verify = self.verify_ver.load(Ordering::Acquire);
         self.rendered_verify_ver.set(cur_verify);
         let ver = mix_version(
-            plugin.script.version(),
+            script.version(),
             folder,
             ci,
             listing_ver,
@@ -680,10 +1098,10 @@ impl Plugins {
             Data::String(folder.to_string_lossy().into_owned()),
             Data::Integer(i64::try_from(listing_ver).unwrap_or(i64::MAX)),
         ];
-        match plugin.script.render_fn::<State>(&id, ver, dark, &view_fn, &args) {
+        match script.render_fn::<State>(&id, ver, dark, &view_fn, &args) {
             Ok(Some(rendered)) => wrap_pane_el(p, rendered),
             Ok(None) => el().w_full().grow(1.0),
-            Err(err) => wrap_pane_el(p, plugin.script.error_card::<State>(&err, dark)),
+            Err(err) => wrap_pane_el(p, script.error_card::<State>(&err, dark)),
         }
     }
 }
@@ -1202,9 +1620,9 @@ module.exports = {
         }
         assert!(rt.state.plugins.settled(), "games plugin did not finish scanning/decoding");
         assert!(
-            rt.state.plugins.plugins[gi].script.error().is_none(),
+            rt.state.plugins.plugins[gi].error().is_none(),
             "{:?}",
-            rt.state.plugins.plugins[gi].script.error()
+            rt.state.plugins.plugins[gi].error()
         );
         assert!(rt.presented("size-large").is_some(), "size toggle missing from rendered games view");
         assert!(rt.presented("game-Ember Keep").is_some(), "Ember Keep tile missing from rendered games view");
@@ -1566,12 +1984,10 @@ module.exports = {
 
         let get_last_fn = s.plugins.plugins[0]
             .script
-            .module()
-            .and_then(|m| {
-                s.plugins.plugins[0]
-                    .script
-                    .with_ctx(|ctx| m.get_fn(ctx, "getLast"))
-                    .flatten()
+            .as_ref()
+            .and_then(|sc| {
+                sc.module()
+                    .and_then(|m| sc.with_ctx(|ctx| m.get_fn(ctx, "getLast")).flatten())
             })
             .expect("getLast fn");
 
@@ -1588,7 +2004,11 @@ module.exports = {
         // Cancelling settles the JS promise with { cancelled: true } and leaves the file unmoved.
         crate::actions::cancel_plugin_move(&mut s);
         pump_state_until(&mut s, 5, |st| {
-            let res = st.plugins.plugins[0].script.eval_fn(&get_last_fn, &[]).unwrap_or(Data::Nil);
+            let res = st.plugins.plugins[0]
+                .script
+                .as_ref()
+                .and_then(|sc| sc.eval_fn(&get_last_fn, &[]).ok())
+                .unwrap_or(Data::Nil);
             res.get("cancelled").as_bool() == Some(true)
         });
         assert!(root.join("sub").join("item.txt").is_file());
@@ -1598,10 +2018,93 @@ module.exports = {
         pump_state_until(&mut s, 5, |st| matches!(st.dialog, Some(crate::actions::Dialog::PluginMove(_))));
         crate::actions::confirm_plugin_move(&mut s);
         pump_state_until(&mut s, 10, |st| {
-            let res = st.plugins.plugins[0].script.eval_fn(&get_last_fn, &[]).unwrap_or(Data::Nil);
+            let res = st.plugins.plugins[0]
+                .script
+                .as_ref()
+                .and_then(|sc| sc.eval_fn(&get_last_fn, &[]).ok())
+                .unwrap_or(Data::Nil);
             res.get("queued").as_i64() == Some(1) && !crate::actions::transfers_running(st)
         });
         assert!(root.join("item.txt").is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scan_skips_staging_dirs_reconcile_remaps_tabs_and_uninstall_refuses_symlinks_without_dropping() {
+        let tmp = make_temp_dir("reconcile-and-safety");
+        let plugins_dir = tmp.join("plugins");
+        let view_js = |id: &str| {
+            format!(
+                r#"const ui = require("@rune/ui");
+module.exports = {{
+    name: "{id}",
+    commands: [{{ id: "v", label: "View", view() {{ return ui.text("{id}"); }} }}]
+}};"#
+            )
+        };
+        std::fs::create_dir_all(plugins_dir.join("beta")).unwrap();
+        std::fs::write(plugins_dir.join("beta").join("init.js"), view_js("beta")).unwrap();
+        std::fs::create_dir_all(plugins_dir.join(".install-temp-1")).unwrap();
+        std::fs::write(plugins_dir.join(".install-temp-1").join("init.js"), view_js("temp")).unwrap();
+        std::fs::create_dir_all(plugins_dir.join(".backup-old-1")).unwrap();
+        std::fs::write(plugins_dir.join(".backup-old-1").join("init.js"), view_js("old")).unwrap();
+
+        let dummy_cache = || Rc::new(rune::ImageCache::new(Arc::new(|| {})));
+        let mut plugins = Plugins::default();
+        plugins.set_state_path(tmp.join("plugins-state.json"));
+        plugins.start(&plugins_dir, dummy_cache(), Arc::new(|| {}), None);
+        assert_eq!(plugins.len(), 1, "staging/hidden dirs must be skipped");
+        assert!(plugins.is_installed("beta"));
+
+        // Put active view for "beta" in panes[0] and an inactive tab slot, then add "alpha" (sorts before "beta").
+        let mut s = State::placeholder();
+        let bi = plugins.index_of("beta").unwrap();
+        s.panes[0].plugin_view = Some((bi, 0, s.panes[0].moves));
+        let mut bg_pane = crate::model::Pane::new(crate::model::Location::Mock(Vec::new()));
+        bg_pane.plugin_view = Some((bi, 0, bg_pane.moves));
+        s.tabs[0].items.push(crate::tabs::TabSlot {
+            id: 99,
+            pane: Some(bg_pane),
+            search: String::new(),
+            searched: String::new(),
+            search_scope: Default::default(),
+            name: None,
+        });
+
+        std::fs::create_dir_all(plugins_dir.join("alpha")).unwrap();
+        std::fs::write(plugins_dir.join("alpha").join("init.js"), view_js("alpha")).unwrap();
+
+        let snap = plugins.view_snapshot();
+        plugins.reload();
+        plugins.reconcile_views(Some(&snap), &mut s.panes, &mut s.tabs);
+
+        let new_bi = plugins.index_of("beta").unwrap();
+        assert_ne!(new_bi, bi, "alpha inserted before beta must shift beta index");
+        assert_eq!(s.panes[0].plugin_view, Some((new_bi, 0, s.panes[0].moves)));
+        assert_eq!(s.tabs[0].items.last().unwrap().pane.as_ref().unwrap().plugin_view, Some((new_bi, 0, 0)));
+
+        // Replace alpha folder with a symlink (or file when symlinks aren't permitted) -> uninstall must fail AND keep alpha in memory.
+        std::fs::remove_dir_all(plugins_dir.join("alpha")).unwrap();
+        let target_real = tmp.join("real-target");
+        std::fs::create_dir_all(&target_real).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_dir(&target_real, plugins_dir.join("alpha")).is_err() {
+            std::fs::write(plugins_dir.join("alpha"), b"not a dir").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target_real, plugins_dir.join("alpha")).unwrap();
+
+        assert!(plugins.uninstall("alpha").is_err(), "uninstall must refuse symlink/non-dir");
+        assert!(plugins.is_installed("alpha"), "failed uninstall must not drop entry from memory");
+
+        // Disabling beta makes find_command return None, run_command return Err, and clears both active and inactive tab views.
+        plugins.set_enabled("beta", false).unwrap();
+        assert!(plugins.find_command("beta", "v").is_none());
+        assert!(plugins.run_command(new_bi, 0, &tmp, None).is_err());
+        plugins.reconcile_views(None, &mut s.panes, &mut s.tabs);
+        assert!(s.panes[0].plugin_view.is_none());
+        assert!(s.tabs[0].items.last().unwrap().pane.as_ref().unwrap().plugin_view.is_none());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

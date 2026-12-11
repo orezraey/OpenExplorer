@@ -9,6 +9,8 @@ function joinPath(base, rel) {
 
 module.exports = {
     name: "Flatten",
+    version: "1.0",
+    description: "Move files from subfolders into the current folder with confirmation",
     commands: [
         {
             id: "flatten",

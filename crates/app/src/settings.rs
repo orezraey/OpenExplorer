@@ -566,16 +566,18 @@ pub enum OptionsTab {
     Animations,
     Transfers,
     Cache,
+    Plugins,
     Logs,
     Experimental,
 }
 
 impl OptionsTab {
-    pub const ALL: [OptionsTab; 6] = [
+    pub const ALL: [OptionsTab; 7] = [
         OptionsTab::General,
         OptionsTab::Animations,
         OptionsTab::Transfers,
         OptionsTab::Cache,
+        OptionsTab::Plugins,
         OptionsTab::Logs,
         OptionsTab::Experimental,
     ];
@@ -586,6 +588,7 @@ impl OptionsTab {
             OptionsTab::Animations => t!("common.animations"),
             OptionsTab::Transfers => t!("common.transfers"),
             OptionsTab::Cache => "Cache",
+            OptionsTab::Plugins => t!("plugins.tab_label"),
             OptionsTab::Logs => "Logs",
             OptionsTab::Experimental => "Experimental",
         }
@@ -597,6 +600,7 @@ impl OptionsTab {
             OptionsTab::Animations => &crate::icons::OPT_ANIMATIONS,
             OptionsTab::Transfers => &crate::icons::OPT_TRANSFERS,
             OptionsTab::Cache => &crate::icons::OPT_CACHE,
+            OptionsTab::Plugins => &crate::icons::M_PLUGIN,
             OptionsTab::Logs => &crate::icons::OPT_LOGS,
             OptionsTab::Experimental => &crate::icons::OPT_EXPERIMENTAL,
         }
@@ -611,6 +615,8 @@ pub struct OptionsView {
     pub log_bytes: u64,
     /// The Cache page: what the caches take, and clearing them.
     pub cache: crate::caches::Page,
+    /// The Plugins page: active subtab, catalog search/filter, removal prompt.
+    pub plugins: crate::plugin_catalog::Page,
     /// The text of Transferências' Uploads simultâneos and Downloads simultâneos, as typed.
     pub uploads: TextEdit,
     pub downloads: TextEdit,
@@ -635,6 +641,7 @@ impl OptionsView {
             log_lines,
             log_bytes,
             cache: Default::default(),
+            plugins: Default::default(),
             uploads: TextEdit::default(),
             downloads: TextEdit::default(),
             menu: None,
@@ -770,6 +777,7 @@ mod tests {
             ],
             log_bytes: 120,
             cache: Default::default(),
+            plugins: Default::default(),
             uploads: TextEdit::default(),
             downloads: TextEdit::default(),
             menu: None,

@@ -45,6 +45,7 @@ mod settings;
 mod showcase;
 mod sharing;
 mod places;
+mod plugin_catalog;
 mod plugins;
 mod power;
 mod preview;
@@ -192,6 +193,8 @@ enum Msg {
     DriveDragAt { at: Option<(f32, f32)> },
     /// Built-in updater check, download progress or completion.
     Update(updater::Answer),
+    /// Remote plugin catalog fetch or verified plugin install finished.
+    PluginCatalog(plugin_catalog::Answer),
     /// Shared drive id -> name map learned when listing or searching a Drive account.
     /// An account's shared drives by id: their names, and what its role lets it do there.
     SharedDrives { email: String, names: HashMap<String, String>, roles: HashMap<String, openexplorer_gdrive::DriveCapabilities> },
@@ -548,6 +551,7 @@ struct State {
     licenses: Option<licenses::Licenses>,
     /// Loaded community JS plugins (`plugins/<id>/init.js`).
     plugins: plugins::Plugins,
+    plugin_catalog: plugin_catalog::CatalogStore,
 }
 
 /// Receipt or error passed via `--update-receipt` / `--update-error` on relaunch after an update.
@@ -947,6 +951,7 @@ impl State {
             previews: Default::default(),
             licenses: None,
             plugins: Default::default(),
+            plugin_catalog: Default::default(),
         }
     }
 
@@ -1500,6 +1505,7 @@ fn init() -> State {
         previews: Default::default(),
         licenses: None,
         plugins: Default::default(),
+        plugin_catalog: Default::default(),
     };
     if let Some(notice) = STARTUP_UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         match notice {
@@ -2405,6 +2411,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Msg::Icon { key, rgba } => s.icons.arrived(key, rgba),
             Msg::Conflict(prompt) => actions::enqueue_conflict(s, *prompt),
             Msg::PluginMove(prompt) => actions::enqueue_plugin_move(s, *prompt),
+            Msg::PluginCatalog(answer) => plugin_catalog::arrived(s, answer),
             Msg::LoggedIn { pane, attempt, result } => {
                 let current = s.login == Some(attempt);
                 if current {
@@ -5478,6 +5485,98 @@ fn about_scene(s: &mut State, licenses: bool, dark: bool) {
 
 /// Community plugins prototype scene: the left pane shows a temp folder of mock games via
 /// `plugins/games` (no real Desktop), and the right pane holds mock Drive from `showcase`.
+fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
+    showcase::main_scene(s);
+    s.transfers.clear();
+    s.plugins.set_preview_plugins(vec![
+        plugins::PreviewPlugin {
+            id: "games",
+            name: "Games",
+            version: Some("1.0"),
+            description: Some("Mostra subpastas de jogos como grade de capas ajustável (cover.png / cover.jpg)"),
+            enabled: true,
+            error: None,
+        },
+        plugins::PreviewPlugin {
+            id: "flatten",
+            name: "Flatten",
+            version: Some("1.0"),
+            description: Some("Move os arquivos das subpastas para a pasta atual com confirmação"),
+            enabled: true,
+            error: None,
+        },
+    ]);
+    s.plugin_catalog.state = plugin_catalog::CatalogState::Ready(plugin_catalog::Catalog {
+        schema: 1,
+        site_url: Some("https://github.com/orezraey/OpenExplorer/tree/main/plugins".into()),
+        plugins: vec![
+            plugin_catalog::CatalogPlugin {
+                id: "games".into(),
+                name: "Games".into(),
+                version: "1.0".into(),
+                author: "Open Explorer".into(),
+                official: true,
+                kind: plugin_catalog::PluginKind::View,
+                description: "Show game subfolders as a resizable cover grid (cover.png / cover.jpg)".into(),
+                descriptions: std::collections::HashMap::from([(
+                    "pt-BR".into(),
+                    "Mostra subpastas de jogos como grade de capas ajustável (Medium / Large)".into(),
+                )]),
+                size_bytes: 8_412,
+                files: Vec::new(),
+            },
+            plugin_catalog::CatalogPlugin {
+                id: "flatten".into(),
+                name: "Flatten".into(),
+                version: "1.0".into(),
+                author: "Open Explorer".into(),
+                official: true,
+                kind: plugin_catalog::PluginKind::Action,
+                description: "Move files from subfolders into the current folder with confirmation".into(),
+                descriptions: std::collections::HashMap::from([(
+                    "pt-BR".into(),
+                    "Move arquivos de subpastas para a pasta atual com diálogo de confirmação".into(),
+                )]),
+                size_bytes: 1_006,
+                files: Vec::new(),
+            },
+            plugin_catalog::CatalogPlugin {
+                id: "comic-reader".into(),
+                name: "Comic Reader".into(),
+                version: "1.2".into(),
+                author: "Community".into(),
+                official: false,
+                kind: plugin_catalog::PluginKind::View,
+                description: "Display comic and manga folder covers with page counts".into(),
+                descriptions: std::collections::HashMap::from([(
+                    "pt-BR".into(),
+                    "Visualização de pastas com capas de mangás/HQs e contagem de páginas".into(),
+                )]),
+                size_bytes: 4_200,
+                files: Vec::new(),
+            },
+            plugin_catalog::CatalogPlugin {
+                id: "folder-notes".into(),
+                name: "Folder Notes".into(),
+                version: "0.9".into(),
+                author: "Community".into(),
+                official: false,
+                kind: plugin_catalog::PluginKind::View,
+                description: "Show README or quick folder notes at the top of a folder".into(),
+                descriptions: std::collections::HashMap::from([(
+                    "pt-BR".into(),
+                    "Painel leve exibindo o README ou notas rápidas dentro da pasta".into(),
+                )]),
+                size_bytes: 3_150,
+                files: Vec::new(),
+            },
+        ],
+    });
+    let mut v = settings::OptionsView::open(settings::OptionsTab::Plugins, &s.settings);
+    v.plugins.subtab = subtab;
+    s.dialog = Some(actions::Dialog::Options(Box::new(v)));
+}
+
 fn plugins_games_scene(s: &mut State) {
     fn write_rgb_png(path: &std::path::Path, w: u32, h: u32, top: [u8; 3], bot: [u8; 3], accent: [u8; 3]) {
         fn crc32(data: &[u8]) -> u32 {
@@ -6238,6 +6337,8 @@ fn main() {
                 }
                 s.dialog = Some(actions::Dialog::Options(Box::new(v)));
             }),
+            ("options-plugins-installed", |s| plugins_options_scene(s, plugin_catalog::SubTab::Installed)),
+            ("options-plugins-catalog", |s| plugins_options_scene(s, plugin_catalog::SubTab::Catalog)),
             // The address being edited, all selected.
             ("address", |s| actions::edit_address(s, 0)),
             // Drive names holding `/`, shown with `／` in the path bar, the list and the rename

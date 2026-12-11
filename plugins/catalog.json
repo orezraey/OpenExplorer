@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "site_url": "https://github.com/orezraey/OpenExplorer/tree/main/plugins",
+  "plugins": [
+    {
+      "id": "games",
+      "name": "Games",
+      "version": "1.0",
+      "author": "Open Explorer",
+      "official": true,
+      "kind": "view",
+      "description": "Show game subfolders as a resizable cover grid (cover.png / cover.jpg)",
+      "descriptions": {
+        "pt-BR": "Mostra subpastas de jogos como grade de capas ajustável (cover.png / cover.jpg)"
+      },
+      "size_bytes": 8412,
+      "files": [
+        {
+          "path": "init.js",
+          "url": "https://raw.githubusercontent.com/orezraey/OpenExplorer/main/plugins/games/init.js",
+          "sha256": "331454384ac8497071d548a7e7c5b1ce339ad6b84e65876da50004c2d92b16ce"
+        }
+      ]
+    },
+    {
+      "id": "flatten",
+      "name": "Flatten",
+      "version": "1.0",
+      "author": "Open Explorer",
+      "official": true,
+      "kind": "action",
+      "description": "Move files from subfolders into the current folder with confirmation",
+      "descriptions": {
+        "pt-BR": "Move os arquivos das subpastas para a pasta atual com confirmação"
+      },
+      "size_bytes": 1006,
+      "files": [
+        {
+          "path": "init.js",
+          "url": "https://raw.githubusercontent.com/orezraey/OpenExplorer/main/plugins/flatten/init.js",
+          "sha256": "e79e552da1851ebce70e20b57531d37af1c2c2d1875d053cfad67ff8cece5f18"
+        }
+      ]
+    }
+  ]
+}
