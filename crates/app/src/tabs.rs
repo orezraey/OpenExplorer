@@ -398,6 +398,7 @@ pub fn select_tab(s: &mut State, p: usize, idx: usize) {
     reset_transient(s, p);
     stash_active(s, p);
     bring_in(s, p, idx);
+    crate::sync_plugin_roots(s);
 }
 
 /// Opens the "+" new-tab picker on pane `p`.
@@ -410,6 +411,7 @@ pub fn open_picker(s: &mut State, p: usize) {
     stash_active(s, p);
     s.tabs[p].picker.filter_open = false;
     s.tabs[p].picker.search = rune::TextEdit::new("");
+    crate::sync_plugin_roots(s);
 }
 
 /// Returns from the "+" picker to the previously active tab (if any).
@@ -459,6 +461,7 @@ fn open_tab_at(s: &mut State, p: usize, loc: Location, idx: usize) {
     s.icons_for[p] = u64::MAX;
     crate::list(s, p, false);
     crate::tree::follow(s, p);
+    crate::sync_plugin_roots(s);
 }
 
 /// Opens `loc` in a new tab after pane `p`'s others, staying on the tab in view: a folder's
@@ -511,10 +514,12 @@ fn take_tab(s: &mut State, p: usize, idx: usize) -> Option<TabSlot> {
         if s.tabs[p].items.is_empty() {
             s.tabs[p].last_active = None;
             s.search_scope[p] = crate::model::DriveSearchScope::Here;
+            crate::sync_plugin_roots(s);
             return Some(slot);
         }
         let next = idx.min(s.tabs[p].items.len() - 1);
         bring_in(s, p, next);
+        crate::sync_plugin_roots(s);
         Some(slot)
     } else {
         let slot = s.tabs[p].items.remove(idx);
@@ -570,6 +575,7 @@ pub fn move_tab_to_pane(s: &mut State, from: usize, idx: usize, to: usize, at: u
     let at = at.min(s.tabs[to].items.len());
     s.tabs[to].items.insert(at, slot);
     bring_in(s, to, at);
+    crate::sync_plugin_roots(s);
 }
 
 /// Opens tab `idx`'s folder again in a new tab right after it, with its name, and shows it, as
@@ -775,6 +781,7 @@ pub fn repoint(s: &mut State, from: &Location, to: Option<&Location>) {
             closed.loc = loc;
         }
     }
+    crate::sync_plugin_roots(s);
 }
 
 /// Tabs left showing a folder in `reload`, which an operation changed, list it again when

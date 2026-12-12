@@ -45,6 +45,8 @@ mod settings;
 mod showcase;
 mod sharing;
 mod places;
+mod plugin_catalog;
+mod plugins;
 mod power;
 mod preview;
 mod preview_pdf;
@@ -133,6 +135,8 @@ enum Msg {
     Icon { key: sysicons::IconKey, rgba: Option<sysicons::IconBitmaps> },
     /// A transfer worker hit an existing destination item and is waiting for the user's choice.
     Conflict(Box<conflict::Prompt>),
+    /// A community plugin requested a local move confirmation dialog.
+    PluginMove(Box<plugins::MovePrompt>),
     /// An account's storage, for the status bar.
     Quota { email: String, result: Result<Quota, String> },
     /// What changed in `email`'s Drive since it was last asked (see [`watch`]).
@@ -189,6 +193,10 @@ enum Msg {
     DriveDragAt { at: Option<(f32, f32)> },
     /// Built-in updater check, download progress or completion.
     Update(updater::Answer),
+    /// Remote plugin catalog fetch or verified plugin install finished.
+    PluginCatalog(plugin_catalog::Answer),
+    /// Host navigate / open request emitted by `@openexplorer.navigate` or `@openexplorer.open`.
+    PluginAction(Box<plugins::PluginAction>),
     /// Shared drive id -> name map learned when listing or searching a Drive account.
     /// An account's shared drives by id: their names, and what its role lets it do there.
     SharedDrives { email: String, names: HashMap<String, String>, roles: HashMap<String, openexplorer_gdrive::DriveCapabilities> },
@@ -330,6 +338,8 @@ struct State {
     acrylic: bool,
     /// Transfer conflict prompts waiting for the active dialog to close.
     conflict_waiting: std::collections::VecDeque<conflict::Prompt>,
+    /// Plugin move confirmations waiting for the active dialog to close.
+    plugin_move_waiting: std::collections::VecDeque<plugins::MovePrompt>,
     /// The name typed in Renomear or Nova pasta, or the e-mail typed in Compartilhar.
     name_edit: rune::TextEdit,
     /// The item being renamed in place, and its pane.
@@ -541,6 +551,9 @@ struct State {
     previews: preview::Previews,
     /// Opções' Licenças de terceiros, open over it (see [`licenses`]).
     licenses: Option<licenses::Licenses>,
+    /// Loaded community JS plugins (`plugins/<id>/init.js`).
+    plugins: plugins::Plugins,
+    plugin_catalog: plugin_catalog::CatalogStore,
 }
 
 /// Receipt or error passed via `--update-receipt` / `--update-error` on relaunch after an update.
@@ -823,6 +836,7 @@ impl State {
             account_popup: None,
             acrylic: false,
             conflict_waiting: Default::default(),
+            plugin_move_waiting: Default::default(),
             name_edit: rune::TextEdit::new(""),
             renaming: None,
             search: std::array::from_fn(|_| rune::TextEdit::new("")),
@@ -938,6 +952,8 @@ impl State {
             preview_zoom: Default::default(),
             previews: Default::default(),
             licenses: None,
+            plugins: Default::default(),
+            plugin_catalog: Default::default(),
         }
     }
 
@@ -1374,6 +1390,7 @@ fn init() -> State {
         account_popup: None,
         acrylic: settings.acrylic_window(),
         conflict_waiting: Default::default(),
+        plugin_move_waiting: Default::default(),
         name_edit: rune::TextEdit::new(""),
         renaming: None,
         search: std::array::from_fn(|_| rune::TextEdit::new("")),
@@ -1489,6 +1506,8 @@ fn init() -> State {
         preview_zoom: Default::default(),
         previews: Default::default(),
         licenses: None,
+        plugins: Default::default(),
+        plugin_catalog: Default::default(),
     };
     if let Some(notice) = STARTUP_UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         match notice {
@@ -1523,7 +1542,22 @@ fn setup(s: &mut State, waker: Waker) {
         }
     });
     s.posters.start(rune::ImageCache::new(combined.clone()));
-    s.waker = Some(combined);
+    s.waker = Some(combined.clone());
+    if !rune::is_headless() || s.plugins.has_pending_dir() {
+        let plugin_images = std::rc::Rc::new(rune::ImageCache::new(combined.clone()));
+        s.plugins.start_with_default(
+            openexplorer_gdrive::config_dir().join("plugins"),
+            plugin_images,
+            combined.clone(),
+            Some(s.outbox.clone()),
+        );
+        if s.panes[0].has_active_plugin_view()
+            && let Some(gi) = s.plugins.index_of("games")
+        {
+            s.panes[0].plugin_view = Some((gi, 0, s.panes[0].moves));
+        }
+        sync_plugin_roots(s);
+    }
     // A preview a scene opened, before there was a decoder.
     if s.preview.is_some() {
         preview::start(s);
@@ -2027,6 +2061,12 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.icons.set_big(big);
     let icons_came = s.icons.settle();
     let mut changed = std::mem::take(&mut s.main_dirty) | icons_came;
+    sync_plugin_roots(s);
+    changed |= s.plugins.poll(now, tx);
+    if let Some(err) = s.plugins.take_error() {
+        fail(s, err);
+        changed = true;
+    }
     // What came for Procurar pasta's window (its pane's listing, its tree's folders, icons) is
     // taken in here: it's woken to draw it.
     let mut for_picker = icons_came;
@@ -2372,6 +2412,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Msg::Prop { id, update } => actions::props_update(s, id, update),
             Msg::Icon { key, rgba } => s.icons.arrived(key, rgba),
             Msg::Conflict(prompt) => actions::enqueue_conflict(s, *prompt),
+            Msg::PluginMove(prompt) => actions::enqueue_plugin_move(s, *prompt),
+            Msg::PluginCatalog(answer) => plugin_catalog::arrived(s, answer),
+            Msg::PluginAction(action) => handle_plugin_action(s, *action),
             Msg::LoggedIn { pane, attempt, result } => {
                 let current = s.login == Some(attempt);
                 if current {
@@ -2496,14 +2539,20 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if autoscroll::tick(&mut s.autoscroll, &s.edges, |p| (ui::list_key(p), ui::tree_key(p)), ui::HEADER_H, now, tx) {
         changed |= drag_scrolled(s);
     }
-    // Dismiss a conflict dialog if its worker was cancelled externally.
-    if matches!(&s.dialog, Some(actions::Dialog::Conflict(p)) if p.is_stale()) {
+    // Dismiss a conflict or plugin move dialog if its worker/script was cancelled externally.
+    if matches!(&s.dialog, Some(actions::Dialog::Conflict(p)) if p.is_stale())
+        || matches!(&s.dialog, Some(actions::Dialog::PluginMove(p)) if p.is_stale())
+    {
         s.dialog = None;
         changed = true;
     }
-    // A transfer conflict prompt waiting for another dialog to close.
+    // A transfer conflict or plugin move prompt waiting for another dialog to close.
     if s.dialog.is_none() && !s.conflict_waiting.is_empty() {
         actions::next_conflict(s);
+        changed = true;
+    }
+    if s.dialog.is_none() && !s.plugin_move_waiting.is_empty() {
+        actions::next_plugin_move(s);
         changed = true;
     }
     if for_picker && s.picker_shown {
@@ -2915,6 +2964,31 @@ pub(crate) fn set_pane_layout(s: &mut State, layout: settings::PaneLayout) {
         s.lasso = None;
     }
     s.main_tab = MainTab::Explore;
+    sync_plugin_roots(s);
+}
+
+/// Keeps plugin filesystem confinement aligned with the local folders whose plugin views are
+/// currently visible on screen.
+pub(crate) fn sync_plugin_roots(s: &State) {
+    let (view_roots, open_local_roots) = if s.main_tab == MainTab::Explore {
+        let count = s.settings.pane_layout.count();
+        let mut views = Vec::new();
+        let mut locals = Vec::new();
+        for p in 0..count {
+            if !s.tabs[p].is_picker()
+                && let Location::Local(dir) = &s.panes[p].loc
+            {
+                locals.push(dir.clone());
+                if s.panes[p].has_active_plugin_view() {
+                    views.push(dir.clone());
+                }
+            }
+        }
+        (views, locals)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    s.plugins.sync_roots(view_roots, &open_local_roots);
 }
 
 /// Sets the file display mode (Extra large / Large / Medium icons, List, Details) for pane `p`.
@@ -2926,6 +3000,8 @@ pub(crate) fn set_view_mode(s: &mut State, p: usize, mode: model::ViewMode) {
         return;
     }
     s.panes[p].view_mode = mode;
+    s.panes[p].plugin_view = None;
+    sync_plugin_roots(s);
     if s.lasso.as_ref().is_some_and(|l| l.pane == p) {
         s.lasso = None;
     }
@@ -3476,6 +3552,7 @@ fn switch(s: &mut State, p: usize, loc: Location) {
     s.kbd_sel[p].stop();
     s.row_reorder[p].clear();
     s.panes[p].go(loc);
+    sync_plugin_roots(s);
     list(s, p, false);
     tree::follow(s, p);
 }
@@ -3508,6 +3585,87 @@ fn navigate(s: &mut State, p: usize, loc: Location) {
     pane.back.push(from);
     pane.forward.clear();
     switch(s, p, loc);
+}
+
+fn handle_plugin_action(s: &mut State, mut action: plugins::PluginAction) {
+    if !action.is_live() {
+        action.settle_err("cancelled");
+        return;
+    }
+    if s.dialog.is_some() {
+        action.settle_err("a dialog is open");
+        return;
+    }
+    let plugin_id = action.plugin_id().to_string();
+    if !s.plugins.is_plugin_enabled(&plugin_id) {
+        action.settle_err("plugin is disabled");
+        return;
+    }
+    let roots = s.plugins.roots_for_plugin(&plugin_id);
+    match &action {
+        plugins::PluginAction::Navigate { path, .. } => {
+            let clean = match plugins::check_action_confined_path(path, &roots, true) {
+                Ok(p) => p,
+                Err(e) => {
+                    action.settle_err(&e);
+                    return;
+                }
+            };
+            let Ok(canon_target) = std::fs::canonicalize(&clean) else {
+                action.settle_err("folder unavailable");
+                return;
+            };
+            let pane_count = s.settings.pane_layout.count().min(MAX_PANES);
+            let visible = |p: usize| p < pane_count && !s.tabs[p].is_picker();
+            let matches_pane = |p: usize| {
+                if let Location::Local(cur) = &s.panes[p].loc
+                    && let Ok(canon_cur) = std::fs::canonicalize(cur)
+                {
+                    canon_target.starts_with(&canon_cur)
+                } else {
+                    false
+                }
+            };
+            let target_pane = (visible(s.active)
+                && s.panes[s.active].has_active_plugin_view()
+                && matches_pane(s.active))
+            .then_some(s.active)
+            .or_else(|| {
+                (0..pane_count).find(|&p| visible(p) && s.panes[p].has_active_plugin_view() && matches_pane(p))
+            })
+            .or_else(|| (visible(s.active) && matches_pane(s.active)).then_some(s.active));
+            let Some(p) = target_pane else {
+                action.settle_err("target folder is no longer open");
+                return;
+            };
+            let expected = Location::Local(clean.clone());
+            navigate(s, p, Location::Local(clean));
+            if s.panes[p].loc == expected {
+                s.panes[p].plugin_view = None;
+                sync_plugin_roots(s);
+                action.settle_ok();
+            } else {
+                action.settle_err("navigation blocked");
+            }
+        }
+        plugins::PluginAction::Open { path, .. } => {
+            if !s.plugins.plugin_allows_open(&plugin_id) {
+                action.settle_err("permission required: openFiles");
+                return;
+            }
+            let clean = match plugins::check_action_confined_path(path, &roots, false) {
+                Ok(p) => p,
+                Err(e) => {
+                    action.settle_err(&e);
+                    return;
+                }
+            };
+            match crate::ops::open(&clean) {
+                Ok(()) => action.settle_ok(),
+                Err(e) => action.settle_err(&e),
+            }
+        }
+    }
 }
 
 fn go_back(s: &mut State, p: usize) {
@@ -3921,6 +4079,104 @@ fn key(s: &mut State, p: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
         set_view_mode(s, p, view);
         return true;
     }
+    // While a plugin view replaces the file list, keep pane-level shortcuts working and never act
+    // on the hidden list selection.
+    if s.panes[p].has_active_plugin_view() {
+        return match &ev.key {
+            Key::ContextMenu | Key::Function(10) if menu_key(ev) => {
+                menu_from_keys(s, p, tx);
+                true
+            }
+            _ if ev.is_command('v') => {
+                actions::paste(s, p);
+                true
+            }
+            _ if ev.is_command('y') || (ev.is_command('z') && ev.mods.shift) => {
+                undo::undo(s, true);
+                true
+            }
+            _ if ev.is_command('z') => {
+                undo::undo(s, false);
+                true
+            }
+            _ if ev.is_command('n') && ev.mods.shift => {
+                actions::ask_new_folder(s, p, tx);
+                true
+            }
+            Key::Function(2) => {
+                let in_view = s.tabs[p].active.and_then(|i| s.tabs[p].items.get(i)).map(|t| t.id);
+                if let Some((_, id)) = s.tab_armed.filter(|&(q, id)| q == p && in_view == Some(id)) {
+                    tabs::start_rename(s, p, id);
+                    true
+                } else {
+                    false
+                }
+            }
+            Key::Function(4) if !ev.mods.alt => {
+                actions::edit_address(s, p);
+                true
+            }
+            Key::Function(5) => {
+                refresh(s, p);
+                true
+            }
+            _ if ev.is_command('l') => {
+                actions::edit_address(s, p);
+                true
+            }
+            Key::Text(t) if ev.mods.alt && t.eq_ignore_ascii_case("d") => {
+                actions::edit_address(s, p);
+                true
+            }
+            Key::BrowserBack => {
+                go_back(s, p);
+                true
+            }
+            Key::BrowserForward => {
+                go_forward(s, p);
+                true
+            }
+            Key::Left if ev.mods.alt => {
+                go_back(s, p);
+                true
+            }
+            Key::Right if ev.mods.alt => {
+                go_forward(s, p);
+                true
+            }
+            Key::Up if ev.mods.alt => {
+                go_up(s, p);
+                true
+            }
+            Key::Backspace => {
+                go_back(s, p);
+                true
+            }
+            Key::Tab if ev.mods.shift => {
+                tx.focus(ui::tree_key(p), true);
+                true
+            }
+            Key::Tab if p == PICKER_PANE => false,
+            Key::Tab => {
+                let count = s.settings.pane_layout.count();
+                if count > 1 {
+                    let next = (p + 1) % count;
+                    s.active = next;
+                    tx.focus(pane_key(next), true);
+                }
+                true
+            }
+            _ if (ev.is_command('f') || ev.is_command('e') || ev.key == Key::Function(3)) && !matches!(s.panes[p].loc, Location::Mock(_)) => {
+                tx.focus(ui::search_key(p), true);
+                true
+            }
+            _ if ev.is_command('r') => {
+                refresh(s, p);
+                true
+            }
+            _ => false,
+        };
+    }
     let to = match &ev.key {
         Key::ContextMenu | Key::Function(10) if menu_key(ev) => {
             menu_from_keys(s, p, tx);
@@ -4184,6 +4440,9 @@ fn menu_key(ev: &KeyEvent) -> bool {
 /// own handling of these keys never reaches the list's right-click handler.
 fn menu_from_keys(s: &mut State, p: usize, tx: &mut Tx) {
     s.active = p;
+    if s.panes[p].has_active_plugin_view() {
+        s.panes[p].selected.clear();
+    }
     let pane = &s.panes[p];
     let row = if pane.selected.is_empty() {
         None
@@ -5030,7 +5289,7 @@ pub(crate) fn dropped_into(s: &mut State, p: usize, to: Location, files: &[PathB
             let sources: Vec<PathBuf> = files.iter().filter(|f| f.parent() != Some(dir.as_path())).cloned().collect();
             if !sources.is_empty() {
                 let op = if moving { transfers::Op::Move } else { transfers::Op::Copy };
-                actions::local_transfer(s, op, sources, dir.clone(), reload);
+                actions::local_transfer(s, op, sources, dir.clone(), reload, None);
             }
             return;
         }
@@ -5306,6 +5565,360 @@ fn about_scene(s: &mut State, licenses: bool, dark: bool) {
     if dark {
         s.settings.theme = settings::Theme::Dark;
     }
+}
+
+/// Community plugins prototype scene: the left pane shows a temp folder of mock games via
+/// `plugins/games` (no real Desktop), and the right pane holds mock Drive from `showcase`.
+fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
+    showcase::main_scene(s);
+    s.transfers.clear();
+    s.plugins.set_preview_plugins(vec![
+        plugins::PreviewPlugin {
+            id: "games",
+            name: "Games",
+            version: Some("2.0"),
+            description: Some("Mostra subpastas de jogos como grade de capas com busca automática na Steam e SteamGridDB"),
+            permissions: plugins::PluginPermissions {
+                read_files: false,
+                open_files: false,
+                network: vec![
+                    "store.steampowered.com".into(),
+                    "api.steampowered.com".into(),
+                    "shared.fastly.steamstatic.com".into(),
+                    "www.steamgriddb.com".into(),
+                    "cdn2.steamgriddb.com".into(),
+                ],
+            },
+            granted: plugins::PluginPermissions {
+                read_files: false,
+                open_files: false,
+                network: vec![
+                    "store.steampowered.com".into(),
+                    "api.steampowered.com".into(),
+                    "shared.fastly.steamstatic.com".into(),
+                ],
+            },
+            settings: &[(
+                "sgdbApiKey",
+                "SteamGridDB API key",
+                "Opcional para jogos fora da Steam (steamgriddb.com/profile/preferences/api)",
+                true,
+            )],
+            enabled: true,
+            error: None,
+        },
+        plugins::PreviewPlugin {
+            id: "flatten",
+            name: "Flatten",
+            version: Some("1.0"),
+            description: Some("Move os arquivos das subpastas para a pasta atual com confirmação"),
+            permissions: Default::default(),
+            granted: Default::default(),
+            settings: &[],
+            enabled: true,
+            error: None,
+        },
+    ]);
+    s.plugin_catalog.state = plugin_catalog::CatalogState::Ready(plugin_catalog::Catalog {
+        schema: 1,
+        site_url: Some("https://github.com/orezraey/OpenExplorer/tree/main/plugins".into()),
+        plugins: vec![
+            plugin_catalog::CatalogPlugin {
+                id: "games".into(),
+                name: "Games".into(),
+                version: "2.0".into(),
+                author: "Open Explorer".into(),
+                official: true,
+                kind: plugin_catalog::PluginKind::View,
+                description: "Show game subfolders as a resizable cover grid with automatic Steam and optional SteamGridDB covers".into(),
+                descriptions: std::collections::HashMap::from([(
+                    "pt-BR".into(),
+                    "Mostra subpastas de jogos como grade de capas com busca automática na Steam e opcional no SteamGridDB".into(),
+                )]),
+                size_bytes: 28_802,
+                permissions: plugins::PluginPermissions {
+                    read_files: false,
+                    open_files: false,
+                    network: vec![
+                        "store.steampowered.com".into(),
+                        "api.steampowered.com".into(),
+                        "shared.fastly.steamstatic.com".into(),
+                        "www.steamgriddb.com".into(),
+                        "cdn2.steamgriddb.com".into(),
+                    ],
+                },
+                files: Vec::new(),
+            },
+            plugin_catalog::CatalogPlugin {
+                id: "flatten".into(),
+                name: "Flatten".into(),
+                version: "1.0".into(),
+                author: "Open Explorer".into(),
+                official: true,
+                kind: plugin_catalog::PluginKind::Action,
+                description: "Move files from subfolders into the current folder with confirmation".into(),
+                descriptions: std::collections::HashMap::from([(
+                    "pt-BR".into(),
+                    "Move arquivos de subpastas para a pasta atual com diálogo de confirmação".into(),
+                )]),
+                size_bytes: 1_006,
+                permissions: Default::default(),
+                files: Vec::new(),
+            },
+            plugin_catalog::CatalogPlugin {
+                id: "comic-reader".into(),
+                name: "Comic Reader".into(),
+                version: "1.2".into(),
+                author: "Ana".into(),
+                official: false,
+                kind: plugin_catalog::PluginKind::View,
+                description: "Display comic and manga folder covers with page counts".into(),
+                descriptions: std::collections::HashMap::from([(
+                    "pt-BR".into(),
+                    "Visualização de pastas com capas de mangás/HQs e contagem de páginas".into(),
+                )]),
+                size_bytes: 4_200,
+                permissions: plugins::PluginPermissions {
+                    read_files: true,
+                    open_files: false,
+                    network: Vec::new(),
+                },
+                files: Vec::new(),
+            },
+            plugin_catalog::CatalogPlugin {
+                id: "folder-notes".into(),
+                name: "Folder Notes".into(),
+                version: "0.9".into(),
+                author: "Mikael".into(),
+                official: false,
+                kind: plugin_catalog::PluginKind::View,
+                description: "Show README or quick folder notes at the top of a folder".into(),
+                descriptions: std::collections::HashMap::from([(
+                    "pt-BR".into(),
+                    "Painel leve exibindo o README ou notas rápidas dentro da pasta".into(),
+                )]),
+                size_bytes: 3_150,
+                permissions: plugins::PluginPermissions {
+                    read_files: true,
+                    open_files: false,
+                    network: Vec::new(),
+                },
+                files: Vec::new(),
+            },
+        ],
+    });
+    let mut v = settings::OptionsView::open(settings::OptionsTab::Plugins, &s.settings);
+    v.plugins.subtab = subtab;
+    s.dialog = Some(actions::Dialog::Options(Box::new(v)));
+}
+
+pub(crate) fn plugins_permissions_scene(s: &mut State) {
+    plugins_options_scene(s, plugin_catalog::SubTab::Installed);
+    let steam_declared = plugins::PluginPermissions {
+        read_files: true,
+        open_files: true,
+        network: vec![
+            "store.steampowered.com".into(),
+            "cdn.akamai.steamstatic.com".into(),
+        ],
+    };
+    let steam_granted = plugins::PluginPermissions {
+        read_files: true,
+        open_files: false,
+        network: vec!["store.steampowered.com".into()],
+    };
+    s.plugins.set_preview_plugins(vec![
+        plugins::PreviewPlugin {
+            id: "games",
+            name: "Games",
+            version: Some("2.0"),
+            description: Some("Mostra subpastas de jogos como grade de capas ajustável e lembra o tamanho escolhido"),
+            permissions: Default::default(),
+            granted: Default::default(),
+            settings: &[],
+            enabled: true,
+            error: None,
+        },
+        plugins::PreviewPlugin {
+            id: "steam-covers",
+            name: "Steam Covers",
+            version: Some("1.0"),
+            description: Some("Busca capas de jogos automaticamente na loja da Steam para subpastas sem imagem"),
+            permissions: steam_declared.clone(),
+            granted: steam_granted.clone(),
+            settings: &[],
+            enabled: true,
+            error: None,
+        },
+    ]);
+    if let Some(actions::Dialog::Options(opt)) = &mut s.dialog {
+        opt.plugins.perm_dialog = Some(plugin_catalog::PermissionsDialog::for_installed(
+            "steam-covers".into(),
+            "Steam Covers".into(),
+            steam_declared,
+            steam_granted,
+        ));
+    }
+}
+
+pub(crate) fn plugins_settings_scene(s: &mut State) {
+    plugins_options_scene(s, plugin_catalog::SubTab::Installed);
+    let defs = s
+        .plugins
+        .iter()
+        .find(|p| p.id == "games")
+        .map(plugins::Plugin::settings_defs)
+        .unwrap_or_default();
+    let mut vals = std::collections::BTreeMap::new();
+    vals.insert("sgdbApiKey".to_string(), "sgdb_sample_key_9f2a4c".to_string());
+    if let Some(actions::Dialog::Options(opt)) = &mut s.dialog {
+        opt.plugins.settings_dialog = Some(plugin_catalog::SettingsDialog::open(
+            "games".into(),
+            "Games".into(),
+            defs,
+            &vals,
+        ));
+    }
+}
+
+fn plugins_games_scene(s: &mut State) {
+    fn write_rgb_png(path: &std::path::Path, w: u32, h: u32, top: [u8; 3], bot: [u8; 3], accent: [u8; 3]) {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in data {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+        fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
+            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(body);
+            let mut crc_buf = Vec::with_capacity(4 + body.len());
+            crc_buf.extend_from_slice(tag);
+            crc_buf.extend_from_slice(body);
+            out.extend_from_slice(&crc32(&crc_buf).to_be_bytes());
+        }
+        let stride = 1 + (w as usize) * 3;
+        let mut raw = Vec::with_capacity(stride * (h as usize));
+        for y in 0..h {
+            raw.push(0);
+            let t = y as f32 / (h.saturating_sub(1).max(1) as f32);
+            let r0 = (top[0] as f32 * (1.0 - t) + bot[0] as f32 * t) as u8;
+            let g0 = (top[1] as f32 * (1.0 - t) + bot[1] as f32 * t) as u8;
+            let b0 = (top[2] as f32 * (1.0 - t) + bot[2] as f32 * t) as u8;
+            let band = y > h * 3 / 8 && y < h * 5 / 8;
+            for x in 0..w {
+                if band && x > w / 5 && x < w * 4 / 5 {
+                    raw.extend_from_slice(&accent);
+                } else {
+                    raw.extend_from_slice(&[r0, g0, b0]);
+                }
+            }
+        }
+        let mut zlib = vec![0x78, 0x01];
+        let mut pos = 0usize;
+        while pos < raw.len() {
+            let end = (pos + 65_535).min(raw.len());
+            let block = &raw[pos..end];
+            let last = u8::from(end == raw.len());
+            zlib.push(last);
+            let len = block.len() as u16;
+            zlib.extend_from_slice(&len.to_le_bytes());
+            zlib.extend_from_slice(&(!len).to_le_bytes());
+            zlib.extend_from_slice(block);
+            pos = end;
+        }
+        let (mut s1, mut s2) = (1u32, 0u32);
+        for &b in &raw {
+            s1 = (s1 + u32::from(b)) % 65_521;
+            s2 = (s2 + s1) % 65_521;
+        }
+        zlib.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+        let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        chunk(&mut png, b"IHDR", &ihdr);
+        chunk(&mut png, b"IDAT", &zlib);
+        chunk(&mut png, b"IEND", &[]);
+        let _ = std::fs::write(path, png);
+    }
+
+    showcase::main_scene(s);
+    s.transfers.clear();
+    s.show_tree[0] = false;
+
+    let dir = std::env::temp_dir().join("openexplorer-plugins-games-scene");
+    let _ = std::fs::remove_dir_all(&dir);
+    type CoverPalette = ([u8; 3], [u8; 3], [u8; 3]);
+    let games: [(&str, Option<CoverPalette>); 8] = [
+        ("Ember Keep", Some(([224, 96, 32], [68, 20, 12], [250, 198, 92]))),
+        ("Frostline", Some(([178, 222, 250], [64, 134, 210], [240, 248, 255]))),
+        ("Hollow Peaks", Some(([36, 58, 98], [180, 132, 82], [236, 212, 168]))),
+        ("Lantern Road", None),
+        ("Moss & Iron", Some(([68, 106, 54], [28, 46, 24], [164, 186, 138]))),
+        ("Neon Drift", Some(([38, 12, 68], [186, 36, 148], [64, 236, 224]))),
+        ("Paper Knights", Some(([236, 224, 196], [198, 182, 146], [162, 36, 32]))),
+        ("Quiet Orbit", Some(([18, 28, 52], [32, 60, 96], [220, 228, 242]))),
+    ];
+    let mut entries = Vec::new();
+    for (name, palette) in games {
+        let sub = dir.join(name);
+        let _ = std::fs::create_dir_all(&sub);
+        if let Some((top, bot, accent)) = palette {
+            write_rgb_png(&sub.join("cover.png"), 232, 348, top, bot, accent);
+        }
+        entries.push(Entry {
+            id: name.into(),
+            name: name.into(),
+            is_dir: true,
+            size: None,
+            modified: None,
+            target: None,
+            mime: None,
+            md5: None,
+            starred: false,
+            drive_origin: None,
+        });
+    }
+    s.panes[0].go(Location::Local(dir));
+    s.panes[0].set_entries(Ok(entries));
+    s.panes[0].free = Some(684_500_000_000);
+    s.plugins.set_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
+    s.panes[0].plugin_view = Some((0, 0, s.panes[0].moves));
+}
+
+fn plugins_flatten_confirm_scene(s: &mut State) {
+    showcase::main_scene(s);
+    s.transfers.clear();
+    let folders = vec![
+        ("Ember Keep".into(), 31),
+        ("Hollow Peaks".into(), 24),
+        ("Neon Drift".into(), 19),
+        ("Tidebound".into(), 12),
+        ("Frostline".into(), 9),
+        ("Moss & Iron".into(), 8),
+        ("Paper Knights".into(), 6),
+        ("Quiet Orbit".into(), 5),
+        ("Lantern Road".into(), 4),
+        ("Cinder Vale".into(), 3),
+        ("Copper Harbor".into(), 2),
+        ("Starfall Watch".into(), 2),
+        ("Echo Ridge".into(), 2),
+        ("Ashwood".into(), 1),
+    ];
+    s.dialog = Some(actions::Dialog::PluginMove(Box::new(plugins::MovePrompt::preview(
+        "Flatten".into(),
+        PathBuf::from("Games"),
+        128,
+        folders,
+    ))));
 }
 
 /// A folder of sample files in %TEMP% (a README, a Rust file, a spreadsheet as CSV, notes, a
@@ -5928,6 +6541,10 @@ fn main() {
                 }
                 s.dialog = Some(actions::Dialog::Options(Box::new(v)));
             }),
+            ("options-plugins-installed", |s| plugins_options_scene(s, plugin_catalog::SubTab::Installed)),
+            ("options-plugins-catalog", |s| plugins_options_scene(s, plugin_catalog::SubTab::Catalog)),
+            ("options-plugins-permissions", plugins_permissions_scene),
+            ("options-plugins-settings", plugins_settings_scene),
             // The address being edited, all selected.
             ("address", |s| actions::edit_address(s, 0)),
             // Drive names holding `/`, shown with `／` in the path bar, the list and the rename
@@ -6303,6 +6920,8 @@ fn main() {
                 });
                 s.dialog = Some(actions::Dialog::Update);
             }),
+            ("plugins-games", plugins_games_scene),
+            ("plugins-flatten-confirm", plugins_flatten_confirm_scene),
         ],
         ..AppSpec::new("Open Explorer", (1280.0, 760.0), init, ui::view)
     };
@@ -6499,7 +7118,11 @@ fn main() {
     let mut main_app = rune::App::new(main_spec)
         // A headless capture waits for the preview's picture to decode.
         .settle_ready(std::time::Duration::from_secs(5), |s: &State| {
-            if s.is_placeholder { SHARED_STATE.with(|c| c.borrow().as_ref().is_none_or(preview::settled)) } else { preview::settled(s) }
+            if s.is_placeholder {
+                SHARED_STATE.with(|c| c.borrow().as_ref().is_none_or(|st| preview::settled(st) && st.plugins.settled()))
+            } else {
+                preview::settled(s) && s.plugins.settled()
+            }
         })
         .titlebar(rune::Titlebar::new(34.0))
         .wheel_glide(initial.wheel_scroll.glides())
@@ -10097,7 +10720,7 @@ mod tests {
         std::fs::write(dst_dir.join("b.txt"), "old-b").unwrap();
 
         let sources = vec![src_dir.join("a.txt"), src_dir.join("b.txt")];
-        actions::local_transfer(&mut s, transfers::Op::Copy, sources, dst_dir.clone(), vec![]);
+        actions::local_transfer(&mut s, transfers::Op::Copy, sources, dst_dir.clone(), vec![], None);
 
         let start = std::time::Instant::now();
         let mut prompts = 0usize;

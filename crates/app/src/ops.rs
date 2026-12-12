@@ -778,7 +778,7 @@ pub fn transfer_local(src: &Path, dst: &Path, move_item: bool, prog: &Progress, 
         });
     }
     let to = dst.join(&name);
-    if !to.exists() {
+    if !crate::conflict::path_occupied(&to) {
         return if move_item {
             move_into(src, dst, prog).map(|to| TransferOutcome::Moved { from: src.to_path_buf(), to, replaced: false })
         } else {
@@ -889,7 +889,7 @@ fn merge_local_dir(src: &Path, to: &Path, move_item: bool, prog: &Progress, reso
         let child_src = entry.path();
         let child_name = entry.file_name().to_string_lossy().into_owned();
         let child_to = to.join(&child_name);
-        if !child_to.exists() {
+        if !crate::conflict::path_occupied(&child_to) {
             if move_item {
                 if std::fs::rename(&child_src, &child_to).is_err() {
                     copy_tree(&child_src, &child_to, prog).map_err(|e| failed(e, &child_to, &tr!("ops.couldnt_move_child_name", child_name)))?;
@@ -983,7 +983,7 @@ pub fn move_into(src: &Path, dir: &Path, prog: &Progress) -> Result<PathBuf, Str
         return Err(tr!("common.cant_move_the_folder_name", name));
     }
     let to = dir.join(&name);
-    if to.exists() {
+    if crate::conflict::path_occupied(&to) {
         return Err(tr!("ops.name_already_exists_in_the", name));
     }
     if std::fs::rename(src, &to).is_ok() {

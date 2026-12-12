@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "site_url": "https://github.com/orezraey/OpenExplorer/tree/main/plugins",
+  "plugins": [
+    {
+      "id": "games",
+      "name": "Games",
+      "version": "2.0",
+      "author": "Open Explorer",
+      "official": true,
+      "kind": "view",
+      "description": "Show game subfolders as a resizable cover grid with automatic Steam and optional SteamGridDB covers",
+      "descriptions": {
+        "pt-BR": "Mostra subpastas de jogos como grade de capas com busca automática na Steam e opcional no SteamGridDB"
+      },
+      "size_bytes": 28802,
+      "permissions": {
+        "network": [
+          "store.steampowered.com",
+          "api.steampowered.com",
+          "shared.fastly.steamstatic.com",
+          "www.steamgriddb.com",
+          "cdn2.steamgriddb.com"
+        ]
+      },
+      "files": [
+        {
+          "path": "init.js",
+          "url": "https://raw.githubusercontent.com/orezraey/OpenExplorer/main/plugins/games/init.js",
+          "sha256": "1ab8cb7f430db8db512168a2117949c4da14a5c30215df02311c6ee3b333073d"
+        }
+      ]
+    },
+    {
+      "id": "flatten",
+      "name": "Flatten",
+      "version": "1.0",
+      "author": "Open Explorer",
+      "official": true,
+      "kind": "action",
+      "description": "Move files from subfolders into the current folder with confirmation",
+      "descriptions": {
+        "pt-BR": "Move os arquivos das subpastas para a pasta atual com confirmação"
+      },
+      "size_bytes": 1006,
+      "files": [
+        {
+          "path": "init.js",
+          "url": "https://raw.githubusercontent.com/orezraey/OpenExplorer/main/plugins/flatten/init.js",
+          "sha256": "e79e552da1851ebce70e20b57531d37af1c2c2d1875d053cfad67ff8cece5f18"
+        }
+      ]
+    }
+  ]
+}
