@@ -38,3 +38,7 @@ The preview's test files (`src/preview.rs`, `src/preview_pdf.rs`).
   `STSong-Light` (Adobe-GB1, encoding `UniGB-UCS2-H`) with 中文简体字体. Each file's second
   line is a comment holding a NUL byte, so Git keeps it binary and never changes its line ends
   (that would move the offsets in its xref table).
+- `clip.mp4`: 2 seconds of ffmpeg's `testsrc2` picture with a `sine` tone, made with ffmpeg
+  (Lavf 63.1): H.264 (Constrained Baseline, yuv420p) 320 × 180 at 15 frames a second, and mono
+  AAC-LC at 44.1 kHz; 34,723 bytes. The video and audio preview's scenes in `src/main.rs` and
+  its tests in `src/preview.rs` play it.
