@@ -202,6 +202,9 @@ enum Msg {
     /// What PDF number `seq`'s thread brought for the preview: its pages, or one drawn (see
     /// [`preview::arrived_pdf`]).
     PreviewPdf { seq: u64, got: preview_pdf::Got },
+    /// The bytes of video or audio file number `seq` for the preview, ready for the player (see
+    /// [`preview::arrived_media`]), or why not.
+    PreviewMedia { seq: u64, result: Result<Arc<[u8]>, String> },
 }
 
 /// Which part of a listing a [`Msg::Listed`] is.
@@ -2344,6 +2347,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Msg::Preview { seq, result } => preview::arrived(s, seq, result),
             Msg::PreviewDoc { seq, result } => preview::arrived_doc(s, seq, result),
             Msg::PreviewPdf { seq, got } => preview::arrived_pdf(s, seq, got),
+            Msg::PreviewMedia { seq, result } => preview::arrived_media(s, seq, result),
             Msg::Found { pane, request, result, info } => {
                 if s.live[pane].load(Ordering::Relaxed) != request {
                     continue;
@@ -5409,6 +5413,50 @@ mod tests {
     preview::open(s, 0);
 }
 
+/// `seconds` of a 440 Hz tone as a WAV file: 16-bit mono at 22,050 Hz.
+fn tone_wav(seconds: u32) -> Vec<u8> {
+    const RATE: u32 = 22_050;
+    let samples = RATE * seconds;
+    let data = samples * 2;
+    let mut wav = Vec::with_capacity(44 + data as usize);
+    wav.extend(b"RIFF");
+    wav.extend((36 + data).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    // A PCM format chunk: 16 bytes, format 1, one channel, the rate, bytes a second, bytes a
+    // sample, bits a sample.
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(RATE.to_le_bytes());
+    wav.extend((RATE * 2).to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(data.to_le_bytes());
+    for i in 0..samples {
+        let at = f64::from(i) / f64::from(RATE);
+        let sample = ((at * 440.0 * std::f64::consts::TAU).sin() * 8000.0) as i16;
+        wav.extend(sample.to_le_bytes());
+    }
+    wav
+}
+
+/// A folder of sample files in %TEMP% (a 2-second video, a 2-second tone, a picture and notes),
+/// the left pane on it, and `name` in the preview (`setup` plays it).
+fn media_preview_scene(s: &mut State, name: &str) {
+    let dir = std::env::temp_dir().join("openexplorer-media-preview-scene");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let _ = std::fs::copy(data.join("clip.mp4"), dir.join("visita à obra.mp4"));
+    let _ = std::fs::write(dir.join("gravação da reunião.wav"), tone_wav(2));
+    let _ = std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icon.png"), dir.join("logo.png"));
+    let _ = std::fs::write(dir.join("notas da reunião.txt"), "Reunião de obra, 28/11\n");
+    switch(s, 0, Location::Local(dir));
+    click(s, 0, name, Mods::default());
+    preview::open(s, 0);
+}
+
 /// A few Drive items for the scenes of Drive's views.
 fn view_sample() -> Vec<Entry> {
     let ago = |days: u64| Some(SystemTime::now() - std::time::Duration::from_secs(days * 86_400));
@@ -6276,6 +6324,16 @@ fn main() {
             }),
             // A PDF that needs a password: no preview, and why.
             ("pdf-preview-password", |s| text_preview_scene(s, "Contrato assinado.pdf")),
+            // A 2-second video in the preview, playing (`setup` opens it): the counter says 4.
+            ("video-preview", |s| media_preview_scene(s, "visita à obra.mp4")),
+            // A 2-second tone in the preview, playing.
+            ("audio-preview", |s| media_preview_scene(s, "gravação da reunião.wav")),
+            // A video in a cloud too large to read into memory: no preview, and why.
+            ("video-preview-cloud-too-large", |s| {
+                let e = |name: &str, size: u64| Entry { size: Some(size), modified: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_762_000_000)), ..preview_entry(name) };
+                let list = vec![e("visita à obra.mp4", 412_000_000), e("gravação da reunião.wav", 2_100_000), e("notas.txt", 3_100)];
+                mock_scene(s, list, "visita à obra.mp4");
+            }),
             // A picture on its way: the simulated drive reads none, so it stays loading.
             ("image-preview-loading", |s| {
                 let list = ["fachada_render_final.png", "planta_baixa.png", "notas.txt"].map(preview_entry).to_vec();
@@ -6527,6 +6585,9 @@ fn main() {
         // The app ends without returning from `run`: what the cloud accounts changed since their
         // trees and listings were last kept is kept here, so the next start has less to catch up on.
         .on_quit(|s, _| {
+            // A video or audio file in the preview stops and lets go of the system's player
+            // while the process still runs (see the end of `main`).
+            preview::end(s);
             // A scheduled task's run under way stops, and is recorded so.
             tasks::quit(s);
             accounts::save_caches();
@@ -6547,9 +6608,13 @@ fn main() {
             if !s.is_placeholder
                 && !in_scene()
                 && tray::close_to_tray(s.settings.close_to_tray, s.tray.is_some(), ending)
-                && let Some(win) = &s.main_win
+                && s.main_win.is_some()
             {
-                win.hide();
+                // A video or audio file in the preview doesn't go on playing behind the tray.
+                preview::end(s);
+                if let Some(win) = &s.main_win {
+                    win.hide();
+                }
                 return rune::CloseResponse::Defer;
             }
             actions::close_requested(s)
@@ -6795,6 +6860,15 @@ fn main() {
             s
         })
         .run();
+    // A video or audio file still in the preview lets go of the system's player now, while the
+    // process still runs: left to the thread's storage, it would go as the process ends, and
+    // Media Foundation's shutdown then waits forever, so the process never ends. (A headless
+    // run returns here; the app's window ends without returning, and `on_quit` does the same.)
+    SHARED_STATE.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            preview::end(s);
+        }
+    });
 }
 
 /// Central de Contas with connected cloud accounts and servers, without a network.

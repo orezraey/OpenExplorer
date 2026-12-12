@@ -1,7 +1,8 @@
-//! The quick look at an image, a text file or a PDF: Space on an image in a pane shows it over
-//! the whole window, as large as it fits, with Rune's zoom bar under it; on a text, code or
-//! Markdown file, it shows the file on a sheet (see [`crate::preview_text`]); on a PDF, its pages
-//! (see [`crate::preview_pdf`]). Left and Right, and the arrows at the sides, step through the
+//! The quick look at an image, a text file, a PDF, a video or an audio file: Space on an image
+//! in a pane shows it over the whole window, as large as it fits, with Rune's zoom bar under it;
+//! on a text, code or Markdown file, it shows the file on a sheet (see [`crate::preview_text`]);
+//! on a PDF, its pages (see [`crate::preview_pdf`]); on a video, the video playing; on an audio
+//! file, its name, playing. Left and Right, and the arrows at the sides, step through the
 //! pane's files that have a preview (only the selected ones when the cursor is in a selection of
 //! several); Space and Esc close it, Enter and Abrir open the file in its program.
 //!
@@ -13,16 +14,22 @@
 //!
 //! On Windows, an image on this computer Rune can't show (HEIC, camera RAW, over 8192 pixels a
 //! side) shows the large thumbnail Windows makes of it instead, when Windows can make one.
+//!
+//! A video or an audio file plays with Rune's player (Media Foundation on Windows, AVFoundation
+//! on macOS, GStreamer on Linux), with sound, as it opens: one on this computer from its path,
+//! one in a cloud or on a server read into memory first, up to [`CAP`]. Closing the preview or
+//! stepping away stops it.
 
 use std::cell::Cell;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use openexplorer_i18n::{t, tr};
-use rune::{Align, El, Image, ImageCache, ImageLimits, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, ImageZoom, Kit, Preview, Spinner, image_zoom};
+use rune::{Align, Cursor, El, Image, ImageCache, ImageLimits, Key, KeyEvent, MediaStream, Mods, Player, PlayerState, SurfaceFit, Tx, Waker, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, ImageZoom, Kit, Preview, Slider, Spinner, image_zoom};
 
 use crate::layout::PICKER_PANE;
 use crate::model::{Entry, Kind, Location, format_date, format_size, shown};
@@ -40,6 +47,10 @@ pub const CAP: u64 = 64 << 20;
 /// divider with 2 pt each side and four 2 pt gaps between its five parts:
 /// 4 + 72 + 68 + 5 + 8 = 157. The counter sits left of it.
 const ZOOM_BAR_W: f32 = 157.0;
+/// Width of the video and audio control bar under the preview, which sits centred like Rune's
+/// zoom bar: play/pause, elapsed time, seek slider, duration, divider, mute, volume slider,
+/// divider and close. The counter sits left of it.
+const MEDIA_BAR_W: f32 = 460.0;
 /// From the window's top to the header, and from the bottom to the counter (Rune's zoom bar sits
 /// as far up from the bottom).
 pub(crate) const EDGE: f32 = 12.0;
@@ -106,6 +117,12 @@ pub struct Lightbox {
     /// Every file it steps through is an image: the arrows say image, as before text files had
     /// a preview.
     images: bool,
+    /// Sound level chosen in the media bar (`0.0..=1.0`), kept while stepping through files.
+    volume: f32,
+    /// Whether sound was muted in the media bar, kept while stepping through files.
+    muted: bool,
+    /// Last playing state, quantized position (1/30 s), duration (1/10 s) and sound presence drawn.
+    media_stamp: (bool, i64, Option<i64>, Option<bool>),
 }
 
 enum Shown {
@@ -119,13 +136,66 @@ enum Shown {
     Doc(Doc),
     /// A PDF, opening on its thread or open.
     Pdf(Box<preview_pdf::Doc>),
+    /// A video or an audio file, opening or playing (`is_audio` tells which).
+    Media(Player),
     /// No picture, and why.
     Failed(String),
 }
 
-/// Whether Space previews `e`: an image, a text file or a PDF.
+/// Whether Space previews `e`: an image, a text file, a PDF, a video or an audio file.
 fn previewable(e: &Entry) -> bool {
-    e.kind() == Kind::Image || preview_text::form(e).is_some() || preview_pdf::is_pdf(e)
+    e.kind() == Kind::Image || preview_text::form(e).is_some() || preview_pdf::is_pdf(e) || is_media(e)
+}
+
+/// Whether `e` is a video or an audio file.
+fn is_media(e: &Entry) -> bool {
+    matches!(e.kind(), Kind::Video | Kind::Audio)
+}
+
+/// The video and audio formats this system's player is tried on: others show why there's no
+/// preview, and nothing is downloaded for them. On macOS, only the formats AVFoundation is known
+/// to read (Rune refuses Ogg, WebM and Matroska there; AVI, Windows Media and MPEG files aren't
+/// AVFoundation's either); on Windows, Media Foundation opens all but Flash video; on Linux,
+/// GStreamer opens what its plugins installed do, and says so when it can't.
+fn plays(e: &Entry) -> bool {
+    if !is_media(e) {
+        return false;
+    }
+    let ext = e.ext();
+    let ext = ext.as_deref();
+    if cfg!(target_os = "macos") {
+        matches!(ext, Some("mp4" | "m4v" | "mov" | "mp3" | "m4a" | "aac" | "wav" | "flac"))
+    } else if cfg!(windows) {
+        ext != Some("flv")
+    } else {
+        true
+    }
+}
+
+/// The MIME type of a video or audio file named with `ext`, which the player is handed with
+/// the bytes read into memory.
+fn media_mime(ext: &str) -> &'static str {
+    match ext {
+        "mp4" => "video/mp4",
+        "m4v" => "video/x-m4v",
+        "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "avi" => "video/x-msvideo",
+        "wmv" => "video/x-ms-wmv",
+        "flv" => "video/x-flv",
+        "mpg" | "mpeg" => "video/mpeg",
+        "m2ts" => "video/mp2t",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "opus" => "audio/opus",
+        "wma" => "audio/x-ms-wma",
+        _ => "application/octet-stream",
+    }
 }
 
 /// The formats this build decodes. Other images (HEIC, RAW) show why there's no preview, and
@@ -173,8 +243,8 @@ fn stopped(latest: &AtomicU64, seq: u64, cap: u64) -> String {
     if latest.load(Ordering::Relaxed) == seq { too_large(cap) } else { String::new() }
 }
 
-/// Space on pane `p`: the preview of the image, text file or PDF its cursor is on. False when
-/// the cursor isn't on one, and in Procurar pasta's pane, which has no room for it.
+/// Space on pane `p`: the preview of the image, text file, PDF, video or audio file its cursor is
+/// on. False when the cursor isn't on one, and in Procurar pasta's pane, which has no room for it.
 pub fn open(s: &mut State, p: usize) -> bool {
     if p == PICKER_PANE {
         return false;
@@ -204,6 +274,9 @@ pub fn open(s: &mut State, p: usize) -> bool {
         level: preview_text::NORMAL,
         pdf_zoom: Zoom::Open,
         images,
+        volume: 1.0,
+        muted: false,
+        media_stamp: (false, 0, None, None),
     };
     s.preview = Some(lightbox);
     s.preview_zoom.reset();
@@ -212,15 +285,21 @@ pub fn open(s: &mut State, p: usize) -> bool {
 }
 
 /// Asks for the file the preview is on: an image from its path on this computer, read from its
-/// cloud or server elsewhere; a text file or a PDF read wherever it is. Before `setup` there's
-/// no decoder yet, nor a waker for a read's answer (a scene): it waits, and `setup` asks again.
+/// cloud or server elsewhere; a text file or a PDF read wherever it is; a video or an audio file
+/// played. Before `setup` there's no decoder yet, nor a waker for a read's answer (a scene): it
+/// waits, and `setup` asks again.
 pub fn start(s: &mut State) {
     let seq = s.previews.latest.fetch_add(1, Ordering::Relaxed) + 1;
     let Some(lb) = &mut s.preview else { return };
+    // The sound of the file left behind stops at once, whatever still holds its player.
+    if let Shown::Media(player) = &lb.shown {
+        player.pause();
+    }
     lb.seq = seq;
     lb.landed = false;
     lb.reading = false;
     lb.scaled = false;
+    lb.media_stamp = (false, 0, None, None);
     let e = lb.items[lb.at].clone();
     let loc = lb.loc.clone();
     if let Some(form) = preview_text::form(&e) {
@@ -228,6 +307,9 @@ pub fn start(s: &mut State) {
     }
     if preview_pdf::is_pdf(&e) {
         return start_pdf(s, e, loc, seq);
+    }
+    if is_media(&e) {
+        return start_media(s, e, loc, seq);
     }
     let Some(lb) = &mut s.preview else { return };
     let here = matches!(loc, Location::Local(_) | Location::Found(_));
@@ -355,6 +437,139 @@ fn start_pdf(s: &mut State, e: Entry, loc: Location, seq: u64) {
     }
     if let Some(lb) = &mut s.preview {
         lb.reading = true;
+    }
+}
+
+/// Plays video or audio file `e` in `loc`: one here from its path, whatever its size; one in a
+/// cloud or on a server once read into memory on a thread, at most [`CAP`] (its bytes come as
+/// [`Msg::PreviewMedia`], and [`arrived_media`] plays them). A format the system's player
+/// doesn't open, or one elsewhere over the cap, says why at once, nothing read.
+fn start_media(s: &mut State, e: Entry, loc: Location, seq: u64) {
+    let Some(lb) = &mut s.preview else { return };
+    let here = matches!(loc, Location::Local(_) | Location::Found(_));
+    lb.shown = if !plays(&e) {
+        Shown::Failed(t!("preview.no_preview_for_this_format").into())
+    } else if !here && e.size.is_some_and(|n| n > CAP) {
+        Shown::Failed(too_large(CAP))
+    } else {
+        Shown::Loading
+    };
+    if !matches!(lb.shown, Shown::Loading) || s.previews.images.is_none() {
+        return;
+    }
+    let Some(waker) = s.waker.clone() else { return };
+    let (latest, doing, volume, muted) = (s.previews.latest.clone(), t!("preview.read_the_file"), lb.volume, lb.muted);
+    match &loc {
+        Location::Local(_) | Location::Found(_) => {
+            let Some(path) = loc.local_path(&e) else { return };
+            let player = if e.kind() == Kind::Audio { Player::audio(path) } else { Player::file(path) };
+            lb.shown = Shown::Media(play(player, waker, volume, muted));
+            return;
+        }
+        // The bytes go to the window's thread ready for the player: a copy of up to 64 MB
+        // made here, not there.
+        Location::Drive { .. } | Location::DriveSearch(_) => {
+            let Some(email) = crate::actions::item_account(&loc, &e).map(str::to_string) else { return };
+            let file = crate::actions::drive_file(&e);
+            let work = move |d: &openexplorer_gdrive::Drive| read_drive(d, &file, &latest, seq, CAP).map(Arc::<[u8]>::from);
+            crate::drive_task(s, &email, doing, work, move |result| Msg::PreviewMedia { seq, result });
+        }
+        Location::Server { server, .. } => {
+            let Some(path) = crate::servers::path_of(&loc, &e) else { return };
+            let (pool, server) = (s.servers.pool.clone(), (**server).clone());
+            crate::background(s, move |emit| {
+                let result = crate::catch_panic(doing, || read_server(&pool, &server, &path, &latest, seq, CAP).map(Arc::<[u8]>::from));
+                emit(Msg::PreviewMedia { seq, result });
+            });
+        }
+        Location::Mock(_) | Location::Computer => return,
+    }
+    if let Some(lb) = &mut s.preview {
+        lb.reading = true;
+    }
+}
+
+/// `player` started, at `volume` and `muted` (a video otherwise starts muted), telling `waker`
+/// when it loads, ends or fails.
+fn play(player: Player, waker: Waker, volume: f32, muted: bool) -> Player {
+    player.set_volume(volume);
+    player.set_muted(muted);
+    player.set_waker(waker);
+    player.play();
+    player
+}
+
+/// What a read on a thread brought for video or audio file `seq`: its bytes, played from
+/// memory, or why not. One for a file left behind is dropped.
+pub fn arrived_media(s: &mut State, seq: u64, result: Result<Arc<[u8]>, String>) {
+    let Some(lb) = &mut s.preview else { return };
+    if lb.seq != seq {
+        return;
+    }
+    let Some(waker) = s.waker.clone() else { return };
+    lb.reading = false;
+    let e = &lb.items[lb.at];
+    let (volume, muted) = (lb.volume, lb.muted);
+    lb.shown = match result {
+        Ok(bytes) => {
+            let ext = e.ext().unwrap_or_default();
+            let stream = MediaStream::from_bytes(bytes, media_mime(&ext), ext);
+            let player = if e.kind() == Kind::Audio { Player::audio_stream(stream) } else { Player::stream(stream) };
+            Shown::Media(play(player, waker, volume, muted))
+        }
+        Err(why) => Shown::Failed(why),
+    };
+}
+
+/// The video or audio file the preview shows.
+fn player(s: &State) -> Option<&Player> {
+    match &s.preview {
+        Some(Lightbox { shown: Shown::Media(player), .. }) => Some(player),
+        _ => None,
+    }
+}
+
+/// Play, or pause: a press on the video, the audio file's card, or the bar's play button.
+pub(crate) fn toggle_play(s: &mut State) {
+    if let Some(player) = player(s) {
+        if player.is_playing() { player.pause() } else { player.play() }
+    }
+}
+
+/// To `seconds` in: to the nearest keyframe while a scrub bar is dragged, to the exact frame
+/// once `done`.
+pub(crate) fn seek(s: &mut State, seconds: f64, done: bool) {
+    if let Some(player) = player(s) {
+        if done { player.seek(seconds) } else { player.seek_fast(seconds) }
+    }
+}
+
+/// Sound off, or back on at [`Lightbox::volume`].
+pub(crate) fn toggle_mute(s: &mut State) {
+    let Some(lb) = &mut s.preview else { return };
+    lb.muted = !lb.muted;
+    if !lb.muted && lb.volume <= 0.001 {
+        lb.volume = 1.0;
+    }
+    if let Shown::Media(player) = &lb.shown {
+        player.set_muted(lb.muted);
+        if !lb.muted {
+            player.set_volume(lb.volume);
+        }
+    }
+}
+
+/// Sound level from `0.0` (muted) to `1.0` (full).
+pub(crate) fn set_volume(s: &mut State, volume: f32) {
+    let Some(lb) = &mut s.preview else { return };
+    let v = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { return };
+    lb.muted = v <= 0.001;
+    if !lb.muted {
+        lb.volume = v;
+    }
+    if let Shown::Media(player) = &lb.shown {
+        player.set_volume(v);
+        player.set_muted(lb.muted);
     }
 }
 
@@ -640,10 +855,13 @@ fn step(s: &mut State, by: isize) {
     start(s);
 }
 
-/// Closes the preview, stopping a read still on its way, and gives the keys back to its pane
-/// with the cursor's item in view.
+/// Closes the preview, stopping a read still on its way and the sound of what plays, and gives
+/// the keys back to its pane with the cursor's item in view.
 pub fn close(s: &mut State, tx: &mut Tx) {
     let Some(lb) = s.preview.take() else { return };
+    if let Shown::Media(player) = &lb.shown {
+        player.pause();
+    }
     s.previews.latest.fetch_add(1, Ordering::Relaxed);
     let p = lb.pane;
     if s.panes[p].moves == lb.moves
@@ -653,6 +871,17 @@ pub fn close(s: &mut State, tx: &mut Tx) {
         crate::reveal(s, p, i, &id, tx);
     }
     tx.focus(crate::pane_key(p), false);
+}
+
+/// Ends the preview where no keys go back to a pane: the window hiding in the tray, or the app
+/// ending. What plays stops at once, since the last frame drawn may still hold the video, and a
+/// read on its way stops.
+pub fn end(s: &mut State) {
+    let Some(lb) = s.preview.take() else { return };
+    if let Shown::Media(player) = &lb.shown {
+        player.pause();
+    }
+    s.previews.latest.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Abrir and Enter: the file in its program, as the pane's Abrir does, and the preview closes.
@@ -766,6 +995,28 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         doc.follow_zoom(lb.pdf_zoom, tx);
         doc.scroll_sideways(tx);
     }
+    // A video or audio file the player can't open shows why, in our words (the player's are
+    // English and technical). While it plays or seeks, `poll` comes back about 30 times a
+    // second, as the time it has played moves on; the view is built again when the clock,
+    // duration, sound availability or playing state moves.
+    if let Some(lb) = &mut s.preview
+        && let Shown::Media(player) = &lb.shown
+    {
+        if matches!(player.state(), PlayerState::Failed(_)) {
+            lb.shown = Shown::Failed(t!("preview.couldnt_play").into());
+            changed = true;
+        } else {
+            let playing = player.is_playing();
+            if playing || player.is_seeking() {
+                tx.wake_after(Duration::from_millis(33));
+            }
+            let tick_pos = (player.time().max(0.0) * 30.0).floor() as i64;
+            let dur_tenths = player.duration().filter(|d| d.is_finite() && *d >= 0.0).map(|d| (d * 10.0).round() as i64);
+            let stamp = (playing, tick_pos, dur_tenths, player.has_sound());
+            changed |= stamp != lb.media_stamp;
+            lb.media_stamp = stamp;
+        }
+    }
     if s.preview_zoom.gliding() {
         changed |= s.preview_zoom.poll(now, tx);
     }
@@ -773,11 +1024,13 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 /// Whether a headless `--settle` capture can be taken: no image is still decoding, nor Windows'
-/// thumbnail or a text file on its way, and a PDF's pages in view are drawn.
+/// thumbnail or a text file on its way, a PDF's pages in view are drawn, and a video or audio
+/// file has opened (a video once a frame drew it), or `tick` has shown why it can't.
 pub fn settled(s: &State) -> bool {
     match &s.preview {
         Some(Lightbox { shown: Shown::Image(image), .. }) => image.is_ready(),
         Some(Lightbox { shown: Shown::Pdf(doc), pdf_zoom, .. }) => doc.settled(*pdf_zoom),
+        Some(Lightbox { shown: Shown::Media(player), .. }) => !matches!(player.state(), PlayerState::Loading | PlayerState::Failed(_)),
         Some(Lightbox { shown: Shown::Shell(_), .. }) => false,
         Some(Lightbox { shown: Shown::Loading, reading, .. }) => !reading,
         _ => true,
@@ -818,7 +1071,7 @@ pub fn layer(s: &State, k: &Kit, window: [f32; 2], scale: f32, layer: &mut Vec<E
             .build(&s.preview_zoom, &bar, window, !s.settings.zoom_animated())
             .child(header(s, k, lb, e));
         if many {
-            preview = preview.child(counter(k, lb, window, None));
+            preview = preview.child(counter(k, lb, window, None, ZOOM_BAR_W));
         }
         preview
     } else if matches!(lb.shown, Shown::Doc(_)) {
@@ -828,7 +1081,7 @@ pub fn layer(s: &State, k: &Kit, window: [f32; 2], scale: f32, layer: &mut Vec<E
             .child(header(s, k, lb, e))
             .child(preview_text::zoom_bar(k, level, zoom_text, close));
         if many {
-            root = root.child(counter(k, lb, window, None));
+            root = root.child(counter(k, lb, window, None, ZOOM_BAR_W));
         }
         root
     } else if let Shown::Pdf(doc) = &lb.shown
@@ -843,13 +1096,21 @@ pub fn layer(s: &State, k: &Kit, window: [f32; 2], scale: f32, layer: &mut Vec<E
             .child(header(s, k, lb, e))
             .child(preview_text::zoom_bar(k, level, zoom_pdf, close));
         if many || page.is_some() {
-            root = root.child(counter(k, lb, window, page));
+            root = root.child(counter(k, lb, window, page, ZOOM_BAR_W));
+        }
+        root
+    } else if let Shown::Media(player) = &lb.shown {
+        // A video draws even while it opens: it only opens once a frame draws it.
+        let shown = if player.is_audio() { audio_card(k, e, player) } else { video(player) };
+        let mut root = waiting_root(None).child(shown).child(header(s, k, lb, e)).child(media_bar(k, lb, player));
+        if many {
+            root = root.child(counter(k, lb, window, None, MEDIA_BAR_W));
         }
         root
     } else {
         let card = match &lb.shown {
             Shown::Image(image) if image.is_ready() => fallback(k, e, t!("preview.couldnt_read_this_image")),
-            Shown::Loading | Shown::Shell(_) | Shown::Image(_) | Shown::Doc(_) | Shown::Pdf(_) => loading(k, e),
+            Shown::Loading | Shown::Shell(_) | Shown::Image(_) | Shown::Doc(_) | Shown::Pdf(_) | Shown::Media(_) => loading(k, e),
             Shown::Failed(why) => fallback(k, e, why),
         };
         waiting_root(None).child(card)
@@ -918,10 +1179,10 @@ fn header(s: &State, k: &Kit, lb: &Lightbox, e: &Entry) -> El {
     row().key("image-preview-top").pin(Some(EDGE), Some(EDGE), Some(EDGE), None).justify_center().child(ui::popup_surface(k, bar))
 }
 
-/// "3 of 12", left of the zoom bar and level with it (when there are several files); then
-/// `page`, a PDF's page chip, when there's one.
-fn counter(k: &Kit, lb: &Lightbox, window: [f32; 2], page: Option<El>) -> El {
-    let right = window[0] / 2.0 + ZOOM_BAR_W / 2.0 + 8.0;
+/// "3 of 12", left of the bottom bar of `bar_w` points and level with it (when there are
+/// several files); then `page`, a PDF's page chip, when there's one.
+fn counter(k: &Kit, lb: &Lightbox, window: [f32; 2], page: Option<El>, bar_w: f32) -> El {
+    let right = window[0] / 2.0 + bar_w / 2.0 + 8.0;
     let mut chips = row().key("image-preview-count-row").pin(Some(0.0), None, Some(right), Some(EDGE)).justify_end().gap(8.0);
     if lb.items.len() >= 2 {
         let words = tr!("preview.position", at = lb.at + 1, total = lb.items.len());
@@ -969,10 +1230,170 @@ fn loading(k: &Kit, e: &Entry) -> El {
     col().key("image-preview-loading-area").pin(Some(EDGE), Some(44.0), Some(EDGE), Some(44.0)).center().child(ui::popup_surface(k, card))
 }
 
+/// `m:ss` (or `h:mm:ss` past an hour), rounded down to whole seconds.
+fn format_media_time(seconds: f64) -> String {
+    let total = if seconds.is_finite() { seconds.max(0.0).floor() as u64 } else { 0 };
+    let hours = total / 3600;
+    let mins = (total % 3600) / 60;
+    let secs = total % 60;
+    if hours > 0 { format!("{hours}:{mins:02}:{secs:02}") } else { format!("{mins}:{secs:02}") }
+}
+
+/// What a press on the video or the audio file's card says it does: play, or pause.
+fn play_label(player: &Player) -> &'static str {
+    if player.is_playing() { t!("preview.pause") } else { t!("preview.play") }
+}
+
+/// The video, as large as it fits between the header and the bottom, and the arrows (where a
+/// text file's sheet sits). A press on it plays or pauses.
+fn video(player: &Player) -> El {
+    el().key("preview-media-video")
+        .pin(Some(44.0), Some(56.0), Some(44.0), Some(56.0))
+        .video(player, SurfaceFit::Fit)
+        .role("button")
+        .label(play_label(player))
+        .on_press(toggle_play)
+}
+
+/// Floating bottom bar shared by video and audio: play/pause, position scrub slider with tabular
+/// timestamps, mute button, volume slider and close.
+fn media_bar(k: &Kit, lb: &Lightbox, player: &Player) -> El {
+    let playing = player.is_playing();
+    let play_glyph = if playing { &icons::MEDIA_PAUSE } else { &icons::MEDIA_PLAY };
+    let play_words = play_label(player);
+    let play_btn = IconButton::new(play_glyph).variant(IconButtonVariant::Ghost).label(play_words).help(play_words).on_press(toggle_play).build(k).key("preview-media-play");
+
+    let dur = player.duration().filter(|d| d.is_finite() && *d > 0.0);
+    let pos = dur.map_or(0.0, |d| player.time().clamp(0.0, d));
+    let elapsed_txt = format_media_time(pos);
+    let total_txt = dur.map(format_media_time).unwrap_or_else(|| "--:--".into());
+    let tnum = k.ty.text_xsmall.features("'tnum' 1");
+    let elapsed = text(elapsed_txt.clone()).font(tnum).color(k.c.text_muted).px(4.0);
+    let total = text(total_txt).font(tnum).color(k.c.text_muted).px(4.0);
+
+    let scrub = Slider::new("preview-media-seek", pos as f32)
+        .range(0.0..=dur.unwrap_or(1.0) as f32)
+        .control_size(ControlSize::Small)
+        .fill()
+        .label(t!("preview.seek"))
+        .hide_label()
+        .value_text(elapsed_txt)
+        .keyboard_step(5.0)
+        .disabled(dur.is_none())
+        .on_change(|s: &mut State, v, done| seek(s, f64::from(v), done))
+        .build(k);
+    let scrub_wrap = row().grow(1.0).min_w(80.0).center_y().child(scrub);
+
+    let has_sound = player.has_sound().unwrap_or(true);
+    let effective_vol = if !has_sound || lb.muted { 0.0 } else { lb.volume };
+    let vol_glyph = if effective_vol <= 0.001 {
+        &icons::VOLUME_OFF
+    } else if effective_vol <= 0.5 {
+        &icons::VOLUME_LOW
+    } else {
+        &icons::VOLUME_HIGH
+    };
+    let vol_label = if lb.muted { t!("preview.unmute") } else { t!("preview.mute") };
+    let mute_btn = IconButton::new(vol_glyph)
+        .variant(IconButtonVariant::Ghost)
+        .label(vol_label)
+        .help(vol_label)
+        .disabled(!has_sound)
+        .on_press(toggle_mute)
+        .build(k)
+        .key("preview-media-mute");
+    let vol_slider = Slider::new("preview-media-volume", effective_vol)
+        .range(0.0..=1.0)
+        .control_size(ControlSize::Mini)
+        .width(64.0)
+        .label(t!("preview.volume"))
+        .hide_label()
+        .value_text(format!("{}%", (effective_vol * 100.0).round() as u32))
+        .keyboard_step(0.1)
+        .disabled(!has_sound)
+        .on_change(|s: &mut State, v, _| set_volume(s, v))
+        .build(k)
+        .mr(2.0);
+
+    let close_btn = IconButton::new(k.glyph.close).variant(IconButtonVariant::Ghost).label(rune::labels::label(rune::Label::Close)).on_press(close).build(k).key(rune_kit::image_zoom::CLOSE_KEY);
+
+    let divider = |key: &'static str| el().key(key).size(1.0, 16.0).mx(2.0).fill(k.c.border_base);
+    let bar = row()
+        .key("image-preview-controls")
+        .w(MEDIA_BAR_W)
+        .h(28.0)
+        .padding(2.0)
+        .gap(2.0)
+        .center_y()
+        .radius(8.0)
+        .fill(ui::popup_fill(k))
+        .on_background_press(|_: &mut State| {})
+        .child(play_btn)
+        .child(elapsed)
+        .child(scrub_wrap)
+        .child(total)
+        .child(divider("preview-media-divider-1"))
+        .child(mute_btn)
+        .child(vol_slider)
+        .child(divider("image-preview-divider"))
+        .child(close_btn);
+    row().pin(Some(0.0), None, Some(0.0), Some(EDGE)).justify_center().child(k.elevate(bar, &k.elevation.floating))
+}
+
+/// Clean card for an audio file, paired with the shared bottom [`media_bar`]. A press on the card
+/// plays or pauses.
+fn audio_card(k: &Kit, e: &Entry, player: &Player) -> El {
+    let (_, badge_fill, badge_ink) = crate::ui::tone(k, crate::ui::Tone::Orange);
+    let playing = player.is_playing();
+    let status = if playing { t!("preview.playing") } else { t!("preview.paused") };
+    let dur = player.duration().filter(|d| d.is_finite() && *d > 0.0);
+    let pill_text = if let Some(d) = dur {
+        format!("{status} · {} / {}", format_media_time(player.time().clamp(0.0, d)), format_media_time(d))
+    } else {
+        status.to_string()
+    };
+    let pill = row()
+        .h(22.0)
+        .px(10.0)
+        .center()
+        .radius(11.0)
+        .fill(if playing { badge_fill } else { k.c.layer_02 })
+        .child(text(pill_text).font(k.ty.text_xsmall.features("'tnum' 1")).color(if playing { badge_ink } else { k.c.text_muted }));
+    let badge = row().size(56.0, 56.0).center().radius(28.0).fill(badge_fill).child(icon(&icons::MUSIC, 26.0).color(badge_ink));
+    let meta = facts(e, false);
+    let mut card = col()
+        .key("preview-media-audio")
+        .w(320.0)
+        .px(24.0)
+        .py(24.0)
+        .gap(10.0)
+        .items_center()
+        .role("button")
+        .label(play_label(player))
+        .cursor(Cursor::Pointer)
+        .on_press(toggle_play)
+        .child(badge)
+        .child(text(shown(&e.name)).font(k.ty.text_small_medium).color(k.c.text_base).align(Align::Center).truncate().w_full().min_w(0.0));
+    if !meta.is_empty() {
+        card = card.child(text(meta).font(k.ty.text_xsmall).color(k.c.text_muted).align(Align::Center).truncate().w_full().min_w(0.0));
+    }
+    card = card.child(pill);
+    col().key("preview-media-audio-area").pin(Some(EDGE), Some(56.0), Some(EDGE), Some(56.0)).center().child(ui::popup_surface(k, card))
+}
+
 /// No picture: the file, `why`, and a way to open it in its program.
 fn fallback(k: &Kit, e: &Entry, why: &str) -> El {
     let small = |words: String| text(words).font(k.ty.text_xsmall).color(k.c.text_muted).align(Align::Center).wrap().w_full().min_w(0.0);
     let open = Button::new(t!("preview.open_in_default_app")).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press(open_in_app).build(k).key("image-preview-open");
+    let glyph = if e.kind() == Kind::Audio {
+        &icons::MUSIC
+    } else if e.kind() == Kind::Video {
+        &icons::FILM
+    } else if preview_text::form(e).is_some() || preview_pdf::is_pdf(e) {
+        &icons::FILE_TEXT
+    } else {
+        &icons::PICTURE
+    };
     let card = col()
         .key("image-preview-fallback")
         .w(340.0)
@@ -981,7 +1402,7 @@ fn fallback(k: &Kit, e: &Entry, why: &str) -> El {
         .pb(20.0)
         .items_center()
         .on_background_press(|_: &mut State| {})
-        .child(icon(if preview_text::form(e).is_some() || preview_pdf::is_pdf(e) { &icons::FILE_TEXT } else { &icons::PICTURE }, 32.0).color(k.c.icon_muted))
+        .child(icon(glyph, 32.0).color(k.c.icon_muted))
         .child(text(shown(&e.name)).font(k.ty.text_small_medium).color(k.c.text_base).align(Align::Center).truncate().w_full().min_w(0.0).mt(12.0))
         .child(small(facts(e, true)))
         .child(small(why.to_string()).mt(2.0))
@@ -2729,5 +3150,310 @@ mod tests {
         assert!(now == page && (now_into - into).abs() < 0.02, "page {page} {into:.3} at the top before, page {now} {now_into:.3} after: {:?}", pages_in_view(&mut rt));
         let most = most_shown(&mut rt);
         assert_eq!(pdf_of(&mut rt, |d, _| d.page_said()), format!("Página {most} de 40"));
+    }
+
+    // Video and audio. Nothing here waits for a player to open: a plain test run draws no
+    // frame, and a headless audio clip opens its file the first time its state is read.
+
+    /// A folder here named `name` of the test clip (`a.mp4`), a second of tone (`b.wav`), a
+    /// picture and a text file, made afresh.
+    fn media_folder(name: &str) -> PathBuf {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"/>"##;
+        let dir = folder(name, &[("c.svg".into(), svg.into()), ("d.txt".into(), "notes\n".into())]);
+        std::fs::write(dir.join("a.mp4"), include_bytes!("../tests/data/clip.mp4")).unwrap();
+        std::fs::write(dir.join("b.wav"), crate::tone_wav(1)).unwrap();
+        dir
+    }
+
+    /// A state whose left pane lists folder `dir` here, the cursor on `name`, with the decoder
+    /// and the waker `setup` gives.
+    fn set_up_here(dir: PathBuf, name: &str) -> State {
+        let mut s = init();
+        s.panes[0] = Pane::new(Location::Local(dir));
+        crate::load(&mut s, 0);
+        s.panes[0].cursor = Some(name.into());
+        s.panes[0].selected = [name.to_string()].into();
+        s.previews.start(ImageCache::new(Arc::new(|| {})));
+        s.waker = Some(Arc::new(|| {}));
+        s
+    }
+
+    /// The video or audio file the preview shows: whether it's audio, or `None` when it shows
+    /// something else.
+    fn media(s: &State) -> Option<bool> {
+        player(s).map(Player::is_audio)
+    }
+
+    /// Space opens the preview on a video and on an audio file here, playing each from its path,
+    /// nothing read on a thread nor asked of Windows; the arrows reach the picture and the text
+    /// file too.
+    #[test]
+    fn space_opens_on_a_video_and_an_audio_file() {
+        let dir = media_folder("openexplorer-preview-test-media");
+        for (name, audio) in [("a.mp4", false), ("b.wav", true)] {
+            let mut s = set_up_here(dir.clone(), name);
+            assert!(press(&mut s, 0, space()), "Space opens on {name}");
+            assert_eq!(media(&s), Some(audio), "{name}");
+            let lb = s.preview.as_ref().unwrap();
+            assert_eq!(lb.items.len(), 4);
+            assert!(!lb.reading && !lb.asked_shell && !lb.images, "{name}");
+            assert!(player(&s).unwrap().is_playing(), "{name} plays as it opens");
+            assert!(!player(&s).unwrap().muted(), "{name} plays with sound");
+        }
+        // Opened before `setup` (a scene): it waits for the waker, and `setup` plays it.
+        let mut s = set_up_here(dir, "a.mp4");
+        s.waker = None;
+        assert!(open(&mut s, 0));
+        assert!(matches!(&s.preview.as_ref().unwrap().shown, Shown::Loading));
+        s.waker = Some(Arc::new(|| {}));
+        start(&mut s);
+        assert_eq!(media(&s), Some(false));
+    }
+
+    /// The steps go through images, videos, audio files, text files and PDFs alike, in the pane's
+    /// order; the arrows then say file, not image. Each video or audio file plays in turn, and
+    /// the one left behind stops.
+    #[test]
+    fn steps_pass_through_videos_and_audio_files() {
+        let mut s = state_on(0, &["a.png", "b.mp4", "c.zip", "d.mp3", "e.txt", "f.pdf"], "a.png");
+        assert!(open(&mut s, 0));
+        assert!(!s.preview.as_ref().unwrap().images);
+        let mut at = Vec::new();
+        for _ in 0..5 {
+            step(&mut s, 1);
+            at.push(cursor(&s).to_string());
+        }
+        assert_eq!(at, ["b.mp4", "d.mp3", "e.txt", "f.pdf", "a.png"]);
+
+        let mut s = set_up_here(media_folder("openexplorer-preview-test-media-steps"), "a.mp4");
+        assert!(open(&mut s, 0));
+        let video = player(&s).unwrap().clone();
+        step(&mut s, 1);
+        assert_eq!((cursor(&s), media(&s)), ("b.wav", Some(true)));
+        assert!(!video.is_playing(), "the video left behind stopped");
+        let audio = player(&s).unwrap().clone();
+        step(&mut s, 1);
+        assert_eq!(cursor(&s), "c.svg");
+        assert!(matches!(&s.preview.as_ref().unwrap().shown, Shown::Image(_)));
+        assert!(!audio.is_playing(), "the audio file left behind stopped");
+        step(&mut s, 1);
+        assert_eq!(cursor(&s), "d.txt");
+        assert!(s.preview.as_ref().unwrap().reading, "the text file is read");
+        step(&mut s, 1);
+        assert_eq!((cursor(&s), media(&s)), ("a.mp4", Some(false)));
+        step(&mut s, -1);
+        assert_eq!(cursor(&s), "d.txt", "and back");
+    }
+
+    /// With a video playing, the keys keep their meaning: Space closes the preview, Enter opens
+    /// the file in its program (the simulated drive says it can't), Right steps to the next file;
+    /// each stops the video.
+    #[test]
+    fn the_keys_keep_their_meaning_over_a_video() {
+        let clip = media_folder("openexplorer-preview-test-media-keys").join("a.mp4");
+        for k in [space(), Key::Enter, Key::Right] {
+            let mut s = state_on(0, &["a.mp4", "b.wav"], "a.mp4");
+            assert!(open(&mut s, 0));
+            let video = Player::file(&clip);
+            video.play();
+            s.preview.as_mut().unwrap().shown = Shown::Media(video.clone());
+            assert!(waiting_key(&mut s, &KeyEvent { key: k.clone(), mods: Mods::default() }, &mut Tx::default()), "{k:?}");
+            assert!(!video.is_playing(), "{k:?} stops the video");
+            match k {
+                Key::Right => assert_eq!((cursor(&s), s.preview.is_some()), ("b.wav", true)),
+                Key::Enter => {
+                    assert!(s.preview.is_none());
+                    assert_eq!(s.status, t!("actions.the_simulated_drive_is_only"), "Enter asked to open it");
+                }
+                _ => assert!(s.preview.is_none() && s.status.is_empty(), "Space closes it, and only that"),
+            }
+        }
+    }
+
+    /// The window hiding in the tray or the app ending: the preview goes, and what it played stops
+    /// though the last frame drawn may still hold the video.
+    #[test]
+    fn ending_the_preview_stops_what_plays() {
+        let clip = media_folder("openexplorer-preview-test-media-end").join("a.mp4");
+        let mut s = state_on(0, &["a.mp4", "b.wav"], "a.mp4");
+        assert!(open(&mut s, 0));
+        let video = Player::file(&clip);
+        video.play();
+        s.preview.as_mut().unwrap().shown = Shown::Media(video.clone());
+        let before = s.previews.latest.load(Ordering::Relaxed);
+        end(&mut s);
+        assert!(s.preview.is_none());
+        assert!(!video.is_playing(), "the video stops");
+        assert!(s.previews.latest.load(Ordering::Relaxed) > before, "a read on its way stops");
+    }
+
+    /// A video or audio file in a cloud over the cap says it's too large, nothing read; one here
+    /// as large plays from its path.
+    #[test]
+    fn a_cloud_video_over_the_cap_isnt_read() {
+        let mut s = state_on(0, &["big.mp4"], "big.mp4");
+        s.panes[0].set_entries(Ok(vec![Entry { size: Some(CAP + 1), ..entry("big.mp4") }, Entry { size: Some(CAP + 1), ..entry("big.wav") }]));
+        s.previews.start(ImageCache::new(Arc::new(|| {})));
+        s.waker = Some(Arc::new(|| {}));
+        assert!(open(&mut s, 0));
+        for name in ["big.mp4", "big.wav"] {
+            let lb = s.preview.as_ref().unwrap();
+            assert_eq!(cursor(&s), name);
+            assert!(matches!(&lb.shown, Shown::Failed(why) if *why == too_large(CAP)), "{name}");
+            assert!(!lb.reading, "{name}");
+            step(&mut s, 1);
+        }
+
+        let dir = media_folder("openexplorer-preview-test-media-big");
+        std::fs::File::create(dir.join("big.mp4")).unwrap().set_len(CAP + 1).unwrap();
+        let mut s = set_up_here(dir, "big.mp4");
+        assert!(open(&mut s, 0));
+        assert_eq!(media(&s), Some(false), "here, it plays");
+    }
+
+    /// The bytes read of a video or an audio file elsewhere play from memory, the video's as a
+    /// video and the audio file's as audio; what comes for a file left behind is dropped, and a
+    /// read that failed says why.
+    #[test]
+    fn bytes_from_a_cloud_play_from_memory() {
+        let clip: Arc<[u8]> = Arc::from(&include_bytes!("../tests/data/clip.mp4")[..]);
+        let tone: Arc<[u8]> = Arc::from(crate::tone_wav(1));
+        let mut s = state_on(0, &["a.mp4", "b.wav"], "a.mp4");
+        s.previews.start(ImageCache::new(Arc::new(|| {})));
+        s.waker = Some(Arc::new(|| {}));
+        assert!(open(&mut s, 0));
+        let video = s.preview.as_ref().unwrap().seq;
+        arrived_media(&mut s, video, Ok(clip.clone()));
+        assert_eq!(media(&s), Some(false));
+        assert!(player(&s).unwrap().is_playing() && !player(&s).unwrap().muted());
+        step(&mut s, 1);
+        let audio = s.preview.as_ref().unwrap().seq;
+        arrived_media(&mut s, video, Ok(clip));
+        assert!(matches!(&s.preview.as_ref().unwrap().shown, Shown::Loading), "a.mp4's bytes, late, show nothing");
+        arrived_media(&mut s, audio, Ok(tone));
+        assert_eq!(media(&s), Some(true));
+        start(&mut s);
+        let again = s.preview.as_ref().unwrap().seq;
+        arrived_media(&mut s, again, Err("the server said no".into()));
+        assert!(matches!(&s.preview.as_ref().unwrap().shown, Shown::Failed(why) if why == "the server said no"));
+    }
+
+    /// A video or audio format this system's player doesn't open says so, nothing read or played:
+    /// Flash video everywhere but Linux; on macOS, WebM, Windows Media and Ogg too.
+    #[test]
+    fn a_format_the_player_doesnt_open_says_so() {
+        let names = ["a.flv", "a.webm", "a.wma", "a.ogg"];
+        let rejected: Vec<&str> = names.into_iter().filter(|n| !plays(&entry(n))).collect();
+        let expected: &[&str] = if cfg!(target_os = "macos") {
+            &names
+        } else if cfg!(windows) {
+            &["a.flv"]
+        } else {
+            &[]
+        };
+        assert_eq!(rejected, expected);
+        assert!(plays(&entry("a.mp4")) && plays(&entry("a.mp3")) && !plays(&entry("a.png")) && !plays(&entry("a.zip")));
+        let dir = media_folder("openexplorer-preview-test-media-formats");
+        for name in rejected {
+            std::fs::write(dir.join(name), "not played").unwrap();
+            let mut s = set_up_here(dir.clone(), name);
+            assert!(press(&mut s, 0, space()), "Space opens on {name}");
+            let lb = s.preview.as_ref().unwrap();
+            assert!(matches!(&lb.shown, Shown::Failed(why) if why == t!("preview.no_preview_for_this_format")), "{name}");
+            assert!(!lb.reading && !lb.asked_shell, "{name}");
+        }
+    }
+
+    /// A press on the video plays or pauses it and keeps the preview, and the keys stay with it:
+    /// Space then closes it.
+    #[test]
+    fn a_press_on_the_video_keeps_the_keys() {
+        let mut rt = windowed(media_folder("openexplorer-preview-test-media-press"), "a.mp4");
+        rt.update(|s, _| s.waker = Some(Arc::new(|| {})));
+        hit(&mut rt, space());
+        let state = |rt: &mut Rt| {
+            let mut out = (false, false);
+            rt.update(|s, _| out = player(s).map(|p| (p.is_playing(), matches!(p.state(), PlayerState::Failed(_)))).expect("the video shows"));
+            out
+        };
+        let (before, _) = state(&mut rt);
+        let (x, y) = rt.find("preview-media-video").expect("the video shows");
+        click_at(&mut rt, x, y);
+        assert!(is_open(&mut rt), "a press on the video keeps it");
+        let (after, failed) = state(&mut rt);
+        // Elsewhere the test machine may lack the system's player (GStreamer in WSL): the clip
+        // then can't open, and play or pause changes nothing.
+        assert!(before != after || (failed && !cfg!(windows)), "the press plays or pauses it (failed: {failed})");
+        hit(&mut rt, space());
+        assert!(!is_open(&mut rt), "Space closes it");
+    }
+
+    #[test]
+    fn media_time_formats_cleanly() {
+        assert_eq!(format_media_time(0.0), "0:00");
+        assert_eq!(format_media_time(2.9), "0:02");
+        assert_eq!(format_media_time(65.0), "1:05");
+        assert_eq!(format_media_time(3661.0), "1:01:01");
+        assert_eq!(format_media_time(-5.0), "0:00");
+        assert_eq!(format_media_time(f64::NAN), "0:00");
+    }
+
+    /// Volume and mute act on the player right away and carry across arrow steps.
+    #[test]
+    fn volume_and_mute_controls_and_carry_across_steps() {
+        let dir = media_folder("openexplorer-preview-test-volume");
+        let mut s = set_up_here(dir, "a.mp4");
+        assert!(press(&mut s, 0, space()));
+        let p = player(&s).unwrap();
+        assert!((p.volume() - 1.0).abs() < 1e-4 && !p.muted());
+
+        set_volume(&mut s, 0.35);
+        assert!((player(&s).unwrap().volume() - 0.35).abs() < 1e-4);
+        assert!(!player(&s).unwrap().muted());
+
+        toggle_mute(&mut s);
+        assert!(player(&s).unwrap().muted());
+
+        toggle_mute(&mut s);
+        assert!(!player(&s).unwrap().muted());
+        assert!((player(&s).unwrap().volume() - 0.35).abs() < 1e-4);
+
+        set_volume(&mut s, 0.0);
+        assert!(player(&s).unwrap().muted(), "sliding to 0 mutes");
+
+        toggle_mute(&mut s);
+        assert!(!player(&s).unwrap().muted() && player(&s).unwrap().volume() > 0.0, "unmuting from 0 restores sound");
+
+        set_volume(&mut s, 0.6);
+        step(&mut s, 1);
+        assert_eq!(cursor(&s), "b.wav");
+        let audio = player(&s).unwrap();
+        assert!((audio.volume() - 0.6).abs() < 1e-4 && !audio.muted(), "volume carries to next file");
+    }
+
+    /// An audio file opens on its clean card with the bottom bar (play, seek, mute, volume, close),
+    /// and its mute and close buttons work without dismissing unexpectedly.
+    #[test]
+    fn media_bar_and_audio_card_controls_work() {
+        let mut rt = windowed(media_folder("openexplorer-preview-test-audio-bar"), "b.wav");
+        rt.update(|s, _| s.waker = Some(Arc::new(|| {})));
+        hit(&mut rt, space());
+        frames(&mut rt);
+        for key in ["preview-media-audio", "preview-media-play", "preview-media-seek", "preview-media-mute", "preview-media-volume", rune_kit::image_zoom::CLOSE_KEY] {
+            assert!(rt.find(key).is_some(), "missing media bar / card element {key}");
+        }
+        let (mx, my) = rt.find("preview-media-mute").unwrap();
+        click_at(&mut rt, mx, my);
+        assert!(is_open(&mut rt));
+        let mut muted = false;
+        rt.update(|s, _| muted = player(s).unwrap().muted());
+        assert!(muted, "mute button mutes the player");
+        click_at(&mut rt, mx, my);
+        rt.update(|s, _| muted = player(s).unwrap().muted());
+        assert!(!muted, "mute button unmutes the player");
+
+        let (cx, cy) = rt.find(rune_kit::image_zoom::CLOSE_KEY).unwrap();
+        click_at(&mut rt, cx, cy);
+        assert!(!is_open(&mut rt), "close button closes preview");
     }
 }
