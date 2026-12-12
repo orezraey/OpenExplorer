@@ -6,17 +6,17 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
-use openexplorer_i18n::t;
+use openexplorer_i18n::{t, tr};
 use rune::{El, Image, ImageCache, SurfaceFit, Tx, Waker, el};
 use rune_psychoscript::{Completer, Data, HostNode, JsError, JsFn, JsObj, LogLevel, Script, ScriptOptions, Sources};
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,13 @@ const MAX_READ_TEXT_BYTES: usize = 256 * 1024;
 const MAX_FETCH_BYTES: usize = 1024 * 1024;
 const MAX_FETCH_REQ_BODY_BYTES: usize = 256 * 1024;
 const MAX_FETCH_HOPS: usize = 3;
+const MAX_IMAGE_FETCH_BYTES: usize = 2 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION: usize = 4096;
+const MAX_PLUGIN_IMAGE_CACHE_FILES: usize = 256;
+const MAX_PLUGIN_IMAGE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_REMOTE_IMAGE_ENTRIES: usize = 256;
+const MAX_PLUGIN_SETTINGS: usize = 16;
+const MAX_SETTING_VAL_BYTES: usize = 4096;
 const MAX_STORAGE_BYTES: usize = 64 * 1024;
 const MAX_STORAGE_KEYS: usize = 64;
 const MAX_STORAGE_DEPTH: usize = 32;
@@ -145,6 +152,184 @@ impl PluginPermissions {
     }
 }
 
+fn clean_meta_str(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if out.chars().count() >= max_chars {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn sanitize_setting_defs(defs: Vec<PluginSettingDef>) -> Vec<PluginSettingDef> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(defs.len().min(MAX_PLUGIN_SETTINGS));
+    for d in defs {
+        if !is_valid_setting_id(&d.id) || !seen.insert(d.id.clone()) {
+            continue;
+        }
+        let label = {
+            let l = clean_meta_str(&d.label, 128);
+            if l.is_empty() { d.id.clone() } else { l }
+        };
+        let description = clean_meta_str(&d.description, 512);
+        out.push(PluginSettingDef {
+            id: d.id,
+            label,
+            description,
+            secret: d.secret,
+        });
+        if out.len() >= MAX_PLUGIN_SETTINGS {
+            break;
+        }
+    }
+    out
+}
+
+fn scrub_secrets(msg: &str, defs: &Arc<Mutex<Vec<PluginSettingDef>>>, vals: &Arc<Mutex<BTreeMap<String, String>>>) -> String {
+    let secret_vals: Vec<String> = {
+        let ds = defs.lock().unwrap_or_else(|e| e.into_inner());
+        let vs = vals.lock().unwrap_or_else(|e| e.into_inner());
+        ds.iter()
+            .filter(|d| d.secret)
+            .filter_map(|d| vs.get(&d.id))
+            .filter(|v| v.len() >= 4)
+            .cloned()
+            .collect()
+    };
+    let mut out = msg.to_string();
+    for secret in secret_vals {
+        if out.contains(&secret) {
+            out = out.replace(&secret, "[secret]");
+        }
+    }
+    out
+}
+
+#[derive(Default)]
+struct RemoteImageCache {
+    map: HashMap<String, VerifyState>,
+    order: VecDeque<String>,
+}
+
+impl RemoteImageCache {
+    fn get(&self, url: &str) -> Option<VerifyState> {
+        self.map.get(url).cloned()
+    }
+
+    fn insert(&mut self, url: String, state: VerifyState) {
+        if !self.map.contains_key(&url) {
+            let mut rotations = self.order.len();
+            while self.map.len() >= MAX_REMOTE_IMAGE_ENTRIES && rotations > 0 {
+                let Some(oldest) = self.order.pop_front() else {
+                    break;
+                };
+                if matches!(self.map.get(&oldest), Some(VerifyState::Pending)) {
+                    self.order.push_back(oldest);
+                    rotations -= 1;
+                } else {
+                    self.map.remove(&oldest);
+                }
+            }
+            self.order.push_back(url.clone());
+        }
+        self.map.insert(url, state);
+    }
+
+    fn remove(&mut self, url: &str) {
+        self.map.remove(url);
+    }
+
+    fn remove_paths(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        self.map
+            .retain(|_, v| !matches!(v, VerifyState::Allowed(p) if paths.iter().any(|ev| ev == p)));
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+}
+
+fn draw_scaled_image(
+    images: &Option<Rc<ImageCache>>,
+    canon: &Path,
+    w: f32,
+    h: f32,
+    mut node: El,
+    pending_imgs: &RefCell<Vec<Image>>,
+) -> El {
+    if let Some(images) = images {
+        let size_pt = scaled_cover_pt(w, h);
+        let img = images.file_scaled(canon, size_pt, 2.0);
+        node = node.pixels_fit(img.pixels(), SurfaceFit::Fill);
+        if !img.is_ready() {
+            let mut pending = pending_imgs.borrow_mut();
+            let id = img.id();
+            if !pending.iter().any(|existing| existing.id() == id) {
+                pending.push(img);
+            }
+        }
+    }
+    node
+}
+
+/// Configuration field declared by `module.exports.settings` and edited in Opções › Plugins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSettingDef {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub secret: bool,
+}
+
+fn is_valid_setting_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 48
+        && id
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+fn setting_keyring_entry(plugin_id: &str, setting_id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new("openexplorer", &format!("plugin:{plugin_id}:{setting_id}"))
+        .map_err(|e| e.to_string())
+}
+
+fn load_setting_secret(plugin_id: &str, setting_id: &str) -> String {
+    if cfg!(test) {
+        return String::new();
+    }
+    setting_keyring_entry(plugin_id, setting_id)
+        .and_then(|e| e.get_password().map_err(|e| e.to_string()))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn save_setting_secret(plugin_id: &str, setting_id: &str, value: &str) -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    let entry = setting_keyring_entry(plugin_id, setting_id)?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        let _ = entry.delete_credential();
+    } else {
+        entry.set_password(trimmed).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// One command exported by a plugin.
 pub struct PluginCommand {
     pub id: String,
@@ -152,6 +337,7 @@ pub struct PluginCommand {
     pub scope: CommandScope,
     pub view: Option<JsFn>,
     pub run: Option<JsFn>,
+    pub on_zoom: Option<JsFn>,
 }
 
 #[derive(Default)]
@@ -160,6 +346,7 @@ struct LoadedMeta {
     version: Option<String>,
     description: Option<String>,
     permissions: PluginPermissions,
+    settings: Vec<PluginSettingDef>,
     commands: Vec<PluginCommand>,
 }
 
@@ -172,6 +359,8 @@ struct CachedMeta {
     description: Option<String>,
     #[serde(default)]
     permissions: PluginPermissions,
+    #[serde(default)]
+    settings: Vec<PluginSettingDef>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -180,6 +369,7 @@ struct StoredPluginState {
     disabled: BTreeSet<String>,
     meta: HashMap<String, CachedMeta>,
     granted: HashMap<String, PluginPermissions>,
+    settings: HashMap<String, BTreeMap<String, String>>,
 }
 
 static STATE_SAVE_NONCE: AtomicU64 = AtomicU64::new(1);
@@ -259,6 +449,11 @@ pub struct Plugin {
     action_roots: Arc<Mutex<Vec<PathBuf>>>,
     declared_perms: Arc<Mutex<PluginPermissions>>,
     granted_perms: Arc<Mutex<PluginPermissions>>,
+    setting_defs: Arc<Mutex<Vec<PluginSettingDef>>>,
+    setting_values: Arc<Mutex<BTreeMap<String, String>>>,
+    alive: Arc<AtomicBool>,
+    cache_lock: Arc<Mutex<()>>,
+    remote_images: Arc<Mutex<RemoteImageCache>>,
     enabled: bool,
     static_error: Option<String>,
 }
@@ -295,6 +490,14 @@ impl Plugin {
     pub fn pending_permissions(&self) -> PluginPermissions {
         self.declared_permissions()
             .pending_against(&self.granted_permissions())
+    }
+
+    pub fn settings_defs(&self) -> Vec<PluginSettingDef> {
+        self.setting_defs.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn settings_values(&self) -> BTreeMap<String, String> {
+        self.setting_values.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn error(&self) -> Option<String> {
@@ -433,11 +636,14 @@ fn move_result_cancelled() -> Data {
     Data::Map(map)
 }
 
+const REMOTE_IMAGE_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
+
 #[derive(Clone)]
 enum VerifyState {
     Pending,
     Allowed(PathBuf),
     Denied,
+    Cooldown(std::time::Instant),
 }
 
 /// All loaded plugins and the shared host state they access.
@@ -455,6 +661,7 @@ pub struct Plugins {
     outbox: Option<Sender<crate::Msg>>,
     dir: Option<PathBuf>,
     state_path: Option<PathBuf>,
+    image_cache_root: Option<PathBuf>,
     state: StoredPluginState,
     pending_dir: Option<PathBuf>,
     pending_ops: Arc<AtomicUsize>,
@@ -470,6 +677,7 @@ pub struct PreviewPlugin<'a> {
     pub description: Option<&'a str>,
     pub permissions: PluginPermissions,
     pub granted: PluginPermissions,
+    pub settings: &'a [(&'a str, &'a str, &'a str, bool)],
     pub enabled: bool,
     pub error: Option<&'a str>,
 }
@@ -516,6 +724,9 @@ impl Plugins {
 
     #[cfg(test)]
     pub(crate) fn set_state_path(&mut self, path: PathBuf) {
+        if self.image_cache_root.is_none() {
+            self.image_cache_root = path.parent().map(|p| p.join("plugins-images"));
+        }
         self.state_path = Some(path);
     }
 
@@ -523,12 +734,23 @@ impl Plugins {
     pub fn set_preview_plugins(&mut self, items: Vec<PreviewPlugin<'_>>) {
         self.pending_dir = None;
         self.state_path = None;
+        self.image_cache_root = None;
         self.state = StoredPluginState::default();
         self.plugins = items
             .into_iter()
             .map(|item| {
                 let declared = item.permissions.normalized();
                 let granted = declared.effective_against(&item.granted.normalized());
+                let defs: Vec<PluginSettingDef> = item
+                    .settings
+                    .iter()
+                    .map(|(id, label, desc, secret)| PluginSettingDef {
+                        id: (*id).to_string(),
+                        label: (*label).to_string(),
+                        description: (*desc).to_string(),
+                        secret: *secret,
+                    })
+                    .collect();
                 Plugin {
                     id: item.id.to_string(),
                     dir: PathBuf::new(),
@@ -538,11 +760,17 @@ impl Plugins {
                         version: item.version.map(str::to_string),
                         description: item.description.map(str::to_string),
                         permissions: declared.clone(),
+                        settings: defs.clone(),
                         commands: Vec::new(),
                     })),
                     action_roots: Arc::new(Mutex::new(Vec::new())),
                     declared_perms: Arc::new(Mutex::new(declared)),
                     granted_perms: Arc::new(Mutex::new(granted)),
+                    setting_defs: Arc::new(Mutex::new(defs)),
+                    setting_values: Arc::new(Mutex::new(BTreeMap::new())),
+                    alive: Arc::new(AtomicBool::new(true)),
+                    cache_lock: Arc::new(Mutex::new(())),
+                    remote_images: Arc::new(Mutex::new(RemoteImageCache::default())),
                     enabled: item.enabled,
                     static_error: item.error.map(str::to_string),
                 }
@@ -560,9 +788,11 @@ impl Plugins {
     ) {
         let dir = if let Some(custom) = self.pending_dir.take() {
             self.state_path = None;
+            self.image_cache_root = None;
             custom
         } else {
             self.state_path = Some(openexplorer_gdrive::config_dir().join("plugins-state.json"));
+            self.image_cache_root = crate::cache::root().parent().map(|p| p.join("plugins-images"));
             default_dir
         };
         self.start(&dir, images, waker, outbox);
@@ -595,6 +825,9 @@ impl Plugins {
     }
 
     fn scan_dir(&mut self, dir: &Path) {
+        for p in &self.plugins {
+            p.alive.store(false, Ordering::Release);
+        }
         self.plugins.clear();
         *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if !dir.is_dir() {
@@ -625,12 +858,17 @@ impl Plugins {
         for (id, folder) in subdirs {
             let enabled = !self.state.disabled.contains(&id);
             let cached = self.state.meta.get(&id).cloned();
+            let prev_cached_settings = cached.as_ref().map(|c| sanitize_setting_defs(c.settings.clone())).unwrap_or_default();
             let initial = match cached {
                 Some(c) => LoadedMeta {
-                    name: if c.name.is_empty() { id.clone() } else { c.name },
-                    version: c.version,
-                    description: c.description,
+                    name: {
+                        let n = clean_meta_str(&c.name, 128);
+                        if n.is_empty() { id.clone() } else { n }
+                    },
+                    version: c.version.map(|v| clean_meta_str(&v, 64)).filter(|v| !v.is_empty()),
+                    description: c.description.map(|d| clean_meta_str(&d, 512)).filter(|d| !d.is_empty()),
                     permissions: c.permissions.normalized(),
+                    settings: prev_cached_settings.clone(),
                     commands: Vec::new(),
                 },
                 None => LoadedMeta {
@@ -638,17 +876,38 @@ impl Plugins {
                     version: None,
                     description: None,
                     permissions: PluginPermissions::default(),
+                    settings: Vec::new(),
                     commands: Vec::new(),
                 },
             };
             let initial_perms = initial.permissions.clone();
+            let initial_settings = initial.settings.clone();
             let granted_raw = self.state.granted.get(&id).cloned().unwrap_or_default().normalized();
             let declared_perms = Arc::new(Mutex::new(initial_perms.clone()));
             let granted_perms = Arc::new(Mutex::new(initial_perms.effective_against(&granted_raw)));
+            let setting_defs = Arc::new(Mutex::new(initial_settings.clone()));
+            let stored_plain = self.state.settings.get(&id).cloned().unwrap_or_default();
+            let setting_values = Arc::new(Mutex::new(resolve_effective_settings(&id, &initial_settings, &stored_plain)));
+            let alive = Arc::new(AtomicBool::new(enabled));
+            let cache_lock = Arc::new(Mutex::new(()));
+            let remote_images = Arc::new(Mutex::new(RemoteImageCache::default()));
             let meta_out = Rc::new(RefCell::new(initial));
             let action_roots = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
             let (script, static_error) = if enabled {
-                match self.load_script(&id, &folder, &meta_out, &action_roots, &declared_perms, &granted_perms) {
+                match self.load_script(
+                    &id,
+                    &folder,
+                    &meta_out,
+                    &action_roots,
+                    &declared_perms,
+                    &granted_perms,
+                    &setting_defs,
+                    &setting_values,
+                    &stored_plain,
+                    &alive,
+                    &cache_lock,
+                    &remote_images,
+                ) {
                     Ok(s) => {
                         let m = meta_out.borrow();
                         let fresh_perms = m.permissions.clone();
@@ -657,17 +916,31 @@ impl Plugins {
                             version: m.version.clone(),
                             description: m.description.clone(),
                             permissions: fresh_perms.clone(),
+                            settings: m.settings.clone(),
                         };
                         let stale = self.state.meta.get(&id).is_none_or(|prev| {
                             prev.name != fresh.name
                                 || prev.version != fresh.version
                                 || prev.description != fresh.description
                                 || prev.permissions != fresh.permissions
+                                || prev.settings != fresh.settings
                         });
                         if stale {
                             self.state.meta.insert(id.clone(), fresh);
                             meta_changed = true;
                         }
+                        if reconcile_settings_schema(
+                            &id,
+                            &prev_cached_settings,
+                            &m.settings,
+                            &mut self.state.settings,
+                            &setting_values,
+                        ) {
+                            meta_changed = true;
+                        }
+                        let current_plain = self.state.settings.get(&id).cloned().unwrap_or_default();
+                        *setting_values.lock().unwrap_or_else(|e| e.into_inner()) =
+                            resolve_effective_settings(&id, &m.settings, &current_plain);
                         let trimmed = fresh_perms.effective_against(&granted_raw);
                         *granted_perms.lock().unwrap_or_else(|e| e.into_inner()) = trimmed.clone();
                         if trimmed != granted_raw {
@@ -693,6 +966,11 @@ impl Plugins {
                 action_roots,
                 declared_perms,
                 granted_perms,
+                setting_defs,
+                setting_values,
+                alive,
+                cache_lock,
+                remote_images,
                 enabled,
                 static_error,
             });
@@ -710,6 +988,14 @@ impl Plugins {
         Some(base.join("plugins-storage").join(format!("{id}.json")))
     }
 
+    fn image_cache_dir(&self, id: &str) -> Option<PathBuf> {
+        if !is_safe_plugin_folder_name(id) {
+            return None;
+        }
+        self.image_cache_root.as_ref().map(|root| root.join(id))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn load_script(
         &self,
         id: &str,
@@ -718,6 +1004,12 @@ impl Plugins {
         action_roots: &Arc<Mutex<Vec<PathBuf>>>,
         declared_perms: &Arc<Mutex<PluginPermissions>>,
         granted_perms: &Arc<Mutex<PluginPermissions>>,
+        setting_defs: &Arc<Mutex<Vec<PluginSettingDef>>>,
+        setting_values: &Arc<Mutex<BTreeMap<String, String>>>,
+        _stored_plain: &BTreeMap<String, String>,
+        alive: &Arc<AtomicBool>,
+        cache_lock: &Arc<Mutex<()>>,
+        remote_images: &Arc<Mutex<RemoteImageCache>>,
     ) -> Result<Script, String> {
         let sources = Sources::from_dir(folder).map_err(|err| {
             openexplorer_gdrive::log(&format!("plugin {id}: failed to read sources: {err}"));
@@ -732,6 +1024,9 @@ impl Plugins {
         let declared_host = declared_perms.clone();
         let declared_start = declared_perms.clone();
         let granted_host = granted_perms.clone();
+        let setting_defs_host = setting_defs.clone();
+        let setting_defs_start = setting_defs.clone();
+        let setting_vals_host = setting_values.clone();
         let storage_path = self.storage_file(id);
         let initial_storage = storage_path
             .as_deref()
@@ -746,23 +1041,33 @@ impl Plugins {
         let gen_node = self.roots_gen.clone();
         let verify_ver_node = self.verify_ver.clone();
         let verified_node = self.verified_images.clone();
+        let remote_images_node = remote_images.clone();
+        let alive_img_node = alive.clone();
+        let cache_lock_node = cache_lock.clone();
+        let alive_fetch = alive.clone();
+        let img_cache_dir = self.image_cache_dir(id);
+        let dec_img_node = declared_perms.clone();
+        let gr_img_node = granted_perms.clone();
         let ops_node = self.pending_ops.clone();
         let waker_node = self.waker.clone();
         let images_node = self.images.clone();
         let pending_imgs = self.pending_images.clone();
         let log_id = id.to_string();
+        let scrub_defs = setting_defs.clone();
+        let scrub_vals = setting_values.clone();
         let last_err_log = self.last_error.clone();
         let waker_log = self.waker.clone();
 
         let opts = ScriptOptions::new()
             .on_log(move |level, msg| {
                 if matches!(level, LogLevel::Warn | LogLevel::Error) {
-                    openexplorer_gdrive::log(&format!("plugin {log_id}: {msg}"));
-                }
-                if level == LogLevel::Error {
-                    *last_err_log.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{log_id}: {msg}"));
-                    if let Some(waker) = &waker_log {
-                        waker();
+                    let clean = scrub_secrets(msg, &scrub_defs, &scrub_vals);
+                    openexplorer_gdrive::log(&format!("plugin {log_id}: {clean}"));
+                    if level == LogLevel::Error {
+                        *last_err_log.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{log_id}: {clean}"));
+                        if let Some(waker) = &waker_log {
+                            waker();
+                        }
                     }
                 }
             })
@@ -781,11 +1086,11 @@ impl Plugins {
                             return;
                         }
                         let res = list_dir_confined(Path::new(&raw_path), &roots);
+                        drop(guard);
                         match res {
                             Ok(items) => done.complete(Data::List(items)),
                             Err(err) => done.reject(err),
                         }
-                        drop(guard);
                     });
                     Ok(())
                 })?;
@@ -804,11 +1109,11 @@ impl Plugins {
                             return;
                         }
                         let res = walk_dir_confined(Path::new(&raw_path), &roots, || done.is_live());
+                        drop(guard);
                         match res {
                             Ok(items) => done.complete(Data::List(items)),
                             Err(err) => done.reject(err),
                         }
-                        drop(guard);
                     });
                     Ok(())
                 })?;
@@ -922,21 +1227,21 @@ impl Plugins {
                             return;
                         }
                         if !effective_perms(&dec_bg, &gr_bg).read_files {
-                            done.reject("permission required: readFiles");
                             drop(guard);
+                            done.reject("permission required: readFiles");
                             return;
                         }
                         let res = read_text_confined(Path::new(&raw_path), &roots);
                         if !effective_perms(&dec_bg, &gr_bg).read_files {
-                            done.reject("permission required: readFiles");
                             drop(guard);
+                            done.reject("permission required: readFiles");
                             return;
                         }
+                        drop(guard);
                         match res {
                             Ok(text) => done.complete(Data::String(text)),
                             Err(err) => done.reject(err),
                         }
-                        drop(guard);
                     });
                     Ok(())
                 })?;
@@ -1039,6 +1344,7 @@ impl Plugins {
                 let ops_fetch = ops_counter.clone();
                 let dec_fetch = declared_host.clone();
                 let gr_fetch = granted_host.clone();
+                let alive_fetch_cmd = alive_fetch.clone();
                 let fetch_fn = host.async_function("fetch", move |ctx, args, done| {
                     let Some(raw_url) = args.first().copied().and_then(|v| ctx.as_str(v)) else {
                         return Err(JsError::type_error("fetch(url, options?): expected string url"));
@@ -1046,17 +1352,23 @@ impl Plugins {
                     let opts = parse_fetch_options(ctx, args.get(1).copied())?;
                     let dec_bg = dec_fetch.clone();
                     let gr_bg = gr_fetch.clone();
+                    let alive_bg = alive_fetch_cmd.clone();
                     let guard = PendingGuard::new(&ops_fetch);
                     rune_psychoscript::spawn_blocking(move || {
-                        if !done.is_live() {
+                        if !done.is_live() || !alive_bg.load(Ordering::Acquire) {
                             return;
                         }
-                        let res = fetch_confined(&raw_url, opts, || effective_perms(&dec_bg, &gr_bg));
+                        let res = fetch_confined(
+                            &raw_url,
+                            opts,
+                            || effective_perms(&dec_bg, &gr_bg),
+                            || done.is_live() && alive_bg.load(Ordering::Acquire),
+                        );
+                        drop(guard);
                         match res {
                             Ok(data) => done.complete(data),
                             Err(err) => done.reject(err),
                         }
-                        drop(guard);
                     });
                     Ok(())
                 })?;
@@ -1131,6 +1443,29 @@ impl Plugins {
                     (rm_k, storage_rm_fn),
                 ]);
 
+                let sdefs_get = setting_defs_host.clone();
+                let svals_get = setting_vals_host.clone();
+                let settings_get_fn = host.ctx().new_local_fn("get", move |ctx, args| {
+                    let Some(key) = ctx.as_str(args.get(0)) else {
+                        return Err(ctx.type_error("settings.get(key): expected string key"));
+                    };
+                    let declared = sdefs_get
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter()
+                        .any(|d| d.id == key);
+                    if !declared {
+                        return Ok(rune_psychoscript::bridge::Val::UNDEFINED);
+                    }
+                    let vals = svals_get.lock().unwrap_or_else(|e| e.into_inner());
+                    match vals.get(&key) {
+                        Some(v) if !v.is_empty() => Ok(Data::String(v.clone()).to_val(ctx)),
+                        _ => Ok(rune_psychoscript::bridge::Val::UNDEFINED),
+                    }
+                });
+                let sget_k = host.ctx().key("get");
+                let settings_obj = host.ctx().new_object_with(&[(sget_k, settings_get_fn)]);
+
                 let list_k = host.ctx().key("list");
                 let walk_k = host.ctx().key("walk");
                 let move_k = host.ctx().key("move");
@@ -1139,6 +1474,7 @@ impl Plugins {
                 let nav_k = host.ctx().key("navigate");
                 let fetch_k = host.ctx().key("fetch");
                 let storage_k = host.ctx().key("storage");
+                let settings_k = host.ctx().key("settings");
                 let mod_obj = host.ctx().new_object_with(&[
                     (list_k, list_fn),
                     (walk_k, walk_fn),
@@ -1148,6 +1484,7 @@ impl Plugins {
                     (nav_k, navigate_fn),
                     (fetch_k, fetch_fn),
                     (storage_k, storage_obj),
+                    (settings_k, settings_obj),
                 ]);
                 host.register_module("@openexplorer", mod_obj);
                 Ok(())
@@ -1158,14 +1495,25 @@ impl Plugins {
                     version: None,
                     description: None,
                     permissions: PluginPermissions::default(),
+                    settings: Vec::new(),
                     commands: Vec::new(),
                 };
                 if let Some(obj) = JsObj::pin(ctx, mod_val) {
-                    if let Some(name) = obj.get_str(ctx, "name").filter(|s| !s.trim().is_empty()) {
+                    if let Some(name) = obj
+                        .get_str(ctx, "name")
+                        .map(|s| clean_meta_str(&s, 128))
+                        .filter(|s| !s.is_empty())
+                    {
                         next.name = name;
                     }
-                    next.version = obj.get_str(ctx, "version").filter(|s| !s.trim().is_empty());
-                    next.description = obj.get_str(ctx, "description").filter(|s| !s.trim().is_empty());
+                    next.version = obj
+                        .get_str(ctx, "version")
+                        .map(|s| clean_meta_str(&s, 64))
+                        .filter(|s| !s.is_empty());
+                    next.description = obj
+                        .get_str(ctx, "description")
+                        .map(|s| clean_meta_str(&s, 512))
+                        .filter(|s| !s.is_empty());
                     if let Some(perms_val) = obj.get(ctx, "permissions")
                         && let Some(perms_obj) = JsObj::pin(ctx, perms_val)
                     {
@@ -1194,6 +1542,28 @@ impl Plugins {
                         }
                         .normalized();
                     }
+                    if let Some(s_val) = obj.get(ctx, "settings")
+                        && let Some(len) = ctx.array_len(s_val)
+                    {
+                        let mut raw_settings = Vec::with_capacity(len.min(MAX_PLUGIN_SETTINGS * 2));
+                        for i in 0..len.min(MAX_PLUGIN_SETTINGS * 2) {
+                            let Some(item_val) = ctx.array_get(s_val, i) else { continue };
+                            let Some(item) = JsObj::pin(ctx, item_val) else { continue };
+                            let Some(sid) = item.get_str(ctx, "id") else { continue };
+                            let label = item.get_str(ctx, "label").unwrap_or_default();
+                            let description = item.get_str(ctx, "description").unwrap_or_default();
+                            let secret = item
+                                .get(ctx, "secret")
+                                .is_some_and(|v| Data::from_val(ctx, v).as_bool() == Some(true));
+                            raw_settings.push(PluginSettingDef {
+                                id: sid,
+                                label,
+                                description,
+                                secret,
+                            });
+                        }
+                        next.settings = sanitize_setting_defs(raw_settings);
+                    }
                     if let Some(arr) = obj.get(ctx, "commands")
                         && let Some(len) = ctx.array_len(arr)
                     {
@@ -1209,23 +1579,27 @@ impl Plugins {
                             };
                             let view = item.get_fn(ctx, "view");
                             let run = item.get_fn(ctx, "run");
+                            let on_zoom = item.get_fn(ctx, "onZoom");
                             next.commands.push(PluginCommand {
                                 id: cmd_id,
                                 label,
                                 scope,
                                 view,
                                 run,
+                                on_zoom,
                             });
                         }
                     }
                 }
                 *declared_start.lock().unwrap_or_else(|e| e.into_inner()) = next.permissions.clone();
+                *setting_defs_start.lock().unwrap_or_else(|e| e.into_inner()) = next.settings.clone();
                 *meta_ref.borrow_mut() = next;
                 Ok(())
             })
             .node(
                 HostNode::new("image", move |args| {
                     let raw_path = args.string("path").unwrap_or("").to_owned();
+                    let raw_url = args.string("url").unwrap_or("").to_owned();
                     let w = args.number("w").unwrap_or(0.0).max(0.0) as f32;
                     let h = args.number("h").unwrap_or(0.0).max(0.0) as f32;
                     let radius = args.number("radius").unwrap_or(0.0).max(0.0) as f32;
@@ -1233,63 +1607,178 @@ impl Plugins {
                     if radius > 0.0 {
                         node = node.radius(radius);
                     }
-                    if raw_path.is_empty() || w <= 0.0 || h <= 0.0 {
+                    if w <= 0.0 || h <= 0.0 {
                         return Ok(node);
                     }
-                    let roots = roots_node.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    if !check_confined_lexical(Path::new(&raw_path), &roots) {
+                    if !raw_path.is_empty() {
+                        let roots = roots_node.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        if !check_confined_lexical(Path::new(&raw_path), &roots) {
+                            return Ok(node);
+                        }
+                        let roots_ver = gen_node.load(Ordering::Acquire);
+                        let key = (roots_ver, raw_path.clone());
+                        let state = {
+                            let mut map = verified_node.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(existing) = map.get(&key) {
+                                Some(existing.clone())
+                            } else {
+                                map.insert(key.clone(), VerifyState::Pending);
+                                None
+                            }
+                        };
+                        match state {
+                            Some(VerifyState::Allowed(canon)) => {
+                                node = draw_scaled_image(&images_node, &canon, w, h, node, &pending_imgs);
+                            }
+                            Some(VerifyState::Pending | VerifyState::Denied | VerifyState::Cooldown(_)) => {}
+                            None => {
+                                let verified_bg = verified_node.clone();
+                                let gen_bg = gen_node.clone();
+                                let ver_bg = verify_ver_node.clone();
+                                let waker_bg = waker_node.clone();
+                                let guard = PendingGuard::new(&ops_node);
+                                rune_psychoscript::spawn_blocking(move || {
+                                    let result = verify_image_path(Path::new(&raw_path), &roots);
+                                    let mut inserted = false;
+                                    {
+                                        let mut map = verified_bg.lock().unwrap_or_else(|e| e.into_inner());
+                                        if gen_bg.load(Ordering::Acquire) == roots_ver {
+                                            let next = match result {
+                                                Ok(canon) => VerifyState::Allowed(canon),
+                                                Err(_) => VerifyState::Denied,
+                                            };
+                                            map.insert(key, next);
+                                            ver_bg.fetch_add(1, Ordering::Release);
+                                            inserted = true;
+                                        }
+                                    }
+                                    drop(guard);
+                                    if inserted && let Some(waker) = &waker_bg {
+                                        waker();
+                                    }
+                                });
+                            }
+                        }
                         return Ok(node);
                     }
-                    let roots_ver = gen_node.load(Ordering::Acquire);
-                    let key = (roots_ver, raw_path.clone());
+                    if raw_url.is_empty() || !alive_img_node.load(Ordering::Acquire) {
+                        return Ok(node);
+                    }
+                    let Ok((host, _, _)) = parse_fetch_origin(&raw_url) else {
+                        return Ok(node);
+                    };
+                    if !effective_perms(&dec_img_node, &gr_img_node).is_network_allowed(&host) {
+                        return Ok(node);
+                    }
+                    let Some(cache_dir) = img_cache_dir.clone() else {
+                        return Ok(node);
+                    };
                     let state = {
-                        let mut map = verified_node.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some(existing) = map.get(&key) {
-                            Some(existing.clone())
-                        } else {
-                            map.insert(key.clone(), VerifyState::Pending);
-                            None
+                        let mut map = remote_images_node.lock().unwrap_or_else(|e| e.into_inner());
+                        match map.get(&raw_url) {
+                            Some(VerifyState::Cooldown(until)) if std::time::Instant::now() >= until => {
+                                map.insert(raw_url.clone(), VerifyState::Pending);
+                                None
+                            }
+                            Some(existing) => Some(existing),
+                            None => {
+                                map.insert(raw_url.clone(), VerifyState::Pending);
+                                None
+                            }
                         }
                     };
                     match state {
-                        Some(VerifyState::Allowed(canon)) => {
-                            if let Some(images) = &images_node {
-                                let size_pt = scaled_cover_pt(w, h);
-                                let img = images.file_scaled(&canon, size_pt, 2.0);
-                                node = node.pixels_fit(img.pixels(), SurfaceFit::Fill);
-                                if !img.is_ready() {
-                                    let mut pending = pending_imgs.borrow_mut();
-                                    let id = img.id();
-                                    if !pending.iter().any(|existing| existing.id() == id) {
-                                        pending.push(img);
-                                    }
-                                }
-                            }
+                        Some(VerifyState::Allowed(cached_path)) => {
+                            node = draw_scaled_image(&images_node, &cached_path, w, h, node, &pending_imgs);
                         }
-                        Some(VerifyState::Pending | VerifyState::Denied) => {}
+                        Some(VerifyState::Pending | VerifyState::Denied | VerifyState::Cooldown(_)) => {}
                         None => {
-                            let verified_bg = verified_node.clone();
-                            let gen_bg = gen_node.clone();
+                            let remote_bg = remote_images_node.clone();
+                            let dec_bg = dec_img_node.clone();
+                            let gr_bg = gr_img_node.clone();
+                            let alive_bg = alive_img_node.clone();
+                            let cache_lock_bg = cache_lock_node.clone();
                             let ver_bg = verify_ver_node.clone();
                             let waker_bg = waker_node.clone();
                             let guard = PendingGuard::new(&ops_node);
                             rune_psychoscript::spawn_blocking(move || {
-                                let result = verify_image_path(Path::new(&raw_path), &roots);
-                                let mut inserted = false;
+                                use sha2::Digest as _;
+                                let (outcome, evicted) = if !alive_bg.load(Ordering::Acquire)
+                                    || !effective_perms(&dec_bg, &gr_bg).is_network_allowed(&host)
                                 {
-                                    let mut map = verified_bg.lock().unwrap_or_else(|e| e.into_inner());
-                                    if gen_bg.load(Ordering::Acquire) == roots_ver {
-                                        let next = match result {
-                                            Ok(canon) => VerifyState::Allowed(canon),
-                                            Err(_) => VerifyState::Denied,
-                                        };
-                                        map.insert(key, next);
+                                    (None, Vec::new())
+                                } else {
+                                    let hash = hex::encode(sha2::Sha256::digest(raw_url.as_bytes()));
+                                    let dest = cache_dir.join(format!("{hash}.img"));
+                                    let valid_existing = std::fs::symlink_metadata(&dest)
+                                        .ok()
+                                        .is_some_and(|m| {
+                                            !m.file_type().is_symlink()
+                                                && m.is_file()
+                                                && m.len() <= MAX_IMAGE_FETCH_BYTES as u64
+                                                && imagesize::size(&dest).is_ok_and(|sz| {
+                                                    (1..=MAX_IMAGE_DIMENSION).contains(&sz.width)
+                                                        && (1..=MAX_IMAGE_DIMENSION).contains(&sz.height)
+                                                })
+                                        });
+                                    if valid_existing {
+                                        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&dest) {
+                                            let _ = f.set_modified(std::time::SystemTime::now());
+                                        }
+                                        (Some(VerifyState::Allowed(dest)), Vec::new())
+                                    } else {
+                                        match fetch_image_bytes_confined(
+                                            &raw_url,
+                                            || effective_perms(&dec_bg, &gr_bg),
+                                            || alive_bg.load(Ordering::Acquire),
+                                        ) {
+                                            Ok(bytes) => {
+                                                if !alive_bg.load(Ordering::Acquire)
+                                                    || !effective_perms(&dec_bg, &gr_bg).is_network_allowed(&host)
+                                                {
+                                                    (None, Vec::new())
+                                                } else {
+                                                    let _cache_guard =
+                                                        cache_lock_bg.lock().unwrap_or_else(|e| e.into_inner());
+                                                    if !alive_bg.load(Ordering::Acquire) {
+                                                        (None, Vec::new())
+                                                    } else if atomic_write_bytes(&dest, &bytes, false).is_ok() {
+                                                        let evicted = prune_image_cache_dir(&cache_dir, Some(&dest));
+                                                        (Some(VerifyState::Allowed(dest)), evicted)
+                                                    } else {
+                                                        (
+                                                            Some(VerifyState::Cooldown(
+                                                                std::time::Instant::now() + REMOTE_IMAGE_RETRY_COOLDOWN,
+                                                            )),
+                                                            Vec::new(),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Err(FetchImageError::Permanent) => (Some(VerifyState::Denied), Vec::new()),
+                                            Err(FetchImageError::Transient) => (
+                                                Some(VerifyState::Cooldown(
+                                                    std::time::Instant::now() + REMOTE_IMAGE_RETRY_COOLDOWN,
+                                                )),
+                                                Vec::new(),
+                                            ),
+                                        }
+                                    }
+                                };
+                                let redraw = matches!(outcome, Some(VerifyState::Allowed(_)));
+                                {
+                                    let mut map = remote_bg.lock().unwrap_or_else(|e| e.into_inner());
+                                    map.remove_paths(&evicted);
+                                    match outcome {
+                                        Some(st) => map.insert(raw_url, st),
+                                        None => map.remove(&raw_url),
+                                    }
+                                    if redraw {
                                         ver_bg.fetch_add(1, Ordering::Release);
-                                        inserted = true;
                                     }
                                 }
                                 drop(guard);
-                                if inserted && let Some(waker) = &waker_bg {
+                                if redraw && let Some(waker) = &waker_bg {
                                     waker();
                                 }
                             });
@@ -1297,7 +1786,7 @@ impl Plugins {
                     }
                     Ok(node)
                 })
-                .props(|name| matches!(name, "path" | "w" | "h" | "radius")),
+                .props(|name| matches!(name, "path" | "url" | "w" | "h" | "radius")),
             );
 
         let script = Script::with_options(id, sources, opts);
@@ -1321,6 +1810,12 @@ impl Plugins {
         description: &str,
         permissions: PluginPermissions,
     ) {
+        let settings = self
+            .state
+            .meta
+            .get(id)
+            .map(|c| c.settings.clone())
+            .unwrap_or_default();
         self.state.meta.insert(
             id.to_string(),
             CachedMeta {
@@ -1328,9 +1823,61 @@ impl Plugins {
                 version: (!version.trim().is_empty()).then(|| version.to_string()),
                 description: (!description.trim().is_empty()).then(|| description.to_string()),
                 permissions: permissions.normalized(),
+                settings,
             },
         );
         self.save_state();
+    }
+
+    /// Updates declared settings values for plugin `id` live (saving secrets to OS keyring).
+    pub fn set_plugin_settings(&mut self, id: &str, values: BTreeMap<String, String>) -> Result<(), String> {
+        let Some(pi) = self.index_of(id) else {
+            return Err(t!("plugins.err_not_found").into());
+        };
+        let defs = self.plugins[pi].settings_defs();
+        let mut validated = Vec::with_capacity(defs.len());
+        for def in &defs {
+            let trimmed = values
+                .get(&def.id)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            if trimmed.len() > MAX_SETTING_VAL_BYTES {
+                return Err(tr!("plugins.err_setting_too_long", label = def.label.as_str()));
+            }
+            if trimmed.chars().any(char::is_control) {
+                return Err(tr!("plugins.err_setting_control_chars", label = def.label.as_str()));
+            }
+            validated.push((def, trimmed));
+        }
+
+        let mut plain = BTreeMap::new();
+        let mut effective = BTreeMap::new();
+        for (def, trimmed) in validated {
+            if def.secret {
+                save_setting_secret(id, &def.id, &trimmed)?;
+                if !trimmed.is_empty() {
+                    effective.insert(def.id.clone(), trimmed);
+                }
+            } else if !trimmed.is_empty() {
+                plain.insert(def.id.clone(), trimmed.clone());
+                effective.insert(def.id.clone(), trimmed);
+            }
+        }
+        if plain.is_empty() {
+            self.state.settings.remove(id);
+        } else {
+            self.state.settings.insert(id.to_string(), plain);
+        }
+        *self.plugins[pi]
+            .setting_values
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = effective;
+        self.verify_ver.fetch_add(1, Ordering::Release);
+        self.save_state();
+        if let Some(w) = &self.waker {
+            w();
+        }
+        Ok(())
     }
 
     /// Updates user-granted permissions for plugin `id` immediately without restarting its VM.
@@ -1343,13 +1890,22 @@ impl Plugins {
                 .granted_perms
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = norm.clone();
+            self.plugins[pi]
+                .remote_images
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
         }
         if norm.is_empty() {
             self.state.granted.remove(id);
         } else {
             self.state.granted.insert(id.to_string(), norm);
         }
+        self.verify_ver.fetch_add(1, Ordering::Release);
         self.save_state();
+        if let Some(w) = &self.waker {
+            w();
+        }
     }
 
     /// Applies verified catalog metadata and approved permissions, reloads plugins from disk,
@@ -1363,6 +1919,12 @@ impl Plugins {
         permissions: PluginPermissions,
         approved: Option<PluginPermissions>,
     ) {
+        let existing_settings = self
+            .state
+            .meta
+            .get(id)
+            .map(|c| sanitize_setting_defs(c.settings.clone()))
+            .unwrap_or_default();
         self.state.meta.insert(
             id.to_string(),
             CachedMeta {
@@ -1370,6 +1932,7 @@ impl Plugins {
                 version: (!version.trim().is_empty()).then(|| version.to_string()),
                 description: (!description.trim().is_empty()).then(|| description.to_string()),
                 permissions: permissions.normalized(),
+                settings: existing_settings,
             },
         );
         if let Some(perms) = approved {
@@ -1430,9 +1993,11 @@ impl Plugins {
             self.state.disabled.insert(id.to_string());
             let plugin = &mut self.plugins[pi];
             plugin.enabled = false;
+            plugin.alive.store(false, Ordering::Release);
             plugin.script = None;
             plugin.static_error = None;
             plugin.action_roots.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            plugin.remote_images.lock().unwrap_or_else(|e| e.into_inner()).clear();
             let cached = {
                 let mut m = plugin.meta.borrow_mut();
                 m.commands.clear();
@@ -1441,9 +2006,11 @@ impl Plugins {
                     version: m.version.clone(),
                     description: m.description.clone(),
                     permissions: m.permissions.clone(),
+                    settings: m.settings.clone(),
                 }
             };
             self.state.meta.insert(id.to_string(), cached);
+            self.verify_ver.fetch_add(1, Ordering::Release);
             self.save_state();
             return Ok(());
         }
@@ -1454,17 +2021,59 @@ impl Plugins {
         }
         self.state.disabled.remove(id);
         self.plugins[pi].script = None;
+        self.plugins[pi].alive.store(false, Ordering::Release);
         self.plugins[pi].action_roots.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.plugins[pi].remote_images.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let meta_rc = self.plugins[pi].meta.clone();
         let roots_rc = self.plugins[pi].action_roots.clone();
         let dec_rc = self.plugins[pi].declared_perms.clone();
         let gr_rc = self.plugins[pi].granted_perms.clone();
+        let sdefs_rc = self.plugins[pi].setting_defs.clone();
+        let svals_rc = self.plugins[pi].setting_values.clone();
+        let cache_lock_rc = self.plugins[pi].cache_lock.clone();
+        let remote_images_rc = self.plugins[pi].remote_images.clone();
+        let prev_dec = dec_rc.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let prev_gr = gr_rc.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let prev_defs = sdefs_rc.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let prev_cached_settings = sanitize_setting_defs(
+            self.state
+                .meta
+                .get(id)
+                .map(|c| c.settings.clone())
+                .unwrap_or_default(),
+        );
         *dec_rc.lock().unwrap_or_else(|e| e.into_inner()) = PluginPermissions::default();
         *gr_rc.lock().unwrap_or_else(|e| e.into_inner()) = PluginPermissions::default();
+        *sdefs_rc.lock().unwrap_or_else(|e| e.into_inner()) = prev_cached_settings.clone();
+        let stored_plain = self.state.settings.get(id).cloned().unwrap_or_default();
         let granted_raw = self.state.granted.get(id).cloned().unwrap_or_default().normalized();
-        let (script, static_error) = match self.load_script(id, &dir, &meta_rc, &roots_rc, &dec_rc, &gr_rc) {
+        let fresh_alive = Arc::new(AtomicBool::new(true));
+        let (script, static_error) = match self.load_script(
+            id,
+            &dir,
+            &meta_rc,
+            &roots_rc,
+            &dec_rc,
+            &gr_rc,
+            &sdefs_rc,
+            &svals_rc,
+            &stored_plain,
+            &fresh_alive,
+            &cache_lock_rc,
+            &remote_images_rc,
+        ) {
             Ok(s) => {
                 let m = meta_rc.borrow();
+                let _ = reconcile_settings_schema(
+                    id,
+                    &prev_cached_settings,
+                    &m.settings,
+                    &mut self.state.settings,
+                    &svals_rc,
+                );
+                let current_plain = self.state.settings.get(id).cloned().unwrap_or_default();
+                let effective_vals = resolve_effective_settings(id, &m.settings, &current_plain);
+                *svals_rc.lock().unwrap_or_else(|e| e.into_inner()) = effective_vals;
                 let trimmed = m.permissions.effective_against(&granted_raw);
                 *gr_rc.lock().unwrap_or_else(|e| e.into_inner()) = trimmed.clone();
                 if trimmed != granted_raw {
@@ -1481,16 +2090,25 @@ impl Plugins {
                         version: m.version.clone(),
                         description: m.description.clone(),
                         permissions: m.permissions.clone(),
+                        settings: m.settings.clone(),
                     },
                 );
                 (Some(s), None)
             }
-            Err(err) => (None, Some(err)),
+            Err(err) => {
+                fresh_alive.store(false, Ordering::Release);
+                *dec_rc.lock().unwrap_or_else(|e| e.into_inner()) = prev_dec;
+                *gr_rc.lock().unwrap_or_else(|e| e.into_inner()) = prev_gr;
+                *sdefs_rc.lock().unwrap_or_else(|e| e.into_inner()) = prev_defs;
+                (None, Some(err))
+            }
         };
         let plugin = &mut self.plugins[pi];
+        plugin.alive = fresh_alive;
         plugin.enabled = true;
         plugin.script = script;
         plugin.static_error = static_error;
+        self.verify_ver.fetch_add(1, Ordering::Release);
         self.save_state();
         Ok(())
     }
@@ -1517,13 +2135,38 @@ impl Plugins {
             .index_of(id)
             .map(|pi| self.plugins[pi].name().to_string())
             .unwrap_or_else(|| id.to_string());
+        let cache_lock_arc = if let Some(pi) = self.index_of(id) {
+            let plugin = &self.plugins[pi];
+            plugin.alive.store(false, Ordering::Release);
+            plugin.remote_images.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            for def in plugin.settings_defs() {
+                if def.secret {
+                    let _ = save_setting_secret(id, &def.id, "");
+                }
+            }
+            Some(plugin.cache_lock.clone())
+        } else {
+            None
+        };
         self.plugins.retain(|p| p.id != id);
         self.state.disabled.remove(id);
         self.state.meta.remove(id);
         self.state.granted.remove(id);
+        self.state.settings.remove(id);
         if let Some(sf) = self.storage_file(id) {
             let _ = std::fs::remove_file(sf);
         }
+        let _cache_guard = cache_lock_arc
+            .as_ref()
+            .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(ic_dir) = self.image_cache_dir(id)
+            && let Ok(meta) = std::fs::symlink_metadata(&ic_dir)
+            && !meta.file_type().is_symlink()
+            && meta.is_dir()
+        {
+            let _ = std::fs::remove_dir_all(ic_dir);
+        }
+        self.verify_ver.fetch_add(1, Ordering::Release);
         self.save_state();
         Ok(name)
     }
@@ -1600,6 +2243,37 @@ impl Plugins {
             }
         }
         roots
+    }
+
+    /// Dispatches a `Ctrl+wheel` or pinch zoom delta to `onZoom(delta)` on plugin `pi`, command `ci`.
+    pub fn dispatch_zoom(&self, pi: usize, ci: usize, delta: f64) -> bool {
+        if !delta.is_finite() || delta == 0.0 {
+            return false;
+        }
+        let Some(plugin) = self.plugins.get(pi) else {
+            return false;
+        };
+        if !plugin.enabled {
+            return false;
+        }
+        let Some(script) = &plugin.script else {
+            return false;
+        };
+        if script.error().is_some() {
+            return false;
+        }
+        let on_zoom = {
+            let meta = plugin.meta.borrow();
+            meta.commands.get(ci).and_then(|c| c.on_zoom.clone())
+        };
+        let Some(on_zoom) = on_zoom else {
+            return false;
+        };
+        if let Err(err) = script.eval_fn(&on_zoom, &[Data::Number(delta)]) {
+            openexplorer_gdrive::log(&format!("plugin {}: onZoom error: {err}", plugin.id));
+        }
+        self.verify_ver.fetch_add(1, Ordering::Release);
+        true
     }
 
     /// Collects all currently permitted roots (active views + active open command folders).
@@ -1771,18 +2445,21 @@ impl Plugins {
         let Some(script) = &plugin.script else {
             return el().w_full().grow(1.0);
         };
+        let cur_verify = self.verify_ver.load(Ordering::Acquire);
+        self.rendered_verify_ver.set(cur_verify);
         if let Some(err) = script.error() {
-            return wrap_pane_el(p, script.error_card::<State>(&err, dark));
+            return wrap_pane_el(p, false, script.error_card::<State>(&err, dark));
         }
-        let view_fn = {
+        let (view_fn, has_zoom) = {
             let meta = plugin.meta.borrow();
-            meta.commands.get(ci).and_then(|c| c.view.clone())
+            match meta.commands.get(ci) {
+                Some(c) => (c.view.clone(), c.on_zoom.is_some()),
+                None => (None, false),
+            }
         };
         let Some(view_fn) = view_fn else {
             return el().w_full().grow(1.0);
         };
-        let cur_verify = self.verify_ver.load(Ordering::Acquire);
-        self.rendered_verify_ver.set(cur_verify);
         let ver = mix_version(
             script.version(),
             folder,
@@ -1796,9 +2473,9 @@ impl Plugins {
             Data::Integer(i64::try_from(listing_ver).unwrap_or(i64::MAX)),
         ];
         match script.render_fn::<State>(&id, ver, dark, &view_fn, &args) {
-            Ok(Some(rendered)) => wrap_pane_el(p, rendered),
+            Ok(Some(rendered)) => wrap_pane_el(p, has_zoom, rendered),
             Ok(None) => el().w_full().grow(1.0),
-            Err(err) => wrap_pane_el(p, script.error_card::<State>(&err, dark)),
+            Err(err) => wrap_pane_el(p, false, script.error_card::<State>(&err, dark)),
         }
     }
 }
@@ -1818,8 +2495,38 @@ impl Drop for PendingGuard {
     }
 }
 
-fn wrap_pane_el(p: usize, child: El) -> El {
-    el().key(format!("plugin-pane-{p}")).w_full().grow(1.0).min_h(0.0).child(child)
+fn wrap_pane_el(p: usize, has_zoom: bool, child: El) -> El {
+    let mut box_el = el().key(format!("plugin-pane-{p}")).w_full().grow(1.0).min_h(0.0);
+    if has_zoom {
+        box_el = box_el
+            .on_wheel(move |s: &mut State, e: rune::WheelEvent, _tx: &mut Tx| {
+                if !(e.mods.ctrl || e.mods.cmd) {
+                    return false;
+                }
+                let delta = if e.dy > 0.0 {
+                    1.0
+                } else if e.dy < 0.0 {
+                    -1.0
+                } else {
+                    return true;
+                };
+                if let Some((pi, ci, _)) = s.panes[p].plugin_view {
+                    let _ = s.plugins.dispatch_zoom(pi, ci, delta);
+                }
+                true
+            })
+            .on_magnify(move |s: &mut State, e: rune::MagnifyEvent, _tx: &mut Tx| {
+                if !e.delta.is_finite() || e.delta.abs() < 0.001 {
+                    return false;
+                }
+                let step = (f64::from(e.delta) * 4.0).clamp(-2.0, 2.0);
+                if let Some((pi, ci, _)) = s.panes[p].plugin_view {
+                    let _ = s.plugins.dispatch_zoom(pi, ci, step);
+                }
+                true
+            });
+    }
+    box_el.child(child)
 }
 
 fn mix_version(script_ver: u64, folder: &Path, cmd_idx: usize, listing_ver: u64, verify_ver: u64) -> u64 {
@@ -1939,10 +2646,24 @@ pub(crate) fn validate_move_request(
     })
 }
 
-/// Target point size passed to `ImageCache::file_scaled` so high-res covers decode down to the
-/// card's actual display dimensions instead of retaining full source textures in memory.
+/// Target point size passed to `ImageCache::file_scaled`, quantized into tiers so smooth
+/// Ctrl+scroll resizing decodes at high enough detail without flooding the cache per pixel step.
 pub(crate) fn scaled_cover_pt(w: f32, h: f32) -> f32 {
-    w.max(h).clamp(1.0, 2048.0)
+    let side = w.max(h);
+    if !side.is_finite() || side <= 1.0 {
+        return 1.0;
+    }
+    if side <= 128.0 {
+        128.0
+    } else if side <= 192.0 {
+        192.0
+    } else if side <= 288.0 {
+        288.0
+    } else if side <= 432.0 {
+        432.0
+    } else {
+        ((side / 128.0).ceil() * 128.0).clamp(1.0, 2048.0)
+    }
 }
 
 fn component_eq(a: Component<'_>, b: Component<'_>) -> bool {
@@ -2528,31 +3249,200 @@ fn is_body_descriptor_header(name: &str) -> bool {
     )
 }
 
-fn fetch_confined(url: &str, opts: FetchOptions, perms_fn: impl Fn() -> PluginPermissions) -> Result<Data, String> {
+fn resolve_effective_settings(
+    plugin_id: &str,
+    defs: &[PluginSettingDef],
+    plain: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for def in defs {
+        let val = if def.secret {
+            load_setting_secret(plugin_id, &def.id)
+        } else {
+            plain.get(&def.id).map(|s| s.trim().to_string()).unwrap_or_default()
+        };
+        if !val.is_empty() {
+            out.insert(def.id.clone(), val);
+        }
+    }
+    out
+}
+
+fn reconcile_settings_schema(
+    plugin_id: &str,
+    prev_defs: &[PluginSettingDef],
+    next_defs: &[PluginSettingDef],
+    state_settings: &mut HashMap<String, BTreeMap<String, String>>,
+    setting_values: &Arc<Mutex<BTreeMap<String, String>>>,
+) -> bool {
+    let mut changed = false;
+    let next_by_id: HashMap<&str, &PluginSettingDef> = next_defs.iter().map(|d| (d.id.as_str(), d)).collect();
+    for old in prev_defs {
+        let keep_secret = next_by_id.get(old.id.as_str()).is_some_and(|n| n.secret);
+        if old.secret && !keep_secret {
+            let _ = save_setting_secret(plugin_id, &old.id, "");
+        }
+    }
+    if let Some(plain) = state_settings.get_mut(plugin_id) {
+        let before = plain.len();
+        plain.retain(|k, _| next_by_id.get(k.as_str()).is_some_and(|n| !n.secret));
+        if plain.len() != before {
+            changed = true;
+        }
+        if plain.is_empty() {
+            state_settings.remove(plugin_id);
+        }
+    }
+    let mut vals = setting_values.lock().unwrap_or_else(|e| e.into_inner());
+    vals.retain(|k, _| next_by_id.contains_key(k.as_str()));
+    changed
+}
+
+fn prune_image_cache_dir(dir: &Path, keep: Option<&Path>) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return removed;
+    };
+    let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                return None;
+            }
+            let p = e.path();
+            let meta = std::fs::symlink_metadata(&p).ok()?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return None;
+            }
+            Some((meta.modified().unwrap_or(UNIX_EPOCH), meta.len(), p))
+        })
+        .collect();
+    let mut total: u64 = entries.iter().map(|(_, len, _)| *len).sum();
+    if entries.len() <= MAX_PLUGIN_IMAGE_CACHE_FILES && total <= MAX_PLUGIN_IMAGE_CACHE_BYTES {
+        return removed;
+    }
+    entries.sort_by_key(|(mtime, _, _)| *mtime);
+    let mut remaining = entries.len();
+    for (_, len, path) in entries {
+        if remaining <= MAX_PLUGIN_IMAGE_CACHE_FILES && total <= MAX_PLUGIN_IMAGE_CACHE_BYTES {
+            break;
+        }
+        if keep.is_some_and(|k| k == path) {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                remaining = remaining.saturating_sub(1);
+                total = total.saturating_sub(len);
+                removed.push(path);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                remaining = remaining.saturating_sub(1);
+                total = total.saturating_sub(len);
+                removed.push(path);
+            }
+            Err(_) => {}
+        }
+    }
+    removed
+}
+
+enum FetchImageError {
+    Transient,
+    Permanent,
+}
+
+fn build_fetch_agent() -> ureq::Agent {
+    let builder = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .max_redirects(0)
+        .proxy(None)
+        .http_status_as_error(false);
+    #[cfg(not(test))]
+    {
+        use ureq::unversioned::transport::{Connector, RustlsConnector, TcpConnector};
+        let config = builder.https_only(true).build();
+        let connector = ().chain(TcpConnector::default()).chain(RustlsConnector::default());
+        ureq::Agent::with_parts(config, connector, PublicIpResolver)
+    }
+    #[cfg(test)]
+    {
+        builder.build().into()
+    }
+}
+
+fn fetch_image_bytes_confined(
+    url: &str,
+    perms_fn: impl Fn() -> PluginPermissions,
+    alive: impl Fn() -> bool,
+) -> Result<Vec<u8>, FetchImageError> {
+    let mut cur_url = url.to_string();
+    let agent = build_fetch_agent();
+    for hop in 0..=MAX_FETCH_HOPS {
+        if !alive() {
+            return Err(FetchImageError::Transient);
+        }
+        let (host, _, _) = parse_fetch_origin(&cur_url).map_err(|_| FetchImageError::Permanent)?;
+        if !perms_fn().is_network_allowed(&host) {
+            return Err(FetchImageError::Transient);
+        }
+        let mut resp = agent.get(&cur_url).call().map_err(|_| FetchImageError::Transient)?;
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) else {
+                return Err(FetchImageError::Permanent);
+            };
+            if hop >= MAX_FETCH_HOPS {
+                return Err(FetchImageError::Permanent);
+            }
+            cur_url = resolve_redirect_url(&cur_url, loc).map_err(|_| FetchImageError::Permanent)?;
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(if matches!(status, 408 | 425 | 429) || status >= 500 {
+                FetchImageError::Transient
+            } else {
+                FetchImageError::Permanent
+            });
+        }
+        let bytes = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_IMAGE_FETCH_BYTES as u64 + 1)
+            .read_to_vec()
+            .map_err(|_| FetchImageError::Transient)?;
+        if bytes.len() > MAX_IMAGE_FETCH_BYTES {
+            return Err(FetchImageError::Permanent);
+        }
+        if !alive() || !perms_fn().is_network_allowed(&host) {
+            return Err(FetchImageError::Transient);
+        }
+        let size = imagesize::blob_size(&bytes).map_err(|_| FetchImageError::Permanent)?;
+        if size.width == 0 || size.height == 0 || size.width > MAX_IMAGE_DIMENSION || size.height > MAX_IMAGE_DIMENSION {
+            return Err(FetchImageError::Permanent);
+        }
+        return Ok(bytes);
+    }
+    Err(FetchImageError::Permanent)
+}
+
+fn fetch_confined(
+    url: &str,
+    opts: FetchOptions,
+    perms_fn: impl Fn() -> PluginPermissions,
+    alive: impl Fn() -> bool,
+) -> Result<Data, String> {
     let mut cur_url = url.to_string();
     let mut cur_method = opts.method;
     let mut cur_body = opts.body;
     let mut cur_headers = opts.headers;
-    let agent: ureq::Agent = {
-        let builder = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(15)))
-            .max_redirects(0)
-            .proxy(None)
-            .http_status_as_error(false);
-        #[cfg(not(test))]
-        {
-            use ureq::unversioned::transport::{Connector, RustlsConnector, TcpConnector};
-            let config = builder.https_only(true).build();
-            let connector = ().chain(TcpConnector::default()).chain(RustlsConnector::default());
-            ureq::Agent::with_parts(config, connector, PublicIpResolver)
-        }
-        #[cfg(test)]
-        {
-            builder.build().into()
-        }
-    };
+    let agent = build_fetch_agent();
 
     for hop in 0..=MAX_FETCH_HOPS {
+        if !alive() {
+            return Err("plugin request cancelled".into());
+        }
         let (host, port, _is_test_local) = parse_fetch_origin(&cur_url)?;
         if !perms_fn().is_network_allowed(&host) {
             return Err(format!("permission required: network ({host})"));
@@ -2622,7 +3512,7 @@ fn fetch_confined(url: &str, opts: FetchOptions, perms_fn: impl Fn() -> PluginPe
         if bytes.len() > MAX_FETCH_BYTES {
             return Err("fetch response exceeds 1 MB limit".into());
         }
-        if !perms_fn().is_network_allowed(&host) {
+        if !alive() || !perms_fn().is_network_allowed(&host) {
             return Err(format!("permission required: network ({host})"));
         }
 
@@ -2769,9 +3659,11 @@ module.exports = {
             assert_eq!(check_confined_lexical(&flipped, &roots), crate::ops::IGNORES_CASE);
         }
 
-        // Cover scale uses the larger dimension of the requested card size.
-        assert_eq!(scaled_cover_pt(116.0, 174.0), 174.0);
-        assert_eq!(scaled_cover_pt(84.0, 126.0), 126.0);
+        // Cover scale uses bucketed resolution tiers around the larger requested card dimension.
+        assert_eq!(scaled_cover_pt(116.0, 174.0), 192.0);
+        assert_eq!(scaled_cover_pt(84.0, 126.0), 128.0);
+        assert_eq!(scaled_cover_pt(176.0, 264.0), 288.0);
+        assert_eq!(scaled_cover_pt(240.0, 360.0), 432.0);
         assert_eq!(scaled_cover_pt(0.0, 0.0), 1.0);
 
         let _ = std::fs::remove_dir_all(&tmp);
@@ -2839,9 +3731,31 @@ module.exports = {
             "{:?}",
             rt.state.plugins.plugins[gi].error()
         );
+        assert!(rt.presented("size-small").is_some(), "small size toggle missing from rendered games view");
         assert!(rt.presented("size-large").is_some(), "size toggle missing from rendered games view");
+        assert!(rt.presented("size-xl").is_some(), "xl size toggle missing from rendered games view");
+        assert!(rt.presented("size-plus").is_some(), "+ size button missing from rendered games view");
+        assert!(rt.presented("size-minus").is_some(), "- size button missing from rendered games view");
+        assert!(rt.presented("size-value").is_some(), "px indicator missing from rendered games view");
+        assert!(rt.presented("games-refresh").is_some(), "refresh button missing from rendered games view");
         assert!(rt.presented("game-Ember Keep").is_some(), "Ember Keep tile missing from rendered games view");
         assert!(rt.presented("game-Lantern Road").is_some(), "Lantern Road tile missing from rendered games view");
+        let g_meta = &rt.state.plugins.plugins[gi];
+        assert_eq!(g_meta.version().as_deref(), Some("2.0"));
+        assert_eq!(
+            g_meta.declared_permissions().network,
+            vec![
+                "api.steampowered.com".to_string(),
+                "cdn2.steamgriddb.com".to_string(),
+                "shared.fastly.steamstatic.com".to_string(),
+                "store.steampowered.com".to_string(),
+                "www.steamgriddb.com".to_string(),
+            ]
+        );
+        let g_defs = g_meta.settings_defs();
+        assert_eq!(g_defs.len(), 1);
+        assert_eq!(g_defs[0].id, "sgdbApiKey");
+        assert!(g_defs[0].secret);
         let verified_allowed = rt
             .state
             .plugins
@@ -2852,11 +3766,79 @@ module.exports = {
             .any(|v| matches!(v, VerifyState::Allowed(_)));
         assert!(verified_allowed, "Ember Keep cover.png should be verified and allowed");
 
-        // Clicking size-medium persists coverSize in oe.storage.
+        // Clicking size presets persists numeric coverWidth in oe.storage.
+        rt.click("size-small");
+        rt.frame(1.0 / 60.0);
+        let stored_sm = std::fs::read_to_string(tmp.join("plugins-storage").join("games.json")).expect("games storage json");
+        assert!(stored_sm.contains("\"coverWidth\":80"), "{stored_sm}");
+        rt.click("size-xl");
+        rt.frame(1.0 / 60.0);
+        let stored_xl = std::fs::read_to_string(tmp.join("plugins-storage").join("games.json")).expect("games storage json");
+        assert!(stored_xl.contains("\"coverWidth\":240"), "{stored_xl}");
+        rt.click("size-medium");
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        let stored = std::fs::read_to_string(tmp.join("plugins-storage").join("games.json")).expect("games storage json");
+        assert!(stored.contains("\"coverWidth\":128"), "{stored}");
+
+        // Normal wheel without Ctrl leaves coverWidth untouched; Ctrl+wheel zooms up to 280px and back down.
+        let tile_rect = |r: &rune::Runtime<State>, key: &str| {
+            r.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing element {key}"))
+                .rect
+        };
+        let before_tile = tile_rect(&rt, "game-Ember Keep");
+        assert!(
+            (before_tile[2] - 140.0).abs() < 0.5,
+            "expected settled Medium tile width ~140, got {}",
+            before_tile[2]
+        );
+        let plain_wheel = rune::WheelEvent::new(0.0, 120.0).at(200.0, 200.0);
+        rt.wheel_event(plain_wheel);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            tile_rect(&rt, "game-Ember Keep")[2],
+            before_tile[2],
+            "plain wheel without Ctrl must not resize covers"
+        );
+        let stored_plain_wheel =
+            std::fs::read_to_string(tmp.join("plugins-storage").join("games.json")).expect("games storage json");
+        assert!(stored_plain_wheel.contains("\"coverWidth\":128"), "{stored_plain_wheel}");
+        let mut zoom_in = rune::WheelEvent::new(0.0, 120.0).at(200.0, 200.0);
+        zoom_in.mods.ctrl = true;
+        rt.wheel_event(zoom_in);
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        let after_zoom_in = tile_rect(&rt, "game-Ember Keep")[2];
+        assert!(
+            after_zoom_in > before_tile[2] && (after_zoom_in - 156.0).abs() < 0.5,
+            "Ctrl+wheel up must enlarge cover width ({} -> {after_zoom_in})",
+            before_tile[2]
+        );
+        let stored_zoom = std::fs::read_to_string(tmp.join("plugins-storage").join("games.json")).expect("games storage json");
+        assert!(stored_zoom.contains("\"coverWidth\":144"), "{stored_zoom}");
+        for _ in 0..10 {
+            let mut more = rune::WheelEvent::new(0.0, 120.0).at(200.0, 200.0);
+            more.mods.ctrl = true;
+            rt.wheel_event(more);
+            rt.frame(1.0 / 60.0);
+        }
+        let max_stored = std::fs::read_to_string(tmp.join("plugins-storage").join("games.json")).expect("games storage json");
+        assert!(max_stored.contains("\"coverWidth\":280"), "expected 280px max cap: {max_stored}");
+        let mut zoom_out = rune::WheelEvent::new(0.0, -120.0).at(200.0, 200.0);
+        zoom_out.mods.ctrl = true;
+        rt.wheel_event(zoom_out);
+        rt.frame(1.0 / 60.0);
+        let after_zoom_out = std::fs::read_to_string(tmp.join("plugins-storage").join("games.json")).expect("games storage json");
+        assert!(after_zoom_out.contains("\"coverWidth\":264"), "{after_zoom_out}");
         rt.click("size-medium");
         rt.frame(1.0 / 60.0);
-        let stored = std::fs::read_to_string(tmp.join("plugins-storage").join("games.json")).expect("games storage json");
-        assert!(stored.contains("\"coverSize\":\"medium\""), "{stored}");
 
         // First click selects the game tile; second click triggers oe.navigate(game.path).
         rt.click("game-Ember Keep");
@@ -2879,6 +3861,26 @@ module.exports = {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(got_nav, "double click/second click on selected game must emit PluginAction::Navigate");
+
+        // Wrapped rows must stay tightly spaced instead of stretching across the viewport height.
+        rt.click("size-large");
+        rt.frame(1.0 / 60.0);
+        let mut narrow_rt = rune::Runtime::new(
+            rt.state,
+            render_test_pane,
+            (280.0, 700.0),
+            rune::Env::new(false, 1.0),
+        );
+        for _ in 0..40 {
+            narrow_rt.frame(1.0 / 60.0);
+        }
+        let r1 = tile_rect(&narrow_rt, "game-Ember Keep");
+        let r2 = tile_rect(&narrow_rt, "game-Lantern Road");
+        let row_gap = r2[1] - (r1[1] + r1[3]);
+        assert!(
+            (0.0..=24.0).contains(&row_gap),
+            "wrapped second row should sit right below first row, got gap={row_gap} (r1={r1:?}, r2={r2:?})"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -3631,6 +4633,7 @@ module.exports = {
                 &format!("http://127.0.0.1:{port}/ok"),
                 FetchOptions { method: "GET".into(), headers: Vec::new(), body: None },
                 || perms_none.clone(),
+                || true,
             )
             .is_err()
         );
@@ -3644,6 +4647,7 @@ module.exports = {
             &format!("http://127.0.0.1:{port}/ok"),
             FetchOptions { method: "GET".into(), headers: Vec::new(), body: None },
             || perms_local.clone(),
+            || true,
         )
         .expect("allowed local fetch");
         assert_eq!(ok.get("ok").as_bool(), Some(true));
@@ -3655,6 +4659,7 @@ module.exports = {
             &format!("http://127.0.0.1:{port}/redir-evil"),
             FetchOptions { method: "GET".into(), headers: Vec::new(), body: None },
             || perms_local.clone(),
+            || true,
         )
         .unwrap_err();
         assert!(redir_err.contains("permission required"), "{redir_err}");
@@ -3664,6 +4669,7 @@ module.exports = {
             &format!("http://127.0.0.1:{port}/big"),
             FetchOptions { method: "GET".into(), headers: Vec::new(), body: None },
             || perms_local.clone(),
+            || true,
         )
         .unwrap_err();
         assert!(
@@ -3789,6 +4795,7 @@ module.exports = {
                 body: Some("{\"a\":1}".into()),
             },
             || perms_local.clone(),
+            || true,
         )
         .expect("302 cross-origin redirect succeeds without leaking credentials");
         assert_eq!(ok.get("text").as_str(), Some("ok"));
@@ -3806,6 +4813,7 @@ module.exports = {
                 body: Some("secret".into()),
             },
             || perms_local.clone(),
+            || true,
         )
         .unwrap_err();
         assert!(err_307.contains("cross-origin"), "{err_307}");
@@ -3877,6 +4885,417 @@ module.exports = {
             },
         );
         assert!(matches!(&s.panes[0].loc, Location::Local(p) if p == &root));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn remote_image_node_caches_validates_downscales_revokes_and_cleans_on_uninstall() {
+        use sha2::Digest as _;
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ok_hits = Arc::new(AtomicUsize::new(0));
+        let ok_hits_srv = ok_hits.clone();
+        let bad_hits = Arc::new(AtomicUsize::new(0));
+        let bad_hits_srv = bad_hits.clone();
+        let png_vec = png.to_vec();
+        let srv = std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("/");
+                if path == "/cover.png" {
+                    ok_hits_srv.fetch_add(1, Ordering::Relaxed);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png_vec.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&png_vec);
+                } else {
+                    bad_hits_srv.fetch_add(1, Ordering::Relaxed);
+                    let body = b"not-an-image";
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(body);
+                }
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+        });
+
+        let tmp = make_temp_dir("remote-img");
+        let plugins_dir = tmp.join("plugins");
+        let p_dir = plugins_dir.join("netimg");
+        let root = tmp.join("root");
+        std::fs::create_dir_all(&p_dir).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let ok_url = format!("http://127.0.0.1:{port}/cover.png");
+        let bad_url = format!("http://127.0.0.1:{port}/bad.bin");
+        std::fs::write(
+            p_dir.join("init.js"),
+            format!(
+                r#"const ui = require("@rune/ui");
+let curUrl = "{ok_url}";
+let curW = 64;
+let curH = 96;
+module.exports = {{
+    name: "NetImg",
+    permissions: {{ network: ["127.0.0.1"] }},
+    commands: [
+        {{
+            id: "show",
+            label: "Show",
+            view() {{
+                return ui.col({{ w: "full", h: "full" }}, [
+                    ui.image({{ key: "img-net", url: curUrl, w: curW, h: curH, radius: 6 }})
+                ]);
+            }}
+        }}
+    ],
+    setTarget(u, w, h) {{ curUrl = u; curW = w; curH = h; }}
+}};"#
+            ),
+        )
+        .unwrap();
+
+        let state_path = tmp.join("plugins-state.json");
+        let mut s = State::placeholder();
+        s.plugins.set_state_path(state_path.clone());
+        s.plugins.start(&plugins_dir, dummy_cache(), Arc::new(|| {}), None);
+        s.panes[0].go(Location::Local(root.clone()));
+        s.panes[0].plugin_view = Some((0, 0, s.panes[0].moves));
+        s.plugins.sync_roots(vec![root.clone()], std::slice::from_ref(&root));
+
+        fn render_net(s: &State, cx: &mut rune::Cx<State>) -> El {
+            let Some((pi, ci, _)) = s.panes[0].plugin_view else {
+                return rune::el();
+            };
+            let Location::Local(ref dir) = s.panes[0].loc else {
+                return rune::el();
+            };
+            s.plugins.render_pane_view(0, pi, ci, dir, s.panes[0].version, cx.system_dark())
+        }
+
+        let mut rt = rune::Runtime::new(s, render_net, (400.0, 300.0), rune::Env::new(false, 1.0));
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(ok_hits.load(Ordering::Relaxed), 0, "must not fetch without granted permission");
+
+        // Grant permission -> downloads once, caches PNG on disk, settles cleanly.
+        rt.update(|s, _| {
+            s.plugins.set_permissions(
+                "netimg",
+                PluginPermissions { read_files: false, open_files: false, network: vec!["127.0.0.1".into()] },
+            );
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        rt.frame(1.0 / 60.0);
+        while Instant::now() < deadline && !rt.state.plugins.settled() {
+            std::thread::sleep(Duration::from_millis(10));
+            rt.update(|s, tx| {
+                let _ = s.plugins.poll(0.05, tx);
+            });
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.plugins.settled());
+        assert_eq!(ok_hits.load(Ordering::Relaxed), 1);
+
+        let cache_dir = tmp.join("plugins-images").join("netimg");
+        let ok_file = cache_dir.join(format!("{}.img", hex::encode(sha2::Sha256::digest(ok_url.as_bytes()))));
+        assert!(ok_file.is_file(), "cached remote image file missing");
+
+        // Resizing Small -> Large triggers downscaled decode without any second HTTP fetch.
+        rt.update(|s, _| {
+            let sc = s.plugins.plugins[0].script.as_ref().unwrap();
+            let f = sc.module().and_then(|m| sc.with_ctx(|ctx| m.get_fn(ctx, "setTarget")).flatten()).unwrap();
+            let _ = sc.eval_fn(&f, &[Data::String(ok_url.clone()), Data::Integer(116), Data::Integer(174)]);
+            s.panes[0].version += 1;
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(ok_hits.load(Ordering::Relaxed), 1, "resize must reuse disk cache");
+        assert_eq!(scaled_cover_pt(64.0, 96.0), 128.0);
+        assert_eq!(scaled_cover_pt(116.0, 174.0), 192.0);
+
+        // Non-image payload is rejected and never written to disk cache.
+        rt.update(|s, _| {
+            let sc = s.plugins.plugins[0].script.as_ref().unwrap();
+            let f = sc.module().and_then(|m| sc.with_ctx(|ctx| m.get_fn(ctx, "setTarget")).flatten()).unwrap();
+            let _ = sc.eval_fn(&f, &[Data::String(bad_url.clone()), Data::Integer(64), Data::Integer(96)]);
+            s.panes[0].version += 1;
+        });
+        let deadline_bad = Instant::now() + Duration::from_secs(3);
+        rt.frame(1.0 / 60.0);
+        while Instant::now() < deadline_bad && (!rt.state.plugins.settled() || bad_hits.load(Ordering::Relaxed) == 0) {
+            std::thread::sleep(Duration::from_millis(10));
+            rt.update(|s, tx| {
+                let _ = s.plugins.poll(0.05, tx);
+            });
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(bad_hits.load(Ordering::Relaxed), 1);
+        let bad_file = cache_dir.join(format!("{}.img", hex::encode(sha2::Sha256::digest(bad_url.as_bytes()))));
+        assert!(!bad_file.exists(), "invalid image bytes must not be cached on disk");
+
+        // Revoking network permission clears in-memory remote image cache and stops drawing/fetching it.
+        rt.update(|s, _| {
+            let sc = s.plugins.plugins[0].script.as_ref().unwrap();
+            let f = sc.module().and_then(|m| sc.with_ctx(|ctx| m.get_fn(ctx, "setTarget")).flatten()).unwrap();
+            let _ = sc.eval_fn(&f, &[Data::String(ok_url.clone()), Data::Integer(64), Data::Integer(96)]);
+            s.panes[0].version += 1;
+            s.plugins.set_permissions("netimg", PluginPermissions::default());
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.plugins.plugins[0].remote_images.lock().unwrap().map.is_empty(),
+            "permission change must clear cached remote image states"
+        );
+        assert_eq!(ok_hits.load(Ordering::Relaxed), 1, "revoked permission must not refetch");
+
+        // Uninstall deletes the plugin image cache directory.
+        rt.update(|s, _| {
+            s.plugins.uninstall("netimg").unwrap();
+        });
+        assert!(!cache_dir.exists(), "uninstall must delete plugin image cache directory");
+
+        let _ = srv.join();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn remote_image_cache_keeps_pending_when_evicting_oldest() {
+        let mut cache = RemoteImageCache::default();
+        cache.insert("https://a/0.png".into(), VerifyState::Pending);
+        for i in 1..MAX_REMOTE_IMAGE_ENTRIES {
+            cache.insert(format!("https://a/{i}.png"), VerifyState::Denied);
+        }
+        cache.insert("https://a/new.png".into(), VerifyState::Allowed(PathBuf::from("new.img")));
+        assert!(matches!(cache.get("https://a/0.png"), Some(VerifyState::Pending)));
+        assert!(cache.get("https://a/1.png").is_none());
+        assert!(cache.get("https://a/new.png").is_some());
+    }
+
+    #[test]
+    fn remote_image_transient_failure_uses_cooldown_without_retry_loop() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = stop.clone();
+        let srv = std::thread::spawn(move || {
+            while !stop_srv.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 1024];
+                        let _ = stream.read(&mut buf);
+                        hits_srv.fetch_add(1, Ordering::Relaxed);
+                        let _ = stream.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let tmp = make_temp_dir("remote-img-cooldown");
+        let plugins_dir = tmp.join("plugins");
+        let p_dir = plugins_dir.join("netcool");
+        let root = tmp.join("root");
+        std::fs::create_dir_all(&p_dir).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let url = format!("http://127.0.0.1:{port}/cover.png");
+        std::fs::write(
+            p_dir.join("init.js"),
+            format!(
+                r#"const ui = require("@rune/ui");
+module.exports = {{
+    name: "NetCool",
+    permissions: {{ network: ["127.0.0.1"] }},
+    commands: [{{
+        id: "show",
+        label: "Show",
+        view() {{
+            return ui.col({{ w: "full", h: "full" }}, [
+                ui.image({{ key: "img-cool", url: "{url}", w: 64, h: 96 }})
+            ]);
+        }}
+    }}]
+}};"#
+            ),
+        )
+        .unwrap();
+
+        let state_path = tmp.join("plugins-state.json");
+        let mut s = State::placeholder();
+        s.plugins.set_state_path(state_path);
+        s.plugins.start(&plugins_dir, dummy_cache(), Arc::new(|| {}), None);
+        s.plugins.set_permissions(
+            "netcool",
+            PluginPermissions { read_files: false, open_files: false, network: vec!["127.0.0.1".into()] },
+        );
+        s.panes[0].go(Location::Local(root.clone()));
+        s.panes[0].plugin_view = Some((0, 0, s.panes[0].moves));
+        s.plugins.sync_roots(vec![root.clone()], std::slice::from_ref(&root));
+
+        fn render_cool(s: &State, cx: &mut rune::Cx<State>) -> El {
+            let Some((pi, ci, _)) = s.panes[0].plugin_view else { return rune::el() };
+            let Location::Local(ref dir) = s.panes[0].loc else { return rune::el() };
+            s.plugins.render_pane_view(0, pi, ci, dir, s.panes[0].version, cx.system_dark())
+        }
+
+        let mut rt = rune::Runtime::new(s, render_cool, (400.0, 300.0), rune::Env::new(false, 1.0));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        rt.frame(1.0 / 60.0);
+        while Instant::now() < deadline && (!rt.state.plugins.settled() || hits.load(Ordering::Relaxed) == 0) {
+            std::thread::sleep(Duration::from_millis(10));
+            rt.update(|s, tx| {
+                let _ = s.plugins.poll(0.05, tx);
+            });
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.plugins.settled(), "transient failure must settle instead of tight-looping");
+        // Additional forced redraws must hit Cooldown and never issue another HTTP request.
+        for _ in 0..5 {
+            rt.update(|s, _| {
+                s.panes[0].version += 1;
+            });
+            rt.frame(1.0 / 60.0);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(hits.load(Ordering::Relaxed), 1, "transient failure must enter cooldown after 1 attempt");
+        let guard = rt.state.plugins.plugins[0].remote_images.lock().unwrap();
+        assert!(matches!(guard.get(&url), Some(VerifyState::Cooldown(_))));
+        drop(guard);
+
+        stop.store(true, Ordering::Release);
+        let _ = srv.join();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn settings_api_reads_live_validates_and_clears_on_uninstall() {
+        let tmp = make_temp_dir("settings-api");
+        let plugins_dir = tmp.join("plugins");
+        let p_dir = plugins_dir.join("cfg");
+        std::fs::create_dir_all(&p_dir).unwrap();
+        std::fs::write(
+            p_dir.join("init.js"),
+            r#"const oe = require("@openexplorer");
+module.exports = {
+    name: "CfgPlugin",
+    settings: [
+        { id: "mode", label: "Mode", description: "Grid mode", secret: false },
+        { id: "sgdbApiKey", label: "API Key", description: "Secret key", secret: true }
+    ],
+    readAll() {
+        return {
+            mode: oe.settings.get("mode") ?? null,
+            key: oe.settings.get("sgdbApiKey") ?? null,
+            unknown: oe.settings.get("undeclared") ?? null
+        };
+    }
+};"#,
+        )
+        .unwrap();
+
+        let state_path = tmp.join("plugins-state.json");
+        let mut plugins = Plugins::default();
+        plugins.set_state_path(state_path.clone());
+        plugins.start(&plugins_dir, dummy_cache(), Arc::new(|| {}), None);
+        assert_eq!(plugins.plugins[0].settings_defs().len(), 2);
+
+        let read_all = |ps: &Plugins| {
+            let sc = ps.plugins[0].script.as_ref().unwrap();
+            let f = sc
+                .module()
+                .and_then(|m| sc.with_ctx(|ctx| m.get_fn(ctx, "readAll")).flatten())
+                .unwrap();
+            sc.eval_fn(&f, &[]).unwrap()
+        };
+
+        let r0 = read_all(&plugins);
+        assert!(matches!(r0.get("mode"), Data::Nil));
+        assert!(matches!(r0.get("key"), Data::Nil));
+        assert!(matches!(r0.get("unknown"), Data::Nil));
+
+        // Validation rejects control characters and > 4 KB values with localized errors, without saving partial values.
+        let err_ctrl = plugins
+            .set_plugin_settings("cfg", BTreeMap::from([("mode".into(), "bad\nline".into())]))
+            .unwrap_err();
+        assert_eq!(err_ctrl, tr!("plugins.err_setting_control_chars", label = "Mode"));
+        let err_len = plugins
+            .set_plugin_settings(
+                "cfg",
+                BTreeMap::from([("mode".into(), "ok".into()), ("sgdbApiKey".into(), "x".repeat(4097))]),
+            )
+            .unwrap_err();
+        assert_eq!(err_len, tr!("plugins.err_setting_too_long", label = "API Key"));
+        assert!(matches!(read_all(&plugins).get("mode"), Data::Nil));
+
+        // Live update makes both plain and secret values immediately visible to JS without restart.
+        plugins
+            .set_plugin_settings(
+                "cfg",
+                BTreeMap::from([
+                    ("mode".into(), "  compact  ".into()),
+                    ("sgdbApiKey".into(), "secret_123".into()),
+                    ("undeclared".into(), "ignored".into()),
+                ]),
+            )
+            .expect("save settings");
+        let r1 = read_all(&plugins);
+        assert_eq!(r1.get("mode").as_str(), Some("compact"));
+        assert_eq!(r1.get("key").as_str(), Some("secret_123"));
+        assert!(matches!(r1.get("unknown"), Data::Nil));
+
+        // Plain settings persist on disk, while secret values stay out of plaintext state JSON.
+        let state_txt = std::fs::read_to_string(&state_path).unwrap();
+        assert!(state_txt.contains("\"compact\""));
+        assert!(!state_txt.contains("secret_123"));
+
+        let mut restarted = Plugins::default();
+        restarted.set_state_path(state_path.clone());
+        restarted.start(&plugins_dir, dummy_cache(), Arc::new(|| {}), None);
+        let r2 = read_all(&restarted);
+        assert_eq!(r2.get("mode").as_str(), Some("compact"));
+        // In cfg!(test), OS keyring lookup is skipped cleanly so secret stays empty after restart.
+        assert!(matches!(r2.get("key"), Data::Nil));
+
+        // Even when cached state.meta is missing/stale on startup, scan_dir refreshes setting_values
+        // against newly parsed module.exports.settings so saved plain values remain readable.
+        restarted.state.meta.clear();
+        restarted.save_state();
+        let mut stale_restart = Plugins::default();
+        stale_restart.set_state_path(state_path.clone());
+        stale_restart.start(&plugins_dir, dummy_cache(), Arc::new(|| {}), None);
+        let r3 = read_all(&stale_restart);
+        assert_eq!(r3.get("mode").as_str(), Some("compact"));
+
+        stale_restart.uninstall("cfg").unwrap();
+        assert!(!stale_restart.state.settings.contains_key("cfg"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

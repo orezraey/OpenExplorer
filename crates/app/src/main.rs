@@ -5576,10 +5576,34 @@ fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
         plugins::PreviewPlugin {
             id: "games",
             name: "Games",
-            version: Some("1.1"),
-            description: Some("Mostra subpastas de jogos como grade de capas ajustável (cover.png / cover.jpg)"),
-            permissions: Default::default(),
-            granted: Default::default(),
+            version: Some("2.0"),
+            description: Some("Mostra subpastas de jogos como grade de capas com busca automática na Steam e SteamGridDB"),
+            permissions: plugins::PluginPermissions {
+                read_files: false,
+                open_files: false,
+                network: vec![
+                    "store.steampowered.com".into(),
+                    "api.steampowered.com".into(),
+                    "shared.fastly.steamstatic.com".into(),
+                    "www.steamgriddb.com".into(),
+                    "cdn2.steamgriddb.com".into(),
+                ],
+            },
+            granted: plugins::PluginPermissions {
+                read_files: false,
+                open_files: false,
+                network: vec![
+                    "store.steampowered.com".into(),
+                    "api.steampowered.com".into(),
+                    "shared.fastly.steamstatic.com".into(),
+                ],
+            },
+            settings: &[(
+                "sgdbApiKey",
+                "SteamGridDB API key",
+                "Opcional para jogos fora da Steam (steamgriddb.com/profile/preferences/api)",
+                true,
+            )],
             enabled: true,
             error: None,
         },
@@ -5590,6 +5614,7 @@ fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
             description: Some("Move os arquivos das subpastas para a pasta atual com confirmação"),
             permissions: Default::default(),
             granted: Default::default(),
+            settings: &[],
             enabled: true,
             error: None,
         },
@@ -5601,17 +5626,27 @@ fn plugins_options_scene(s: &mut State, subtab: plugin_catalog::SubTab) {
             plugin_catalog::CatalogPlugin {
                 id: "games".into(),
                 name: "Games".into(),
-                version: "1.1".into(),
+                version: "2.0".into(),
                 author: "Open Explorer".into(),
                 official: true,
                 kind: plugin_catalog::PluginKind::View,
-                description: "Show game subfolders as a resizable cover grid (cover.png / cover.jpg)".into(),
+                description: "Show game subfolders as a resizable cover grid with automatic Steam and optional SteamGridDB covers".into(),
                 descriptions: std::collections::HashMap::from([(
                     "pt-BR".into(),
-                    "Mostra subpastas de jogos como grade de capas ajustável (Medium / Large)".into(),
+                    "Mostra subpastas de jogos como grade de capas com busca automática na Steam e opcional no SteamGridDB".into(),
                 )]),
-                size_bytes: 8_900,
-                permissions: Default::default(),
+                size_bytes: 28_802,
+                permissions: plugins::PluginPermissions {
+                    read_files: false,
+                    open_files: false,
+                    network: vec![
+                        "store.steampowered.com".into(),
+                        "api.steampowered.com".into(),
+                        "shared.fastly.steamstatic.com".into(),
+                        "www.steamgriddb.com".into(),
+                        "cdn2.steamgriddb.com".into(),
+                    ],
+                },
                 files: Vec::new(),
             },
             plugin_catalog::CatalogPlugin {
@@ -5696,10 +5731,11 @@ pub(crate) fn plugins_permissions_scene(s: &mut State) {
         plugins::PreviewPlugin {
             id: "games",
             name: "Games",
-            version: Some("1.1"),
+            version: Some("2.0"),
             description: Some("Mostra subpastas de jogos como grade de capas ajustável e lembra o tamanho escolhido"),
             permissions: Default::default(),
             granted: Default::default(),
+            settings: &[],
             enabled: true,
             error: None,
         },
@@ -5710,6 +5746,7 @@ pub(crate) fn plugins_permissions_scene(s: &mut State) {
             description: Some("Busca capas de jogos automaticamente na loja da Steam para subpastas sem imagem"),
             permissions: steam_declared.clone(),
             granted: steam_granted.clone(),
+            settings: &[],
             enabled: true,
             error: None,
         },
@@ -5720,6 +5757,26 @@ pub(crate) fn plugins_permissions_scene(s: &mut State) {
             "Steam Covers".into(),
             steam_declared,
             steam_granted,
+        ));
+    }
+}
+
+pub(crate) fn plugins_settings_scene(s: &mut State) {
+    plugins_options_scene(s, plugin_catalog::SubTab::Installed);
+    let defs = s
+        .plugins
+        .iter()
+        .find(|p| p.id == "games")
+        .map(plugins::Plugin::settings_defs)
+        .unwrap_or_default();
+    let mut vals = std::collections::BTreeMap::new();
+    vals.insert("sgdbApiKey".to_string(), "sgdb_sample_key_9f2a4c".to_string());
+    if let Some(actions::Dialog::Options(opt)) = &mut s.dialog {
+        opt.plugins.settings_dialog = Some(plugin_catalog::SettingsDialog::open(
+            "games".into(),
+            "Games".into(),
+            defs,
+            &vals,
         ));
     }
 }
@@ -6487,6 +6544,7 @@ fn main() {
             ("options-plugins-installed", |s| plugins_options_scene(s, plugin_catalog::SubTab::Installed)),
             ("options-plugins-catalog", |s| plugins_options_scene(s, plugin_catalog::SubTab::Catalog)),
             ("options-plugins-permissions", plugins_permissions_scene),
+            ("options-plugins-settings", plugins_settings_scene),
             // The address being edited, all selected.
             ("address", |s| actions::edit_address(s, 0)),
             // Drive names holding `/`, shown with `／` in the path bar, the list and the rename

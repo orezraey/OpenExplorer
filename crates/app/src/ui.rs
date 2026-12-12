@@ -319,6 +319,7 @@ fn set_options_tab(s: &mut State, tab: crate::settings::OptionsTab) {
         opt.menu = None;
         opt.plugins.confirm_remove = None;
         opt.plugins.perm_dialog = None;
+        opt.plugins.settings_dialog = None;
         if tab == crate::settings::OptionsTab::Logs {
             opt.refresh_logs();
         }
@@ -626,9 +627,14 @@ pub(crate) fn acct_lock(k: &Kit, words: &str) -> El {
 }
 
 /// The eye at the end of a password field: shows what was typed, or hides it again.
-pub(crate) fn eye_toggle(k: &Kit, key: &'static str, revealed: bool, flip: fn(&mut State)) -> El {
+pub(crate) fn eye_toggle(
+    k: &Kit,
+    key: impl Into<String>,
+    revealed: bool,
+    flip: impl Fn(&mut State) + 'static,
+) -> El {
     row()
-        .key(key)
+        .key(key.into())
         .role("button")
         .label(if revealed { t!("ui.hide_password") } else { t!("ui.show_password") })
         .preserve_focus_on_press(true)
@@ -1835,6 +1841,9 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
         width,
         body,
         |s: &mut State| match &mut s.dialog {
+            Some(Dialog::Options(opt)) if opt.tab == OptionsTab::Plugins && opt.plugins.settings_dialog.is_some() => {
+                opt.plugins.settings_dialog = None;
+            }
             Some(Dialog::Options(opt)) if opt.tab == OptionsTab::Plugins && opt.plugins.perm_dialog.is_some() => {
                 opt.plugins.perm_dialog = None;
             }
@@ -1853,6 +1862,11 @@ fn options_dialog(s: &State, k: &Kit, opt: &crate::settings::OptionsView, window
                 if s.plugin_catalog.installing.contains(&entry.id)
         );
         plugin_permissions_dialog(k, pd, installing, window_h, layer);
+    }
+    if opt.tab == OptionsTab::Plugins
+        && let Some(sd) = &opt.plugins.settings_dialog
+    {
+        plugin_settings_dialog(k, sd, window_h, layer);
     }
 }
 
@@ -2091,6 +2105,199 @@ fn plugin_permissions_dialog(
     );
 }
 
+fn save_plugin_settings_dialog(s: &mut State) {
+    let payload = match &s.dialog {
+        Some(Dialog::Options(opt)) => opt.plugins.settings_dialog.as_ref().map(|sd| {
+            let mut vals = std::collections::BTreeMap::new();
+            for (def, ed) in sd.defs.iter().zip(sd.edits.iter()) {
+                vals.insert(def.id.clone(), ed.text.trim().to_string());
+            }
+            (sd.plugin_id.clone(), vals)
+        }),
+        _ => None,
+    };
+    let Some((id, vals)) = payload else { return };
+    match s.plugins.set_plugin_settings(&id, vals) {
+        Ok(()) => {
+            if let Some(Dialog::Options(opt)) = &mut s.dialog {
+                opt.plugins.settings_dialog = None;
+            }
+        }
+        Err(err) => {
+            if let Some(Dialog::Options(opt)) = &mut s.dialog
+                && let Some(sd) = &mut opt.plugins.settings_dialog
+            {
+                sd.error = Some(err);
+            }
+        }
+    }
+}
+
+fn plugin_settings_dialog(
+    k: &Kit,
+    sd: &crate::plugin_catalog::SettingsDialog,
+    window_h: Option<f32>,
+    layer: &mut Vec<El>,
+) {
+    use rune_kit::ScrollBar as _;
+
+    let close_cfg = |s: &mut State| {
+        if let Some(Dialog::Options(opt)) = &mut s.dialog {
+            opt.plugins.settings_dialog = None;
+        }
+    };
+    let mut rows_col = col().w_full();
+    for (idx, def) in sd.defs.iter().enumerate() {
+        if idx > 0 {
+            rows_col = rows_col.child(opt_divider(k));
+        }
+        let filled = sd
+            .edits
+            .get(idx)
+            .is_some_and(|e| !e.text.trim().is_empty());
+        let mut head = row()
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .child(opt_row_title(k, &def.label));
+        if filled {
+            let (_, green_fill, green_ink) = tone(k, Tone::Green);
+            head = head.child(
+                row()
+                    .h(19.0)
+                    .px(7.0)
+                    .center()
+                    .radius(10.0)
+                    .fill(green_fill)
+                    .child(
+                        text(t!("plugins.settings_configured"))
+                            .font(rune::TextStyle { weight: 500.0, ..k.ty.caption() })
+                            .color(green_ink),
+                    ),
+            );
+        }
+        let mut input = rune_kit::TextInput::new(&sd.edits[idx])
+            .width(None)
+            .label(def.label.clone())
+            .placeholder(if def.secret {
+                t!("plugins.settings_secret_placeholder")
+            } else {
+                t!("plugins.settings_placeholder")
+            })
+            .on_edit_opt(move |s: &mut State| match &mut s.dialog {
+                Some(Dialog::Options(opt)) => opt
+                    .plugins
+                    .settings_dialog
+                    .as_mut()
+                    .and_then(|d| d.edits.get_mut(idx)),
+                _ => None,
+            })
+            .on_submit(|s: &mut State, _: &mut Tx| save_plugin_settings_dialog(s));
+        if def.secret {
+            let revealed = sd.revealed.get(idx).copied().unwrap_or(false);
+            let eye = eye_toggle(k, format!("cfg-eye-{}", def.id), revealed, move |s: &mut State| {
+                if let Some(Dialog::Options(opt)) = &mut s.dialog
+                    && let Some(d) = &mut opt.plugins.settings_dialog
+                    && let Some(r) = d.revealed.get_mut(idx)
+                {
+                    *r = !*r;
+                }
+            });
+            input = input.secure().revealed(revealed).trailing(eye);
+        }
+        let mut row_col = col()
+            .key(format!("cfg-row-{}", def.id))
+            .w_full()
+            .px(14.0)
+            .py(12.0)
+            .gap(6.0)
+            .child(head);
+        if !def.description.is_empty() {
+            row_col = row_col.child(
+                text(def.description.clone())
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_muted)
+                    .wrap()
+                    .w_full()
+                    .min_w(0.0),
+            );
+        }
+        row_col = row_col.child(input.build(k));
+        rows_col = rows_col.child(row_col);
+    }
+
+    let card = opt_card(k, "plugin-settings-card").child(
+        col()
+            .w_full()
+            .max_h(window_h.map_or(340.0, |h| (h - 240.0).clamp(140.0, 340.0)))
+            .min_h(0.0)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(rows_col)
+            .scroll_bar_styled(bar_style(k)),
+    );
+    let mut content = col()
+        .w_full()
+        .px(20.0)
+        .pt(8.0)
+        .pb(16.0)
+        .gap(12.0)
+        .child(text(t!("plugins.settings_intro")).font(k.ty.text_small).color(k.c.text_muted).wrap().w_full().min_w(0.0))
+        .child(card);
+    if let Some(err) = &sd.error {
+        content = content.child(
+            text(err.clone())
+                .font(k.ty.caption())
+                .color(k.c.danger.fg)
+                .wrap()
+                .w_full()
+                .min_w(0.0),
+        );
+    }
+
+    let clear_btn = Button::new(t!("plugins.settings_clear"))
+        .variant(ButtonVariant::Neutral)
+        .on_press(|s: &mut State| {
+            if let Some(Dialog::Options(opt)) = &mut s.dialog
+                && let Some(d) = &mut opt.plugins.settings_dialog
+            {
+                for (def, ed) in d.defs.iter().zip(d.edits.iter_mut()) {
+                    let cleared = rune::TextEdit::new("");
+                    *ed = if def.secret { cleared.secure() } else { cleared };
+                }
+                d.error = None;
+            }
+        })
+        .build(k)
+        .cursor(Cursor::Pointer)
+        .key("plugin-settings-clear");
+    let cancel_btn = Button::new(t!("common.cancel"))
+        .variant(ButtonVariant::Neutral)
+        .on_press(close_cfg)
+        .build(k)
+        .cursor(Cursor::Pointer);
+    let save_btn = Button::new(t!("common.save"))
+        .variant(ButtonVariant::Submit)
+        .on_press(save_plugin_settings_dialog)
+        .build(k)
+        .cursor(Cursor::Pointer)
+        .default_button()
+        .key("plugin-settings-save");
+
+    let title = tr!("plugins.settings_title", name = sd.name.as_str());
+    let foot = dialog_foot(clear_btn, vec![cancel_btn, save_btn], k);
+    page_dialog(
+        k,
+        "plugin-settings",
+        &title,
+        500.0,
+        dialog_head(k, &title, close_cfg),
+        content,
+        foot,
+        close_cfg,
+        layer,
+    );
+}
+
 /// The Opções sections that Pesquisar opções finds for `query`: those whose name, or the name of
 /// one of their settings, holds it, whatever the case and accents. All of them for no query.
 pub(crate) fn found_tabs(query: &str) -> Vec<crate::settings::OptionsTab> {
@@ -2176,6 +2383,7 @@ fn tab_terms(tab: crate::settings::OptionsTab) -> Vec<&'static str> {
             t!("plugins.installed_tab"),
             t!("plugins.catalog_tab"),
             t!("plugins.perm_btn"),
+            t!("plugins.settings_btn"),
             t!("plugins.reload"),
             t!("plugins.refresh_catalog"),
             t!("ui.open_folder"),
@@ -2331,13 +2539,19 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
             .cursor(if loading_catalog { Cursor::Default } else { Cursor::Pointer })
             .key("plugins-refresh-catalog")
     } else {
+        let installing_any = !s.plugin_catalog.installing.is_empty();
         Button::new(t!("plugins.reload"))
             .icon(&icons::REFRESH)
             .variant(ButtonVariant::Neutral)
+            .disabled(installing_any)
             .on_press(|s: &mut State| {
+                if !s.plugin_catalog.installing.is_empty() {
+                    return;
+                }
                 if let Some(Dialog::Options(opt)) = &mut s.dialog {
                     opt.plugins.confirm_remove = None;
                     opt.plugins.perm_dialog = None;
+                    opt.plugins.settings_dialog = None;
                 }
                 let snap = s.plugins.view_snapshot();
                 s.plugins.reload();
@@ -2346,7 +2560,7 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
                 s.status = t!("plugins.reloaded_notice").into();
             })
             .build(k)
-            .cursor(Cursor::Pointer)
+            .cursor(if installing_any { Cursor::Default } else { Cursor::Pointer })
             .key("plugins-reload")
     };
     let open_folder = Button::new(t!("ui.open_folder"))
@@ -2390,6 +2604,7 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
                     opt.plugins.subtab = target;
                     opt.plugins.confirm_remove = None;
                     opt.plugins.perm_dialog = None;
+                    opt.plugins.settings_dialog = None;
                     opt.menu = None;
                 }
                 if target == SubTab::Catalog {
@@ -2459,6 +2674,7 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
                                 if let Some(Dialog::Options(opt)) = &mut s.dialog {
                                     opt.plugins.subtab = SubTab::Catalog;
                                     opt.plugins.perm_dialog = None;
+                                    opt.plugins.settings_dialog = None;
                                     opt.menu = None;
                                 }
                                 crate::plugin_catalog::fetch(s, false);
@@ -2485,7 +2701,6 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
             let err = plugin.error();
             let enabled = plugin.enabled();
             let declared = plugin.declared_permissions();
-            let granted = plugin.granted_permissions();
             let pending = plugin.pending_permissions();
             let busy = s.plugin_catalog.installing.contains(&id);
             let confirming = !busy && page.confirm_remove.as_deref() == Some(id.as_str());
@@ -2566,6 +2781,7 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
                                 if let Some(Dialog::Options(opt)) = &mut s.dialog {
                                     opt.plugins.confirm_remove = None;
                                     opt.plugins.perm_dialog = None;
+                                    opt.plugins.settings_dialog = None;
                                 }
                                 let snap = s.plugins.view_snapshot();
                                 match s.plugins.uninstall(&id_rm) {
@@ -2584,33 +2800,63 @@ fn plugins_page(s: &State, k: &Kit, opt: &crate::settings::OptionsView, menus: &
             } else {
                 let id_toggle = id.clone();
                 let id_ask = id.clone();
-                let mut ctrls = row().gap(8.0).center_y();
-                if !declared.is_empty() {
-                    let id_perm = id.clone();
-                    let name_perm = name.clone();
-                    let dec_perm = declared.clone();
-                    let gr_perm = granted.clone();
-                    let label = tr!("plugins.perm_btn_count", count = ui_count(declared.count()));
-                    ctrls = ctrls.child(
-                        Button::new(&label)
-                            .variant(ButtonVariant::Neutral)
-                            .on_press(move |s: &mut State| {
-                                if let Some(Dialog::Options(opt)) = &mut s.dialog {
-                                    opt.menu = None;
-                                    opt.plugins.confirm_remove = None;
-                                    opt.plugins.perm_dialog = Some(crate::plugin_catalog::PermissionsDialog::for_installed(
-                                        id_perm.clone(),
-                                        name_perm.clone(),
-                                        dec_perm.clone(),
-                                        gr_perm.clone(),
-                                    ));
-                                }
-                            })
-                            .build(k)
-                            .cursor(Cursor::Pointer)
-                            .key(format!("perm-plugin-{id}")),
-                    );
-                }
+            let mut ctrls = row().gap(8.0).center_y();
+            let has_settings = !plugin.settings_defs().is_empty();
+            if has_settings {
+                let id_cfg = id.clone();
+                ctrls = ctrls.child(
+                    Button::new(t!("plugins.settings_btn"))
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(move |s: &mut State| {
+                            let Some(p) = s.plugins.iter().find(|p| p.id == id_cfg) else { return };
+                            let sdefs = p.settings_defs();
+                            let svals = p.settings_values();
+                            let name_cfg = p.name().to_string();
+                            if let Some(Dialog::Options(opt)) = &mut s.dialog {
+                                opt.menu = None;
+                                opt.plugins.confirm_remove = None;
+                                opt.plugins.perm_dialog = None;
+                                opt.plugins.settings_dialog = Some(crate::plugin_catalog::SettingsDialog::open(
+                                    id_cfg.clone(),
+                                    name_cfg,
+                                    sdefs,
+                                    &svals,
+                                ));
+                            }
+                        })
+                        .build(k)
+                        .cursor(Cursor::Pointer)
+                        .key(format!("cfg-plugin-{id}")),
+                );
+            }
+            if !declared.is_empty() {
+                let id_perm = id.clone();
+                let label = tr!("plugins.perm_btn_count", count = ui_count(declared.count()));
+                ctrls = ctrls.child(
+                    Button::new(&label)
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(move |s: &mut State| {
+                            let Some(p) = s.plugins.iter().find(|p| p.id == id_perm) else { return };
+                            let dec_perm = p.declared_permissions();
+                            let gr_perm = p.granted_permissions();
+                            let name_perm = p.name().to_string();
+                            if let Some(Dialog::Options(opt)) = &mut s.dialog {
+                                opt.menu = None;
+                                opt.plugins.confirm_remove = None;
+                                opt.plugins.settings_dialog = None;
+                                opt.plugins.perm_dialog = Some(crate::plugin_catalog::PermissionsDialog::for_installed(
+                                    id_perm.clone(),
+                                    name_perm,
+                                    dec_perm,
+                                    gr_perm,
+                                ));
+                            }
+                        })
+                        .build(k)
+                        .cursor(Cursor::Pointer)
+                        .key(format!("perm-plugin-{id}")),
+                );
+            }
                 ctrls
                     .child(opt_switch(k, format!("sw-plugin-{id}"), &name, enabled, move |s: &mut State| {
                         let next = !enabled;

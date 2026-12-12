@@ -249,6 +249,42 @@ impl PermissionsDialog {
     }
 }
 
+/// Modal state for editing one installed plugin's declared settings in Opções › Plugins.
+pub struct SettingsDialog {
+    pub plugin_id: String,
+    pub name: String,
+    pub defs: Vec<crate::plugins::PluginSettingDef>,
+    pub edits: Vec<TextEdit>,
+    pub revealed: Vec<bool>,
+    pub error: Option<String>,
+}
+
+impl SettingsDialog {
+    pub fn open(
+        plugin_id: String,
+        name: String,
+        defs: Vec<crate::plugins::PluginSettingDef>,
+        values: &std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        let edits = defs
+            .iter()
+            .map(|d| {
+                let ed = TextEdit::new(values.get(&d.id).map(String::as_str).unwrap_or(""));
+                if d.secret { ed.secure() } else { ed }
+            })
+            .collect();
+        let revealed = vec![false; defs.len()];
+        Self {
+            plugin_id,
+            name,
+            defs,
+            edits,
+            revealed,
+            error: None,
+        }
+    }
+}
+
 /// Ephemeral UI state of the Opções › Plugins page kept on `OptionsView`.
 pub struct Page {
     pub subtab: SubTab,
@@ -256,6 +292,7 @@ pub struct Page {
     pub filter: CatalogFilter,
     pub confirm_remove: Option<String>,
     pub perm_dialog: Option<PermissionsDialog>,
+    pub settings_dialog: Option<SettingsDialog>,
 }
 
 impl Default for Page {
@@ -266,6 +303,7 @@ impl Default for Page {
             filter: CatalogFilter::All,
             confirm_remove: None,
             perm_dialog: None,
+            settings_dialog: None,
         }
     }
 }
@@ -755,6 +793,11 @@ pub fn arrived(s: &mut State, answer: Answer) {
                                 opt.plugins.perm_dialog = None;
                             }
                         }
+                        if let Some(sd) = &opt.plugins.settings_dialog
+                            && (sd.plugin_id == id || s.plugins.iter().all(|p| p.id != sd.plugin_id))
+                        {
+                            opt.plugins.settings_dialog = None;
+                        }
                     }
                     crate::sync_plugin_roots(s);
                     s.status = tr!("plugins.installed_notice", name = name);
@@ -1135,6 +1178,42 @@ module.exports = {
                 rt.frame(1.0 / 60.0);
             }
             for key in ["plugin-permissions-dialog", "plugin-perm-card", "plugin-perm-revoke-all", "plugin-perm-save"] {
+                let found = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key} (dark={dark}, size={size:?})"));
+                assert!(found.rect[2] > 0.0 && found.rect[3] > 0.0, "{key} empty rect: {:?}", found.rect);
+                assert!(
+                    found.rect[0] >= 0.0 && found.rect[0] + found.rect[2] <= size.0 + 1.0,
+                    "{key} overflows width {:?} at {:?}",
+                    found.rect,
+                    size
+                );
+            }
+        }
+
+        // Plugin Settings modal renders cleanly in Light, Dark, and narrow 900x700.
+        for (dark, size) in [(false, (1280.0, 800.0)), (true, (1280.0, 800.0)), (false, (900.0, 700.0))] {
+            let mut s = State::placeholder();
+            s.is_placeholder = false;
+            s.settings.theme = if dark {
+                crate::settings::Theme::Dark
+            } else {
+                crate::settings::Theme::Light
+            };
+            crate::plugins_settings_scene(&mut s);
+            let mut rt = rune::Runtime::new(s, crate::ui::view, size, rune::Env::new(dark, 1.0));
+            for _ in 0..3 {
+                rt.frame(1.0 / 60.0);
+            }
+            for key in [
+                "plugin-settings-dialog",
+                "plugin-settings-card",
+                "plugin-settings-clear",
+                "plugin-settings-save",
+                "cfg-row-sgdbApiKey",
+            ] {
                 let found = rt
                     .elements()
                     .into_iter()

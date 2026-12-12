@@ -5,20 +5,29 @@
     {
       "id": "games",
       "name": "Games",
-      "version": "1.1",
+      "version": "2.0",
       "author": "Open Explorer",
       "official": true,
       "kind": "view",
-      "description": "Show game subfolders as a resizable cover grid (cover.png / cover.jpg)",
+      "description": "Show game subfolders as a resizable cover grid with automatic Steam and optional SteamGridDB covers",
       "descriptions": {
-        "pt-BR": "Mostra subpastas de jogos como grade de capas ajustável (cover.png / cover.jpg)"
+        "pt-BR": "Mostra subpastas de jogos como grade de capas com busca automática na Steam e opcional no SteamGridDB"
       },
-      "size_bytes": 8925,
+      "size_bytes": 28802,
+      "permissions": {
+        "network": [
+          "store.steampowered.com",
+          "api.steampowered.com",
+          "shared.fastly.steamstatic.com",
+          "www.steamgriddb.com",
+          "cdn2.steamgriddb.com"
+        ]
+      },
       "files": [
         {
           "path": "init.js",
           "url": "https://raw.githubusercontent.com/orezraey/OpenExplorer/main/plugins/games/init.js",
-          "sha256": "6e83da66b77b1231fee4e3704c6a30b500d2413f6d136520c5095c0163d184c4"
+          "sha256": "1ab8cb7f430db8db512168a2117949c4da14a5c30215df02311c6ee3b333073d"
         }
       ]
     },
