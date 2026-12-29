@@ -2,10 +2,11 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use openexplorer_i18n::{t, tr};
-use suppaftp::list::ListParser;
+use suppaftp::list::{ListParser, PosixPexQuery};
 use suppaftp::types::FileType;
 use suppaftp::{FtpError, RustlsConnector, RustlsFtpStream, Status};
 
@@ -113,6 +114,61 @@ impl Ftp {
             None => s.mlst(Some("/")).is_ok(),
         };
         Ok(Ftp { s, mlsd, mfmt: lists("MFMT"), broken: false })
+    }
+
+    /// Whether there's a plain file at `path`, with its permissions where the server lists them.
+    /// Not so a folder, nor a link, whose target is what an upload changes.
+    fn plain_file(&mut self, path: &str) -> Option<Option<u32>> {
+        let sized = match self.s.size(path) {
+            Ok(_) => true,
+            // Most uploads are of new files, and this is the one request they need.
+            Err(FtpError::UnexpectedResponse(r)) if matches!(r.status.code(), 450 | 550) => return None,
+            Err(_) => false,
+        };
+        // Some give a folder's size too (rclone's), and listing one tells what's inside it.
+        if sized && self.enters(path) {
+            return None;
+        }
+        let (folder, name) = path.rsplit_once('/')?;
+        let folder = if folder.is_empty() { "/" } else { folder };
+        // The file alone, or its folder for a server that won't list one, or takes the name for
+        // a pattern ("photo [1].jpg").
+        for place in sized.then_some(path).into_iter().chain([folder]) {
+            let lines = self.s.list(Some(place)).unwrap_or_default();
+            let mut files = lines.iter().filter_map(|l| ListParser::parse_posix(l).map(|f| (f, true)).or_else(|_| ListParser::parse_dos(l).map(|f| (f, false))).ok());
+            if let Some((old, modes)) = files.find(|(f, _)| f.name().rsplit('/').next() == Some(name)) {
+                // A DOS line has no permissions, and reads as if everyone had them all.
+                if !modes {
+                    return old.is_file().then_some(None);
+                }
+                let bits = |who| u32::from(old.can_read(who)) << 2 | u32::from(old.can_write(who)) << 1 | u32::from(old.can_execute(who));
+                return old.is_file().then(|| Some(bits(PosixPexQuery::Owner) << 6 | bits(PosixPexQuery::Group) << 3 | bits(PosixPexQuery::Others)));
+            }
+        }
+        // One the server has but doesn't list, as many do with ".htaccess".
+        sized.then_some(None)
+    }
+
+    /// Gives `part` the name of the file at `path`, which is never deleted before that.
+    fn replace(&mut self, part: &str, path: &str) -> Result<()> {
+        let name = part.rsplit('/').next().unwrap_or(part);
+        let failed = |e| tr!("remote.the_new_file_arrived_as_name", name, error = said(server(), e));
+        match self.s.rename(part, path) {
+            Err(FtpError::UnexpectedResponse(_)) => {}
+            first => return first.map_err(failed),
+        }
+        // This server doesn't rename over a file, so the old one steps aside, and comes back if
+        // the new one still can't take its name.
+        let aside = format!("{part}-old");
+        self.s.rename(path, &aside).map_err(failed)?;
+        if let Err(e) = self.s.rename(part, path) {
+            return Err(match self.s.rename(aside.as_str(), path) {
+                Ok(()) => failed(e),
+                Err(_) => tr!("remote.the_old_file_is_now_old", old = format!("{name}-old"), name, error = said(server(), e)),
+            });
+        }
+        let _ = self.s.rm(&aside);
+        Ok(())
     }
 
     /// Whether `path` is a folder: it can be entered.
@@ -267,18 +323,47 @@ impl Conn for Ftp {
         }
     }
 
+    /// Over a file already there, the new one is sent beside it and takes its place once it
+    /// arrived whole, so one that fails leaves the old one. Written straight over are a link and
+    /// a file in a folder that takes no new ones.
     fn upload(&mut self, path: &str, src: &mut dyn Read, _len: u64, progress: Progress) -> Result<()> {
-        let mut stream = self.s.put_with_stream(path).map_err(|e| said(server(), e))?;
-        match pump(src, &mut stream, progress) {
-            Ok(_) => stream.finish().map_err(|e| said(server(), e)),
-            Err(e) => {
-                self.broken = true;
-                let _ = self.s.abort(stream);
-                // What arrived of the file is no use.
-                let _ = self.s.rm(path);
-                Err(e)
-            }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut beside = self.plain_file(path).map(|mode| {
+            // The start of the name is enough to tell whose it is, and always fits in 255 bytes.
+            let (folder, name) = path.split_at(path.rfind('/').map_or(0, |i| i + 1));
+            let name: String = name.chars().take(48).collect();
+            (format!("{folder}{name}.{}-{}.openexplorer-part", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)), mode)
+        });
+        let mut stream = match &beside {
+            Some((part, _)) => self.s.put_with_stream(part),
+            None => self.s.put_with_stream(path),
+        };
+        // Only when no new file may be made there: a full disk or a dropped transfer may pass.
+        if beside.is_some() && matches!(&stream, Err(FtpError::UnexpectedResponse(r)) if matches!(r.status.code(), 550 | 553)) {
+            beside = None;
+            stream = self.s.put_with_stream(path);
         }
+        let mut stream = stream.map_err(|e| said(server(), e))?;
+        let made = beside.as_ref().map_or(path, |(part, _)| part);
+        if let Err(e) = pump(src, &mut stream, progress) {
+            self.broken = true;
+            let _ = self.s.abort(stream);
+            // What arrived of the file is no use.
+            let _ = self.s.rm(made);
+            return Err(e);
+        }
+        if let Err(e) = stream.finish() {
+            if let Some((part, _)) = &beside {
+                let _ = self.s.rm(part);
+            }
+            return Err(said(server(), e));
+        }
+        let Some((part, mode)) = &beside else { return Ok(()) };
+        // Not every server has this command: there, the new file has the server's usual ones.
+        if let Some(mode) = mode {
+            let _ = self.s.site(format!("CHMOD {mode:o} {part}"));
+        }
+        self.replace(part, path)
     }
 
     fn sets_dates(&self) -> bool {
@@ -347,6 +432,7 @@ mod tests {
         fn answer(stream: std::net::TcpStream, log: &std::sync::Mutex<Vec<String>>, features: &'static [&'static str]) {
             let mut out = stream.try_clone().unwrap();
             let mut say = move |line: &str| out.write_all(format!("{line}\r\n").as_bytes()).is_ok();
+            let mut data = None;
             say("220 ready");
             for line in BufReader::new(stream).lines() {
                 let Ok(line) = line else { return };
@@ -362,6 +448,30 @@ mod tests {
                     "MLST" | "MFMT" if verb.eq_ignore_ascii_case("MLST") || features.contains(&"no MFMT") => say("500 no such command"),
                     "MFMT" if rest.contains("locked") => say("550 not allowed"),
                     "MFMT" => say(&format!("213 Modify={}", rest.replacen(' ', "; ", 1))),
+                    "RNFR" if features.contains(&"no rename") => say("550 not allowed"),
+                    "RNFR" => say("350 to what?"),
+                    // The name is free once the old file was renamed to "…-old".
+                    "RNTO" if features.contains(&"no rename over") && rest == "/a.txt" && !log.lock().unwrap().iter().any(|l| l.ends_with("-old")) => say("550 already there"),
+                    "RNTO" if features.contains(&"name taken") && rest == "/a.txt" => say("550 already there"),
+                    "RNTO" | "DELE" => say("250 done"),
+                    "SIZE" if features.contains(&"no SIZE") => say("502 no such command"),
+                    "SIZE" => say("213 3"),
+                    "CWD" => say(if features.contains(&"folder") { "250 in" } else { "550 not a folder" }),
+                    "PASV" => {
+                        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                        let port = l.local_addr().unwrap().port();
+                        data = Some(l);
+                        say(&format!("227 Passive (127,0,0,1,{},{})", port >> 8, port & 255))
+                    }
+                    "LIST" => {
+                        let line = if features.contains(&"folder") && rest == "/" {
+                            "drwxr-x---   2 u g 3 Dec 29 10:00 a.txt"
+                        } else if features.contains(&"dos") { "12-29-26  10:00AM                    3 a.txt" } else { "-rw-r-----   1 u g 3 Dec 29 10:00 a.txt" };
+                        say("150 here") && data.take().unwrap().accept().unwrap().0.write_all(format!("{line}\r\n").as_bytes()).is_ok() && say("226 done")
+                    }
+                    "STOR" if features.contains(&"busy") => say("451 try later"),
+                    "STOR" if features.contains(&"no new files") && rest != "/a.txt" => say("553 not allowed"),
+                    "STOR" => say("150 send") && std::io::copy(&mut data.take().unwrap().accept().unwrap().0, &mut std::io::sink()).is_ok() && say(if features.contains(&"full") { "552 no space" } else { "226 done" }),
                     "QUIT" => return,
                     _ => say("200 fine"),
                 };
@@ -422,6 +532,53 @@ mod tests {
         assert!(c.mfmt == Some(false) && !c.mlsd);
         assert_eq!(c.set_modified("/a.txt", at), Ok(false));
         assert!(!heard.lock().unwrap().iter().any(|l| l.starts_with("MFMT") || l.starts_with("MLST")), "{:?}", heard.lock().unwrap());
+    }
+
+    /// Where the server doesn't rename over a file, the old one is deleted only once the new one
+    /// has its name; where it renames nothing, the old one stays.
+    #[test]
+    fn a_refused_rename_never_deletes_the_old_file() {
+        let swap = |features| {
+            let (server, heard) = fake(features);
+            let mut c = Ftp::connect(&server, "p", &crate::tls::Trust::default()).unwrap();
+            let done = c.replace("/a.part", "/a.txt").is_ok();
+            let said: Vec<String> = heard.lock().unwrap().iter().filter(|l| ["RNFR", "RNTO", "DELE"].contains(&&l[..4])).cloned().collect();
+            (done, said.join(", "))
+        };
+        assert_eq!(swap(&["UTF8"]), (true, "RNFR /a.part, RNTO /a.txt".into()));
+        assert_eq!(swap(&["UTF8", "no rename over"]), (true, "RNFR /a.part, RNTO /a.txt, RNFR /a.txt, RNTO /a.part-old, RNFR /a.part, RNTO /a.txt, DELE /a.part-old".into()));
+        assert_eq!(swap(&["UTF8", "no rename"]), (false, "RNFR /a.part, RNFR /a.txt".into()));
+
+        // When it can't come back either, the message gives the name it has now.
+        let (server, _) = fake(&["UTF8", "name taken"]);
+        let mut c = Ftp::connect(&server, "p", &crate::tls::Trust::default()).unwrap();
+        let said = c.replace("/a.part", "/a.txt").unwrap_err();
+        assert!(said.contains("a.part-old"), "{said}");
+    }
+
+    /// What an upload over "/a.txt" asks of the server: permissions only where they are listed,
+    /// straight over the old file only where no new one may be made, and never a delete of it.
+    #[test]
+    fn an_upload_over_a_file_leaves_the_old_one_when_it_fails() {
+        let send = |features| {
+            let (server, heard) = fake(features);
+            let mut c = Ftp::connect(&server, "p", &crate::tls::Trust::default()).unwrap();
+            let done = c.upload("/a.txt", &mut &b"new"[..], 3, &mut |_| true).is_ok();
+            let heard = heard.lock().unwrap();
+            let part = heard.iter().find_map(|l| l.strip_prefix("STOR ").filter(|p| p.ends_with("-part"))).unwrap_or("PART");
+            let said: Vec<String> = heard.iter().filter(|l| ["STOR", "SITE", "RNTO", "DELE"].contains(&&l[..4])).map(|l| l.replace(part, "PART")).collect();
+            (done, said.join(", "))
+        };
+        assert_eq!(send(&["UTF8"]), (true, "STOR PART, SITE CHMOD 640 PART, RNTO /a.txt".into()));
+        assert_eq!(send(&["UTF8", "dos"]), (true, "STOR PART, RNTO /a.txt".into()));
+        assert_eq!(send(&["UTF8", "busy"]), (false, "STOR PART".into()));
+        assert_eq!(send(&["UTF8", "full"]), (false, "STOR PART, DELE PART".into()));
+        assert_eq!(send(&["UTF8", "no new files"]), (true, "STOR PART, STOR /a.txt".into()));
+        // A folder "a.txt" with a file "a.txt" in it isn't that file, whether SIZE answers or not.
+        assert_eq!(send(&["UTF8", "folder"]), (true, "STOR /a.txt".into()));
+        assert_eq!(send(&["UTF8", "folder", "no SIZE"]), (true, "STOR /a.txt".into()));
+        assert_eq!(send(&["UTF8", "no SIZE"]), (true, "STOR PART, SITE CHMOD 640 PART, RNTO /a.txt".into()));
+        assert_eq!(send(&["UTF8", "no new files", "full"]), (false, "STOR PART, STOR /a.txt".into()));
     }
 
     /// A list of features that can't be read (a blank line in it, as rclone's has) says nothing

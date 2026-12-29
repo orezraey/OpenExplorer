@@ -1669,6 +1669,7 @@
   "remote.the_key_path_asks_for": "A chave {{path}} pede a senha dela: escreva-a no campo Senha.",
   "remote.the_login_failed_error": "O login falhou: {{error}}",
   "remote.the_new_file_arrived_as_name": "O arquivo novo chegou como {{name}}, mas não pôde ficar com o nome do antigo: {{error}}",
+  "remote.the_old_file_is_now_old": "O arquivo novo chegou como {{name}}, mas não pôde ficar com o nome do antigo. O arquivo antigo agora é {{old}}: {{error}}",
   "remote.the_server": "o servidor",
   "remote.the_server_answered_error_message": "O servidor respondeu: {{error_message}}",
   "remote.the_server_answered_status": "O servidor respondeu {{status}}.",
