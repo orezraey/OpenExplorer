@@ -388,6 +388,11 @@ icon32!(
     r##"<rect x="2" y="2" width="28" height="28" rx="7" fill="#4F46E5"/><path d="M6.5 10.5L11.2 14.8L6.5 19.1" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.2 19.1H16.2" stroke="#A5B4FC" stroke-width="2.2" stroke-linecap="round"/><rect x="18.5" y="16.5" width="7.2" height="6.3" rx="1.6" fill="#6EE7B7"/><path d="M20.2 16.5V14.7C20.2 13.6 21.1 12.7 22.1 12.7C23.1 12.7 24 13.6 24 14.7V16.5" fill="none" stroke="#6EE7B7" stroke-width="1.8" stroke-linecap="round"/><circle cx="22.1" cy="19.6" r="1" fill="#1E1B4B"/>"##
 );
 icon32!(
+    PROVIDER_SMB,
+    "provider-smb",
+    r##"<rect x="2" y="2" width="28" height="28" rx="7" fill="#B45309"/><path d="M8 9.2C8 8.3 8.7 7.6 9.6 7.6H13.4L15.2 9.6H22.4C23.3 9.6 24 10.3 24 11.2V17C24 17.9 23.3 18.6 22.4 18.6H9.6C8.7 18.6 8 17.9 8 17Z" fill="#FFFFFF"/><path d="M16 18.6V22M9.5 23.6H22.5" fill="none" stroke="#FDE68A" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="23.6" r="2.3" fill="#FDE68A"/>"##
+);
+icon32!(
     PROVIDER_FTP,
     "provider-ftp",
     r##"<rect x="2" y="2" width="28" height="28" rx="7" fill="#0284C7"/><path d="M6.5 9.5C6.5 8.4 7.4 7.5 8.5 7.5H13L15 9.8H23.5C24.6 9.8 25.5 10.7 25.5 11.8V22.5C25.5 23.6 24.6 24.5 23.5 24.5H8.5C7.4 24.5 6.5 23.6 6.5 22.5Z" fill="#BAE6FD" fill-opacity="0.22"/><path d="M9.5 14H22M18.8 11L22 14L18.8 17" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M22.5 19.5H10M13.2 16.5L10 19.5L13.2 22.5" fill="none" stroke="#7DD3FC" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>"##

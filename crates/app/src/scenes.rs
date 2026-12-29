@@ -241,6 +241,15 @@ pub(crate) const ACCOUNT: &[Scene] = &[
         f.password = rune::TextEdit::new("segredo").secure();
         s.open_account_form(f);
     }),
+    ("add-server-smb", |s| {
+        let mut f = servers::Form::for_provider(servers::Provider::Smb);
+        f.host = rune::TextEdit::new("nas.local");
+        f.folder = rune::TextEdit::new("Fotos");
+        f.user = rune::TextEdit::new("ana");
+        f.password = rune::TextEdit::new("segredo").secure();
+        s.open_account_form(f);
+    }),
+    ("add-server-smb-empty", |s| s.open_account_form(servers::Form::for_provider(servers::Provider::Smb))),
     // Plain FTP, with its warning; and a NAS's own certificate, turned down: the form shows it
     // and asks to trust it.
     ("add-server-ftp", |s| {

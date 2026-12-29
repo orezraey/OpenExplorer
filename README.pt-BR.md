@@ -10,8 +10,8 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
 
 Gerenciador de arquivos de até quatro painéis, com Google Drive, OneDrive, Dropbox, MEGA,
-Backblaze B2, armazenamento compatível com S3, Telegram, Seafile, SFTP, FTP e WebDAV integrados.
-Escrito em Rust.
+Backblaze B2, armazenamento compatível com S3, Telegram, Seafile, SFTP, SMB, FTP e WebDAV
+integrados. Escrito em Rust.
 
 [Recursos](#recursos) • [Instalação](#instalação) • [Velocidade](#velocidade-contra-o-air-explorer) • [Adicionar contas](#adicionar-contas) • [Linha de comando](#linha-de-comando) • [Compilar](#compilar) • [Licença](#licença)
 
@@ -41,11 +41,13 @@ comparação automática, com mediana de 4,8 vezes menos tempo, e abre em 0,17 s
   compatível com S3 (Amazon S3, Wasabi, iDrive e2, Cloudflare R2, Alibaba Cloud OSS, Flexible
   Engine e endpoints customizados), Telegram e Seafile (API REST v2/v2.1 nativa, login em duas
   etapas e bibliotecas criptografadas).
-- SFTP, FTP e FTPS, WebDAV, Nextcloud e ownCloud. Treze nuvens WebDAV já vêm prontas para
-  adicionar, e você digita só o seu login: Koofr, pCloud (EUA e UE), Yandex Disk, Mail.ru Cloud,
-  MagentaCLOUD, HiDrive (STRATO e IONOS), kDrive, Stack, InfiniCLOUD, Mail.com Cloud e Onlime
-  limeDRIVE. O formulário diz qual senha usar: vários pedem uma senha de app criada no site
-  deles.
+- SFTP, FTP e FTPS, WebDAV, Nextcloud e ownCloud.
+- Pastas compartilhadas de um NAS ou de um computador com Windows (SMB), também no Linux e no
+  macOS.
+- Treze nuvens WebDAV já vêm prontas para adicionar, e você digita só o seu login: Koofr, pCloud
+  (EUA e UE), Yandex Disk, Mail.ru Cloud, MagentaCLOUD, HiDrive (STRATO e IONOS), kDrive, Stack,
+  InfiniCLOUD, Mail.com Cloud e Onlime limeDRIVE. O formulário diz qual senha usar: vários pedem
+  uma senha de app criada no site deles.
 - Copiar e mover entre quaisquer dois lugares, com fila de transferências. Você escolhe quantos
   arquivos vão ao mesmo tempo, de 1 a 10. Quando o nome já existe no destino, o Open Explorer
   pergunta se deve substituir, pular, manter os dois ou copiar só os arquivos mais recentes.
@@ -302,7 +304,7 @@ mostra. O `listremotes` mostra os nomes dos remotos:
   e-mail da conta.
 - Backblaze B2, armazenamento compatível com S3, Telegram e Seafile: `b2-`, `s3-`, `telegram-` ou
   `seafile-` e o nome da conta na árvore de pastas.
-- Servidores FTP, SFTP e WebDAV: o nome deles no Open Explorer. Quando dois têm o mesmo nome,
+- Servidores FTP, SFTP, SMB e WebDAV: o nome deles no Open Explorer. Quando dois têm o mesmo nome,
   renomeie um.
 
 O `lsf` e o `lsjson` listam uma pasta; o `-R` entra nas subpastas, e o `--max-depth N` para N
@@ -344,7 +346,7 @@ uma linha nova a cada segundo.
 O `move` funciona como o `copy`, e cada item só sai da origem depois de chegar. Itens pulados
 porque já existem no destino, ou, com `-u`, que não são mais novos que o de lá, ficam na origem.
 O que sai do PC vai para a Lixeira, o que sai do Google Drive vai para a lixeira dele, e de
-outros lugares sai como o Recortar do app faz: de servidores FTP, SFTP e WebDAV e do Telegram,
+outros lugares sai como o Recortar do app faz: de servidores FTP, SFTP, SMB e WebDAV e do Telegram,
 que não têm lixeira, cada item é excluído de vez assim que chega, como no rclone.
 
 O `copyto` e o `moveto` copiam ou movem um arquivo ou pasta com outro nome: a última parte do
@@ -354,7 +356,7 @@ nome na própria pasta da origem. O `moveto` dentro da mesma pasta é um renomea
 que só troca maiúsculas e minúsculas depende de o servidor aceitar.
 
 O `deletefile` manda um arquivo, e o `purge` uma pasta com tudo o que ela tem, para a Lixeira ou
-a lixeira do serviço. Onde excluir seria permanente (servidores FTP, SFTP e WebDAV, Telegram,
+a lixeira do serviço. Onde excluir seria permanente (servidores FTP, SFTP, SMB e WebDAV, Telegram,
 pastas de rede, a Lixeira do MEGA, e o PC quando "Não mover arquivos locais para a Lixeira" está
 ligado no app) eles recusam, a não ser com `--permanent`, que ali exclui de vez e não tem volta.
 Onde há lixeira, tudo vai para ela, com `--permanent` também. Eles sempre recusam a raiz de um
@@ -390,7 +392,7 @@ Onde um lado não distingue maiúsculas e minúsculas, um item cujo nome difere 
 nisso é tomado pelo mesmo item: os dois são comparados como um só, então ele é substituído,
 mantido (com `-u`) ou deixado como está, e nunca excluído. Um arquivo e uma pasta não podem ser
 pareados assim: a cópia do da origem falha e é informada como erro, e então nada é excluído. Os
-discos do Windows e do macOS, o OneDrive, o Dropbox e o Telegram não distinguem maiúsculas e
+discos do Windows e do macOS, o OneDrive, o Dropbox, o Telegram e o SMB não distinguem maiúsculas e
 minúsculas, e o Google Drive mantém esses nomes separados. Nos servidores FTP, SFTP e WebDAV, no
 MEGA, no B2 e no Seafile a linha de comando não tem como saber (um servidor FTP, SFTP ou WebDAV no
 Windows não distingue), então ali o `sync` mantém um item escrito de outro jeito com o nome que tem

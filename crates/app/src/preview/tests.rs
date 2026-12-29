@@ -2750,7 +2750,7 @@ fn provider_routing_over_and_under_cap() {
     assert_eq!(media_plan(&gdoc, &drive), MediaPlan::TooLarge);
 
     // Streaming servers/clouds: > CAP stream; <= CAP or None buffer.
-    for p in [Protocol::Sftp, Protocol::Dav, Protocol::Davs, Protocol::Mega, Protocol::Dropbox, Protocol::B2, Protocol::Box, Protocol::OneDrive, Protocol::S3] {
+    for p in [Protocol::Sftp, Protocol::Smb, Protocol::Dav, Protocol::Davs, Protocol::Mega, Protocol::Dropbox, Protocol::B2, Protocol::Box, Protocol::OneDrive, Protocol::S3] {
         let loc = Location::Server { server: Box::new(server(p)), path: Vec::new(), find: None };
         assert_eq!(media_plan(&over, &loc), MediaPlan::Stream(CAP + 1), "{p:?}");
         assert_eq!(media_plan(&under, &loc), MediaPlan::Buffered, "{p:?}");

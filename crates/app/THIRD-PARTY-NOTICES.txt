@@ -1,7 +1,7 @@
 Open Explorer uses the following open-source software. Their licenses follow.
 
 ==============================================================================
-Packages (627)
+Packages (638)
 ==============================================================================
 
 ab_glyph_rasterizer 0.1.10  (Apache-2.0)
@@ -108,6 +108,8 @@ cbc 0.2.1  (MIT OR Apache-2.0)
     https://github.com/RustCrypto/block-modes
 cc 1.9.0  (MIT OR Apache-2.0)
     https://github.com/rust-lang/cc-rs
+ccm 0.6.1  (Apache-2.0 OR MIT)
+    https://github.com/RustCrypto/AEADs
 cfg-if 1.0.5  (MIT OR Apache-2.0)
     https://github.com/rust-lang/cfg-if
 cfg_aliases 0.2.2  (MIT)
@@ -122,6 +124,8 @@ cipher 0.5.2  (MIT OR Apache-2.0)
     https://github.com/RustCrypto/traits
 clipboard-win 5.4.1  (BSL-1.0)
     https://github.com/DoumanAsh/clipboard-win
+cmac 0.8.0  (MIT OR Apache-2.0)
+    https://github.com/RustCrypto/MACs
 cmov 0.5.4  (Apache-2.0 OR MIT)
     https://github.com/RustCrypto/utils
 color 0.3.3  (Apache-2.0 OR MIT)
@@ -178,6 +182,8 @@ dashmap 6.2.1  (MIT)
     https://github.com/xacrimon/dashmap
 data-encoding 2.11.1  (MIT)
     https://github.com/ia0/data-encoding
+dbl 0.5.0  (MIT OR Apache-2.0)
+    https://github.com/RustCrypto/utils
 dbus 0.9.12  (Apache-2.0/MIT)
     https://github.com/diwic/dbus-rs
 dbus-secret-service 4.2.0  (MIT OR Apache-2.0)
@@ -492,7 +498,17 @@ lock_api 0.4.14  (MIT OR Apache-2.0)
     https://github.com/Amanieu/parking_lot
 log 0.4.34  (MIT OR Apache-2.0)
     https://github.com/rust-lang/log
+lz4rip 0.12.23  (MIT)
+    https://github.com/paddor/lz4rip
+lz4rip-core 0.7.2  (MIT)
+    https://github.com/paddor/lz4rip
+lz4rip-decode 0.11.8  (MIT)
+    https://github.com/paddor/lz4rip
+lz4rip-encode 0.10.28  (MIT)
+    https://github.com/paddor/lz4rip
 md-5 0.11.0  (MIT OR Apache-2.0)
+    https://github.com/RustCrypto/hashes
+md4 0.11.0  (MIT OR Apache-2.0)
     https://github.com/RustCrypto/hashes
 md5 0.8.1  (Apache-2.0 OR MIT)
     https://github.com/stainless-steel/md5
@@ -550,6 +566,10 @@ num-rational 0.4.2  (MIT OR Apache-2.0)
     https://github.com/rust-num/num-rational
 num-traits 0.2.19  (MIT OR Apache-2.0)
     https://github.com/rust-num/num-traits
+num_enum 0.7.7  (BSD-3-Clause OR MIT OR Apache-2.0)
+    https://github.com/illicitonion/num_enum
+num_enum_derive 0.7.7  (BSD-3-Clause OR MIT OR Apache-2.0)
+    https://github.com/illicitonion/num_enum
 objc2 0.6.5  (MIT)
     https://github.com/madsmtm/objc2
 objc2-app-kit 0.3.2  (Zlib OR Apache-2.0 OR MIT)
@@ -982,6 +1002,8 @@ smallvec 1.16.3  (MIT OR Apache-2.0)
     https://github.com/servo/rust-smallvec
 smawk 0.3.3  (MIT)
     https://github.com/mgeisler/smawk
+smb2 0.46.0  (MIT OR Apache-2.0)
+    https://github.com/vdavid/smb2
 socket2 0.6.5  (MIT OR Apache-2.0)
     https://github.com/rust-lang/socket2
 spin 0.9.9  (MIT)
@@ -1261,7 +1283,7 @@ zvariant_utils 2.1.0  (MIT)
     https://github.com/dbus2/zbus/
 
 ==============================================================================
-License texts (51)
+License texts (53)
 ==============================================================================
 
 ------------------------------------------------------------------------------
@@ -1278,17 +1300,17 @@ adler2 2.0.1, allocator-api2 0.2.21, async-channel 2.5.0, async-io 2.6.0,
   jxl-color 0.11.0, jxl-frame 0.13.3, jxl-grid 0.6.2, jxl-image 0.13.0, jxl-jbr
   0.2.1, jxl-modular 0.11.3, jxl-oxide 0.12.6, jxl-oxide-common 1.0.0,
   jxl-render 0.12.4, jxl-threadpool 1.0.0, jxl-vardct 0.11.1, linux-raw-sys
-  0.12.1, once_cell 1.21.4, ordered-stream 0.2.0, oxc_index 5.0.1, parking
-  2.2.1, pin-project-lite 0.2.17, piper 0.2.5, polling 3.11.0, portable-atomic
-  1.15.0, portable-atomic-util 0.2.8, proc-macro-crate 3.5.0, proc-macro2
-  1.0.107, quote 1.0.47, rsa 0.10.0, rustc-hash 2.1.3, rustix 1.1.5, rustversion
-  1.0.23, semver 1.0.28, seq-macro 0.3.6, serde 1.0.229, serde_bytes 0.11.19,
-  serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.154, serde_repr
-  0.1.21, siphasher 1.0.4, syn 2.0.119, syn 3.0.9, thiserror 2.0.21,
-  thiserror-impl 2.0.21, tinyvec 1.13.3, unicode-id-start 1.5.0, unicode-ident
-  1.0.27, utf8-zero 0.8.1, wasi 0.11.1+wasi-snapshot-preview1, winnow 1.0.4,
-  xdg-home 1.3.0, zbus_names 3.0.0, zmij 1.0.23, zmij_ecma 1.0.23,
-  zvariant_utils 2.1.0: (no lines of their own)
+  0.12.1, num_enum 0.7.7, num_enum_derive 0.7.7, once_cell 1.21.4,
+  ordered-stream 0.2.0, oxc_index 5.0.1, parking 2.2.1, pin-project-lite 0.2.17,
+  piper 0.2.5, polling 3.11.0, portable-atomic 1.15.0, portable-atomic-util
+  0.2.8, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, rsa 0.10.0,
+  rustc-hash 2.1.3, rustix 1.1.5, rustversion 1.0.23, semver 1.0.28, seq-macro
+  0.3.6, serde 1.0.229, serde_bytes 0.11.19, serde_core 1.0.229, serde_derive
+  1.0.229, serde_json 1.0.154, serde_repr 0.1.21, siphasher 1.0.4, syn 2.0.119,
+  syn 3.0.9, thiserror 2.0.21, thiserror-impl 2.0.21, tinyvec 1.13.3,
+  unicode-id-start 1.5.0, unicode-ident 1.0.27, utf8-zero 0.8.1, wasi
+  0.11.1+wasi-snapshot-preview1, winnow 1.0.4, xdg-home 1.3.0, zbus_names 3.0.0,
+  zmij 1.0.23, zmij_ecma 1.0.23, zvariant_utils 2.1.0: (no lines of their own)
 
 aead 0.6.1:
 Copyright (c) 2019-2026 The RustCrypto Project Developers
@@ -1366,7 +1388,7 @@ Copyright (c) 2015-2016 The blake2-rfc Developers, Cesar Barros
 block-buffer 0.10.4, block-padding 0.3.3:
 Copyright (c) 2018-2019 The RustCrypto Project Developers
 
-block-buffer 0.12.1, block-padding 0.4.2:
+block-buffer 0.12.1, block-padding 0.4.2, dbl 0.5.0:
 Copyright (c) 2018-2025 The RustCrypto Project Developers
 
 block2 0.6.2 (authors from Cargo.toml + standard MIT text), objc2 0.6.5 (authors
@@ -1403,6 +1425,9 @@ cc 1.9.0, cfg-if 1.0.5, find-msvc-tools 0.1.15, js-sys 0.3.106, pkg-config
   wasm-bindgen-shared 0.2.129, web-sys 0.3.106:
 Copyright (c) 2014 Alex Crichton
 
+ccm 0.6.1, const-oid 0.10.3, cpufeatures 0.3.1, der 0.8.3, pkcs8 0.11.0:
+Copyright (c) 2020-2026 The RustCrypto Project Developers
+
 cfg_aliases 0.2.2:
 MIT License
 Copyright (c) 2020 Katharos Technology
@@ -1412,6 +1437,9 @@ Copyright (c) 2016-2020 RustCrypto Developers
 
 cipher 0.5.2:
 Copyright (c) 2016-2025 RustCrypto Developers
+
+cmac 0.8.0, digest 0.10.7, hmac 0.12.1, hmac 0.13.0:
+Copyright (c) 2017 Artyom Pavlov
 
 cmov 0.5.4, hybrid-array 0.4.15:
 Copyright (c) 2022-2026 The RustCrypto Project Developers
@@ -1423,9 +1451,6 @@ MIT License
 compact_str 0.10.0:
 MIT License
 Copyright (c) 2021 Parker Timmerman
-
-const-oid 0.10.3, cpufeatures 0.3.1, der 0.8.3, pkcs8 0.11.0:
-Copyright (c) 2020-2026 The RustCrypto Project Developers
 
 cookie 0.18.2:
 Copyright (c) 2017 Sergio Benitez
@@ -1497,9 +1522,6 @@ Copyright (c) 2024 Jacob Pratt et al.
 des 0.9.0:
 Copyright (c) 2017-2024 The RustCrypto Project Developers
 Copyright (c) 2017 Gulshan Singh, Antoni Boucher, Artyom Pavlov
-
-digest 0.10.7, hmac 0.12.1, hmac 0.13.0:
-Copyright (c) 2017 Artyom Pavlov
 
 digest 0.11.3:
 Copyright (c) 2017-2025 RustCrypto Developers
@@ -1679,11 +1701,20 @@ lock_api 0.4.14, parking_lot 0.12.5, parking_lot_core 0.9.12, rustc_version
   0.4.1:
 Copyright (c) 2016 The Rust Project Developers
 
+lz4rip 0.12.23, lz4rip-core 0.7.2, lz4rip-decode 0.11.8, lz4rip-encode 0.10.28:
+The MIT License (MIT)
+Copyright (c) 2020 Pascal Seitz
+Copyright (c) 2026 Patrik Wenger
+
 md-5 0.11.0, sha1 0.11.0, sha2 0.11.1:
 Copyright (c) 2016-2026 The RustCrypto Project Developers
 Copyright (c) 2016 Artyom Pavlov
 Copyright (c) 2009-2013 Mozilla Foundation
 Copyright (c) 2006-2009 Graydon Hoare
+
+md4 0.11.0:
+Copyright (c) 2016-2026 The RustCrypto Project Developers
+Copyright (c) 2016 bacher09, Artyom Pavlov
 
 memmap2 0.9.12:
 Copyright (c) 2020 Yevhenii Reizner
@@ -1952,6 +1983,10 @@ smawk 0.3.3:
 MIT License
 Copyright (c) 2017 Martin Geisler
 
+smb2 0.46.0:
+MIT License
+Copyright (c) 2025-2026 David Veszelovszki
+
 spin 0.9.9, tracing-core 0.1.36:
 The MIT License (MIT)
 Copyright (c) 2014 Mathijs van de Nes
@@ -2124,44 +2159,44 @@ Used by: aead 0.6.1, aes 0.8.4, aes 0.9.4, aes-gcm 0.11.1, argon2 0.6.0,
   base64ct 1.8.3, bcrypt-pbkdf 0.11.0, bitflags 2.13.2, blake2 0.11.0,
   block-buffer 0.10.4, block-buffer 0.12.1, block-padding 0.3.3, block-padding
   0.4.2, blocking 1.7.0, blowfish 0.10.0, bumpalo 3.20.3, bytemuck 1.25.2,
-  bytemuck_derive 1.12.1, cbc 0.1.2, cbc 0.2.1, cc 1.9.0, cfg-if 1.0.5, chacha20
-  0.10.2, cipher 0.4.4, cipher 0.5.2, cmov 0.5.4, concurrent-queue 2.5.0,
-  const-oid 0.10.3, core-foundation 0.10.1, core-foundation 0.9.4,
-  core-foundation-sys 0.8.7, core_detect 1.0.0, cpubits 0.1.1, cpufeatures
-  0.2.17, cpufeatures 0.3.1, crossbeam-utils 0.8.23, crypto-bigint 0.7.11,
-  crypto-common 0.1.7, crypto-common 0.2.2, crypto-primes 0.7.2, ctr 0.10.1,
-  ctutils 0.4.8, curve25519-dalek-derive 0.1.1, dbus-secret-service 4.2.0,
-  delegate 0.13.5 (standard Apache-2.0 text), der 0.8.3, digest 0.10.7, digest
-  0.11.3, dispatch2 0.3.1 (standard Apache-2.0 text), displaydoc 0.2.7,
-  document-features 0.2.12, either 1.19.0, elliptic-curve 0.14.3, encoding_rs
-  0.8.42, equivalent 1.0.3, errno 0.3.14, euclid 0.22.14, event-listener 5.4.2,
-  event-listener-strategy 0.5.4, fastrand 2.5.0, ff 0.14.0, find-msvc-tools
-  0.1.15, flate2 1.1.11, fontique 0.12.0, form_urlencoded 1.2.2, futures-lite
-  2.6.1, gethostname 1.1.0, ghash 0.6.0, gloo-timers 0.4.1 (standard Apache-2.0
-  text), grammers-client 0.12.0 (standard Apache-2.0 text), grammers-crypto
-  0.12.0 (standard Apache-2.0 text), grammers-mtproto 0.12.0 (standard
-  Apache-2.0 text), grammers-mtsender 0.12.0 (standard Apache-2.0 text),
-  grammers-session 0.12.0 (standard Apache-2.0 text), grammers-tl-gen 0.12.0
-  (standard Apache-2.0 text), grammers-tl-parser 2.0.0 (standard Apache-2.0
-  text), grammers-tl-types 0.12.0 (standard Apache-2.0 text), group 0.14.0,
-  hashbrown 0.14.5, hashbrown 0.17.1, hermit-abi 0.5.3, hex-literal 1.1.0, hkdf
-  0.12.4, hkdf 0.13.0, hmac 0.12.1, hmac 0.13.0, httparse 1.10.1, hybrid-array
-  0.4.15, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, inout 0.1.4, inout
-  0.2.6, itertools 0.15.0, js-sys 0.3.106, keccak 0.2.2, kurbo 0.13.1,
-  linux-keyutils 0.2.5 (standard Apache-2.0 text), linux-raw-sys 0.12.1,
-  lock_api 0.4.14, log 0.4.34, md-5 0.11.0, mime 0.3.18, ml-kem 0.3.4,
-  module-lattice 0.2.4, multiversion 0.8.1, multiversion-macros 0.8.1,
-  multiversion_no_op 1.0.0, num 0.4.3, num-bigint 0.4.8, num-bigint 0.5.1,
-  num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2,
-  num-traits 0.2.19, objc2-app-kit 0.3.2 (standard Apache-2.0 text),
-  objc2-cloud-kit 0.3.2 (standard Apache-2.0 text), objc2-core-data 0.3.2
-  (standard Apache-2.0 text), objc2-core-foundation 0.3.2 (standard Apache-2.0
-  text), objc2-core-graphics 0.3.2 (standard Apache-2.0 text), objc2-core-image
-  0.3.2 (standard Apache-2.0 text), objc2-core-location 0.3.2 (standard
-  Apache-2.0 text), objc2-core-text 0.3.2 (standard Apache-2.0 text),
-  objc2-io-surface 0.3.2 (standard Apache-2.0 text), objc2-quartz-core 0.3.2
-  (standard Apache-2.0 text), objc2-ui-kit 0.3.2 (standard Apache-2.0 text),
-  objc2-uniform-type-identifiers 0.3.2 (standard Apache-2.0 text),
+  bytemuck_derive 1.12.1, cbc 0.1.2, cbc 0.2.1, cc 1.9.0, ccm 0.6.1, cfg-if
+  1.0.5, chacha20 0.10.2, cipher 0.4.4, cipher 0.5.2, cmac 0.8.0, cmov 0.5.4,
+  concurrent-queue 2.5.0, const-oid 0.10.3, core-foundation 0.10.1,
+  core-foundation 0.9.4, core-foundation-sys 0.8.7, core_detect 1.0.0, cpubits
+  0.1.1, cpufeatures 0.2.17, cpufeatures 0.3.1, crossbeam-utils 0.8.23,
+  crypto-bigint 0.7.11, crypto-common 0.1.7, crypto-common 0.2.2, crypto-primes
+  0.7.2, ctr 0.10.1, ctutils 0.4.8, curve25519-dalek-derive 0.1.1, dbl 0.5.0,
+  dbus-secret-service 4.2.0, delegate 0.13.5 (standard Apache-2.0 text), der
+  0.8.3, digest 0.10.7, digest 0.11.3, dispatch2 0.3.1 (standard Apache-2.0
+  text), displaydoc 0.2.7, document-features 0.2.12, either 1.19.0,
+  elliptic-curve 0.14.3, encoding_rs 0.8.42, equivalent 1.0.3, errno 0.3.14,
+  euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand
+  2.5.0, ff 0.14.0, find-msvc-tools 0.1.15, flate2 1.1.11, fontique 0.12.0,
+  form_urlencoded 1.2.2, futures-lite 2.6.1, gethostname 1.1.0, ghash 0.6.0,
+  gloo-timers 0.4.1 (standard Apache-2.0 text), grammers-client 0.12.0 (standard
+  Apache-2.0 text), grammers-crypto 0.12.0 (standard Apache-2.0 text),
+  grammers-mtproto 0.12.0 (standard Apache-2.0 text), grammers-mtsender 0.12.0
+  (standard Apache-2.0 text), grammers-session 0.12.0 (standard Apache-2.0
+  text), grammers-tl-gen 0.12.0 (standard Apache-2.0 text), grammers-tl-parser
+  2.0.0 (standard Apache-2.0 text), grammers-tl-types 0.12.0 (standard
+  Apache-2.0 text), group 0.14.0, hashbrown 0.14.5, hashbrown 0.17.1, hermit-abi
+  0.5.3, hex-literal 1.1.0, hkdf 0.12.4, hkdf 0.13.0, hmac 0.12.1, hmac 0.13.0,
+  httparse 1.10.1, hybrid-array 0.4.15, idna 1.1.0, idna_adapter 1.2.2, indexmap
+  2.14.2, inout 0.1.4, inout 0.2.6, itertools 0.15.0, js-sys 0.3.106, keccak
+  0.2.2, kurbo 0.13.1, linux-keyutils 0.2.5 (standard Apache-2.0 text),
+  linux-raw-sys 0.12.1, lock_api 0.4.14, log 0.4.34, md-5 0.11.0, md4 0.11.0,
+  mime 0.3.18, ml-kem 0.3.4, module-lattice 0.2.4, multiversion 0.8.1,
+  multiversion-macros 0.8.1, multiversion_no_op 1.0.0, num 0.4.3, num-bigint
+  0.4.8, num-bigint 0.5.1, num-complex 0.4.6, num-integer 0.1.47, num-iter
+  0.1.46, num-rational 0.4.2, num-traits 0.2.19, objc2-app-kit 0.3.2 (standard
+  Apache-2.0 text), objc2-cloud-kit 0.3.2 (standard Apache-2.0 text),
+  objc2-core-data 0.3.2 (standard Apache-2.0 text), objc2-core-foundation 0.3.2
+  (standard Apache-2.0 text), objc2-core-graphics 0.3.2 (standard Apache-2.0
+  text), objc2-core-image 0.3.2 (standard Apache-2.0 text), objc2-core-location
+  0.3.2 (standard Apache-2.0 text), objc2-core-text 0.3.2 (standard Apache-2.0
+  text), objc2-io-surface 0.3.2 (standard Apache-2.0 text), objc2-quartz-core
+  0.3.2 (standard Apache-2.0 text), objc2-ui-kit 0.3.2 (standard Apache-2.0
+  text), objc2-uniform-type-identifiers 0.3.2 (standard Apache-2.0 text),
   objc2-user-notifications 0.3.2 (standard Apache-2.0 text), once_cell 1.21.4,
   ordered-stream 0.2.0, p256 0.14.0, p384 0.14.0, p521 0.14.0, pageant 0.2.5
   (standard Apache-2.0 text), parking 2.2.1, parking_lot 0.12.5,
@@ -2409,15 +2444,15 @@ Used by: ab_glyph_rasterizer 0.1.10, allocator-api2 0.2.21, arboard 3.7.0,
   jxl-grid 0.6.2, jxl-image 0.13.0, jxl-jbr 0.2.1, jxl-modular 0.11.3, jxl-oxide
   0.12.6, jxl-oxide-common 1.0.0, jxl-render 0.12.4, jxl-threadpool 1.0.0,
   jxl-vardct 0.11.1, libc 0.2.191, linebender_resource_handle 0.1.1, litrs
-  1.0.1, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project-lite
-  0.2.17, portable-atomic 1.15.0, portable-atomic-util 0.2.8, proc-macro2
-  1.0.107, quote 1.0.47, raw-window-handle 0.6.2, rustc-hash 2.1.3, rustversion
-  1.0.23, semver 1.0.28, seq-macro 0.3.6, serde 1.0.229, serde_bytes 0.11.19,
-  serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.154, serde_repr
-  0.1.21, simdutf8 0.1.5, syn 2.0.119, syn 3.0.9, thiserror 2.0.21,
-  thiserror-impl 2.0.21, time 0.3.55, time-core 0.1.9, time-macros 0.2.32,
-  unicode-id-start 1.5.0, unicode-ident 1.0.27, utf8-zero 0.8.1, vello_common
-  0.3.0, vello_cpu 0.3.0, widestring 1.2.1
+  1.0.1, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, num_enum 0.7.7,
+  num_enum_derive 0.7.7, pin-project-lite 0.2.17, portable-atomic 1.15.0,
+  portable-atomic-util 0.2.8, proc-macro2 1.0.107, quote 1.0.47,
+  raw-window-handle 0.6.2, rustc-hash 2.1.3, rustversion 1.0.23, semver 1.0.28,
+  seq-macro 0.3.6, serde 1.0.229, serde_bytes 0.11.19, serde_core 1.0.229,
+  serde_derive 1.0.229, serde_json 1.0.154, serde_repr 0.1.21, simdutf8 0.1.5,
+  syn 2.0.119, syn 3.0.9, thiserror 2.0.21, thiserror-impl 2.0.21, time 0.3.55,
+  time-core 0.1.9, time-macros 0.2.32, unicode-id-start 1.5.0, unicode-ident
+  1.0.27, utf8-zero 0.8.1, vello_common 0.3.0, vello_cpu 0.3.0, widestring 1.2.1
 ------------------------------------------------------------------------------
 
                                  Apache License
@@ -4865,6 +4900,38 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
+Used by: num_enum 0.7.7, num_enum_derive 0.7.7
+------------------------------------------------------------------------------
+
+Copyright (c) 2018, Daniel Wagner-Hall
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of num_enum nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+------------------------------------------------------------------------------
 Used by: rand 0.10.4, rand 0.8.8
 ------------------------------------------------------------------------------
 
@@ -6989,6 +7056,211 @@ Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
 http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
 option.
+
+------------------------------------------------------------------------------
+Used by: smb2 0.46.0
+------------------------------------------------------------------------------
+
+                              Apache License
+                        Version 2.0, January 2004
+                     http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+   "License" shall mean the terms and conditions for use, reproduction,
+   and distribution as defined by Sections 1 through 9 of this document.
+
+   "Licensor" shall mean the copyright owner or entity authorized by
+   the copyright owner that is granting the License.
+
+   "Legal Entity" shall mean the union of the acting entity and all
+   other entities that control, are controlled by, or are under common
+   control with that entity. For the purposes of this definition,
+   "control" means (i) the power, direct or indirect, to cause the
+   direction or management of such entity, whether by contract or
+   otherwise, or (ii) ownership of fifty percent (50%) or more of the
+   outstanding shares, or (iii) beneficial ownership of such entity.
+
+   "You" (or "Your") shall mean an individual or Legal Entity
+   exercising permissions granted by this License.
+
+   "Source" form shall mean the preferred form for making modifications,
+   including but not limited to software source code, documentation
+   source, and configuration files.
+
+   "Object" form shall mean any form resulting from mechanical
+   transformation or translation of a Source form, including but
+   not limited to compiled object code, generated documentation,
+   and conversions to other media types.
+
+   "Work" shall mean the work of authorship, whether in Source or
+   Object form, made available under the License, as indicated by a
+   copyright notice that is included in or attached to the work
+   (an example is provided in the Appendix below).
+
+   "Derivative Works" shall mean any work, whether in Source or Object
+   form, that is based on (or derived from) the Work and for which the
+   editorial revisions, annotations, elaborations, or other modifications
+   represent, as a whole, an original work of authorship. For the purposes
+   of this License, Derivative Works shall not include works that remain
+   separable from, or merely link (or bind by name) to the interfaces of,
+   the Work and Derivative Works thereof.
+
+   "Contribution" shall mean any work of authorship, including
+   the original version of the Work and any modifications or additions
+   to that Work or Derivative Works thereof, that is intentionally
+   submitted to the Licensor for inclusion in the Work by the copyright owner
+   or by an individual or Legal Entity authorized to submit on behalf of
+   the copyright owner. For the purposes of this definition, "submitted"
+   means any form of electronic, verbal, or written communication sent
+   to the Licensor or its representatives, including but not limited to
+   communication on electronic mailing lists, source code control systems,
+   and issue tracking systems that are managed by, or on behalf of, the
+   Licensor for the purpose of discussing and improving the Work, but
+   excluding communication that is conspicuously marked or otherwise
+   designated in writing by the copyright owner as "Not a Contribution."
+
+   "Contributor" shall mean Licensor and any individual or Legal Entity
+   on behalf of whom a Contribution has been received by the Licensor and
+   subsequently incorporated within the Work.
+
+2. Grant of Copyright License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   copyright license to reproduce, prepare Derivative Works of,
+   publicly display, publicly perform, sublicense, and distribute the
+   Work and such Derivative Works in Source or Object form.
+
+3. Grant of Patent License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   (except as stated in this section) patent license to make, have made,
+   use, offer to sell, sell, import, and otherwise transfer the Work,
+   where such license applies only to those patent claims licensable
+   by such Contributor that are necessarily infringed by their
+   Contribution(s) alone or by combination of their Contribution(s)
+   with the Work to which such Contribution(s) was submitted. If You
+   institute patent litigation against any entity (including a
+   cross-claim or counterclaim in a lawsuit) alleging that the Work
+   or a Contribution incorporated within the Work constitutes direct
+   or contributory patent infringement, then any patent licenses
+   granted to You under this License for that Work shall terminate
+   as of the date such litigation is filed.
+
+4. Redistribution. You may reproduce and distribute copies of the
+   Work or Derivative Works thereof in any medium, with or without
+   modifications, and in Source or Object form, provided that You
+   meet the following conditions:
+
+   (a) You must give any other recipients of the Work or
+       Derivative Works a copy of this License; and
+
+   (b) You must cause any modified files to carry prominent notices
+       stating that You changed the files; and
+
+   (c) You must retain, in the Source form of any Derivative Works
+       that You distribute, all copyright, patent, trademark, and
+       attribution notices from the Source form of the Work,
+       excluding those notices that do not pertain to any part of
+       the Derivative Works; and
+
+   (d) If the Work includes a "NOTICE" text file as part of its
+       distribution, then any Derivative Works that You distribute must
+       include a readable copy of the attribution notices contained
+       within such NOTICE file, excluding any notices that do not
+       pertain to any part of the Derivative Works, in at least one
+       of the following places: within a NOTICE text file distributed
+       as part of the Derivative Works; within the Source form or
+       documentation, if provided along with the Derivative Works; or,
+       within a display generated by the Derivative Works, if and
+       wherever such third-party notices normally appear. The contents
+       of the NOTICE file are for informational purposes only and
+       do not modify the License. You may add Your own attribution
+       notices within Derivative Works that You distribute, alongside
+       or as an addendum to the NOTICE text from the Work, provided
+       that such additional attribution notices cannot be construed
+       as modifying the License.
+
+   You may add Your own copyright statement to Your modifications and
+   may provide additional or different license terms and conditions
+   for use, reproduction, or distribution of Your modifications, or
+   for any such Derivative Works as a whole, provided Your use,
+   reproduction, and distribution of the Work otherwise complies with
+   the conditions stated in this License.
+
+5. Submission of Contributions. Unless You explicitly state otherwise,
+   any Contribution intentionally submitted for inclusion in the Work
+   by You to the Licensor shall be under the terms and conditions of
+   this License, without any additional terms or conditions.
+   Notwithstanding the above, nothing herein shall supersede or modify
+   the terms of any separate license agreement you may have executed
+   with Licensor regarding such Contributions.
+
+6. Trademarks. This License does not grant permission to use the trade
+   names, trademarks, service marks, or product names of the Licensor,
+   except as required for reasonable and customary use in describing the
+   origin of the Work and reproducing the content of the NOTICE file.
+
+7. Disclaimer of Warranty. Unless required by applicable law or
+   agreed to in writing, Licensor provides the Work (and each
+   Contributor provides its Contributions) on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+   implied, including, without limitation, any warranties or conditions
+   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+   PARTICULAR PURPOSE. You are solely responsible for determining the
+   appropriateness of using or redistributing the Work and assume any
+   risks associated with Your exercise of permissions under this License.
+
+8. Limitation of Liability. In no event and under no legal theory,
+   whether in tort (including negligence), contract, or otherwise,
+   unless required by applicable law (such as deliberate and grossly
+   negligent acts) or agreed to in writing, shall any Contributor be
+   liable to You for damages, including any direct, indirect, special,
+   incidental, or consequential damages of any character arising as a
+   result of this License or out of the use or inability to use the
+   Work (including but not limited to damages for loss of goodwill,
+   work stoppage, computer failure or malfunction, or any and all
+   other commercial damages or losses), even if such Contributor
+   has been advised of the possibility of such damages.
+
+9. Accepting Warranty or Additional Liability. While redistributing
+   the Work or Derivative Works thereof, You may choose to offer,
+   and charge a fee for, acceptance of support, warranty, indemnity,
+   or other liability obligations and/or rights consistent with this
+   License. However, in accepting such obligations, You may act only
+   on Your own behalf and on Your sole responsibility, not on behalf
+   of any other Contributor, and only if You agree to indemnify,
+   defend, and hold each Contributor harmless for any liability
+   incurred by, or claims asserted against, such Contributor by reason
+   of your accepting any such warranty or additional liability.
+
+END OF TERMS AND CONDITIONS
+
+APPENDIX: How to apply the Apache License to your work.
+
+   To apply the Apache License to your work, attach the following
+   boilerplate notice, with the fields enclosed by brackets "[]"
+   replaced with your own identifying information. (Don't include
+   the brackets!)  The text should be enclosed in the appropriate
+   comment syntax for the file format. Please also get an OpenPGP
+   key ID from your email provider or a key server to sign your
+   commits.
+
+   Copyright 2025-2026 David Veszelovszki
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
 
 ------------------------------------------------------------------------------
 Used by: typenum 1.20.1

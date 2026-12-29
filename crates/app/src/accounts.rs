@@ -37,7 +37,7 @@ impl Account {
     pub const ALL: [Account; 8] = [Account::Mega, Account::Dropbox, Account::OneDrive, Account::B2, Account::Box, Account::Telegram, Account::S3, Account::Seafile];
 
     /// The account server `server` is, `None` for a server reached by a protocol of its own
-    /// (SFTP, FTP, WebDAV).
+    /// (SFTP, SMB, FTP, WebDAV).
     pub fn of(server: &Server) -> Option<Account> {
         match server.protocol {
             Protocol::Mega => Some(Account::Mega),
@@ -48,7 +48,7 @@ impl Account {
             Protocol::Telegram => Some(Account::Telegram),
             Protocol::S3 => Some(Account::S3),
             Protocol::Seafile => Some(Account::Seafile),
-            Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs | Protocol::Crypt => None,
+            Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Smb | Protocol::Dav | Protocol::Davs | Protocol::Crypt => None,
         }
     }
 

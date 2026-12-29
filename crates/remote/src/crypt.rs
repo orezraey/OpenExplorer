@@ -416,7 +416,8 @@ impl Crypt {
     /// Whether this password reads everything in the stored folder `stored` and its folders,
     /// other programs' files aside (see [`others_file`]). Only lists, one listing per folder.
     fn all_ours(&mut self, stored: &str) -> Result<bool> {
-        for i in self.inner.list(stored)? {
+        let Some(items) = self.inner.list_unless_link(stored)? else { return Ok(true) };
+        for i in items {
             if others_file(&i) {
                 continue;
             }
@@ -440,8 +441,11 @@ impl Crypt {
     /// read (another password's, a plain file) stays, and so does the folder holding it. `false`
     /// when something stayed.
     fn clear(&mut self, stored: &str) -> Result<bool> {
+        let Some(items) = self.inner.list_unless_link(stored)? else {
+            return self.inner.remove(stored, true).map(|()| true);
+        };
         let mut whole = true;
-        for i in self.inner.list(stored)? {
+        for i in items {
             let at = crate::join(stored, std::slice::from_ref(&i.name));
             if others_file(&i) {
                 self.inner.remove_file(&at)?;
@@ -464,19 +468,14 @@ impl Crypt {
             Err(e) => if self.inner.stat(stored)?.is_none() { Ok(true) } else { Err(e) },
         }
     }
-}
 
-fn items_left() -> String {
-    t!("remote.crypt_items_left").into()
-}
-
-impl Conn for Crypt {
+    /// What a folder holding `stored` shows.
+    ///
     /// Items this password didn't write (their name doesn't decrypt) aren't shown, as rclone
     /// doesn't show them. A folder where none does, but some look written by rclone, was most
     /// likely written with another password; one where some are files that aren't encrypted is
     /// a plain folder; one of other programs' files only (`desktop.ini`, `.DS_Store`) is empty.
-    fn list(&mut self, dir: &str) -> Result<Vec<Item>> {
-        let stored = self.inner.list(&self.inner_path(dir))?;
+    fn readable(&self, stored: Vec<Item>) -> Result<Vec<Item>> {
         let (mut ours, mut theirs, mut plain) = (false, false, false);
         let items: Vec<Item> = stored
             .into_iter()
@@ -500,6 +499,22 @@ impl Conn for Crypt {
             return Err(t!("remote.crypt_holds_plain_files").into());
         }
         Ok(items)
+    }
+}
+
+fn items_left() -> String {
+    t!("remote.crypt_items_left").into()
+}
+
+impl Conn for Crypt {
+    fn list(&mut self, dir: &str) -> Result<Vec<Item>> {
+        let stored = self.inner.list(&self.inner_path(dir))?;
+        self.readable(stored)
+    }
+
+    fn list_unless_link(&mut self, dir: &str) -> Result<Option<Vec<Item>>> {
+        let stored = self.inner.list_unless_link(&self.inner_path(dir))?;
+        stored.map(|items| self.readable(items)).transpose()
     }
 
     fn stat(&mut self, path: &str) -> Result<Option<Item>> {

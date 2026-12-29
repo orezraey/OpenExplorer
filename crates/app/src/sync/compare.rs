@@ -35,8 +35,8 @@ pub(crate) struct ScannedItem {
 pub(crate) type Scanned = BTreeMap<String, ScannedItem>;
 
 /// Whether a side takes two names that differ only in case for one item: the disks of Windows
-/// and macOS, OneDrive, Dropbox and Telegram. Google Drive, MEGA, B2 and the servers tell them
-/// apart, as far as can be known without asking them.
+/// and macOS, OneDrive, Dropbox, Telegram and SMB. Google Drive, MEGA, B2 and the other servers
+/// tell them apart, as far as can be known without asking them.
 pub(super) fn ignores_case(loc: &SyncLocation, servers_list: &[Server]) -> bool {
     use openexplorer_remote::Protocol;
     match loc {
@@ -45,7 +45,7 @@ pub(super) fn ignores_case(loc: &SyncLocation, servers_list: &[Server]) -> bool 
         SyncLocation::Server { server_id, .. } => servers_list
             .iter()
             .find(|sv| sv.id == *server_id)
-            .is_some_and(|sv| matches!(sv.protocol, Protocol::OneDrive | Protocol::Dropbox | Protocol::Box | Protocol::Telegram)),
+            .is_some_and(|sv| matches!(sv.protocol, Protocol::OneDrive | Protocol::Dropbox | Protocol::Box | Protocol::Telegram | Protocol::Smb)),
     }
 }
 
@@ -603,6 +603,19 @@ pub(super) fn scan_server_dir_limited(
         return Ok(());
     }
     let items = conn.list(remote_dir)?;
+    scan_server_items(conn, items, remote_dir, prefix, depth, ctx, out)
+}
+
+/// The `items` of the folder `remote_dir`, and what's in the folders among them.
+fn scan_server_items(
+    conn: &mut dyn openexplorer_remote::Conn,
+    items: Vec<openexplorer_remote::Item>,
+    remote_dir: &str,
+    prefix: &str,
+    depth: usize,
+    ctx: &ScanCtx,
+    out: &mut BTreeMap<String, ScannedItem>,
+) -> Result<(), String> {
     ctx.seen.fetch_add(items.len(), Ordering::Relaxed);
     // A server that lists many folders in one request reads the ones in here ahead.
     if !ctx.filter.root_only && depth < ctx.depth_limit && items.iter().any(|it| it.is_dir) {
@@ -624,25 +637,24 @@ pub(super) fn scan_server_dir_limited(
             // A link to a folder lists as the folder it points to. It is a row, whatever the
             // filter says of its name, and is not gone through: as the app's other walks, which
             // one back up would send round for ever, and for what is there to stay there.
+            let row = |link| ScannedItem { is_dir: true, link, meta: SideMeta { id: child_remote.clone(), size: None, modified: item.modified, md5: None, drive_file: None } };
             if item.link {
-                out.insert(rel, ScannedItem { is_dir: true, link: true, meta: SideMeta { id: child_remote, size: None, modified: item.modified, md5: None, drive_file: None } });
+                out.insert(rel, row(true));
                 continue;
             }
             if ctx.filter.skip_filtered_dirs && ctx.filter.is_dir_excluded(&rel) {
                 continue;
             }
             if !ctx.filter.is_dir_excluded(&rel) {
-                out.insert(
-                    rel.clone(),
-                    ScannedItem {
-                        is_dir: true,
-                        link: false,
-                        meta: SideMeta { id: child_remote.clone(), size: None, modified: item.modified, md5: None, drive_file: None },
-                    },
-                );
+                out.insert(rel.clone(), row(false));
             }
             if depth < ctx.depth_limit {
-                scan_server_dir_limited(conn, &child_remote, &rel, depth + 1, ctx, out)?;
+                match conn.list_unless_link(&child_remote)? {
+                    Some(inside) => scan_server_items(conn, inside, &child_remote, &rel, depth + 1, ctx, out)?,
+                    None => {
+                        out.insert(rel, row(true));
+                    }
+                }
             } else if depth >= MAX_DEPTH {
                 ctx.hit_max_depth.store(true, Ordering::Relaxed);
             }

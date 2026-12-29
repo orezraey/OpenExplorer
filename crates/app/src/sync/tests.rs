@@ -1096,6 +1096,10 @@ impl openexplorer_remote::Conn for Linked {
         let items = self.0.get(dir).ok_or_else(|| format!("{dir} was not to be read"))?;
         Ok(items.iter().map(|&(name, is_dir, link)| openexplorer_remote::Item { name: name.into(), is_dir, size: Some(1), modified: None, link }).collect())
     }
+    /// A folder whose name says so is a link the listing above said nothing of.
+    fn list_unless_link(&mut self, dir: &str) -> openexplorer_remote::Result<Option<Vec<openexplorer_remote::Item>>> {
+        if dir.ends_with("untold") { Ok(None) } else { self.list(dir).map(Some) }
+    }
     fn stat(&mut self, _: &str) -> openexplorer_remote::Result<Option<openexplorer_remote::Item>> {
         Ok(None)
     }
@@ -1134,14 +1138,14 @@ impl openexplorer_remote::Conn for Linked {
 fn a_server_link_to_a_folder_is_not_gone_through() {
     let mut conn = Linked(BTreeMap::from([
         ("/", vec![("Docs", true, true), ("real", true, false), ("top.txt", false, false), ("file-link", false, true)]),
-        ("/real", vec![("a.txt", false, false), ("Up", true, true)]),
+        ("/real", vec![("a.txt", false, false), ("Up", true, true), ("untold", true, false)]),
     ]));
     let (cancel, seen, mut out) = (AtomicBool::new(false), AtomicUsize::new(0), BTreeMap::new());
     // Even with its name left out by the filter, and such folders not read.
     let filter = SyncFilter { exclude_patterns: "Docs".into(), skip_filtered_dirs: true, ..SyncFilter::default() };
     scan_server_dir(&mut conn, "/", "", 0, &filter, true, &cancel, &seen, &mut out).unwrap();
     let found: Vec<(&str, bool, bool)> = out.iter().map(|(path, item)| (path.as_str(), item.is_dir, item.link)).collect();
-    assert_eq!(found, [("Docs", true, true), ("file-link", false, false), ("real", true, false), ("real/Up", true, true), ("real/a.txt", false, false), ("top.txt", false, false)]);
+    assert_eq!(found, [("Docs", true, true), ("file-link", false, false), ("real", true, false), ("real/Up", true, true), ("real/a.txt", false, false), ("real/untold", true, true), ("top.txt", false, false)]);
     assert!(drive_link(true, Some("target")) && !drive_link(true, None) && !drive_link(false, Some("target")));
 }
 
@@ -1516,6 +1520,18 @@ fn names_that_differ_only_in_case_are_one_item_where_a_side_ignores_case() {
     assert_eq!(by_case(SyncMode::Mirror, (false, true), &left, &right), as_left);
     assert_eq!(by_case(SyncMode::Bidirectional, (true, false), &left, &right), as_right);
     assert_eq!(by_case(SyncMode::Mirror, (true, true), &left, &right), as_right);
+}
+
+/// A NAS or a Windows computer takes `Nota.txt` for `nota.txt`: a mirror onto its shared folder
+/// told otherwise would copy the one and then delete it as the other.
+#[test]
+fn a_shared_folder_ignores_case() {
+    let ignores = |protocol| {
+        let sv = Server { id: "nas".into(), protocol, ..Server::mega("ana") };
+        ignores_case(&SyncLocation::Server { server_id: "nas".into(), server_name: "NAS".into(), path: Vec::new() }, &[sv])
+    };
+    assert!(ignores(openexplorer_remote::Protocol::Smb));
+    assert!(!ignores(openexplorer_remote::Protocol::Sftp));
 }
 
 /// Names pair by case only where the rules can write to or delete from a side that ignores

@@ -30,7 +30,7 @@ All provider crates expose blocking APIs; `crates/app` runs them on background t
 
 ### `crates/remote` (`openexplorer-remote`)
 - **Owns**: Unified `Conn` / `Pool` / `Server` / `Protocol` / `Store` abstraction over FTP/FTPS,
-  SFTP (`russh-sftp`), WebDAV (`quick-xml`), encrypted folder wrapping (`crypt`), TLS handling
+  SFTP (`russh-sftp`), SMB (`smb2`), WebDAV (`quick-xml`), encrypted folder wrapping (`crypt`), TLS handling
   (`tls`), OS keyring passwords, and the adapter bridges to `b2`, `box`, `dropbox`, `mega`, `onedrive`,
   `s3`, `seafile`, and `telegram`.
 - **Must NOT own**: Pane UI, transfer queue UI, sync rules, or provider-specific REST/crypto

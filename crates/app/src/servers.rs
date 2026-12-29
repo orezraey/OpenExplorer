@@ -109,6 +109,7 @@ impl Servers {
         let store = Store::at(openexplorer_gdrive::config_dir().join("servers.json"));
         let mega = crate::mega::store();
         let mut list = store.servers();
+        list.extend(smb_store(&store).servers());
         list.extend(crate::mega::servers(&mega));
         let dropbox = crate::dropbox::store();
         let dropbox_accounts = dropbox.accounts();
@@ -132,11 +133,12 @@ impl Servers {
         Servers { list, pool: Arc::default(), store, mega, mega_quotas: Default::default(), mega_watch: Default::default(), dropbox, dropbox_accounts, dropbox_quotas: Default::default(), dropbox_watch: Default::default(), dropbox_login: None, box_store, box_accounts, box_quotas: Default::default(), box_watch: Default::default(), box_login: None, b2, b2_watch: Default::default(), onedrive, telegram, telegram_watch: Default::default(), s3, s3_accounts, s3_watch: Default::default(), seafile, seafile_quotas: Default::default(), seafile_watch: Default::default(), attempts: 0 }
     }
 
-    /// The store `server` is kept in: an encrypted folder's is `crypt.json`, beside the servers'
-    /// list (see `remote::store::CRYPT_FILE`).
+    /// The store `server` is kept in: an encrypted folder's is `crypt.json` and a shared
+    /// folder's `smb.json`, beside the servers' list (see `remote::store::CRYPT_FILE`).
     pub fn store_of(&self, server: &Server) -> Store {
         match server.protocol {
             Protocol::Crypt => crypt_store(&self.store),
+            Protocol::Smb => smb_store(&self.store),
             _ => self.store.clone(),
         }
     }
@@ -144,6 +146,10 @@ impl Servers {
 
 fn crypt_store(store: &Store) -> Store {
     Store::at(store.file.with_file_name(remote::store::CRYPT_FILE))
+}
+
+fn smb_store(store: &Store) -> Store {
+    Store::at(store.file.with_file_name(remote::store::SMB_FILE))
 }
 
 /// The encrypted folders kept beside `store`, each with the server or account of `list` it's
@@ -302,8 +308,10 @@ fn search(c: &mut dyn Conn, dir: &str, text: &str, show_hidden: bool, alive: &dy
         if !alive() || pager.full() {
             break;
         }
-        let items = match c.list(&if rel.is_empty() { dir.to_string() } else { child(dir, &rel) }) {
-            Ok(v) => v,
+        let listed = if rel.is_empty() { c.list(dir).map(Some) } else { c.list_unless_link(&child(dir, &rel)) };
+        let items = match listed {
+            Ok(Some(v)) => v,
+            Ok(None) => continue,
             Err(e) if rel.is_empty() => return Err(e),
             // A folder that can't be read is passed over.
             Err(_) => continue,

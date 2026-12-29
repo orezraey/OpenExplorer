@@ -10,7 +10,7 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
 
 A file manager with up to four panes, and Google Drive, OneDrive, Dropbox, Box, MEGA, Backblaze B2,
-S3-compatible storage, Telegram, Seafile, SFTP, FTP and WebDAV built in. Written in Rust.
+S3-compatible storage, Telegram, Seafile, SFTP, SMB, FTP and WebDAV built in. Written in Rust.
 
 [Features](#features) • [Install](#install) • [Speed](#speed-against-air-explorer) • [Adding accounts](#adding-accounts) • [Command line](#command-line) • [Building](#building-from-source) • [License](#license)
 
@@ -40,11 +40,12 @@ comparison, with a median of 4.8 times less time, and it starts in 0.17 s.
   two-factor sign-in and public links), Backblaze B2, S3-compatible storage (Amazon S3, Wasabi,
   iDrive e2, Cloudflare R2, Alibaba Cloud OSS, Flexible Engine and custom endpoints), Telegram
   and Seafile (native REST API v2/v2.1, two-factor sign-in and encrypted libraries).
-- SFTP, FTP and FTPS, WebDAV, Nextcloud and ownCloud. Thirteen WebDAV clouds come ready to add,
-  so you type only your login: Koofr, pCloud (US and EU), Yandex Disk, Mail.ru Cloud,
-  MagentaCLOUD, HiDrive (STRATO and IONOS), kDrive, Stack, InfiniCLOUD, Mail.com Cloud and Onlime
-  limeDRIVE. The form says which password to use: several need an app password made on their
-  website.
+- SFTP, FTP and FTPS, WebDAV, Nextcloud and ownCloud.
+- Shared folders of a NAS or a Windows computer (SMB), on Linux and macOS too.
+- Thirteen WebDAV clouds come ready to add, so you type only your login: Koofr, pCloud (US and
+  EU), Yandex Disk, Mail.ru Cloud, MagentaCLOUD, HiDrive (STRATO and IONOS), kDrive, Stack,
+  InfiniCLOUD, Mail.com Cloud and Onlime limeDRIVE. The form says which password to use: several
+  need an app password made on their website.
 - Copy and move between any two places, with a transfer queue. You set how many files go at
   once, from 1 to 10. When a name is already taken at the destination, Open Explorer asks
   whether to replace, skip, keep both or copy only newer files. Folders that already exist are
@@ -294,7 +295,7 @@ A path is a local path or `<remote>:<folders>`, with the folders as the address 
   the account's email.
 - Backblaze B2, S3-compatible storage, Telegram and Seafile: `b2-`, `s3-`, `telegram-` or
   `seafile-` and the account's name in the folder tree.
-- FTP, SFTP and WebDAV servers: their name in Open Explorer. When two have the same name, rename
+- FTP, SFTP, SMB and WebDAV servers: their name in Open Explorer. When two have the same name, rename
   one.
 
 `lsf` and `lsjson` list one folder; `-R` goes into its subfolders, and `--max-depth N` stops N
@@ -333,7 +334,7 @@ the line is redrawn in place; when the output is captured, a new line comes each
 `move` works like `copy`, and each item leaves the source only after it has arrived. Items
 skipped because they already exist at the destination, or with `-u` not newer than the one
 there, stay at the source. What leaves the PC goes to the Recycle Bin, what leaves Google Drive
-goes to its trash, and from other places it goes as the app's Cut does: off FTP, SFTP and WebDAV
+goes to its trash, and from other places it goes as the app's Cut does: off FTP, SFTP, SMB and WebDAV
 servers and Telegram, which keep no trash, each item is deleted for good once it has arrived, as
 in rclone.
 
@@ -344,7 +345,7 @@ copy under a new name in the source's own folder. `moveto` within the same folde
 a rename that only changes upper and lower case depends on the server accepting it.
 
 `deletefile` sends one file, and `purge` one folder with everything in it, to the Recycle Bin or
-the service's trash. Where deleting would be permanent (FTP, SFTP and WebDAV servers, Telegram,
+the service's trash. Where deleting would be permanent (FTP, SFTP, SMB and WebDAV servers, Telegram,
 network shares, MEGA's Rubbish Bin, and the PC when "Don't move local files to the Recycle Bin"
 is on in the app) they refuse unless given `--permanent`, which deletes for good there and can't
 be undone. Where there is a trash, things go to it, with `--permanent` too. They always refuse the
@@ -379,7 +380,7 @@ Where a side ignores letter case, an item whose name differs from the other side
 is taken for the same item: the two are compared as one, so it is replaced, kept (with `-u`) or
 left as it is, and never deleted. A file against a folder can't be paired that way: copying the
 source's fails and is reported as an error, and then nothing is deleted. Windows and macOS disks,
-OneDrive, Dropbox and Telegram ignore case, and Google Drive keeps such names apart. On FTP, SFTP
+OneDrive, Dropbox, Telegram and SMB ignore case, and Google Drive keeps such names apart. On FTP, SFTP
 and WebDAV servers, MEGA, B2 and Seafile the command line can't tell (an FTP, SFTP or WebDAV server
 on Windows ignores case), so there `sync` keeps an item spelled otherwise under its own name and
 never deletes it: each one is reported, and the totals count them (`case_kept`). The app's Sync

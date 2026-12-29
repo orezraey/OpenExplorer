@@ -523,11 +523,15 @@ fn server_totals_on(
     on_progress: &dyn Fn(ops::Totals),
 ) -> Result<ops::Totals, String> {
     let mut last_emit = Instant::now();
+    // The folders asked for are the first ones in: one that is a link is gone through.
+    let mut asked = queue.len();
     while let Some(dir) = queue.pop() {
         if stop() {
             return Ok(totals);
         }
-        let listed = conn.list(&dir)?;
+        let listed = if queue.len() < asked { Some(conn.list(&dir)?) } else { conn.list_unless_link(&dir)? };
+        asked = asked.min(queue.len());
+        let Some(listed) = listed else { continue };
         if stop() {
             return Ok(totals);
         }
@@ -1182,6 +1186,9 @@ mod tests {
                 }
                 Ok(self.dirs.get(dir).cloned().unwrap_or_default())
             }
+            fn list_unless_link(&mut self, dir: &str) -> openexplorer_remote::Result<Option<Vec<openexplorer_remote::Item>>> {
+                if dir.ends_with("untold") { Ok(None) } else { self.list(dir).map(Some) }
+            }
             fn stat(&mut self, _: &str) -> openexplorer_remote::Result<Option<openexplorer_remote::Item>> { Ok(None) }
             fn mkdir(&mut self, _: &str) -> openexplorer_remote::Result<()> { Ok(()) }
             fn rename(&mut self, _: &str, _: &str) -> openexplorer_remote::Result<()> { Ok(()) }
@@ -1225,6 +1232,16 @@ mod tests {
         let res = server_totals_on(&mut conn, ops::Totals::default(), vec!["/root".into()], HashSet::from(["/root".into()]), &|| false, &|_| {}).unwrap();
         assert_eq!(res, ops::Totals { bytes: 350, files: 2, dirs: 3 });
         assert_eq!(conn.listed, vec!["/root", "/root/real_sub"]);
+
+        // A link the listing doesn't tell is gone through only when it's what was asked for.
+        let untold = HashMap::from([
+            ("/untold".into(), vec![item("a.bin", false, false, Some(10)), item("untold", true, false, None)]),
+            ("/untold/untold".into(), vec![item("huge.bin", false, false, Some(9999))]),
+        ]);
+        let mut conn = MockConn { dirs: untold, passed: vec![], fail_on: None, listed: Vec::new(), read_ahead_calls: 0 };
+        let asked = vec!["/real".to_string(), "/untold".to_string()];
+        let res = server_totals_on(&mut conn, ops::Totals::default(), asked.clone(), asked.into_iter().collect(), &|| false, &|_| {}).unwrap();
+        assert_eq!((res, conn.listed), (ops::Totals { bytes: 10, files: 1, dirs: 1 }, vec!["/untold".to_string(), "/real".to_string()]));
 
         // Error stops and returns Err.
         let mut err_conn = MockConn { dirs: dirs.clone(), passed: vec![], fail_on: Some("/root/real_sub".into()), listed: Vec::new(), read_ahead_calls: 0 };

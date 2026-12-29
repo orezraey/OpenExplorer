@@ -60,6 +60,7 @@ pub enum Provider {
     Nextcloud,
     OwnCloud,
     Sftp,
+    Smb,
     Ftp,
     WebDav,
     /// A cloud reached through WebDAV, ready-made (see `services.rs`).
@@ -94,6 +95,7 @@ pub enum ProviderVariant {
     S3Wasabi,
     Seafile,
     Sftp,
+    Smb,
     Telegram,
     WebDav,
     WebDavHttp,
@@ -103,7 +105,7 @@ pub enum ProviderVariant {
 impl ProviderVariant {
     /// All supported variants sorted alphabetically (A–Z) for "Todas as nuvens": these and
     /// the services.
-    const BUILT_IN: [ProviderVariant; 27] = [
+    const BUILT_IN: [ProviderVariant; 28] = [
         ProviderVariant::B2,
         ProviderVariant::Box,
         ProviderVariant::BoxCustom,
@@ -128,6 +130,7 @@ impl ProviderVariant {
         ProviderVariant::S3Wasabi,
         ProviderVariant::Seafile,
         ProviderVariant::Sftp,
+        ProviderVariant::Smb,
         ProviderVariant::Telegram,
         ProviderVariant::WebDav,
         ProviderVariant::WebDavHttp,
@@ -161,6 +164,7 @@ impl ProviderVariant {
             | ProviderVariant::S3Custom => Provider::S3,
             ProviderVariant::Seafile => Provider::Seafile,
             ProviderVariant::Sftp => Provider::Sftp,
+            ProviderVariant::Smb => Provider::Smb,
             ProviderVariant::Telegram => Provider::Telegram,
             ProviderVariant::WebDav | ProviderVariant::WebDavHttp => Provider::WebDav,
         }
@@ -192,6 +196,7 @@ impl ProviderVariant {
             ProviderVariant::S3Wasabi => "Wasabi",
             ProviderVariant::Seafile => "Seafile",
             ProviderVariant::Sftp => "SFTP",
+            ProviderVariant::Smb => "SMB",
             ProviderVariant::Telegram => "Telegram",
             ProviderVariant::WebDav => "WebDav",
             ProviderVariant::WebDavHttp => "WebDav (HTTP)",
@@ -225,6 +230,7 @@ impl ProviderVariant {
             ProviderVariant::S3Custom => t!("servers.s3_custom_desc"),
             ProviderVariant::Seafile => t!("servers.sign_in_to_your_seafile_server"),
             ProviderVariant::Sftp => t!("servers.secure_transfer_over_ssh_port"),
+            ProviderVariant::Smb => t!("servers.smb_desc"),
             ProviderVariant::Telegram => t!("servers.private_storage_channel_in_your"),
             ProviderVariant::WebDav => t!("servers.secure_webdav_server_over_https"),
             ProviderVariant::WebDavHttp => t!("servers.unencrypted_webdav_server_port_80"),
@@ -295,6 +301,7 @@ impl ProviderVariant {
                     | ProviderVariant::Nextcloud
                     | ProviderVariant::OwnCloud
                     | ProviderVariant::Sftp
+                    | ProviderVariant::Smb
                     | ProviderVariant::WebDav
             ),
             Category::Nas => matches!(
@@ -304,6 +311,7 @@ impl ProviderVariant {
                     | ProviderVariant::Nextcloud
                     | ProviderVariant::OwnCloud
                     | ProviderVariant::Sftp
+                    | ProviderVariant::Smb
                     | ProviderVariant::Ftp
                     | ProviderVariant::Ftps
                     | ProviderVariant::WebDav
@@ -331,7 +339,7 @@ impl ProviderVariant {
 
 impl Provider {
     /// Every supported provider in canonical display order.
-    pub const ALL: [Provider; 14] = [
+    pub const ALL: [Provider; 15] = [
         Provider::GoogleDrive,
         Provider::OneDrive,
         Provider::Dropbox,
@@ -344,6 +352,7 @@ impl Provider {
         Provider::Nextcloud,
         Provider::OwnCloud,
         Provider::Sftp,
+        Provider::Smb,
         Provider::Ftp,
         Provider::WebDav,
     ];
@@ -374,6 +383,7 @@ impl Provider {
             Provider::Nextcloud => "Nextcloud",
             Provider::OwnCloud => "ownCloud",
             Provider::Sftp => "SFTP",
+            Provider::Smb => "SMB",
             Provider::Ftp => "FTP",
             Provider::WebDav => "WebDAV",
             Provider::Service(b) => crate::services::of(b).map_or("WebDAV", |s| s.name),
@@ -399,6 +409,7 @@ impl Provider {
             Provider::Nextcloud => t!("servers.cloud_via_webdav"),
             Provider::OwnCloud => t!("servers.cloud_via_webdav"),
             Provider::Sftp => t!("servers.secure_ssh_port_22"),
+            Provider::Smb => t!("servers.smb_subtitle"),
             Provider::Ftp => t!("servers.ftp_ftps_port_21"),
             Provider::WebDav => "HTTPS / HTTP",
             Provider::Service(b) => crate::services::of(b).map_or("WebDAV", |s| s.about()),
@@ -419,6 +430,7 @@ impl Provider {
             Provider::Nextcloud => &crate::icons::PROVIDER_NEXTCLOUD,
             Provider::OwnCloud => &crate::icons::PROVIDER_OWNCLOUD,
             Provider::Sftp => &crate::icons::PROVIDER_SFTP,
+            Provider::Smb => &crate::icons::PROVIDER_SMB,
             Provider::Ftp => &crate::icons::PROVIDER_FTP,
             Provider::Service(Brand::Koofr) => &crate::icons::PROVIDER_KOOFR,
             Provider::Service(Brand::MailRu) => &crate::icons::PROVIDER_MAILRU,
@@ -451,6 +463,7 @@ impl Provider {
             Provider::Nextcloud => &[ProviderVariant::Nextcloud],
             Provider::OwnCloud => &[ProviderVariant::OwnCloud],
             Provider::Sftp => &[ProviderVariant::Sftp],
+            Provider::Smb => &[ProviderVariant::Smb],
             Provider::Ftp => &[ProviderVariant::Ftps, ProviderVariant::Ftp],
             Provider::WebDav => &[ProviderVariant::WebDav, ProviderVariant::WebDavHttp],
             // Each service is its own single version: the variants are made, not listed.
@@ -480,6 +493,7 @@ impl Provider {
             Provider::Nextcloud => "nextcloud webdav dav https nas nuvem cloud",
             Provider::OwnCloud => "owncloud webdav dav https nas nuvem cloud",
             Provider::Sftp => "sftp ssh servidor linux nas chave 22 server key secure",
+            Provider::Smb => "smb samba cifs windows nas servidor server rede network pasta compartilhada compartilhamento shared folder share synology qnap truenas 445",
             Provider::Ftp => "ftp ftps tls ssl servidor nas 21 990 server",
             Provider::WebDav => "webdav dav davs http https servidor nas server",
             Provider::Service(b) => crate::services::of(b).map_or("webdav", |s| s.keywords),
@@ -490,6 +504,7 @@ impl Provider {
     pub fn default_protocol(self) -> Protocol {
         match self {
             Provider::GoogleDrive | Provider::Sftp => Protocol::Sftp,
+            Provider::Smb => Protocol::Smb,
             Provider::Mega => Protocol::Mega,
             Provider::Dropbox => Protocol::Dropbox,
             Provider::Box => Protocol::Box,
@@ -528,6 +543,7 @@ impl Provider {
             (Some(Brand::OwnCloud), _) => Provider::OwnCloud,
             (Some(b), Protocol::Dav | Protocol::Davs) if b.s3_preset().is_none() => Provider::Service(b),
             (_, Protocol::Sftp) => Provider::Sftp,
+            (_, Protocol::Smb) => Provider::Smb,
             (_, Protocol::Ftp | Protocol::Ftps) => Provider::Ftp,
             (_, Protocol::Dav | Protocol::Davs) => Provider::WebDav,
             (_, Protocol::Mega) => Provider::Mega,
@@ -546,6 +562,7 @@ impl Provider {
     pub fn of_protocol(protocol: Protocol) -> Provider {
         match protocol {
             Protocol::Sftp => Provider::Sftp,
+            Protocol::Smb => Provider::Smb,
             Protocol::Ftp | Protocol::Ftps => Provider::Ftp,
             Protocol::Dav | Protocol::Davs => Provider::WebDav,
             Protocol::Mega => Provider::Mega,
@@ -731,7 +748,7 @@ impl Form {
             ProviderVariant::S3AlibabaOss => self.set_s3_preset(openexplorer_s3::Preset::AlibabaOss),
             ProviderVariant::S3FlexibleEngine => self.set_s3_preset(openexplorer_s3::Preset::FlexibleEngine),
             ProviderVariant::S3Custom => self.set_s3_preset(openexplorer_s3::Preset::Custom),
-            ProviderVariant::B2 | ProviderVariant::Mega | ProviderVariant::Telegram | ProviderVariant::Seafile | ProviderVariant::Nextcloud | ProviderVariant::OwnCloud | ProviderVariant::Sftp | ProviderVariant::Service(_) => {}
+            ProviderVariant::B2 | ProviderVariant::Mega | ProviderVariant::Telegram | ProviderVariant::Seafile | ProviderVariant::Nextcloud | ProviderVariant::OwnCloud | ProviderVariant::Sftp | ProviderVariant::Smb | ProviderVariant::Service(_) => {}
         }
     }
 
@@ -969,6 +986,13 @@ impl Form {
             };
             let (protocol, host, port) = (a.protocol, a.host.clone(), a.port);
             Ok((protocol, host, port, Some(a)))
+        } else if self.protocol == Protocol::Smb && raw_host.contains(['/', '\\']) {
+            // As Windows writes a shared folder: `\\nas\Photos`.
+            let unc = raw_host.replace('\\', "/");
+            let (server, folder) = unc.trim_start_matches('/').split_once('/').unwrap_or((unc.trim_start_matches('/'), ""));
+            let (host, port) = split_host_port(server)?;
+            let a = Address { protocol: Protocol::Smb, user: String::new(), password: None, host: host.clone(), port, path: format!("/{folder}") };
+            Ok((Protocol::Smb, host, port, Some(a)))
         } else {
             let (host, port) = split_host_port(raw_host)?;
             Ok((self.protocol, host, port, None))
@@ -1063,6 +1087,12 @@ impl Form {
             }
         }
         let port = self.resolve_port(protocol, parsed_port)?;
+        if protocol == Protocol::Smb {
+            root = root.replace('\\', "/").trim_matches('/').to_string();
+            if root.is_empty() {
+                return Err(t!("remote.say_which_shared_folder").into());
+            }
+        }
         if !root.is_empty() && !root.starts_with('/') {
             root.insert(0, '/');
         }
@@ -1072,6 +1102,8 @@ impl Form {
                 Some(Brand::Nextcloud) => format!("Nextcloud ({host})"),
                 Some(Brand::OwnCloud) => format!("ownCloud ({host})"),
                 Some(_) if let Some(svc) = service => if user.is_empty() { svc.name.to_string() } else { format!("{} ({user})", svc.name) },
+                // One server often shares several folders, each added on its own.
+                None if protocol == Protocol::Smb => format!("{} ({host})", root.rsplit('/').next().unwrap_or_default()),
                 Some(_) | None => host.clone(),
             },
             n => n.to_string(),
@@ -1310,7 +1342,7 @@ pub fn toggle_tls(s: &mut State) {
             Protocol::Ftps => Protocol::Ftp,
             Protocol::Dav => Protocol::Davs,
             Protocol::Davs => Protocol::Dav,
-            p @ (Protocol::Sftp | Protocol::Mega | Protocol::Dropbox | Protocol::B2 | Protocol::Box | Protocol::OneDrive | Protocol::Telegram | Protocol::S3 | Protocol::Seafile | Protocol::Crypt) => p,
+            p @ (Protocol::Sftp | Protocol::Smb | Protocol::Mega | Protocol::Dropbox | Protocol::B2 | Protocol::Box | Protocol::OneDrive | Protocol::Telegram | Protocol::S3 | Protocol::Seafile | Protocol::Crypt) => p,
         };
         let trimmed = f.host.text.trim_start();
         if let Some((scheme, rest)) = trimmed.split_once("://") {
@@ -1475,7 +1507,11 @@ pub fn checked(s: &mut State, attempt: u64, result: Result<Server, Refusal>, sec
         s.notify_account();
         return;
     }
-    if let Err(e) = s.servers.store_of(&server).save(server.clone(), secret.as_deref()) {
+    let store = s.servers.store_of(&server);
+    // An address pasted over the old one may be of a kind kept in another list.
+    let left = s.servers.list.iter().find(|sv| sv.id == server.id).map(|old| s.servers.store_of(old)).filter(|old| old.file != store.file);
+    let saved = store.save(server.clone(), secret.as_deref()).and_then(|()| left.map_or(Ok(()), |old| old.take_out(&server.id)));
+    if let Err(e) = saved {
         form.error = Some(e);
         s.notify_account();
         return;

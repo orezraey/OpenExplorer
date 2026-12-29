@@ -167,19 +167,19 @@ pub fn reach(servers: &[Server], a: &Address) -> Result<Location, String> {
     if candidates.is_empty() {
         return Err(String::new());
     }
-    let wanted = a.path.trim_end_matches('/');
+    let names = |path: &str| path.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let wanted = names(&a.path);
+    // A shared folder is the same one in any case.
+    let alike = |x: &String, y: &String| x == y || a.protocol == Protocol::Smb && x.to_lowercase() == y.to_lowercase();
     // The server whose folder holds the path most closely.
     let best = candidates
         .iter()
-        .filter(|sv| {
-            let root = sv.root.trim_end_matches('/');
-            wanted == root || wanted.starts_with(&format!("{root}/")) || root.is_empty()
-        })
-        .max_by_key(|sv| sv.root.trim_end_matches('/').len());
-    let Some(sv) = best else {
+        .map(|sv| (sv, names(&sv.root)))
+        .filter(|(_, root)| root.len() <= wanted.len() && root.iter().zip(&wanted).all(|(x, y)| alike(x, y)))
+        .max_by_key(|(_, root)| root.len());
+    let Some((sv, root)) = best else {
         return Err(tr!("servers.path_is_outside_the_servers", path = a.path, root = candidates[0].root));
     };
-    let rest = wanted[sv.root.trim_end_matches('/').len()..].trim_start_matches('/');
-    let path = rest.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect();
+    let path = wanted[root.len()..].to_vec();
     Ok(folder(sv, path))
 }

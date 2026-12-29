@@ -142,7 +142,7 @@ pub(crate) fn server_quota(s: &State, sv: &openexplorer_remote::Server) -> HubQu
             },
             Some(None) | None => HubQuota::Loading,
         },
-        Provider::Nextcloud | Provider::OwnCloud | Provider::Sftp | Provider::Ftp | Provider::WebDav | Provider::GoogleDrive | Provider::Service(_) => HubQuota::Info(sv.address()),
+        Provider::Nextcloud | Provider::OwnCloud | Provider::Sftp | Provider::Smb | Provider::Ftp | Provider::WebDav | Provider::GoogleDrive | Provider::Service(_) => HubQuota::Info(sv.address()),
     }
 }
 
@@ -223,7 +223,7 @@ pub(crate) fn hub_cards(s: &State) -> Vec<HubCard> {
                 (label, user_name, addr, crate::s3::top(sv), None)
             }
             Provider::Seafile => ("Seafile".into(), None, sv.name.clone(), crate::seafile::top(sv), None),
-            Provider::Nextcloud | Provider::OwnCloud | Provider::Sftp | Provider::Ftp | Provider::WebDav | Provider::GoogleDrive | Provider::Service(_) => {
+            Provider::Nextcloud | Provider::OwnCloud | Provider::Sftp | Provider::Smb | Provider::Ftp | Provider::WebDav | Provider::GoogleDrive | Provider::Service(_) => {
                 let drive_name = match (provider, sv.protocol) {
                     (Provider::Ftp, Protocol::Ftps) => "FTPS",
                     (Provider::WebDav, Protocol::Dav) => "WebDAV (HTTP)",

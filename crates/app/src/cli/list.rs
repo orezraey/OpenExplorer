@@ -433,7 +433,7 @@ pub(super) fn cmd_about(s: &mut State, raw: &str, json: bool, out: &mut dyn Writ
             }
             // Named one by one, so a new protocol doesn't build until someone decides here. An
             // encrypted folder (Crypt) is never a remote: `find_remote` leaves it out.
-            Protocol::B2 | Protocol::Telegram | Protocol::S3 | Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs | Protocol::Crypt => {
+            Protocol::B2 | Protocol::Telegram | Protocol::S3 | Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Smb | Protocol::Dav | Protocol::Davs | Protocol::Crypt => {
                 return Err(t!("cli.about_not_supported").into());
             }
         },

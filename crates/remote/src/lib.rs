@@ -1,4 +1,4 @@
-//! FTP, SFTP and WebDAV servers for Open Explorer: the servers the user added, their passwords in
+//! FTP, SFTP, SMB and WebDAV servers for Open Explorer: the servers the user added, their passwords in
 //! the OS credential store, and one blocking connection type the panes list and copy through.
 //!
 //! Everything here blocks; the app runs it on background threads.
@@ -14,6 +14,7 @@ mod onedrive;
 mod s3;
 mod seafile;
 mod sftp;
+mod smb;
 mod telegram;
 pub mod store;
 mod tls;
@@ -75,6 +76,9 @@ pub enum Protocol {
     /// An encrypted folder on another server or account, in rclone's crypt format (see
     /// `crypt.rs`); kept apart in `crypt.json` as MEGA is.
     Crypt,
+    /// A shared folder of a NAS or a Windows computer (see `smb.rs`); kept apart in `smb.json` as
+    /// MEGA is.
+    Smb,
 }
 
 impl Protocol {
@@ -96,6 +100,7 @@ impl Protocol {
             Protocol::S3 => "S3",
             Protocol::Seafile => "Seafile",
             Protocol::Crypt => "Crypt",
+            Protocol::Smb => "SMB",
         }
     }
 
@@ -125,6 +130,7 @@ impl Protocol {
             Protocol::S3 => "s3",
             Protocol::Seafile => "seafile",
             Protocol::Crypt => "crypt",
+            Protocol::Smb => "smb",
         }
     }
 
@@ -133,6 +139,7 @@ impl Protocol {
             "ftp" => Protocol::Ftp,
             "ftps" | "ftpes" => Protocol::Ftps,
             "sftp" | "ssh" => Protocol::Sftp,
+            "smb" | "cifs" => Protocol::Smb,
             "http" | "dav" | "webdav" => Protocol::Dav,
             "https" | "davs" | "webdavs" => Protocol::Davs,
             _ => return None,
@@ -143,6 +150,7 @@ impl Protocol {
         match self {
             Protocol::Ftp | Protocol::Ftps => 21,
             Protocol::Sftp => 22,
+            Protocol::Smb => 445,
             Protocol::Dav => 80,
             Protocol::Davs | Protocol::Mega | Protocol::Dropbox | Protocol::B2 | Protocol::Box | Protocol::OneDrive | Protocol::Telegram | Protocol::S3 | Protocol::Seafile => 443,
             // Reached through another server's connection: no port of its own.
@@ -159,7 +167,7 @@ impl Protocol {
     /// adding a second file beside it (MEGA's twins, Telegram's messages, a Drive's ids): a file
     /// server's. Only there may an upload cut short be sent again without asking.
     pub fn by_path(self) -> bool {
-        matches!(self, Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs)
+        matches!(self, Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs | Protocol::Smb)
     }
 }
 
@@ -531,6 +539,7 @@ impl Server {
     pub fn supports_stream(&self) -> bool {
         match self.protocol {
             Protocol::Sftp
+            | Protocol::Smb
             | Protocol::Dav
             | Protocol::Davs
             | Protocol::Mega
@@ -702,6 +711,12 @@ pub trait Conn: Send {
     /// Whether `path` is a symbolic link itself.
     fn is_link(&mut self, path: &str) -> Result<bool>;
 
+    /// [`Conn::list`] of a folder found in a walk that doesn't go through links; `None` when it's
+    /// one after all, which an SMB server may leave out of the listing that named it.
+    fn list_unless_link(&mut self, dir: &str) -> Result<Option<Vec<Item>>> {
+        self.list(dir).map(Some)
+    }
+
     /// Whether a walk from above `path` (a search, a size, a whole-folder copy) passes over it:
     /// a Telegram account's folder of chats and each chat in it, thousands of them read a month
     /// at a time. A walk that starts in a chat goes into its months.
@@ -801,6 +816,7 @@ fn open(server: &Server, secret: &str, trust: &tls::Trust) -> Result<Box<dyn Con
     match server.protocol {
         Protocol::Ftp | Protocol::Ftps => Ok(Box::new(ftp::Ftp::connect(server, secret, trust)?)),
         Protocol::Sftp => Ok(Box::new(sftp::Sftp::connect(server, secret)?)),
+        Protocol::Smb => Ok(Box::new(smb::Smb::connect(server, secret)?)),
         Protocol::Dav | Protocol::Davs => Ok(Box::new(dav::Dav::connect(server, secret, trust)?)),
         Protocol::Mega => Ok(Box::new(mega::Mega::connect(server)?)),
         Protocol::Dropbox => Ok(Box::new(dropbox::Dropbox::connect(server)?)),
@@ -1327,7 +1343,7 @@ mod tests {
 
     #[test]
     fn supports_stream_matches_protocol() {
-        for p in [Protocol::Sftp, Protocol::Dav, Protocol::Davs, Protocol::Mega, Protocol::Dropbox, Protocol::B2, Protocol::Box, Protocol::OneDrive, Protocol::S3] {
+        for p in [Protocol::Sftp, Protocol::Smb, Protocol::Dav, Protocol::Davs, Protocol::Mega, Protocol::Dropbox, Protocol::B2, Protocol::Box, Protocol::OneDrive, Protocol::S3] {
             assert!(server(p, 443).supports_stream(), "{p:?}");
         }
         for p in [Protocol::Ftp, Protocol::Ftps, Protocol::Telegram, Protocol::Seafile, Protocol::Crypt] {

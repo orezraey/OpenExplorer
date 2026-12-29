@@ -486,6 +486,7 @@ fn account_configure_body(
         (Provider::OwnCloud, Protocol::Davs) => (t!("ui.owncloud_server_encrypted_connection"), "HTTPS"),
         (Provider::OwnCloud, _) => (t!("ui.owncloud_server_unencrypted_connection"), "HTTP"),
         (Provider::Sftp, _) => (t!("ui.secure_transfer_over_ssh_default"), "SSH"),
+        (Provider::Smb, _) => (t!("ui.smb_summary"), "SMB"),
         (Provider::Ftp, Protocol::Ftps) => (t!("ui.explicit_or_implicit_ftp_with"), "FTPS"),
         (Provider::Ftp, _) => (t!("ui.standard_ftp_turn_on_ssl"), "FTP"),
         (Provider::WebDav, Protocol::Davs) => (t!("ui.secure_webdav_server_default_port"), "HTTPS"),
@@ -633,7 +634,7 @@ fn account_configure_body(
             };
             (inner, account_actions(k, connect))
         }
-        Provider::Sftp | Provider::Ftp | Provider::WebDav | Provider::Nextcloud | Provider::OwnCloud | Provider::Service(_) => {
+        Provider::Sftp | Provider::Smb | Provider::Ftp | Provider::WebDav | Provider::Nextcloud | Provider::OwnCloud | Provider::Service(_) => {
             let service = match f.provider {
                 Provider::Service(b) => crate::services::of(b),
                 _ => None,
@@ -670,6 +671,7 @@ fn account_configure_body(
                 Provider::Nextcloud => t!("ui.cloud_example_com_or_https"),
                 Provider::OwnCloud => t!("ui.owncloud_example_com_or_https"),
                 Provider::Sftp => t!("ui.sftp_host_hint"),
+                Provider::Smb => t!("ui.smb_host_hint"),
                 Provider::Ftp => t!("ui.ftp_host_hint"),
                 Provider::WebDav | Provider::GoogleDrive | Provider::Mega | Provider::Dropbox | Provider::B2 | Provider::Box | Provider::OneDrive | Provider::Telegram | Provider::S3 | Provider::Seafile => t!("ui.webdav_host_hint"),
                 Provider::Service(_) => match service.map(|svc| svc.host) {
@@ -686,15 +688,21 @@ fn account_configure_body(
                     _ => t!("ui.the_top_folder_if_empty"),
                 },
                 Provider::Sftp => t!("ui.the_home_folder_if_empty"),
+                Provider::Smb => t!("ui.smb_folder_hint"),
                 Provider::Ftp | Provider::GoogleDrive | Provider::Mega | Provider::Dropbox | Provider::B2 | Provider::Box | Provider::OneDrive | Provider::Telegram | Provider::S3 | Provider::Seafile => t!("ui.the_login_folder_if_empty"),
             };
             let name_hint = match f.provider {
                 Provider::Nextcloud => t!("ui.nextcloud_server_if_empty"),
                 Provider::OwnCloud => t!("ui.owncloud_server_if_empty"),
                 Provider::Service(_) => service.map_or("", |svc| svc.name),
+                Provider::Smb => t!("ui.smb_name_hint"),
                 _ => t!("ui.the_servers_address_if_empty"),
             };
-            let user_hint = if matches!(proto, Protocol::Ftp | Protocol::Ftps) { t!("ui.anonymous_if_empty") } else { "" };
+            let user_hint = match proto {
+                Protocol::Ftp | Protocol::Ftps => t!("ui.anonymous_if_empty"),
+                Protocol::Smb => t!("ui.smb_user_hint"),
+                _ => "",
+            };
 
             let mut inner = col().w_full().gap(16.0).child(banner);
             // The server and how to sign in to it, in one card.
@@ -719,6 +727,9 @@ fn account_configure_body(
             };
             if let Some(host_row) = host_row {
                 server = server.child(host_row).child(opt_divider(k));
+            }
+            if f.provider == Provider::Smb {
+                server = server.child(field("folder", t!("ui.shared_folder"), &f.folder, folder_hint, |f| &mut f.folder)).child(opt_divider(k));
             }
             let user_label = service.map_or(t!("ui.user_name"), |svc| svc.user_label());
             server = server.child(field("user", user_label, &f.user, user_hint, |f| &mut f.user)).child(opt_divider(k)).child(password_field);
@@ -753,10 +764,12 @@ fn account_configure_body(
                         .key("tls-toggle"),
                     );
                 }
-                Provider::Sftp | Provider::GoogleDrive | Provider::Mega | Provider::Dropbox | Provider::B2 | Provider::Box | Provider::OneDrive | Provider::Telegram | Provider::S3 | Provider::Seafile | Provider::Service(_) => {}
+                Provider::Sftp | Provider::Smb | Provider::GoogleDrive | Provider::Mega | Provider::Dropbox | Provider::B2 | Provider::Box | Provider::OneDrive | Provider::Telegram | Provider::S3 | Provider::Seafile | Provider::Service(_) => {}
             }
             let how = if proto == Protocol::Sftp {
                 Some(t!("ui.with_no_password_or_key"))
+            } else if f.provider == Provider::Smb {
+                Some(t!("ui.smb_sign_in"))
             } else if let Some(svc) = service {
                 Some(svc.note()).filter(|n| !n.is_empty())
             } else if matches!(f.provider, Provider::Nextcloud | Provider::OwnCloud) {
@@ -768,20 +781,18 @@ fn account_configure_body(
             inner = inner.child(acct_group(k, t!("ui.server"), tip, server));
 
             // The rest, optional, in a second card.
-            let mut more = opt_card(k, "more-card").child(field("folder", t!("ui.start_folder"), &f.folder, folder_hint, |f| &mut f.folder));
+            let mut more = opt_card(k, "more-card");
+            if f.provider != Provider::Smb {
+                more = more.child(field("folder", t!("ui.start_folder"), &f.folder, folder_hint, |f| &mut f.folder)).child(opt_divider(k));
+            }
             if proto == Protocol::Sftp {
-                more = more.child(opt_divider(k)).child(field(
-                    "key",
-                    t!("ui.ssh_key"),
-                    &f.key,
-                    t!("ui.c_users_you_ssh_id"),
-                    |f| &mut f.key,
-                ));
+                more = more
+                    .child(field("key", t!("ui.ssh_key"), &f.key, t!("ui.c_users_you_ssh_id"), |f| &mut f.key))
+                    .child(opt_divider(k));
             }
 
             let connections_hint = tr!("ui.usual_connections_1_to_most_connections", usual_connections = openexplorer_remote::USUAL_CONNECTIONS, most_connections = openexplorer_remote::MOST_CONNECTIONS);
             more = more
-                .child(opt_divider(k))
                 .child(field("name", t!("ui.name_in_the_tree"), &f.name, name_hint, |f| &mut f.name))
                 .child(opt_divider(k))
                 .child(field("connections", t!("ui.simultaneous_connections"), &f.connections, &connections_hint, |f| &mut f.connections));

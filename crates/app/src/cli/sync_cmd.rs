@@ -192,7 +192,7 @@ fn sync_dry_run_summary(copied: usize, replaced: usize, deleted: usize, kept: us
 
 /// What `sync` changes in the engine's plan for paths that differ only in letter case. The
 /// engine pairs such names where it knows a side ignores case (Windows and macOS disks,
-/// OneDrive, Dropbox, Telegram), and then this finds nothing. It takes every other server for
+/// OneDrive, Dropbox, Telegram, SMB), and then this finds nothing. It takes every other server for
 /// one that tells case apart, but an FTP, SFTP or WebDAV server on Windows doesn't: there
 /// `Docs/a.txt` (only the source's) and `docs/a.txt` (only the destination's) would be a copy
 /// and a deletion of the same item, and a link spelled otherwise would not be seen as one.

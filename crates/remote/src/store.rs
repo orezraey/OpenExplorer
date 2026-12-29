@@ -15,6 +15,9 @@ const SERVICE: &str = "OpenExplorer servidor";
 /// one in `servers.json` would read that whole list as empty.
 pub const CRYPT_FILE: &str = "crypt.json";
 
+/// The file the shared folders ([`Protocol::Smb`]) are kept in, apart for the same reason.
+pub const SMB_FILE: &str = "smb.json";
+
 /// Where the list is kept: the app's config folder, a temporary one in tests.
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -67,6 +70,9 @@ impl Store {
         if server.protocol == Protocol::Crypt && self.file.file_name().is_none_or(|n| n != CRYPT_FILE) {
             return Err(openexplorer_i18n::t!("remote.encrypted_folders_arent_kept_in").into());
         }
+        if server.protocol == Protocol::Smb && self.file.file_name().is_none_or(|n| n != SMB_FILE) {
+            return Err(openexplorer_i18n::t!("remote.shared_folders_arent_kept_in").into());
+        }
         match secret {
             Some("") => forget_secret(&server.id),
             Some(s) => {
@@ -86,6 +92,11 @@ impl Store {
     /// Forgets a server and its password.
     pub fn remove(&self, id: &str) -> Result<()> {
         forget_secret(id);
+        self.take_out(id)
+    }
+
+    /// Takes a server out of this list, its password kept: it's in another list now.
+    pub fn take_out(&self, id: &str) -> Result<()> {
         let mut list = self.servers();
         list.retain(|s| s.id != id);
         self.write(&list)
@@ -155,6 +166,21 @@ mod tests {
         let text = std::fs::read_to_string(&servers.file).unwrap();
         assert!(!text.contains("crypt"), "{text}");
         assert_eq!(serde_json::from_str::<Vec<Server>>(&text).unwrap(), [nas]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A shared folder goes to `smb.json` and never to `servers.json`, for the same reason.
+    #[test]
+    fn shared_folders_are_kept_apart() {
+        let dir = std::env::temp_dir().join(format!("oe-store-smb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let photos = Server { id: "fotos".into(), protocol: Protocol::Smb, host: "nas".into(), port: 445, root: "/Fotos".into(), ..Server::mega("ana") };
+        let servers = Store::at(dir.join("servers.json"));
+        assert_eq!(servers.save(photos.clone(), None), Err(openexplorer_i18n::t!("remote.shared_folders_arent_kept_in").to_string()));
+        assert!(!servers.file.exists());
+        let shares = Store::at(dir.join(SMB_FILE));
+        shares.save(photos.clone(), None).unwrap();
+        assert_eq!(shares.servers(), [photos]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

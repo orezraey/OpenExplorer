@@ -69,7 +69,7 @@ pub(super) fn server_remote_name(sv: &Server) -> String {
         Protocol::Telegram => format!("telegram-{}", sv.name),
         Protocol::S3 => format!("s3-{}", sv.name),
         Protocol::Seafile => format!("seafile-{}", sv.name),
-        Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Dav | Protocol::Davs => sv.name.clone(),
+        Protocol::Ftp | Protocol::Ftps | Protocol::Sftp | Protocol::Smb | Protocol::Dav | Protocol::Davs => sv.name.clone(),
         // Never a remote (see `collect_remotes`): shown as the place it's kept, by `display_location`.
         Protocol::Crypt => format!("crypt-{}", sv.name),
     }

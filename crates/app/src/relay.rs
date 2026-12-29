@@ -1567,12 +1567,17 @@ fn described(
         out.push(Virtual { path: at, file: Some(File { name, size, modified, fetch: Fetch::Server(path.to_string()) }) });
         return Ok(());
     }
+    let items = match depth {
+        0 => c.list(path)?,
+        DEEPEST.. => Vec::new(),
+        _ => match c.list_unless_link(path)? {
+            Some(items) => items,
+            None => return Ok(()),
+        },
+    };
     out.push(Virtual { path: at.clone(), file: None });
-    if depth >= DEEPEST {
-        return Ok(());
-    }
     let mut inner = HashSet::new();
-    for it in c.list(path)? {
+    for it in items {
         if it.is_dir && (it.link || c.passed_over(&child(path, &it.name))) {
             continue;
         }
