@@ -155,6 +155,29 @@ fn a_copy_takes_its_name_only_when_whole_and_keeps_the_date() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// A small file has no name in the folder either until it's whole.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_small_copy_takes_its_name_only_when_whole() {
+    let d = scratch("whole-small");
+    std::fs::write(d.join("a.bin"), vec![7u8; 1 << 20]).unwrap();
+    let out = d.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let named = Arc::new(Mutex::new(Vec::new()));
+    let (look, log) = (out.join("a.bin"), named.clone());
+    let prog = Progress::new(Some(Arc::new(move || log.lock().unwrap().push(look.exists()))));
+    // A wake comes at most every tenth of a second from when the progress was made.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    copy_file(&d.join("a.bin"), &out.join("a.bin"), &prog).unwrap();
+    assert_eq!(*named.lock().unwrap(), [false], "named only once whole");
+    assert_eq!(std::fs::read(out.join("a.bin")).unwrap(), std::fs::read(d.join("a.bin")).unwrap());
+    std::fs::write(out.join("a.bin"), "theirs").unwrap();
+    assert_eq!(copy_file(&d.join("a.bin"), &out.join("a.bin"), &Progress::new(None)).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(out.join("a.bin")).unwrap(), "theirs");
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "nothing left behind");
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// A big file with a name near the disks' 255-character limit still copies: its part file's
 /// name is cut short. And a part file never takes a name another file took meanwhile.
 #[test]

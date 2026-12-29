@@ -552,8 +552,7 @@ impl Run<'_> {
             let known_size = resolve_local_known_size(&from, src_meta);
             // A big file, or one that replaces another, through a part file: a run cut short leaves
             // the old file whole, never a short one the next comparison could take for done (a
-            // scheduled task runs unseen). A small new one is over in a moment, and written into, as
-            // the rename would cost as much as its copy. A link is written through, as before,
+            // scheduled task runs unseen). A small new one goes without (see `PART_FROM`). A link is written through, as before,
             // whatever the size: the rename would put a file in its place.
             let link = std::fs::symlink_metadata(&to).is_ok_and(|m| m.file_type().is_symlink());
             let needs_part = !link
